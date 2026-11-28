@@ -431,7 +431,7 @@
     {
       "id": "razer",
       "name": "Razer keyboards and mice",
-      "description": "OpenRazer (the driver) with Polychromatic for lighting, DPI and polling rate, and Input Remapper for the extra mouse buttons: give any button a key, a shortcut or a macro.",
+      "description": "OpenRazer, the driver: lighting, DPI and polling rate are then set in Settings > Peripherals, with no separate app. And Input Remapper for the extra mouse buttons: give any button a key, a shortcut or a macro.",
       "proprietary": false,
       "packages": [
         "openrazer-daemon",
@@ -442,7 +442,6 @@
         "linux-cachyos-lts-headers"
       ],
       "aur": [
-        "polychromatic",
         "input-remapper-bin"
       ],
       "enable_system": [
@@ -451,7 +450,7 @@
       "add_groups": [
         "openrazer"
       ],
-      "notes": "Log out and in once after installing (the openrazer group). Polychromatic sets lighting; Input Remapper sets the buttons."
+      "notes": "Log out and in once after installing (the openrazer group). Settings > Peripherals sets lighting, DPI and polling rate; Input Remapper sets the buttons."
     },
     {
       "id": "waydroid",

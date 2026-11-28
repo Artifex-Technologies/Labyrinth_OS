@@ -1926,14 +1926,14 @@
    "id": "razer",
    "name": "Razer keyboards and mice",
    "subtitle": "Lighting, DPI and extra buttons",
-   "description": "OpenRazer with Polychromatic for lighting, DPI and polling rate, and Input Remapper to give the extra mouse buttons any key, shortcut or macro.",
+   "description": "OpenRazer, so Settings > Peripherals sets lighting, DPI and polling rate with no separate app, and Input Remapper to give the extra mouse buttons any key, shortcut or macro.",
    "category": "Play",
    "subcategory": "Gaming Gear",
    "source": {
     "type": "component",
     "id": "razer"
    },
-   "icon": "polychromatic",
+   "icon": "razer",
    "reviewed": true,
    "tags": [
     "razer",
