@@ -2,8 +2,9 @@
 //! --dry-run), from /usr/share/labyrinth/components.json: pacman packages, AUR packages through yay, and builds of the PKGBUILDs
 //! in /usr/share/labyrinth/pkgbuilds. Agora (the app store) calls it, with AGORA_SUDO for its password box. A component's root
 //! steps beside its packages (setup commands, groups, services) are one step, `labyrinth-apps setup ID...` (and `teardown ID...`
-//! before a removal), which Agora's sudo stand-in runs through its root helper, so an install asks for the password once (and
-//! once more for a yay run).
+//! before a removal), which Agora's sudo stand-in runs through its root helper; and Agora, the device offers and the first
+//! login run the whole install under that stand-in as a broker, so the yay it starts asks through the same program and an
+//! install asks for the password once.
 //!
 //! It replaced the Python script of the same name: the same commands, plan, output, environment (LABYRINTH_COMPONENTS,
 //! LABYRINTH_PKGBUILDS, LABYRINTH_PACMAN_SYNC, AGORA_SUDO, LABYRINTH_SUDO) and exit codes, until setup and teardown were added

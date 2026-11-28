@@ -209,7 +209,8 @@ reaches the network.
   "cannot read FILE: " differ; component ids that are not text are refused (exit code 1). Since 2026-11-27 it also differs on
   purpose: a component's root steps beside its packages (setup commands, groups, services) are one step, `labyrinth-apps setup
   ID...` (before a removal `teardown ID...`), which Agora's sudo stand-in sends through its root helper, so an install from Agora
-  asks for the password once (once more for a yay run); the script ran each of them through sudo.
+  asks for the password once (the whole install runs under the stand-in as a broker, which labyrinth-first-components uses
+  when the stand-in answers `--can` with `broker`); the script ran each of them through sudo.
 - JSON files with numbers beyond 64 bits keep them as floating point (Python kept the exact integer).
 - `labyrinth-selfcheck`, `ipconfig`: a tool's output that is not UTF-8 has its bad bytes replaced (the scripts stopped); JSON from
   hyprctl, ip or Heimdall's config with NaN, Infinity or a lone surrogate counts as not JSON (Python read it); kernel module
