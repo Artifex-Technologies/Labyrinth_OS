@@ -10,7 +10,7 @@ pkgrel=1
 # 1 since 2026-11-07: the version names the app folder's last commit (it named Yggdrasil's newest commit, so two builds with
 # the same count were ordered at random), and the rebuild for any 64-bit CPU must reach installed systems as an update
 epoch=1
-pkgdesc="Yggdrasil bar add-ons: Claude's weekly and 5-hour usage from Claude Code's own sign-in, and every AI agent running"
+pkgdesc="Yggdrasil bar add-on: every AI agent running and Claude's limits from Claude Code's own sign-in, in one pill"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Yggdrasil'
 license=('MPL-2.0')
@@ -90,7 +90,6 @@ check() {
 package() {
   cd "$srcdir/yggdrasil/packages/agent-usage"
   install -Dm755 "$srcdir/target/release/yggdrasil-agent-usage" "$pkgdir/usr/bin/yggdrasil-agent-usage"
-  install -Dm644 agent-usage.conf "$pkgdir/usr/share/yggdrasil/integrations/agent-usage.conf"
   install -Dm644 agents.conf "$pkgdir/usr/share/yggdrasil/integrations/agents.conf"
   install -Dm644 README.md "$pkgdir/usr/share/doc/yggdrasil-agent-usage/README.md"
 }
