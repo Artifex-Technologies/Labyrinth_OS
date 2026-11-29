@@ -17,7 +17,8 @@
    "icon": "krita",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.kde.krita"
+   "flathub": "org.kde.krita",
+   "publisher": "Krita Foundation"
   },
   {
    "id": "gimp",
@@ -37,7 +38,8 @@
    "tags": [
     "photoshop"
    ],
-   "flathub": "org.gimp.GIMP"
+   "flathub": "org.gimp.GIMP",
+   "publisher": "The GIMP team"
   },
   {
    "id": "inkscape",
@@ -57,7 +59,8 @@
    "tags": [
     "illustrator"
    ],
-   "flathub": "org.inkscape.Inkscape"
+   "flathub": "org.inkscape.Inkscape",
+   "publisher": "The Inkscape Community"
   },
   {
    "id": "blender",
@@ -78,7 +81,8 @@
     "3d",
     "maya"
    ],
-   "flathub": "org.blender.Blender"
+   "flathub": "org.blender.Blender",
+   "publisher": "Blender Foundation"
   },
   {
    "id": "darktable",
@@ -96,7 +100,8 @@
    "icon": "darktable",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.darktable.Darktable"
+   "flathub": "org.darktable.Darktable",
+   "publisher": "darktable developers"
   },
   {
    "id": "obs-studio",
@@ -118,7 +123,8 @@
     "streaming",
     "recording"
    ],
-   "flathub": "com.obsproject.Studio"
+   "flathub": "com.obsproject.Studio",
+   "publisher": "OBS Project"
   },
   {
    "id": "handbrake",
@@ -136,7 +142,8 @@
    "icon": "handbrake",
    "reviewed": true,
    "tags": [],
-   "flathub": "fr.handbrake.ghb"
+   "flathub": "fr.handbrake.ghb",
+   "publisher": "HandBrake Team"
   },
   {
    "id": "audacity",
@@ -154,7 +161,8 @@
    "icon": "audacity",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.audacityteam.Audacity"
+   "flathub": "org.audacityteam.Audacity",
+   "publisher": "Muse Group"
   },
   {
    "id": "ardour",
@@ -172,7 +180,8 @@
    "icon": "ardour",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.ardour.Ardour"
+   "flathub": "org.ardour.Ardour",
+   "publisher": "Ardour Developers"
   },
   {
    "id": "lmms",
@@ -190,7 +199,8 @@
    "icon": "lmms",
    "reviewed": true,
    "tags": [],
-   "flathub": "io.lmms.LMMS"
+   "flathub": "io.lmms.LMMS",
+   "publisher": "LMMS Developers"
   },
   {
    "id": "freecad",
@@ -208,7 +218,8 @@
    "icon": "freecad",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.freecad.FreeCAD"
+   "flathub": "org.freecad.FreeCAD",
+   "publisher": "The FreeCAD Team"
   },
   {
    "id": "kicad",
@@ -226,7 +237,8 @@
    "icon": "kicad",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.kicad.KiCad"
+   "flathub": "org.kicad.KiCad",
+   "publisher": "The KiCad Developers"
   },
   {
    "id": "godot",
@@ -244,7 +256,8 @@
    "icon": "godot",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.godotengine.Godot"
+   "flathub": "org.godotengine.Godot",
+   "publisher": "The Godot Engine Community"
   },
   {
    "id": "designcraft",
@@ -435,7 +448,8 @@
     "powerpoint",
     "office"
    ],
-   "flathub": "org.libreoffice.LibreOffice"
+   "flathub": "org.libreoffice.LibreOffice",
+   "publisher": "The Document Foundation"
   },
   {
    "id": "pdfcraft",
@@ -547,7 +561,8 @@
    "icon": "obsidian",
    "reviewed": true,
    "tags": [],
-   "flathub": "md.obsidian.Obsidian"
+   "flathub": "md.obsidian.Obsidian",
+   "publisher": "Obsidian"
   },
   {
    "id": "thunderbird",
@@ -568,7 +583,8 @@
     "email",
     "mail"
    ],
-   "flathub": "org.mozilla.Thunderbird"
+   "flathub": "org.mozilla.Thunderbird",
+   "publisher": "MZLA Technologies, part of the Mozilla Foundation"
   },
   {
    "id": "proton-lumo",
@@ -591,7 +607,8 @@
     "chat",
     "lumo"
    ],
-   "flathub": "me.proton.Lumo"
+   "flathub": "me.proton.Lumo",
+   "publisher": "Proton AG"
   },
   {
    "id": "proton-meet",
@@ -613,7 +630,8 @@
     "calls",
     "meeting",
     "conference"
-   ]
+   ],
+   "publisher": "Proton AG"
   },
   {
    "id": "proton-mail-bridge",
@@ -637,7 +655,8 @@
     "thunderbird",
     "bridge"
    ],
-   "flathub": "ch.protonmail.protonmail-bridge"
+   "flathub": "ch.protonmail.protonmail-bridge",
+   "publisher": "Proton AG"
   },
   {
    "id": "proton-pass-cli",
@@ -659,7 +678,8 @@
     "secrets",
     "cli",
     "terminal"
-   ]
+   ],
+   "publisher": "Proton AG"
   },
   {
    "id": "standard-notes",
@@ -680,7 +700,8 @@
     "encrypted",
     "writing"
    ],
-   "flathub": "org.standardnotes.standardnotes"
+   "flathub": "org.standardnotes.standardnotes",
+   "publisher": "Standard Notes Ltd."
   },
   {
    "id": "proton-mail",
@@ -701,7 +722,8 @@
     "email",
     "calendar"
    ],
-   "flathub": "me.proton.Mail"
+   "flathub": "me.proton.Mail",
+   "publisher": "Proton AG"
   },
   {
    "id": "proton-pass",
@@ -717,7 +739,8 @@
    "icon": "proton-pass",
    "reviewed": true,
    "tags": [],
-   "flathub": "me.proton.Pass"
+   "flathub": "me.proton.Pass",
+   "publisher": "Proton AG"
   },
   {
    "id": "keepassxc",
@@ -735,7 +758,8 @@
    "icon": "keepassxc",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.keepassxc.KeePassXC"
+   "flathub": "org.keepassxc.KeePassXC",
+   "publisher": "KeePassXC Team"
   },
   {
    "id": "proton-drive",
@@ -768,7 +792,8 @@
    "reviewed": true,
    "tags": [],
    "logo": "protonvpn",
-   "flathub": "com.protonvpn.www"
+   "flathub": "com.protonvpn.www",
+   "publisher": "Proton AG"
   },
   {
    "id": "tor",
@@ -810,7 +835,8 @@
    "icon": "joplin",
    "reviewed": true,
    "tags": [],
-   "flathub": "net.cozic.joplin_desktop"
+   "flathub": "net.cozic.joplin_desktop",
+   "publisher": "laurent22"
   },
   {
    "id": "saga-md",
@@ -858,7 +884,8 @@
    "recommends": [
     "controllers",
     "xbox-controllers"
-   ]
+   ],
+   "publisher": "Valve Corporation"
   },
   {
    "id": "kairos",
@@ -919,7 +946,8 @@
    "icon": "lutris",
    "reviewed": true,
    "tags": [],
-   "flathub": "net.lutris.Lutris"
+   "flathub": "net.lutris.Lutris",
+   "publisher": "Lutris Team"
   },
   {
    "id": "protonup-qt",
@@ -971,7 +999,8 @@
    "icon": "heroic",
    "reviewed": false,
    "tags": [],
-   "flathub": "com.heroicgameslauncher.hgl"
+   "flathub": "com.heroicgameslauncher.hgl",
+   "publisher": "Heroic Games Launcher"
   },
   {
    "id": "retroarch",
@@ -989,7 +1018,8 @@
    "icon": "retroarch",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.libretro.RetroArch"
+   "flathub": "org.libretro.RetroArch",
+   "publisher": "libretro"
   },
   {
    "id": "prismlauncher",
@@ -1007,7 +1037,8 @@
    "icon": "prismlauncher",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.prismlauncher.PrismLauncher"
+   "flathub": "org.prismlauncher.PrismLauncher",
+   "publisher": "Prism Launcher Contributors"
   },
   {
    "id": "supertuxkart",
@@ -1025,7 +1056,8 @@
    "icon": "supertuxkart",
    "reviewed": true,
    "tags": [],
-   "flathub": "net.supertuxkart.SuperTuxKart"
+   "flathub": "net.supertuxkart.SuperTuxKart",
+   "publisher": "SuperTuxKart Team"
   },
   {
    "id": "0ad",
@@ -1043,7 +1075,8 @@
    "icon": "0ad",
    "reviewed": true,
    "tags": [],
-   "flathub": "com.play0ad.zeroad"
+   "flathub": "com.play0ad.zeroad",
+   "publisher": "Wildfire Games"
   },
   {
    "id": "game-2048",
@@ -1101,7 +1134,8 @@
    "tags": [
     "music"
    ],
-   "flathub": "com.spotify.Client"
+   "flathub": "com.spotify.Client",
+   "publisher": "Spotify"
   },
   {
    "id": "vlc",
@@ -1122,7 +1156,8 @@
     "video player",
     "media player"
    ],
-   "flathub": "org.videolan.VLC"
+   "flathub": "org.videolan.VLC",
+   "publisher": "VideoLAN et al."
   },
   {
    "id": "mpv",
@@ -1140,7 +1175,8 @@
    "icon": "mpv",
    "reviewed": true,
    "tags": [],
-   "flathub": "io.mpv.Mpv"
+   "flathub": "io.mpv.Mpv",
+   "publisher": "The mpv player contributors"
   },
   {
    "id": "vscode",
@@ -1162,7 +1198,8 @@
     "ide",
     "microsoft"
    ],
-   "flathub": "com.visualstudio.code"
+   "flathub": "com.visualstudio.code",
+   "publisher": "Microsoft Corporation"
   },
   {
    "id": "neovim",
@@ -1183,7 +1220,8 @@
     "vim",
     "nvim"
    ],
-   "flathub": "io.neovim.nvim"
+   "flathub": "io.neovim.nvim",
+   "publisher": "Neovim contributors"
   },
   {
    "id": "lazygit",
@@ -1279,7 +1317,8 @@
     "kvm",
     "qemu"
    ],
-   "flathub": "org.virt_manager.virt-manager"
+   "flathub": "org.virt_manager.virt-manager",
+   "publisher": "The Virtual Machine Manager contributors"
   },
   {
    "id": "sarina",
@@ -1377,7 +1416,8 @@
    "flathub": "org.wireshark.Wireshark",
    "editions": [
     "lykanos"
-   ]
+   ],
+   "publisher": "The Wireshark developer community"
   },
   {
    "id": "heimdall",
@@ -1453,7 +1493,8 @@
    "tags": [
     "browser"
    ],
-   "flathub": "com.vivaldi.Vivaldi"
+   "flathub": "com.vivaldi.Vivaldi",
+   "publisher": "Vivaldi Technologies"
   },
   {
    "id": "firefox",
@@ -1473,7 +1514,8 @@
    "tags": [
     "browser"
    ],
-   "flathub": "org.mozilla.firefox"
+   "flathub": "org.mozilla.firefox",
+   "publisher": "Mozilla"
   },
   {
    "id": "brave",
@@ -1497,7 +1539,8 @@
     "privacy"
    ],
    "launch": "brave",
-   "flathub": "com.brave.Browser"
+   "flathub": "com.brave.Browser",
+   "publisher": "Brave Software"
   },
   {
    "id": "librewolf",
@@ -1521,7 +1564,8 @@
     "privacy"
    ],
    "launch": "librewolf",
-   "flathub": "io.gitlab.librewolf-community"
+   "flathub": "io.gitlab.librewolf-community",
+   "publisher": "LibreWolf Community"
   },
   {
    "id": "mullvad-browser",
@@ -1545,7 +1589,8 @@
     "firefox"
    ],
    "launch": "mullvad-browser",
-   "flathub": "net.mullvad.MullvadBrowser"
+   "flathub": "net.mullvad.MullvadBrowser",
+   "publisher": "Mullvad VPN AB"
   },
   {
    "id": "waterfox",
@@ -1567,7 +1612,8 @@
     "firefox"
    ],
    "launch": "waterfox",
-   "flathub": "net.waterfox.waterfox"
+   "flathub": "net.waterfox.waterfox",
+   "publisher": "BrowserWorks"
   },
   {
    "id": "tor-browser",
@@ -1590,7 +1636,8 @@
     "privacy"
    ],
    "launch": "org.torproject.torbrowser-launcher",
-   "flathub": "org.torproject.torbrowser-launcher"
+   "flathub": "org.torproject.torbrowser-launcher",
+   "publisher": "Tor Project"
   },
   {
    "id": "discord",
@@ -1608,7 +1655,8 @@
    "icon": "discord",
    "reviewed": true,
    "tags": [],
-   "flathub": "com.discordapp.Discord"
+   "flathub": "com.discordapp.Discord",
+   "publisher": "Discord Inc."
   },
   {
    "id": "element",
@@ -1626,7 +1674,8 @@
    "icon": "element",
    "reviewed": true,
    "tags": [],
-   "flathub": "im.riot.Riot"
+   "flathub": "im.riot.Riot",
+   "publisher": "Element Creations Ltd"
   },
   {
    "id": "qbittorrent",
@@ -1644,7 +1693,8 @@
    "icon": "qbittorrent",
    "reviewed": true,
    "tags": [],
-   "flathub": "org.qbittorrent.qBittorrent"
+   "flathub": "org.qbittorrent.qBittorrent",
+   "publisher": "The qBittorrent Project"
   },
   {
    "id": "deluge",
@@ -1666,7 +1716,8 @@
     "bittorrent"
    ],
    "launch": "deluge",
-   "flathub": "org.deluge_torrent.deluge"
+   "flathub": "org.deluge_torrent.deluge",
+   "publisher": "Deluge Team"
   },
   {
    "id": "btop",
@@ -2150,7 +2201,8 @@
     "security"
    ],
    "launch": "yggdrasil-authenticator",
-   "flathub": "me.proton.Authenticator"
+   "flathub": "me.proton.Authenticator",
+   "publisher": "Proton AG"
   },
   {
    "id": "timer",
