@@ -480,6 +480,56 @@
       "notes": "Shows nothing until Claude Code is signed in on this account. The numbers come from Anthropic, asked with Claude Code's own sign-in."
     },
     {
+      "id": "proton-lumo",
+      "name": "Lumo (Proton's AI assistant)",
+      "description": "Proton's official desktop app for Lumo, from the AUR's lumo-bin: Proton's own release, downloaded from Proton when it is installed. Chats are kept with zero-access encryption and are not used to train models, by Proton's account. Agora's updates keep it current.",
+      "proprietary": false,
+      "aur": [
+        "lumo-bin"
+      ],
+      "notes": "Sign in with your Proton account (a free account works, with limits; Lumo Plus is a paid add-on). Lumo answers questions, writes, summarises files you give it and can write and explain code in the chat; it does not work on the files of a project by itself the way a coding agent does."
+    },
+    {
+      "id": "proton-meet",
+      "name": "Proton Meet",
+      "description": "Proton's official desktop app for Proton Meet, end-to-end encrypted video calls, from the AUR's proton-meet-bin: Proton's own release, downloaded from Proton when it is installed. Agora's updates keep it current.",
+      "proprietary": false,
+      "aur": [
+        "proton-meet-bin"
+      ],
+      "notes": "Sign in with your Proton account to start a meeting."
+    },
+    {
+      "id": "proton-mail-bridge",
+      "name": "Proton Mail Bridge",
+      "description": "Proton's bridge between Proton Mail and an ordinary mail program (Thunderbird and others): it runs on this computer and gives the program IMAP and SMTP while the encryption stays Proton's. From Arch's repository.",
+      "proprietary": false,
+      "packages": [
+        "protonmail-bridge"
+      ],
+      "notes": "Needs a paid Proton Mail plan. Open Proton Mail Bridge, sign in, and give your mail program the address and password the Bridge shows."
+    },
+    {
+      "id": "proton-pass-cli",
+      "name": "Proton Pass command line",
+      "description": "Proton's official command-line tool for Proton Pass (pass-cli), from the AUR's proton-pass-cli-bin: Proton's own release from its GitHub. For scripts and terminals: vaults, items and secrets without the app.",
+      "proprietary": false,
+      "aur": [
+        "proton-pass-cli-bin"
+      ],
+      "notes": "Run `pass-cli login` in a terminal first."
+    },
+    {
+      "id": "standard-notes",
+      "name": "Standard Notes",
+      "description": "End-to-end encrypted notes, from the AUR's standardnotes-bin: the app's own release from its GitHub. Standard Notes has been part of Proton since 2024 and keeps its own accounts.",
+      "proprietary": false,
+      "aur": [
+        "standardnotes-bin"
+      ],
+      "notes": "Sign in with a Standard Notes account (not the Proton one), or use it without one, on this computer only."
+    },
+    {
       "id": "proton-authenticator",
       "name": "Authenticator (Proton Authenticator codes)",
       "description": "Proton's official Authenticator app (from the AUR, Proton's own release) and Yggdrasil's Authenticator window: search your 2FA codes and copy one with Enter. The window reads the app's local vault read-only through devSviat's pa-helper; nothing goes over the network.",

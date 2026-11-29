@@ -18,6 +18,11 @@ the machine only when that cannot be reached.
 | `proton-drive` | rclone + FUSE, mount service, `minos-cloud` links | No official Linux client exists |
 | `proton-pass` | Proton Pass, from the AUR's `proton-pass-bin` (Proton's own release) | Agora's updates keep it current |
 | `proton-mail` | Proton Mail (and Calendar), from the AUR's `proton-mail-bin` | Bridge for other mail programs: `protonmail-bridge` (Arch) |
+| `proton-mail-bridge` | Proton Mail Bridge, from Arch's repository (`protonmail-bridge`) | Proton Mail in Thunderbird and other mail programs; paid plans |
+| `proton-lumo` | Lumo, Proton's AI assistant, from the AUR's `lumo-bin` (Proton's own release) | A window on Proton's service; nothing of it runs on this computer |
+| `proton-meet` | Proton Meet, from the AUR's `proton-meet-bin` (Proton's own release) | Encrypted video calls |
+| `proton-pass-cli` | Proton's `pass-cli`, from the AUR's `proton-pass-cli-bin` (Proton's own release) | Proton Pass from scripts and terminals |
+| `standard-notes` | Standard Notes, from the AUR's `standardnotes-bin` (the app's own release) | A Proton company since 2024; its own accounts |
 | `creative` | Darktable and OBS Studio | Krita, GIMP, Ardour and more are in Agora one by one |
 | `virtualization` | QEMU, libvirt, UEFI firmware, dnsmasq, nftables (for Limbo) | |
 | `dev` | Node.js, npm, jq, the GitHub CLI, pip, fd, bubblewrap and socat: what Claude Code and most command-line development want (git is in the base system) | See [CLAUDE_CODE.md](CLAUDE_CODE.md); on in every preset except `minimal` |

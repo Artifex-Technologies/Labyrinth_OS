@@ -571,6 +571,115 @@
    "flathub": "org.mozilla.Thunderbird"
   },
   {
+   "id": "proton-lumo",
+   "name": "Lumo",
+   "subtitle": "Proton's private AI assistant",
+   "description": "Ask, write, summarise and get help with code in Proton's own assistant. Proton says chats are stored with zero-access encryption and are never used to train models. Proton's official desktop app.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "component",
+    "id": "proton-lumo"
+   },
+   "icon": "lumo",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "ai",
+    "assistant",
+    "chat",
+    "lumo"
+   ]
+  },
+  {
+   "id": "proton-meet",
+   "name": "Proton Meet",
+   "subtitle": "Encrypted video calls",
+   "description": "End-to-end encrypted video meetings in Proton's own desktop app.",
+   "category": "Internet",
+   "subcategory": "Chat",
+   "source": {
+    "type": "component",
+    "id": "proton-meet"
+   },
+   "icon": "proton-meet",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "video",
+    "calls",
+    "meeting",
+    "conference"
+   ]
+  },
+  {
+   "id": "proton-mail-bridge",
+   "name": "Proton Mail Bridge",
+   "subtitle": "Proton Mail in Thunderbird and other mail programs",
+   "description": "Runs on this computer and lets an ordinary mail program read and send your Proton Mail, the encryption staying Proton's. Needs a paid Proton Mail plan.",
+   "category": "Work",
+   "subcategory": "Email & Calendar",
+   "source": {
+    "type": "component",
+    "id": "proton-mail-bridge"
+   },
+   "icon": "protonmail-bridge",
+   "logo": "protonmail",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "email",
+    "imap",
+    "smtp",
+    "thunderbird",
+    "bridge"
+   ]
+  },
+  {
+   "id": "proton-pass-cli",
+   "name": "Proton Pass command line",
+   "subtitle": "Vaults and secrets from a terminal",
+   "description": "Proton's official pass-cli: read and manage Proton Pass vaults, items and secrets from scripts and terminals.",
+   "category": "Work",
+   "subcategory": "Passwords & Privacy",
+   "source": {
+    "type": "component",
+    "id": "proton-pass-cli"
+   },
+   "icon": "proton-pass",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "passwords",
+    "secrets",
+    "cli",
+    "terminal"
+   ]
+  },
+  {
+   "id": "standard-notes",
+   "name": "Standard Notes",
+   "subtitle": "Encrypted notes, a Proton company",
+   "description": "End-to-end encrypted notes that sync between your devices. Part of Proton since 2024, with its own accounts; works without one on this computer only.",
+   "category": "Work",
+   "subcategory": "Notes & Writing",
+   "source": {
+    "type": "component",
+    "id": "standard-notes"
+   },
+   "icon": "standard-notes",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "notes",
+    "encrypted",
+    "writing"
+   ]
+  },
+  {
    "id": "proton-mail",
    "name": "Proton Mail",
    "subtitle": "Encrypted email and calendar",
@@ -2199,6 +2308,10 @@
   "proton-pass-bin",
   "proton-mail-bin",
   "proton-authenticator-bin",
+  "lumo-bin",
+  "proton-meet-bin",
+  "proton-pass-cli-bin",
+  "standardnotes-bin",
   "lsfg-vk"
  ]
 }

@@ -68,12 +68,24 @@ fn dry_run_install_skips_installed_and_runs_nothing() {
 #[test]
 fn proton_and_vscode_come_from_proton_and_microsoft_through_the_aur() {
     let w = world(&[], true);
-    for (comp, pkg) in [("proton-pass", "proton-pass-bin"), ("proton-mail", "proton-mail-bin"), ("vscode", "visual-studio-code-bin")] {
+    for (comp, pkg) in [
+        ("proton-pass", "proton-pass-bin"),
+        ("proton-mail", "proton-mail-bin"),
+        ("vscode", "visual-studio-code-bin"),
+        ("proton-lumo", "lumo-bin"),
+        ("proton-meet", "proton-meet-bin"),
+        ("proton-pass-cli", "proton-pass-cli-bin"),
+        ("standard-notes", "standardnotes-bin"),
+    ] {
         let (rc, out, _) = run_apps(&w, &["install", comp, "--dry-run"]);
         assert_eq!(rc, 0);
         assert!(out.contains(&format!("yay -S --needed {pkg}")), "{out}");
         assert!(!out.contains("makepkg"));
     }
+    // Proton Mail Bridge is in Arch's own repository
+    let (rc, out, _) = run_apps(&w, &["install", "proton-mail-bridge", "--dry-run"]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("pacman -S --needed protonmail-bridge") && !out.contains("yay"), "{out}");
 }
 
 /// The ISO carries no build tools (LAB-62): a build from the AUR or from a recipe here installs base-devel first, once.

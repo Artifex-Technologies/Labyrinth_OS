@@ -2,6 +2,28 @@
 
 Not related to Valve's Proton game layer: see [PROTON_GAMES.md](PROTON_GAMES.md).
 
+## What Agora offers of Proton's (2026-11-28)
+
+Every one is optional, and none is needed by the system; each is Proton's own release, from Arch's repository or through the
+AUR recipe that downloads it from Proton (checked: the recipes fetch from proton.me or the project's own GitHub releases).
+
+| In Agora | What it is | From |
+| --- | --- | --- |
+| Proton Mail | mail and calendar, Proton's desktop app | AUR `proton-mail-bin` |
+| Proton Mail Bridge | Proton Mail in Thunderbird and other mail programs (paid plans) | Arch `protonmail-bridge` |
+| Proton Pass | passwords, Proton's desktop app | AUR `proton-pass-bin` |
+| Proton Pass command line | `pass-cli`, for scripts and terminals | AUR `proton-pass-cli-bin` |
+| Proton VPN | Proton's Linux VPN app | Arch `proton-vpn-gtk-app` |
+| Proton Drive | a mount of the drive in Minos (no official Linux client exists) | rclone, below |
+| Authenticator | Proton Authenticator and Yggdrasil's window on its codes | AUR `proton-authenticator-bin` |
+| Lumo | Proton's AI assistant, its desktop app (a window on Proton's service) | AUR `lumo-bin` |
+| Proton Meet | encrypted video calls, Proton's desktop app | AUR `proton-meet-bin` |
+| Standard Notes | encrypted notes; part of Proton since 2024, with its own accounts | AUR `standardnotes-bin` |
+
+Not offered, because Proton has no Linux program for them: Proton Wallet, Proton Docs and Sheets, a separate Calendar app (it
+is part of the Mail app) and SimpleLogin (a browser extension and a website). Lumo's developer API is announced and not open;
+until it is, Lumo is its own window and not part of the assistant tools.
+
 ## Proton Drive
 
 There is no official Proton Drive client for Linux. What exists:
