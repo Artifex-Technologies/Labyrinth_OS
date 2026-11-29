@@ -590,7 +590,8 @@
     "assistant",
     "chat",
     "lumo"
-   ]
+   ],
+   "flathub": "me.proton.Lumo"
   },
   {
    "id": "proton-meet",
@@ -635,7 +636,8 @@
     "smtp",
     "thunderbird",
     "bridge"
-   ]
+   ],
+   "flathub": "ch.protonmail.protonmail-bridge"
   },
   {
    "id": "proton-pass-cli",
@@ -677,7 +679,8 @@
     "notes",
     "encrypted",
     "writing"
-   ]
+   ],
+   "flathub": "org.standardnotes.standardnotes"
   },
   {
    "id": "proton-mail",
@@ -697,7 +700,8 @@
     "proton",
     "email",
     "calendar"
-   ]
+   ],
+   "flathub": "me.proton.Mail"
   },
   {
    "id": "proton-pass",
@@ -712,7 +716,8 @@
    },
    "icon": "proton-pass",
    "reviewed": true,
-   "tags": []
+   "tags": [],
+   "flathub": "me.proton.Pass"
   },
   {
    "id": "keepassxc",
@@ -744,6 +749,7 @@
     "id": "proton-drive"
    },
    "icon": "proton-drive",
+   "logo": "protondrive",
    "reviewed": true,
    "tags": []
   },
@@ -761,7 +767,8 @@
    "icon": "proton-vpn",
    "reviewed": true,
    "tags": [],
-   "logo": "protonvpn"
+   "logo": "protonvpn",
+   "flathub": "com.protonvpn.www"
   },
   {
    "id": "tor",
@@ -2142,7 +2149,8 @@
     "proton",
     "security"
    ],
-   "launch": "yggdrasil-authenticator"
+   "launch": "yggdrasil-authenticator",
+   "flathub": "me.proton.Authenticator"
   },
   {
    "id": "timer",
