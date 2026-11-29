@@ -97,7 +97,7 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
             "--dry-run" => st.dry = true,
             "--yes" | "-y" => st.yes = true,
             "-h" | "--help" => return usage(0),
-            "list" | "status" | "undo" => {
+            "list" | "status" | "undo" | "last-update" => {
                 if !st.cmd.is_empty() {
                     return usage(2);
                 }
@@ -123,6 +123,10 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
         "list" => list(st),
         "status" => status(st),
         "rollback" => rollback(st),
+        "last-update" => {
+            st.arg = before_last_update(st)?;
+            rollback(st)
+        }
         _ => undo(st),
     }
 }
@@ -392,14 +396,9 @@ fn carry_grub(from: &str, to: &str) -> Res<()> {
 
 // ---- the commands
 
-fn list(st: &mut St) -> Res<()> {
-    mount_top(st, "ro")?;
-    let dir = format!("{}/@/.snapshots", st.top);
-    if !sh::is_dir(&dir) {
-        return die(&format!("no snapshots on {}", st.device));
-    }
-    println!("{} {} {} Description", sh::pad("Number", 6), sh::pad("Date", 17), sh::pad("Kind", 8));
-    let mut nums: Vec<String> = match fs::read_dir(&dir) {
+/// The snapshots in a snapshot collection, by number.
+fn numbers(dir: &str) -> Vec<String> {
+    let mut nums: Vec<String> = match fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| sh::digits(n)).collect(),
         Err(_) => vec![],
     };
@@ -408,10 +407,37 @@ fn list(st: &mut St) -> Res<()> {
         let (x, y) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
         x.len().cmp(&y.len()).then_with(|| x.cmp(y)).then_with(|| a.cmp(b))
     });
-    for f in nums {
-        if !sh::is_dir(&format!("{dir}/{f}/snapshot")) {
-            continue;
-        }
+    nums.retain(|f| sh::is_dir(&format!("{dir}/{f}/snapshot")));
+    nums
+}
+
+/// The snapshot taken right before the last update: the newest of snapper's kind "pre" (the package manager's hook takes one
+/// before every transaction), from the snapshots' (number, kind) in ascending order.
+pub fn last_pre(snaps: &[(String, String)]) -> Option<&str> {
+    snaps.iter().rev().find(|(_, kind)| kind == "pre").map(|(n, _)| n.as_str())
+}
+
+/// `last-update`: the number of the snapshot from before the last update (the rollback then says its date and description
+/// and asks, as for a number given by hand).
+fn before_last_update(st: &mut St) -> Res<String> {
+    mount_top(st, "ro")?;
+    let dir = format!("{}/@/.snapshots", st.top);
+    let snaps: Vec<(String, String)> =
+        numbers(&dir).into_iter().map(|n| (n.clone(), xml(&format!("{dir}/{n}/info.xml"), "type"))).collect();
+    match last_pre(&snaps) {
+        Some(n) => Ok(n.to_string()),
+        None => die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list)", st.device)),
+    }
+}
+
+fn list(st: &mut St) -> Res<()> {
+    mount_top(st, "ro")?;
+    let dir = format!("{}/@/.snapshots", st.top);
+    if !sh::is_dir(&dir) {
+        return die(&format!("no snapshots on {}", st.device));
+    }
+    println!("{} {} {} Description", sh::pad("Number", 6), sh::pad("Date", 17), sh::pad("Kind", 8));
+    for f in numbers(&dir) {
         let info = format!("{dir}/{f}/info.xml");
         println!("{} {} {} {}", sh::pad(&f, 6), sh::pad(&when(&info), 17), sh::pad(&xml(&info, "type"), 8), xml(&info, "description"));
     }
@@ -546,6 +572,27 @@ mod tests {
         fs::write(&p, b"<d>\xff</d>\n<d>ok</d>\n").unwrap();
         assert_eq!(xml(&p, "d"), "ok");
         assert_eq!(xml(&t.p("none"), "d"), "");
+    }
+
+    #[test]
+    fn the_snapshot_from_before_the_last_update() {
+        let s = |v: &[(&str, &str)]| v.iter().map(|(n, k)| (n.to_string(), k.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            last_pre(&s(&[("1", "single"), ("7", "pre"), ("8", "post"), ("9", "pre"), ("10", "post"), ("11", "single")])),
+            Some("9")
+        );
+        assert_eq!(last_pre(&s(&[("1", "single"), ("2", "")])), None);
+        assert_eq!(last_pre(&[]), None);
+    }
+
+    #[test]
+    fn the_snapshots_of_a_collection_in_number_order() {
+        let t = crate::testutil::TempDir::new();
+        for n in ["10", "9", "2", "x", "3"] {
+            fs::create_dir_all(format!("{}/{n}/snapshot", t.p(""))).unwrap();
+        }
+        fs::create_dir_all(format!("{}/4", t.p(""))).unwrap();
+        assert_eq!(numbers(&t.p("")), ["2", "3", "9", "10"], "by value; a number without its snapshot is none");
     }
 
     #[test]
