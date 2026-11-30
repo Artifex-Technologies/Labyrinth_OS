@@ -2348,6 +2348,7 @@
   "yggdrasil-taskmanager",
   "saga-md",
   "yggdrasil-idle",
+  "yggdrasil-lights",
   "yggdrasil-keyring-sync",
   "yggdrasil-lock",
   "yggdrasil-agora",

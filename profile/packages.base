@@ -161,6 +161,8 @@ yggdrasil-panel
 yggdrasil-clipboard
 yggdrasil-colorpicker
 yggdrasil-idle
+# keyboard and mouse lights show the colour and effect chosen in Settings > Peripherals > Lighting (the accent by default)
+yggdrasil-lights
 yggdrasil-keyring-sync
 # the compositor and its session, Safe Mode (the desktop that last worked, from the login screen), lock and login screen,
 # the installer
