@@ -356,13 +356,13 @@ Results (2026-11-10):
 | labyrinth-appnet-ask-agent | 3/3 |
 | labyrinth-launch | 34/34 |
 | labyrinth-apps | 32/32 (the builds run in a copy, through stand-ins for pacman, yay, makepkg, sudo) |
-| labyrinth-selfcheck | 74/74 (2026-11-11) |
+| labyrinth-selfcheck | 74/74 (2026-11-11); out of the parity since 2026-11-29: it checks Yggdrasil on its own compositor now (the session's age, its packages, the screens), and its script checked Hyprland. Its Rust tests hold it from here |
 | ipconfig | 60/60 (2026-11-11; the addresses are documentation ones) |
 | steam_playall | 32/32 (2026-11-11; a made-up config.vdf, Steam never started) |
 | labyrinth-first-components | 24/24 (2026-11-11; stand-ins for nmcli, notify-send, labyrinth-apps) |
 | labyrinth-agent | 77/77 (432 command lines) and 400/400 random command lines (2026-11-11), every call within the cases' allow-list |
 
-All 484 cases and the 400 random ones are the same. Run against the scripts as they were before the fixes, the cases that show the
+All 484 cases and the 400 random ones are the same (410 cases since labyrinth-selfcheck's 74 left, see its row). Run against the scripts as they were before the fixes, the cases that show the
 fixes differ (and only those, with the cases built on them); for labyrinth-agent nearly every case differs, because every program
 it starts now gets a clean environment, and the allow-list check finds each hole above in the old script.
 

@@ -25,7 +25,7 @@ check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 mkroot() {  # $1 = list of kernel pkgbases
   local r; r=$(mktemp -d)
   mkdir -p "$r/usr/share/mkinitcpio" "$r/etc/mkinitcpio.d" "$r/etc/mkinitcpio.conf.d" \
-           "$r/etc/sudoers.d" "$r/etc/greetd" "$r/etc/systemd/system/greetd.service.d" "$r/home/live/.config/hypr" "$r/boot"
+           "$r/etc/sudoers.d" "$r/etc/greetd" "$r/etc/systemd/system/greetd.service.d" "$r/home/live/.config/yggdrasil" "$r/boot"
   printf 'ALL_config="/etc/mkinitcpio.conf"\nALL_kver="/boot/vmlinuz-%%PKGBASE%%"\nPRESETS=('"'default'"')\ndefault_image="/boot/initramfs-%%PKGBASE%%.img"\n' >"$r/usr/share/mkinitcpio/hook.preset"
   printf 'archiso preset\n' >"$r/etc/mkinitcpio.d/linux.preset"
   printf 'HOOKS=(archiso)\n' >"$r/etc/mkinitcpio.conf.d/archiso.conf"
@@ -33,7 +33,7 @@ mkroot() {  # $1 = list of kernel pkgbases
   printf '[initial_session]\nuser = "live"\n' >"$r/etc/greetd/live.toml"
   printf 'vt = 7\n' >"$r/etc/greetd/config.toml"
   printf '[Service]\nExecStart=\n' >"$r/etc/systemd/system/greetd.service.d/live.conf"
-  printf 'x' >"$r/home/live/.config/hypr/hyprland.conf"
+  printf 'x' >"$r/home/live/.config/yggdrasil/appearance.conf"
   mkdir -p "$r/usr/share/labyrinth/sync" "$r/etc/tmpfiles.d"
   printf 'core list' >"$r/usr/share/labyrinth/sync/core.db"
   printf 'C /var/lib/pacman/sync\n' >"$r/etc/tmpfiles.d/labyrinth-live-sync.conf"
@@ -60,7 +60,7 @@ check "autologin removed"                "[ ! -e $r/etc/greetd/live.toml ] && [ 
 check "login screen config kept"         "[ -e $r/etc/greetd/config.toml ]"
 check "live home removed"                "[ ! -d $r/home/live ]"
 check "the live package lists removed"   "[ ! -e $r/usr/share/labyrinth/sync ] && [ ! -e $r/etc/tmpfiles.d/labyrinth-live-sync.conf ]"
-check "desktop config seeded to skel"    "[ -f $r/etc/skel/.config/hypr/hyprland.conf ]"
+check "desktop config seeded to skel"    "[ -f $r/etc/skel/.config/yggdrasil/appearance.conf ]"
 check "no LTS warning when LTS present"  "! grep -q WARNING <<<\"\$out\""
 rm -rf "$r"
 

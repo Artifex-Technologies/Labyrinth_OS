@@ -50,11 +50,10 @@ switcheroo-control
 asusctl
 rog-control-center
 intel-media-driver
-# desktop: Yggdrasil on Hyprland; the login screen is Yggdrasil's greeter, which greetd shows in cage
-hyprland
+# desktop: Yggdrasil on its own compositor (the yggdrasil-* packages below); the login screen is Yggdrasil's greeter, which
+# greetd shows in cage
 greetd
 cage
-xdg-desktop-portal-hyprland
 # diagnostics for the driver lab
 pciutils
 usbutils
@@ -103,11 +102,8 @@ labyrinth-keyring
 labyrinth-system-files
 # the AUR helper: Agora installs AUR apps (Proton Pass, Proton Mail, VS Code...) and takes their updates with it
 yay
-# desktop 2, Omarchy-style tiling: Hyprland session, bar, launcher, terminal, notifications (no dock)
-nwg-displays
+# what the desktop's own programs use: Night Light's helper, screenshots, the clipboard, media keys, the browser
 hyprsunset
-uwsm
-hyprpolkitagent
 grim
 slurp
 wl-clipboard
@@ -166,10 +162,12 @@ yggdrasil-clipboard
 yggdrasil-colorpicker
 yggdrasil-idle
 yggdrasil-keyring-sync
-# the session (Hyprland with Yggdrasil's settings), lock and login screen, dragging X11 windows, the installer
-yggdrasil-session
+# the compositor and its session, Safe Mode (the desktop that last worked, from the login screen), lock and login screen,
+# the installer
+yggdrasil-compositor
+yggdrasil-session-base
+yggdrasil-safe
 yggdrasil-lock
-yggdrasil-xmove
 yggdrasil-installer
 # Player: Yggdrasil's video player (VLC underneath; continue where you left off)
 yggdrasil-player

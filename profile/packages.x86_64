@@ -34,10 +34,8 @@ switcheroo-control
 asusctl
 rog-control-center
 intel-media-driver
-hyprland
 greetd
 cage
-xdg-desktop-portal-hyprland
 pciutils
 usbutils
 glmark2
@@ -73,10 +71,7 @@ liki-icon-theme
 labyrinth-keyring
 labyrinth-system-files
 yay
-nwg-displays
 hyprsunset
-uwsm
-hyprpolkitagent
 grim
 slurp
 wl-clipboard
@@ -117,9 +112,10 @@ yggdrasil-clipboard
 yggdrasil-colorpicker
 yggdrasil-idle
 yggdrasil-keyring-sync
-yggdrasil-session
+yggdrasil-compositor
+yggdrasil-session-base
+yggdrasil-safe
 yggdrasil-lock
-yggdrasil-xmove
 yggdrasil-installer
 yggdrasil-player
 plymouth

@@ -3,7 +3,11 @@
 //! The Python script of the same name with the same option (--quiet), checks, order, output and exit codes (1 on a FAIL, 2 on a
 //! warning); its help text is src/doc/labyrinth-selfcheck.txt.
 //!
-//! Not 1:1: a tool's output that is not UTF-8 has its bad bytes replaced (the script stopped); kernel module folders whose names
+//! Since 2026-11-29 the desktop it checks is Yggdrasil on its own compositor (the script checked Hyprland): the session's age is
+//! the compositor's, its packages are yggdrasil-compositor and yggdrasil-session-base, and the screens are the compositor's own
+//! list (`yggdrasil-compositor ctl outputs`).
+//!
+//! Not 1:1 otherwise: a tool's output that is not UTF-8 has its bad bytes replaced (the script stopped); kernel module folders whose names
 //! are not UTF-8 have their bad bytes replaced; JSON with NaN, Infinity or a lone surrogate counts as not JSON.
 
 use crate::py::{self, Crash, Value, R};
@@ -251,9 +255,10 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     let log = "/var/log/pacman.log";
 
     // the session predates an upgrade of the compositor or of Yggdrasil's own pieces
-    let started = process_start_epoch("Hyprland")?;
+    // (a process name is at most 15 letters: the compositor and the session's start both read "yggdrasil-compo")
+    let started = process_start_epoch("yggdrasil-compo")?;
     let mut stale = vec![];
-    for pkg in ["hyprland", "yggdrasil-session", "yggdrasil-lock", "yggdrasil-panel"] {
+    for pkg in ["yggdrasil-compositor", "yggdrasil-session-base", "yggdrasil-lock", "yggdrasil-panel"] {
         if stale_session(started, last_upgrade_epoch(pkg, log)?, 60.0) {
             stale.push(pkg);
         }
@@ -265,7 +270,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
             &format!("{} upgraded after the session started: log out and in (or reboot) soon.", stale.join(", ")),
         );
     } else if started.is_none() {
-        add(warn, "Hyprland", "Hyprland is not running (run this inside the desktop)");
+        add(warn, "the compositor", "Yggdrasil's compositor is not running (run this inside the desktop)");
     } else {
         add(ok, "session matches the installed packages", "");
     }
@@ -283,11 +288,11 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     }
 
     // screens and the panel
-    let (_, js) = run(&["hyprctl", "-j", "monitors"]);
-    let outs = screens(&js)?;
+    let (_, listed) = run(&["yggdrasil-compositor", "ctl", "outputs"]);
+    let outs = screens(&listed);
     if outs.is_empty() {
         let started_true = started.map(|s| s != 0.0).unwrap_or(false);
-        add(if started_true { fail } else { warn }, "no screen reported by Hyprland", "hyprctl -j monitors listed none");
+        add(if started_true { fail } else { warn }, "no screen reported by the compositor", "yggdrasil-compositor ctl outputs listed none");
     } else {
         add(ok, "screens", &outs.join(", "));
     }
@@ -383,32 +388,20 @@ fn uname_release() -> String {
     unsafe { std::ffi::CStr::from_ptr(u.release.as_ptr()) }.to_string_lossy().into_owned()
 }
 
-/// The enabled screens hyprctl listed, as "NAME WxH"; output that is not JSON (or not a list) is none, as in the script.
-fn screens(js: &str) -> R<Vec<String>> {
-    let v = match py::pyjson::loads(js) {
-        Result::Ok(v) => v,
-        Err(_) => return Ok(vec![]),
-    };
-    let items: Vec<Value> = match v {
-        Value::Array(a) => a,
-        Value::Object(m) if m.is_empty() => vec![],
-        Value::String(s) if s.is_empty() => vec![],
-        Value::Object(_) | Value::String(_) => return Err(Crash("AttributeError: 'str' object has no attribute 'get'".into())),
-        _ => return Ok(vec![]), // a number or null: a TypeError, caught
-    };
-    let mut out = vec![];
-    for o in items {
-        let m = match o {
-            Value::Object(m) => m,
-            _ => return Err(Crash("AttributeError: object has no attribute 'get'".into())),
-        };
-        if m.get("disabled").map(crate::appnet::truthy).unwrap_or(false) {
-            continue;
-        }
-        let s = |k: &str| m.get(k).map(py::pyjson::py_str).unwrap_or_else(|| "None".into());
-        out.push(format!("{} {}x{}", s("name"), s("width"), s("height")));
-    }
-    Ok(out)
+/// The screens the compositor listed (`ctl outputs`: `NAME WxH scale=S at=X,Y logical=WxH`, then ` power=off` for one asleep
+/// and ` disabled` for one switched off), as "NAME WxH"; one switched off is left out, and anything that is no such line.
+fn screens(listed: &str) -> Vec<String> {
+    listed
+        .lines()
+        .filter(|l| !l.split(' ').any(|w| w == "disabled"))
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            let (name, size) = (w.next()?, w.next()?);
+            let (x, y) = size.split_once('x')?;
+            let numbers = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+            (w.next().is_some_and(|s| s.starts_with("scale=")) && numbers(x) && numbers(y)).then(|| format!("{name} {size}"))
+        })
+        .collect()
 }
 
 /// The paths in Heimdall's file-integrity list ("fim_paths"), as a set of text (what else a set could hold never equals a path);
@@ -517,6 +510,15 @@ mod tests {
         assert!(!stale_session(Some(4990.0), Some(5000.0), 60.0)); // within the slack
         assert!(!stale_session(None, Some(5000.0), 60.0));
         assert!(!stale_session(Some(1000.0), None, 60.0));
+    }
+
+    #[test]
+    fn the_screens_the_compositor_lists() {
+        let out = "DP-1 3440x1440 scale=1 at=0,0 logical=3440x1440\nHDMI-A-1 1920x1080 scale=1.5 at=3440,0 logical=1280x720 power=off\n\
+                   eDP-1 1920x1200 scale=1.5 at=0,0 logical=1280x800 disabled\n\nnot a line of it\n";
+        assert_eq!(screens(out), ["DP-1 3440x1440", "HDMI-A-1 1920x1080"], "one switched off is no screen; one asleep is");
+        assert!(screens("").is_empty());
+        assert!(screens("yggdrasil-compositor ctl: no compositor found").is_empty());
     }
 
     #[test]

@@ -22,7 +22,7 @@ class GreetdLive(unittest.TestCase):
         self.assertNotIn("initial_session", load("config.toml"))
         s = load("live.toml")["initial_session"]
         self.assertEqual(s["user"], "live")
-        self.assertIn("yggdrasil-session", s["command"])
+        self.assertIn("/usr/bin/yggdrasil-compositor-session", s["command"])
 
     def test_greetd_reads_the_live_config_and_the_installer_removes_it(self):
         dropin = open(os.path.join(ETC, "systemd", "system", "greetd.service.d", "live.conf")).read()

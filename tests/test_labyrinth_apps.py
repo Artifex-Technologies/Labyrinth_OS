@@ -33,7 +33,8 @@ class Generator(unittest.TestCase):
         text = gen.compose(self.base, self.data, [])
         self.assertNotIn("\nsteam\n", text)
         self.assertNotIn("obsidian", text)
-        self.assertIn("\nhyprland\n", text)
+        self.assertIn("\nyggdrasil-compositor\n", text)
+        self.assertNotIn("hyprland\n", text)
 
     def test_components_add_their_packages_once(self):
         text = gen.compose(self.base, self.data, ["steam", "obsidian", "steam"])

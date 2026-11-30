@@ -208,7 +208,7 @@ def interpreter(path):
 
 # the Python programs' ports
 PYTHON_NAMES = ["labyrinth-scan-downloads", "labyrinth-quarantine", "labyrinth-appnet", "labyrinth-appnet-ask", "labyrinth-appnet-ask-agent",
-                "labyrinth-launch", "labyrinth-apps", "labyrinth-selfcheck", "ipconfig", "steam_playall.py", "labyrinth-first-components",
+                "labyrinth-launch", "labyrinth-apps", "ipconfig", "steam_playall.py", "labyrinth-first-components",
                 "labyrinth-agent"]
 
 
@@ -338,7 +338,6 @@ sys.path.insert(0, HERE)
 import cases_scan  # noqa: E402,F401  (each cases_*.py adds its cases with case())
 import cases_appnet  # noqa: E402,F401
 import cases_apps  # noqa: E402,F401
-import cases_selfcheck  # noqa: E402,F401
 import cases_ipconfig  # noqa: E402,F401
 import cases_small  # noqa: E402,F401
 import cases_agent  # noqa: E402,F401

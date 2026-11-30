@@ -12,5 +12,5 @@ command = "sh -c 'printf \"\\033[2J\\033[3J\\033[H\\033[?25l\"; cage -s -- /usr/
 user = "greeter"
 
 [initial_session]
-command = "env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Yggdrasil XDG_SESSION_DESKTOP=Yggdrasil /usr/bin/yggdrasil-session"
+command = "env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Yggdrasil-Compositor:Yggdrasil XDG_SESSION_DESKTOP=yggdrasil /usr/bin/yggdrasil-compositor-session"
 user = "live"
