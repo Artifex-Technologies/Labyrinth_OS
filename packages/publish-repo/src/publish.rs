@@ -280,8 +280,8 @@ fn built_at_home(path: &Path) -> R<bool> {
 }
 
 /// The packages that still have a recipe in the sources of this publish: Labyrinth's own (packages/pkgbuilds), the store's
-/// (profile/.../labyrinth/pkgbuilds) and Yggdrasil's (packages/pkgbuilds), by folder name and by every pkgname a recipe
-/// makes. Builds of anything else left in the repository folder from earlier publishes are not published: older names
+/// (profile/.../labyrinth/pkgbuilds) and Yggdrasil's (packages/pkgbuilds), by the folder name of each PKGBUILD and by
+/// every pkgname it makes. Builds of anything else left in the repository folder from earlier publishes are not published: older names
 /// (labyrinth-panel became yggdrasil-panel), and software taken out (2026-11-08: huginn-git, Huginn moved to a private
 /// repository, was published again from an old build).
 fn with_recipe(labyrinth: &Path) -> R<HashSet<String>> {
@@ -297,9 +297,10 @@ fn with_recipe(labyrinth: &Path) -> R<HashSet<String>> {
         }
         for e in fs::read_dir(&d).map_err(|e| io("cannot read", &d, e))? {
             let e = e.map_err(|e| io("cannot read", &d, e))?;
-            names.insert(e.file_name().to_string_lossy().into_owned());
+            // a folder without a PKGBUILD is what a recipe taken out left behind (makepkg's output, kept by the working copy)
             let pk = e.path().join("PKGBUILD");
             if pk.is_file() {
+                names.insert(e.file_name().to_string_lossy().into_owned());
                 let text = fs::read(&pk).map_err(|e| io("cannot read", &pk, e))?;
                 names.extend(pkg::recipe_pkgnames(&String::from_utf8_lossy(&text)));
             }
@@ -579,6 +580,23 @@ pub fn publish(opts: &Options) -> R<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recipe taken out leaves its folder behind in the publish's working copy (makepkg's output is ignored by git and kept):
+    /// such a folder is no recipe, or the package would be published again from its old build (2026-11-29: yggdrasil-xmove).
+    #[test]
+    fn a_folder_without_a_recipe_is_no_recipe() {
+        let dir = std::env::temp_dir().join(format!("publish-recipes-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let recipes = dir.join("Labyrinth_OS/packages/pkgbuilds");
+        fs::create_dir_all(recipes.join("kept-tool")).unwrap();
+        fs::write(recipes.join("kept-tool/PKGBUILD"), "pkgname=('kept-tool' 'kept-tool-extras')\npkgver=1\n").unwrap();
+        fs::create_dir_all(recipes.join("removed-tool")).unwrap();
+        fs::write(recipes.join("removed-tool/removed-tool-1.0-1-x86_64.pkg.tar.zst"), "an old build").unwrap();
+        let names = with_recipe(&dir.join("Labyrinth_OS")).unwrap();
+        assert!(names.contains("kept-tool") && names.contains("kept-tool-extras"), "{names:?}");
+        assert!(!names.contains("removed-tool"), "a leftover folder is no recipe: {names:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_second_publish_is_refused_while_one_runs() {
