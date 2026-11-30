@@ -17,7 +17,7 @@ reason there is none) appears in the same card; Esc or a click outside closes it
   the program and the signal. It replaced `labyrinth-crash-watch` (Python and a journalctl child, about 56 MB) on 2026-11-09.
 - `yggdrasil-panel` serves `org.yggdrasil.Panel` on the session bus with `Ask`; the shortcut
   runs `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel Ask`
-  (Super+S in Yggdrasil's Hyprland binds runs `yggdrasil-panelctl ask-press`, which makes that call).
+  (Super+S in Yggdrasil's compositor runs `yggdrasil-panelctl ask-press`, which makes that call).
 - Recording uses `pw-record` (PipeWire): mono, 16 kHz, 16-bit, into a private folder
   (`$XDG_RUNTIME_DIR/labyrinth-sarina/`, mode 700, in memory-backed storage). The file is deleted as soon
   as the question has been handed over, or cancelled.
@@ -98,9 +98,8 @@ She stops when you press Super+S again, Esc, or click outside the card.
 
 ## Hold to talk, and the voice island (2026-10-16; superseded by tap to start, tap to send)
 
-- **Hold Super+S (or Ctrl+Alt+S), talk, let go.** No card opens and there is no Send button. Yggdrasil's session (Hyprland) binds the key
-  down to `yggdrasil-panelctl ask-press` and the key up to `ask-release` (`packages/session/hyprland/yggdrasil.lua` in the Yggdrasil
-  repository). A tap shorter than a third of a second is not a question: it just stops Sarina talking. The D-Bus call `Ask` still works as a
+- **Hold Super+S (or Ctrl+Alt+S), talk, let go.** No card opens and there is no Send button. Yggdrasil's session, then on Hyprland, bound the key
+  down to `yggdrasil-panelctl ask-press` and the key up to `ask-release`. A tap shorter than a third of a second is not a question: it just stops Sarina talking. The D-Bus call `Ask` still works as a
   press-to-start, press-to-send fallback. (Until 2026-10-26 the panel registered the shortcut with KDE's global-shortcut daemon; KDE is gone.)
 - **The island:** while you talk, while she thinks, and while she answers, the notch grows downwards into a black pill with a glowing wave in it
   (`packages/panel/src/voicewave.rs`, the iOS 9 Siri wave: sine curves squeezed at the ends, added together so crossings glow). The wave follows
@@ -156,7 +155,7 @@ computer only. Tested with a copy of the vault: a spoken, misheard path is now t
 ## Tap to start, tap again to send (2026-11-07; replaces the two sections below)
 
 - **Tap Super+S (or Ctrl+Alt+S), talk, tap again.** The second tap sends what was said; she thinks and answers. Only the key going
-  down counts, so it no longer matters which key is let go first (Hyprland reports a release only while Super is still held, and
+  down counts, so it no longer matters which key is let go first (under Hyprland a release was reported only while Super was still held, and
   a missed release used to leave the recording running).
 - A question asked within 3 minutes of the last one continues the same conversation (one Sarina session), so "and what about the
   other one?" still works; after that a new conversation begins.

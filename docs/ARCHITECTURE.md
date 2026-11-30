@@ -33,8 +33,8 @@
 ## 3. Desktop: Yggdrasil
 
 Yggdrasil, our own desktop, in its own repository
-([Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)), runs as a
-session on Hyprland (0.57 today) until its own compositor is ready. Login is greetd with
+([Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)), runs on its
+own compositor (on Hyprland until 2026-11-29). Login is greetd with
 Yggdrasil's greeter. KDE (Plasma, KWin, SDDM) left on 2026-10-24, and the Omarchy-style tiling
 desktop on 2026-11-05; Omarchy remains a source of ideas (keyboard-first shortcuts, plugins rebuilt
 for Yggdrasil). Yggdrasil is shared with LykanOS (formerly Chymaera OS), which is moving to it.

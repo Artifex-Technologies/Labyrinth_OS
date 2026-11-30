@@ -30,10 +30,10 @@ user and computer name line.*
 
 ## The desktop: Yggdrasil
 
-Yggdrasil runs as its own session on Hyprland: top bar and dock, Fylgja, Settings, Agora (the app store), Minos (the file manager),
+Yggdrasil runs on its own compositor: top bar and dock, Fylgja, Settings, Agora (the app store), Minos (the file manager),
 the lock and login screens (greetd), the password box, the screenshot tool, the video player, the Task Manager (with a page for
-every graphics card) and the installer. No KDE. Its programs are Rust, as are Labyrinth's own tools; Yggdrasil's own compositor is on its
-way (its hardware backend's first milestone runs in a virtual machine), and Hyprland stays the compositor until it is ready. Its README,
+every graphics card) and the installer. No KDE. Its programs are Rust, as are Labyrinth's own tools; so is its compositor (on
+Smithay), which replaced Hyprland on 2026-11-29. Its README,
 screenshots and docs are in [Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil). Labyrinth builds its packages from a
 checkout next to this repository (`labyrinth-publish-repo build`, [docs/PACKAGE_REPO.md](docs/PACKAGE_REPO.md)); what Labyrinth adds to the desktop (Heimdall, Sarina, the
 installer's steps, the distress password) plugs in through integration files in `/usr/share/yggdrasil/integrations`.
@@ -133,7 +133,7 @@ Labyrinth is a **distribution profile, not a kernel rewrite**. It assembles upst
 | Upstream | Role in Labyrinth |
 | --- | --- |
 | [CachyOS](https://github.com/CachyOS/linux-cachyos) | Base: optimized `x86-64-v3` repositories, the `linux-cachyos` kernel (and an LTS one as a fallback), NVIDIA modules, the gaming stack |
-| [Hyprland](https://hyprland.org) | The compositor Yggdrasil's session runs on (until Yggdrasil's own compositor is ready) |
+| [Smithay](https://github.com/Smithay/smithay) | The library Yggdrasil's compositor is built on |
 | [Omarchy](https://github.com/omacom/omarchy) | Ideas: keyboard-first shortcuts, fast start-up |
 | [EdenExplorer](https://github.com/mtucciarone/EdenExplorer) (MIT, Rust/egui) | The model for Minos, the file manager |
 | Artifex ecosystem | Yggdrasil, Heimdall, Limbo, Sarina, Kairos, Daedalus_CAD, Icarus; shared with LykanOS |

@@ -8,7 +8,7 @@ Plasma, SDDM, Calamares) are in this file's git history: `git log -p -- docs/STA
 - **Base:** CachyOS's `x86-64-v3` repositories, the `linux-cachyos` kernel with `linux-cachyos-lts` as the fallback, NVIDIA's
   open modules. Built with archiso from `profile/` ([ARCHITECTURE.md](ARCHITECTURE.md)).
 - **Desktop:** Yggdrasil, in its own repository ([Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)),
-  as a session on Hyprland 0.57. Top bar, dock, Fylgja (the notch), Settings, Agora (the app store), Minos (files), the lock
+  on its own compositor (Hyprland left on 2026-11-29). Top bar, dock, Fylgja (the notch), Settings, Agora (the app store), Minos (files), the lock
   screen, notifications, the screenshot tool, the clipboard history, the colour picker, the video player, spell check and the
   Task Manager (Ctrl+Shift+Esc; since 2026-11-15 with GPU columns, a page for every graphics card and the AI models Ollama has
   loaded). Small tools (Task Manager, Settings, calculator, the password box) float on tiling screens. Yggdrasil's own

@@ -33,9 +33,9 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 | Power modes | power-profiles-daemon switches the ThinkPad's platform profile (DYTC: the firmware's own cooling and power limits) and the processor's energy preference | on the ISO |
 | thermald | **Not used on this laptop.** Its own code refuses to run on ThinkPads with `/sys/devices/platform/thinkpad_acpi/dytc_lapmode` ("Some Lenovo machines have in-firmware thermal management, avoid having two entities trying to manage things"), so the installer does not tick it here. On other Intel laptops it is the `thermald` component, ticked automatically; it reads power-profiles-daemon's mode as its "power slider", so the two work together, not against each other. | component `thermald` |
 | TrackPoint and touchpad | Middle button + TrackPoint scrolls; touchpads scroll naturally | Yggdrasil `572bb64`, `90f08d9` |
-| Screen scale | A laptop's own screen (eDP) gets Hyprland's automatic scale unless Settings > Displays set one | Yggdrasil `34817e8` |
+| Screen scale | A laptop's own screen (eDP) gets the compositor's default scale for its size and resolution unless Settings > Displays set one | Yggdrasil `34817e8` |
 | Touchscreen and pen | Mapped to the built-in screen (Wacom HID digitiser), so an external monitor does not stretch them | Yggdrasil `3d21b74` |
-| Tablet mode and rotation | Folding the screen back flips the tablet-mode switch (thinkpad_acpi's "ThinkPad Extra Buttons"); `/usr/lib/yggdrasil/tablet watch` then turns the screen with the accelerometer (iio-sensor-proxy, on the ISO), the touchscreen and pen with it, and shows the on-screen keyboard while no keyboard is plugged in. Settings > Displays > Tablet mode: Lock rotation, On-screen keyboard. On Hyprland only (Yggdrasil's own compositor cannot turn a screen yet). | Yggdrasil `934c24e` |
+| Tablet mode and rotation | Folding the screen back flips the tablet-mode switch (thinkpad_acpi's "ThinkPad Extra Buttons"); `/usr/lib/yggdrasil/tablet watch` then turns the screen with the accelerometer (iio-sensor-proxy, on the ISO), the touchscreen and pen with it, and shows the on-screen keyboard while no keyboard is plugged in. Settings > Displays > Tablet mode: Lock rotation, On-screen keyboard. | Yggdrasil `934c24e` |
 | On-screen keyboard | wvkbd from the AUR | component `on-screen-keyboard`, ticked when the computer has a tablet-mode switch |
 | Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (off until I turn it on; an administrator's password to change; the password always works too). The lock screen and password boxes still take the password only (planned: Yggdrasil docs/DESKTOP.md). | component `fingerprint`, ticked when a reader libfprint supports is plugged in; Yggdrasil `934c24e` |
 | Firmware updates | Not on the ISO: fwupd is not installed. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. | not offered yet |
@@ -56,7 +56,7 @@ own copy changes).
 ### Rotation directions
 
 The screen's turn follows iio-sensor-proxy's reading the way GNOME does: `normal` upright, `left-up` turned 90°, `bottom-up` 180°,
-`right-up` 270° (Hyprland transforms 0 to 3). Whether the direction and the touch turn are right on this panel is on the laptop's
+`right-up` 270° (the screen's transforms 0 to 3). Whether the direction and the touch turn are right on this panel is on the laptop's
 checklist.
 
 ## USB Wi-Fi adapters (ALFA Network and others)

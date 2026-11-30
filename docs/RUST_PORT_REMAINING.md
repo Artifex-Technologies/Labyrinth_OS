@@ -2,7 +2,8 @@
 
 Written 2026-11-12. My rule: everything of ours that can be Rust becomes Rust, in the order security, stability, speed.
 Something stays in another language only where the platform needs it (PKGBUILDs and pacman's scriptlets, archiso's profile,
-GLSL/CUDA, Hyprland's Lua config and its C++ plugin until our own compositor, firmware-side C, model training). The
+GLSL/CUDA, firmware-side C, model training; until 2026-11-29 also Hyprland's Lua config and its C++ plugin, which went with
+Hyprland). The
 Python and shell copies kept after a switch, for a rollback, stay one week after the switched package runs on my PC, then go
 (the copies of 2026-11-09 to -13 went on 2026-11-15).
 Pacman, the AUR, the Arch and CachyOS repositories and their tooling (makepkg, mkarchiso, repo-add, pacman-key) are not ours
@@ -111,8 +112,6 @@ keeps them (Yggdrasil f9c76a5, here 5ed56c8), and the parity harnesses take them
 | `profile/profiledef.sh` | bash | archiso's format |
 | `profile/airootfs/etc/profile.d/labyrinth-path.sh` | sh | read by every login shell |
 | Pacman hooks (`61-labyrinth-proton-perms.hook`, Yggdrasil's `90-yggdrasil-power.hook`, the two nosuid hooks) | pacman's format | they name one program by argv (chmod, `/usr/lib/yggdrasil/power adopt`); no shell |
-| Yggdrasil `packages/session/hyprland/*.lua` and `packages/session/tests/*.lua` | Lua | Hyprland's config language, until our own compositor; its four `sh -c '... \| systemd-cat'` lines stay too, as Hyprland runs every `exec` through `sh -c` anyway |
-| Yggdrasil `packages/session/hyprland/plugin/minimize.cpp` | C++ | Hyprland's plugin interface, until our own compositor |
 | Command lines a person types or writes: Task Manager's "Run new task", Minos running a script you double-click, the distress password's "Run commands" | sh | the shell is the feature; everything the computer itself supplies goes by argv |
 | The compositor's key bindings run through `/bin/sh` (Yggdrasil `packages/compositor`) | sh | binding lines are command lines; the compositor's own work, not this pass |
 | Sarina's model training and eval harness (`tools/training`, `tools/voice_clone`, `evals/`) | Python | Sarina's repository and plan; training stays Python. Her ML/voice helper (embeddings, the ONNX classifier) is Rust since 2026-11-18 (`sarina-helpers`); its Python copy is gone |
