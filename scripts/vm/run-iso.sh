@@ -6,6 +6,10 @@
 # Headless. Screenshots and input: scripts/vm/qmp-shot.py (socket $OUT/qmp.sock).
 # Serial console (a root shell on the live ISO): socket $OUT/ser.sock, driven by scripts/vm/serial.py.
 # Env: ACCEL (default -enable-kvm; "-accel tcg" for pure emulation), CPU (QEMU cpu model, default host), VGA_ARGS (display adapter args, default virtio-vga; try "-vga std"), ISO (default /root/isoout/labyrinth-*.iso), OUT (/root/vmiso), DISK_GB (80), RAM (6G).
+# PLAN=FILE (iso only): an unattended install for timing, with FILE a whole install plan (the installer window's JSON, the
+# disk "/dev/vda"; Yggdrasil's docs/INSTALLER.md, "An unattended install in a virtual machine"). The plan goes on a second
+# virtio drive (serial yggdrasil-plan, /dev/vdb) and the two boot words through systemd-boot's SMBIOS string. Its lines:
+#   scripts/vm/serial.py --timeout 1800 'until journalctl -b -u yggdrasil-install-unattended -o cat | grep -qE "^(DONE|ERROR)"; do sleep 5; done; journalctl -b -u yggdrasil-install-unattended -o cat'
 set -eu
 OUT=${OUT:-/root/vmiso}
 MODE=${1:-iso}
@@ -34,5 +38,10 @@ ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine q35
 if [[ $MODE == iso ]]; then
   ISO=${ISO:-$(ls -t /root/isoout/labyrinth-*.iso | head -n1)}
   ARGS+=(-drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=0)
+  if [[ -n ${PLAN:-} ]]; then
+    cp "$PLAN" "$OUT/plan.img" && truncate -s 1M "$OUT/plan.img"
+    ARGS+=(-drive "file=$OUT/plan.img,if=virtio,format=raw,readonly=on,serial=yggdrasil-plan"
+      -smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=systemd.wants=yggdrasil-install-unattended.service yggdrasil.install=unattended")
+  fi
 fi
 exec qemu-system-x86_64 "${ARGS[@]}"
