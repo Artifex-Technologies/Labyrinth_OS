@@ -79,7 +79,8 @@ inetutils
 dosfstools
 zram-generator
 mkinitcpio
-# live medium: archiso's initramfs hooks and the UEFI memory tester
+# live medium: archiso's initramfs hooks (labyrinth-install-cleanup removes them from the installed system) and the UEFI
+# memory tester
 mkinitcpio-archiso
 memtest86+-efi
 # live medium only, for its boot entry with speech (accessibility=on): espeakup reads the text console aloud; archiso's

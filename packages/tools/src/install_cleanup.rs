@@ -1,6 +1,6 @@
 //! labyrinth-install-cleanup: runs inside the installed system right after the installer copied the live image onto the disk.
 //! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules; the units, helper
-//! and packages of its boot entry with speech), seeds /etc/skel,
+//! and packages of its boot entry with speech; archiso's start-up image hooks), seeds /etc/skel,
 //! puts the kernels back in /boot and writes a stock initramfs preset for each, adds the resume and snapshot-overlay hooks, and
 //! then runs labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the
 //! images' pacman hook meanwhile, so a computer that loses drivers no longer builds its images twice).
@@ -44,9 +44,11 @@ const LIVE_ONLY: [&str; 20] = [
     "/usr/local/share/livecd-sound/LICENSE",
 ];
 
-/// The live medium's own packages (profile/packages.base), for its boot entry with speech: espeakup, the sounds and the ALSA
-/// tools archiso's livecd-sound uses.
-pub const LIVE_PACKAGES: [&str; 3] = ["espeakup", "livecd-sounds", "alsa-utils"];
+/// The live medium's own packages (profile/packages.base): for its boot entry with speech, espeakup, the sounds and the ALSA
+/// tools archiso's livecd-sound uses; and archiso's hooks for the medium's start-up image (mkinitcpio-archiso), which the
+/// installed system's images never use (its presets are mkinitcpio's own, written below, and archiso.conf goes with the
+/// live-only files).
+pub const LIVE_PACKAGES: [&str; 4] = ["espeakup", "livecd-sounds", "alsa-utils", "mkinitcpio-archiso"];
 
 const RESUME: &str = include_str!("text/labyrinth-resume.conf");
 const OVERLAY: &str = include_str!("text/labyrinth-snapshot-overlay.conf");
@@ -351,7 +353,10 @@ mod tests {
 
     #[test]
     fn the_live_packages_go_with_the_hooks_masked_while_the_install_has_them() {
-        assert_eq!(removal(&LIVE_PACKAGES, false), ["pacman", "-Rns", "--noconfirm", "espeakup", "livecd-sounds", "alsa-utils"]);
+        assert_eq!(
+            removal(&LIVE_PACKAGES, false),
+            ["pacman", "-Rns", "--noconfirm", "espeakup", "livecd-sounds", "alsa-utils", "mkinitcpio-archiso"]
+        );
         assert_eq!(
             removal(&["espeakup"], true),
             ["pacman", "-Rns", "--noconfirm", "espeakup", "--hookdir", "/etc/pacman.d/hooks", "--hookdir", "/run/yggdrasil-install/hooks"]

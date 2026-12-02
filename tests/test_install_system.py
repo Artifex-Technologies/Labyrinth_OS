@@ -434,7 +434,8 @@ class SpeechBootEntry(unittest.TestCase):
     def test_its_packages_are_on_the_medium_only(self):
         listed = re.search(r"LIVE_PACKAGES: \[&str; \d+\] = \[([^\]]*)\]", self.cleanup).group(1)
         live = re.findall(r'"([^"]+)"', listed)
-        self.assertEqual(live, ["espeakup", "livecd-sounds", "alsa-utils"])
+        # with archiso's start-up image hooks (LiveMediumPackages)
+        self.assertEqual(live, ["espeakup", "livecd-sounds", "alsa-utils", "mkinitcpio-archiso"])
         base = self.read("profile", "packages.base").split("\n")
         iso = self.read("profile", "packages.x86_64").split()
         for p in live:
@@ -460,6 +461,39 @@ class SpeechBootEntry(unittest.TestCase):
             self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", f.read(), "archiso's notice kept")
         notices = self.read("THIRD_PARTY_NOTICES.md")
         self.assertIn("archiso", notices)
+
+
+class LiveMediumPackages(unittest.TestCase):
+    """LAB-82: archiso's hooks for the live medium's start-up image (mkinitcpio-archiso) stay off installed systems: the
+    install's clean-up removes the package, and nothing an installed system keeps puts one of its hooks in an image."""
+
+    HOOKS = ("archiso", "archiso_loop_mnt", "archiso_pxe_common", "archiso_pxe_http", "archiso_pxe_nbd", "archiso_pxe_nfs",
+             "archiso_kms")
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_clean_up_removes_archisos_hooks(self):
+        cleanup = self.read("packages", "tools", "src", "install_cleanup.rs")
+        listed = re.findall(r'"([^"]+)"', re.search(r"LIVE_PACKAGES: \[&str; \d+\] = \[([^\]]*)\]", cleanup).group(1))
+        self.assertIn("mkinitcpio-archiso", listed)
+        self.assertIn("mkinitcpio-archiso", self.read("profile", "packages.base").split("\n"), "the medium's image needs it")
+        self.assertIn('"/etc/mkinitcpio.conf.d/archiso.conf"', cleanup, "the live image's HOOKS line goes with the live files")
+
+    def test_no_installed_image_asks_for_them(self):
+        """The drop-ins an installed system keeps (on the medium, and the two the clean-up writes) only look for archiso's hook
+        to leave the live image alone; none adds one. The presets are mkinitcpio's own (test_install_cleanup.sh)."""
+        names = "|".join(self.HOOKS)
+        adds = re.compile(rf"HOOKS(\+?=\(|\[[^\]]*\]=)[^)\n]*\b({names})\b")
+        conf_d = os.path.join(AIROOTFS, "etc", "mkinitcpio.conf.d")
+        kept = [os.path.join(conf_d, n) for n in sorted(os.listdir(conf_d)) if n != "archiso.conf"]
+        kept += [os.path.join(ROOT, "packages", "tools", "src", "text", n)
+                 for n in ("labyrinth-resume.conf", "labyrinth-snapshot-overlay.conf")]
+        self.assertGreaterEqual(len(kept), 4)
+        for p in kept:
+            self.assertNotRegex(self.read(p), adds, p)
+        self.assertRegex(self.read(conf_d, "archiso.conf"), adds, "the pattern finds the live image's own line")
 
 
 if __name__ == "__main__":
