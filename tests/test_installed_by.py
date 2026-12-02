@@ -20,6 +20,10 @@ ELSEWHERE = {
     "yara-x": "Limbo's analysis image",
     # the own compositor is installed by hand (its package) until the ISO starts it as the session
     "yggdrasil-compositor": "tried by hand until it is the session",
+    # findutils and diffutils in Rust: they conflict with GNU's and replace nothing (CLAUDE.md lets [labyrinth] replace only
+    # coreutils and sudo), so they are swapped in on purpose with pacman -S (docs/RUST_BASE.md)
+    "labyrinth-findutils-rs": "swapped in by hand (pacman -S)",
+    "labyrinth-diffutils-rs": "swapped in by hand (pacman -S)",
 }
 
 

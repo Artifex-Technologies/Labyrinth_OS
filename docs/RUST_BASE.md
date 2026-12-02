@@ -1,10 +1,12 @@
-# Rust in the base system: coreutils and sudo
+# Rust in the base system: coreutils and sudo, findutils and diffutils
 
 Labyrinth's own programs are Rust. Two base packages are swapped for Rust ones too, on Labyrinth and LykanOS alike:
 GNU coreutils (`ls`, `cp`, `mv`, `rm`, `sort`, `head`, `wc` and the rest) and sudo. Neither is my own rewrite: coreutils
 comes from uutils (Arch's `uutils-coreutils` package), sudo from sudo-rs (built here from its release). These are the only
 base packages the `[labyrinth]` repository replaces (CLAUDE.md, "The base system is not ours"). Nothing in either comes
-from CachyOS, so LykanOS, which takes no CachyOS packages, gets the same swap.
+from CachyOS, so LykanOS, which takes no CachyOS packages, gets the same swap. Two more, findutils and diffutils, have
+Rust packages too, which replace nothing: a machine takes them only when someone swaps them in by hand
+([below](#findutils-and-diffutils-swapped-in-by-hand)).
 
 | Package | Replaces | What it is |
 | --- | --- | --- |
@@ -85,7 +87,75 @@ sudo sh -c 'pacman -S sudo && if [ -e /etc/sudoers.pacsave ]; then mv -f /etc/su
 If sudo itself no longer works, `run0` (systemd's, through polkit, not sudo) runs the same command as root for a member
 of wheel, and pacman's snapshots (snap-pac) are in the boot menu.
 
+## findutils and diffutils: swapped in by hand
+
+uutils also rewrote GNU findutils and diffutils, but Arch's repositories have neither, so both are built here from the
+release tag's source, pinned like sudo-rs: the tarball's SHA-256 in the recipe, the release's own `Cargo.lock`,
+`cargo build --release --locked`, a `check()` that runs the programs just built on a few files. A newer release shows
+up in the same daily notification and weekly `labyrinth-publish-repo pins` run as sudo-rs's. Neither tag is signed
+(GitHub showed both unsigned on 2026-12-02); the checksums pin the tarballs I checked.
+
+| Package | Conflicts with | What it is |
+| --- | --- | --- |
+| `labyrinth-findutils-rs` | `findutils` | uutils findutils 0.11.0: `find` and `xargs`, the two programs of Arch's findutils (Arch's `locate` comes from plocate, so uutils' `locate` and `updatedb` are left out) |
+| `labyrinth-diffutils-rs` | `diffutils` | uutils diffutils 0.6.0: `diff` and `cmp`, links to its one program (`uu-diffutils`, which picks the tool by the name it was started as); GNU's `diff3` and `sdiff` have no uutils version and are not in it |
+
+Unlike coreutils and sudo, neither declares `replaces`: the `[labyrinth]` repository replaces only coreutils and sudo
+(CLAUDE.md), so `pacman -Syu` leaves GNU's in place. Each provides the GNU package's name, so what depends on findutils or
+diffutils (base, base-devel, mkinitcpio, autoconf, Steam) stays installed after the swap. The swap is a choice made on one
+machine, answering yes when pacman asks to remove GNU's package (`--noconfirm` answers no, and pacman stops):
+
+```bash
+sudo pacman -S labyrinth-findutils-rs      # "Remove findutils? [y/N]" y
+sudo pacman -S findutils                   # back to GNU's (the same for diffutils)
+```
+
+Neither is on the ISO, and the ISO's local build leaves both out unless named.
+
+### How they were checked (2026-12-02)
+
+In a throwaway `archlinux:base` container (rootless podman) with GNU findutils 4.11.0 and diffutils 3.12, mkinitcpio, the
+`linux` kernel, makepkg's tools and pacman-contrib, and a test repository holding the two packages, listed last:
+
+- `pacman -Syu` swapped nothing. `pacman -S` of the two asked to remove findutils and diffutils and, answered yes, swapped
+  them; `pacman -Dk` then found every dependency met. `pacman -S findutils diffutils` went back the same way.
+- **What uses them gave GNU's results.** mkinitcpio built an image with the same 1835 files (`lsinitcpio`); makepkg built a
+  test package (a program to strip, a hard link, a libtool file, a static library, a man page and a link to it, an info
+  folder file, a file name with a space) with the same 18 entries; `update-ca-trust` wrote the same 119 files (all but the
+  Java keystore, which differs between any two runs: it records when it was written); `pacdiff --find` listed the same
+  files; a pacman transaction ran its hooks.
+- **The same 81 command lines run with GNU's programs (copies kept aside) and with the installed ones**, standard output
+  and exit code compared:
+  - `find`: all 28 the same. Among them `find / -xdev -name`, every form makepkg's tidy steps use (`-perm -u+w -links 1
+    -print0`, `-links +1`, `-follow`, `! -type d -name -exec {} +`, `-depth -type d -exec rmdir {} +`), `-printf`, `-prune`,
+    `-regex`, `-newer`, `-newermt`, `-mtime`, `-size`, `-L`, `-delete`, `-samefile`, `-quit` and a missing path's exit code
+    (`-ls` differed only in the inode, the two copies of the test files being different files; on one file it is the same).
+  - `xargs`: all 13 the same (`-0`, `-n`, `-I{}`, `-r`, `-d`, `-P`, `-L`, `-s`, `-a`, quotes, exit codes 123 and 124).
+  - `cmp`: all 11 the same, among them `cmp -s --` (mkinitcpio's) and `cmp` of a `/dev/fd` file (mkinitcpio's pacman script).
+  - `diff`: 10 the same (the normal format, `-u`, `-c`, `-U1`, `-q`, `-s`, exit codes 0, 1 and 2, standard input, a
+    `diff -u` applied with `patch`); 18 not, below.
+
+### What uutils diffutils 0.6.0 lacks
+
+It passes 7 of GNU diffutils' 33 tests (its release notes); uutils findutils 0.11.0 passes 437 of GNU findutils' 495. What
+the container showed for `diff`:
+
+- It refuses, with "unrecognized option" and exit code 2: `-r` (so `diff -r`, `diff -ru`, `diff -Naur` and `diff -qr`),
+  `-N`, `-a`, `-b`, `-w`, `-B`, `-i`, `--strip-trailing-cr`, `--label`, `--color` and `-W` (it takes `--width=N`).
+- Two binary files get a line-by-line diff instead of "Binary files ... differ".
+- `-e` writes its ed script from the first change to the last, with the line numbers moved to match; GNU writes it from
+  the last to the first. Both describe the same change.
+- `-y` (side by side, tried with the built program) shows a changed line as removed and added, and ends with 0 although
+  the files differ.
+- No `diff3` or `sdiff`. GNU's cannot be kept beside it: GNU's `diff3` runs `diff --horizon-lines=100`, which uutils' diff
+  refuses, and GNU's `sdiff` runs `diff -y` (tried, both).
+
+So swapping findutils gave GNU's answers wherever I looked; swapping diffutils loses `diff -r`, patch making with
+`diff -Naur`, `diff3` and `sdiff`.
+
 ## Known limitations
 
 - `su` stays util-linux's: it is part of that package, which is not swapped.
 - The ISOs still install GNU coreutils and sudo; an installed system swaps them at its first update.
+- `labyrinth-findutils-rs` and `labyrinth-diffutils-rs` have no manual pages or translations (uutils ships none):
+  `man find` and `man diff` find nothing while they are installed.

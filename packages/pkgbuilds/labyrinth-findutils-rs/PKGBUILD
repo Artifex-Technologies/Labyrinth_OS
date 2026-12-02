@@ -1,0 +1,65 @@
+# Maintainer: Labyrinth OS
+#
+# find and xargs from uutils findutils (Rust), built here from the release tag's source: Arch's repositories do not have it.
+# GNU findutils on Arch has these two programs and nothing else (its locate is plocate's, a package of its own), so uutils'
+# locate and updatedb are not installed. It provides and conflicts with findutils but does not replace it: the [labyrinth]
+# repository replaces no base package other than coreutils and sudo (CLAUDE.md, docs/RUST_BASE.md), so the swap is made
+# on purpose (pacman -S labyrinth-findutils-rs, then yes to removing findutils) and undone with pacman -S findutils.
+# Pinned like labyrinth-sudo-rs: a new release is changed here by hand (pkgver and the checksum, pkgrel back to 1).
+# Clean build here: under a minute (4 jobs, nice 19).
+
+pkgname=labyrinth-findutils-rs
+pkgver=0.11.0
+pkgrel=1
+pkgdesc="find and xargs from uutils findutils, written in Rust"
+arch=('x86_64')
+url='https://github.com/uutils/findutils'
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('rust')
+provides=('findutils')
+conflicts=('findutils')
+# !lto: makepkg's -flto is for C and C++ only (the regular-expression library, Oniguruma, is C built into the program)
+options=('!lto' '!debug')
+# the release tag's tarball (the 0.11.0 tag is not signed: GitHub showed it unsigned on 2026-12-02; the checksum pins it)
+source=("findutils-$pkgver.tar.gz::https://github.com/uutils/findutils/archive/refs/tags/$pkgver.tar.gz")
+sha256sums=('43d1fbb69a0e67e708435bd104966d1dd61357755452b733db9dabfd66cbf974')
+
+prepare() {
+  cd "findutils-$pkgver"
+  # the release's own lock file; only this machine's target
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "findutils-$pkgver"
+  cargo build --release --locked --offline --bin find --bin xargs
+}
+
+# Not the test suite (it builds everything again in test mode): the two programs just built, on a small tree with a space
+# and a newline in file names, the way scripts use them (find -print0 into xargs -0).
+check() {
+  cd "findutils-$pkgver"
+  local find=target/release/find xargs=target/release/xargs t
+  t=$(mktemp -d)
+  mkdir -p "$t/a/b" "$t/c"
+  : >"$t/a/b/one.txt"
+  : >"$t/c/two words.txt"
+  : >"$t/c/three"$'\n'"lines.txt"
+  : >"$t/a/skip.log"
+  "$find" --version | grep -q "$pkgver"
+  [[ $("$find" "$t" -name '*.txt' -type f -printf x) == xxx ]]
+  [[ $("$find" "$t" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tr '\n' ' ') == "a c " ]]
+  # three names, one with a space and one with a newline: three arguments, not five
+  [[ $("$find" "$t" -name '*.txt' -print0 | "$xargs" -0 sh -c 'echo $#' sh) == 3 ]]
+  "$find" "$t" -name '*.log' -delete
+  [[ ! -e $t/a/skip.log ]]
+  [[ $(printf 'x\ny\n' | "$xargs" echo) == "x y" ]]
+  rm -rf "$t"
+}
+
+package() {
+  cd "findutils-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/find target/release/xargs
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
