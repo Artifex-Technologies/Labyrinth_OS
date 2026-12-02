@@ -1,0 +1,16 @@
+# archiso's (configs/releng, archiso 92; GPL-3.0-or-later, see THIRD_PARTY_NOTICES.md), unchanged but for this comment: the
+# live medium's boot entry with speech (accessibility=on) unmutes every sound card for espeakup. Live medium only:
+# labyrinth-install-cleanup removes it, and scripts/build.sh's link to it, from the installed system.
+[Unit]
+Description=Unmute All Sound Card Controls For Use With The Live Arch Environment
+# This needs to run after the audio device becomes available.
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service sound.target
+ConditionKernelCommandLine=accessibility=on
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/livecd-sound -u
+
+[Install]
+WantedBy=sound.target

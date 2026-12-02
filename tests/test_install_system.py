@@ -336,5 +336,88 @@ class FirmwareUpdates(unittest.TestCase):
         self.assertRegex(doc, r"\| `firmware-updates` \| [0-9.]+ MiB \| 4 \|", "its size, worked out like the others")
 
 
+class SpeechBootEntry(unittest.TestCase):
+    """LAB-26: the live medium's boot entry with speech (accessibility=on) reads the text console aloud through archiso's units
+    and espeakup, all of it on the live medium only, and the installer then ticks the screen reader (Yggdrasil's
+    `chosen_if_cmdline`), which can be unticked. Reads the files only, so it runs without a Yggdrasil checkout."""
+
+    WORD = "accessibility=on"
+    UNITS = ("livecd-alsa-unmuter.service", "livecd-talk.service")
+    FILES = ["/etc/systemd/system/livecd-alsa-unmuter.service", "/etc/systemd/system/livecd-talk.service",
+             "/usr/local/bin/livecd-sound", "/usr/local/share/livecd-sound/asound.conf.in", "/usr/local/share/livecd-sound/LICENSE"]
+    LINKS = ["/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service",
+             "/etc/systemd/system/multi-user.target.wants/livecd-talk.service"]
+
+    def setUp(self):
+        with open(EXTRAS, encoding="utf-8") as f:
+            self.extras = json.load(f)["extras"]
+        with open(COMPONENTS, encoding="utf-8") as f:
+            self.comps = {c["id"]: c for c in json.load(f)["components"]}
+        with open(os.path.join(ROOT, "packages", "tools", "src", "install_cleanup.rs"), encoding="utf-8") as f:
+            self.cleanup = f.read()
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_only_the_speech_entry_says_the_word_and_both_units_wait_for_it(self):
+        entries = os.path.join(ROOT, "profile", "efiboot", "loader", "entries")
+        saying = []
+        for n in sorted(os.listdir(entries)):
+            options = re.findall(r"^options\s+(.*)$", self.read(entries, n), re.M)
+            if any(self.WORD in o.split() for o in options):
+                saying.append(n)
+        self.assertEqual(saying, ["02-archiso-speech-linux.conf"])
+        for u in self.UNITS:
+            text = self.read("profile", "airootfs", "etc", "systemd", "system", u)
+            self.assertIn(f"ConditionKernelCommandLine={self.WORD}\n", text, u)
+        talk = self.read("profile", "airootfs", "etc", "systemd", "system", "livecd-talk.service")
+        live = self.read("profile", "airootfs", "etc", "greetd", "live.toml")
+        self.assertIn("vt = 7\n", live)
+        self.assertIn("ExecStartPost=/usr/bin/chvt 7\n", talk, "back to the live desktop's console, not a text one")
+        self.assertIn("ExecStartPost=systemctl start espeakup.service\n", talk)
+
+    def test_the_installer_ticks_the_screen_reader_after_it(self):
+        e = next(x for x in self.extras if x["id"] == "accessibility")
+        self.assertEqual((e["group"], e["components"], e["chosen_if_cmdline"]), ("Accessibility", ["accessibility"], self.WORD))
+        for other in ("chosen", "chosen_if_exists", "chosen_if_usb", "chosen_if_machine"):
+            self.assertNotIn(other, e, "ticked only after the boot entry with speech")
+        self.assertEqual(self.comps["accessibility"]["packages"], ["orca", "speech-dispatcher", "espeak-ng", "brltty"])
+        iso = self.read("profile", "packages.x86_64").split()
+        self.assertTrue({"orca", "speech-dispatcher", "espeak-ng", "brltty"} <= set(iso),
+                        "on the medium: ticked it is kept, unticked removed, so not on every machine")
+        self.assertNotIn("orca", self.read("profile", "packages.base").split(), "not in the base system")
+
+    def test_its_packages_are_on_the_medium_only(self):
+        listed = re.search(r"LIVE_PACKAGES: \[&str; \d+\] = \[([^\]]*)\]", self.cleanup).group(1)
+        live = re.findall(r'"([^"]+)"', listed)
+        self.assertEqual(live, ["espeakup", "livecd-sounds", "alsa-utils"])
+        base = self.read("profile", "packages.base").split("\n")
+        iso = self.read("profile", "packages.x86_64").split()
+        for p in live:
+            self.assertIn(p, base, "on every medium")
+            self.assertIn(p, iso)
+            self.assertFalse([c for c, v in self.comps.items() if p in v.get("packages", []) + v.get("iso_packages", [])],
+                             f"{p}: no component keeps it on an installed system")
+
+    def test_its_files_are_on_the_medium_only(self):
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        build = self.read("scripts", "build.sh")
+        profiledef = self.read("profile", "profiledef.sh")
+        self.assertIn('["/usr/local/bin/livecd-sound"]="0:0:755"', profiledef)
+        for f in self.FILES:
+            self.assertTrue(os.path.isfile(AIROOTFS + f), f)
+            self.assertNotIn(f, packaged, f"{f}: labyrinth-system-files must not bring it to installed systems")
+            self.assertIn(f'"{f}"', self.cleanup, f"{f}: labyrinth-install-cleanup removes it")
+        for link in self.LINKS:
+            self.assertIn(f'"$sysd/{link.removeprefix("/etc/systemd/system/")}"', build, link)
+            self.assertIn(f'"{link}"', self.cleanup, f"{link}: labyrinth-install-cleanup removes it")
+        with open(AIROOTFS + "/usr/local/bin/livecd-sound", encoding="utf-8") as f:
+            self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", f.read(), "archiso's notice kept")
+        notices = self.read("THIRD_PARTY_NOTICES.md")
+        self.assertIn("archiso", notices)
+
+
 if __name__ == "__main__":
     unittest.main()

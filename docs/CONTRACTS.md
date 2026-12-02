@@ -61,7 +61,9 @@ tell the other side.
   system's device list (Yggdrasil's installer and its device offers read it, through `labyrinth-installer.conf`'s `extras` and
   `labyrinth-packages.conf`'s `devices`), in the shape Yggdrasil's docs/INSTALLER.md defines. The `firmware-updates` entry
   uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller): Yggdrasil `be69006` and
-  later; an older one ticks it only by its fingerprint readers. And the component and Agora entry ids that Yggdrasil's
+  later; an older one ticks it only by its fingerprint readers. The `accessibility` entry (the screen reader) uses
+  `chosen_if_cmdline` with `accessibility=on`, the word the live medium's boot entry with speech puts on the kernel command
+  line: Yggdrasil `19a37bc` and later; an older one never ticks it by itself. And the component and Agora entry ids that Yggdrasil's
   Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
   when this computer's offers list it), `kairos` and `frame-generation` (Games).
 - **Who uses it:** Yggdrasil (the installer, `yggdrasil-device-offers`, Settings).

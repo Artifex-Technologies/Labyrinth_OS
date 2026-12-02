@@ -82,6 +82,12 @@ mkinitcpio
 # live medium: archiso's initramfs hooks and the UEFI memory tester
 mkinitcpio-archiso
 memtest86+-efi
+# live medium only, for its boot entry with speech (accessibility=on): espeakup reads the text console aloud; archiso's
+# livecd-sound unmutes the sound cards (amixer) and, with several, finds the one to speak on by its beeps (aplay and the
+# sounds of livecd-sounds). labyrinth-install-cleanup removes all three from the installed system
+espeakup
+livecd-sounds
+alsa-utils
 # CachyOS signing keys and mirror lists, so the installed system can keep updating
 cachyos-keyring
 cachyos-mirrorlist

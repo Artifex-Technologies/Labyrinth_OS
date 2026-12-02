@@ -1,0 +1,25 @@
+# archiso's (configs/releng, archiso 92; GPL-3.0-or-later, see THIRD_PARTY_NOTICES.md): the live medium's boot entry with
+# speech (accessibility=on) asks which sound card to speak on when there are several, then starts espeakup, which reads the
+# text console aloud. Changed for Labyrinth OS on 2026-12-02: it goes back to console 7, the live desktop's (greetd's
+# vt = 7), where archiso's went back to console 1. Live medium only: labyrinth-install-cleanup removes it, and
+# scripts/build.sh's link to it, from the installed system.
+[Unit]
+Description=Screen reader service
+After=livecd-alsa-unmuter.service
+Before=getty@tty1.service
+ConditionKernelCommandLine=accessibility=on
+
+[Service]
+Type=oneshot
+TTYPath=/dev/tty13
+ExecStartPre=/usr/bin/chvt 13
+ExecStart=/usr/local/bin/livecd-sound -p
+ExecStartPost=/usr/bin/chvt 7
+ExecStartPost=systemctl start espeakup.service
+StandardInput=tty
+TTYVHangup=yes
+TTYVTDisallocate=yes
+RemainAfterExit=true
+
+[Install]
+WantedBy=multi-user.target

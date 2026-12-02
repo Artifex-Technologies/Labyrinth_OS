@@ -125,6 +125,11 @@ ln -sf /dev/null "$sysd/systemd-firstboot.service"
 ln -sf /etc/systemd/system/pacman-init.service "$sysd/multi-user.target.wants/pacman-init.service"
 mkdir -p "$sysd/getty.target.wants"
 ln -sf /usr/lib/systemd/system/serial-getty@.service "$sysd/getty.target.wants/serial-getty@ttyS0.service"
+# the boot entry with speech (accessibility=on, which both units check for): archiso's console speech, live medium only
+# (labyrinth-install-cleanup removes the units and these links from the installed system)
+mkdir -p "$sysd/sound.target.wants"
+ln -sf /etc/systemd/system/livecd-alsa-unmuter.service "$sysd/sound.target.wants/livecd-alsa-unmuter.service"
+ln -sf /etc/systemd/system/livecd-talk.service "$sysd/multi-user.target.wants/livecd-talk.service"
 # Printing is built in (Settings > Printers): CUPS starts when something prints, Avahi finds the printers on the network
 mkdir -p "$sysd/sockets.target.wants"
 ln -sf /usr/lib/systemd/system/cups.socket "$sysd/sockets.target.wants/cups.socket"

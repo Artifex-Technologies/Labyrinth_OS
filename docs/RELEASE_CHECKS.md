@@ -38,7 +38,10 @@ memory at boot (the boot menu's "run from memory" entry, `copytoram=y`; the othe
 the stick, `copytoram=n`, rather than wait for archiso to read the whole image into memory; the installer then copies `/run/archiso/copytoram/airootfs.sfs` and keeps the
 stick off its disk list), and an install with a browser ticked that the medium lacks (Firefox): the new system's pacman takes
 the lists the ISO was built from (`/usr/share/labyrinth/sync`, copied into the live system's `/var/lib/pacman/sync` at start)
-and the live keyring, and installs it without a full upgrade.
+and the live keyring, and installs it without a full upgrade. And the boot menu's entry with speech (`accessibility=on`):
+archiso's `livecd-alsa-unmuter` and `livecd-talk` units start espeakup, which reads the text console aloud, the screen comes back
+to the live desktop, and the installer finds the screen reader ticked; the installed system has none of the entry's units,
+helper or packages (espeakup, livecd-sounds, alsa-utils).
 
 ## Done
 

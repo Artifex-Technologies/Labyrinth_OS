@@ -19,7 +19,7 @@ const RECORD: &str = "/var/lib/labyrinth/hardware-chips";
 const NVIDIA_POWER: &str = "/etc/modprobe.d/labyrinth-nvidia-power.conf";
 /// Yggdrasil's install's folder of masked pacman hooks (the start-up images' own), there only while the install's clean-up
 /// runs.
-const INSTALL_HOOKS: &str = "/run/yggdrasil-install/hooks";
+pub const INSTALL_HOOKS: &str = "/run/yggdrasil-install/hooks";
 
 struct Ctx {
     dry: bool,

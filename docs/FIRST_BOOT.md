@@ -35,8 +35,9 @@ Afterwards Windows may call the stick unusable or write-protected. `scripts/wind
 ## 3. Boot the stick and try it live
 
 Pick the stick's UEFI entry in the firmware's boot menu (F12 on Dell, F11 or F8 on many others). The boot screen shows
-Labyrinth's logo, then the Yggdrasil desktop comes up by itself: the live user is signed in without a password. Try it before
-installing:
+Labyrinth's logo, then the Yggdrasil desktop comes up by itself: the live user is signed in without a password. The stick's own
+menu also has an entry "with speech": it reads the text console aloud, and the installer then has the screen reader ticked
+(Super+Alt+S starts Orca on the desktop). Try it before installing:
 
 - Does every screen come up at its full resolution and refresh rate? Is the network up (top bar)?
 - Tap the **Super** (Windows) key: the start menu opens. Super+Return opens a terminal (Ghostty), Super+E opens Minos.
@@ -72,7 +73,8 @@ installing:
    - **Your account:** your name, the account name, the computer's name, the password twice.
    - **Browsers:** Vivaldi is on the medium; tick others (Firefox, Brave, LibreWolf ...) and pick the default.
    - **Optional software:** Sarina and Heimdall, and device software (Logitech, gaming mice, Razer, Corsair, Xbox controllers, HP
-     printers). An entry is ticked already when such a device is plugged in.
+     printers). An entry is ticked already when such a device is plugged in. The screen reader is ticked when the stick was
+     started with speech.
    - **Summary:** check it, and tick the box that says the disk is erased.
 3. **Installing** shows each step. When it says it is done, press **Restart now** and remove the stick.
 

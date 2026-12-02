@@ -20,6 +20,9 @@ fi
 stubs=$(mktemp -d)
 printf '#!/bin/sh\necho started >> %s/hardware-setup-ran\n' "$stubs" >"$stubs/labyrinth-hardware-setup"
 chmod +x "$stubs/labyrinth-hardware-setup"
+# and neither may pacman (the live medium's own packages are removed only on the real system)
+printf '#!/bin/sh\necho "$*" >> %s/pacman-ran\n' "$stubs" >"$stubs/pacman"
+chmod +x "$stubs/pacman"
 run() { PATH="$stubs:$PATH" "$script"; }
 pass=0; failn=0
 ok()   { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
@@ -43,6 +46,16 @@ mkroot() {  # $1 = list of kernel pkgbases
   printf 'C /var/lib/pacman/sync\n' >"$r/etc/tmpfiles.d/labyrinth-live-sync.conf"
   mkdir -p "$r/etc/udev/rules.d"
   printf 'ACTION=="add"\n' >"$r/etc/udev/rules.d/65-labyrinth-live-bfq.rules"
+  # the boot entry with speech: archiso's units, the links scripts/build.sh makes, their helper
+  mkdir -p "$r/etc/systemd/system/sound.target.wants" "$r/etc/systemd/system/multi-user.target.wants" \
+           "$r/usr/local/bin" "$r/usr/local/share/livecd-sound"
+  for u in livecd-alsa-unmuter livecd-talk; do printf '[Unit]\n' >"$r/etc/systemd/system/$u.service"; done
+  ln -s /etc/systemd/system/livecd-alsa-unmuter.service "$r/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service"
+  ln -s /etc/systemd/system/livecd-talk.service "$r/etc/systemd/system/multi-user.target.wants/livecd-talk.service"
+  ln -s /usr/lib/systemd/system/NetworkManager.service "$r/etc/systemd/system/multi-user.target.wants/NetworkManager.service"
+  printf '#!/usr/bin/env bash\n' >"$r/usr/local/bin/livecd-sound"
+  printf 'x\n' >"$r/usr/local/share/livecd-sound/asound.conf.in"
+  printf 'GPL\n' >"$r/usr/local/share/livecd-sound/LICENSE"
   for k in $1; do
     mkdir -p "$r/usr/lib/modules/6.99-$k"
     printf '%s\n' "$k" >"$r/usr/lib/modules/6.99-$k/pkgbase"
@@ -67,6 +80,10 @@ check "login screen config kept"         "[ -e $r/etc/greetd/config.toml ]"
 check "live home removed"                "[ ! -d $r/home/live ]"
 check "the live package lists removed"   "[ ! -e $r/usr/share/labyrinth/sync ] && [ ! -e $r/etc/tmpfiles.d/labyrinth-live-sync.conf ]"
 check "the live BFQ rule removed"        "[ ! -e $r/etc/udev/rules.d/65-labyrinth-live-bfq.rules ]"
+check "the speech entry's units removed"  "[ ! -e $r/etc/systemd/system/livecd-alsa-unmuter.service ] && [ ! -e $r/etc/systemd/system/livecd-talk.service ]"
+check "and their links (and the empty wants folder)" "[ ! -L $r/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service ] && [ ! -e $r/etc/systemd/system/sound.target.wants ] && [ ! -L $r/etc/systemd/system/multi-user.target.wants/livecd-talk.service ]"
+check "other services' links kept"       "[ -L $r/etc/systemd/system/multi-user.target.wants/NetworkManager.service ]"
+check "the speech entry's helper removed" "[ ! -e $r/usr/local/bin/livecd-sound ] && [ ! -e $r/usr/local/share/livecd-sound ]"
 check "desktop config seeded to skel"    "[ -f $r/etc/skel/.config/yggdrasil/appearance.conf ]"
 check "no LTS warning when LTS present"  "! grep -q WARNING <<<\"\$out\""
 rm -rf "$r"
@@ -103,6 +120,7 @@ check "rejects odd pkgbase" "[ $rc -ne 0 ]"
 rm -rf "$r"
 
 check "hardware setup never ran against a mock root" "[ ! -e $stubs/hardware-setup-ran ]"
+check "pacman never ran against a mock root" "[ ! -e $stubs/pacman-ran ]"
 rm -rf "$stubs"
 
 printf '\n%d passed, %d failed\n' "$pass" "$failn"

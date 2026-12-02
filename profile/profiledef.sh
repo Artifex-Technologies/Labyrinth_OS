@@ -19,4 +19,5 @@ file_permissions=(
   ["/etc/sudoers.d/00-live-nopasswd"]="0:0:440"
   ["/home/live/"]="1000:1000:700"
   ["/home/live/Desktop/install-labyrinth.desktop"]="1000:1000:755"
+  ["/usr/local/bin/livecd-sound"]="0:0:755"
 )

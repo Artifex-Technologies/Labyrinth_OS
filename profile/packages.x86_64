@@ -58,6 +58,9 @@ zram-generator
 mkinitcpio
 mkinitcpio-archiso
 memtest86+-efi
+espeakup
+livecd-sounds
+alsa-utils
 cachyos-keyring
 cachyos-mirrorlist
 cachyos-v3-mirrorlist

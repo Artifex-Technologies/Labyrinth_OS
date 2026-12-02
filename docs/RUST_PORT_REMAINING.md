@@ -124,6 +124,8 @@ None of these runs as a service.
 
 - `profile/airootfs/usr/share/labyrinth/grub-evodevo/install.sh`: the boot menu theme's own installer (vendored, MIT, sh), run as
   root by `labyrinth-grub-theme` at install.
+- `profile/airootfs/usr/local/bin/livecd-sound`: archiso's sound helper for the boot entry with speech (vendored, GPL-3.0-or-later,
+  bash), run as root by archiso's two units on the live medium only, when it was started with that entry.
 - `packages/labyrinth-driverlab/probe.sh`: hardware facts as JSON for the Driver Lab (bash, python3 only to escape JSON); nothing
   runs it.
 - The build and release tooling here (`scripts/build.sh`, `release.sh`, `release-check.sh`,

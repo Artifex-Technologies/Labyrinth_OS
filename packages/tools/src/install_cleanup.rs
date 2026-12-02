@@ -1,5 +1,6 @@
 //! labyrinth-install-cleanup: runs inside the installed system right after the installer copied the live image onto the disk.
-//! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules), seeds /etc/skel,
+//! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules; the units, helper
+//! and packages of its boot entry with speech), seeds /etc/skel,
 //! puts the kernels back in /boot and writes a stock initramfs preset for each, adds the resume and snapshot-overlay hooks, and
 //! then runs labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the
 //! images' pacman hook meanwhile, so a computer that loses drivers no longer builds its images twice).
@@ -18,7 +19,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const LIVE_ONLY: [&str; 13] = [
+const LIVE_ONLY: [&str; 20] = [
     "/etc/mkinitcpio.conf.d/archiso.conf",
     "/etc/greetd/live.toml",
     "/etc/systemd/system/greetd.service.d/live.conf",
@@ -33,7 +34,19 @@ const LIVE_ONLY: [&str; 13] = [
     "/usr/share/yggdrasil/integrations/labyrinth-installer.conf",
     // the BFQ scheduler for USB, SD card and optical drives, for the installer's check of the medium
     "/etc/udev/rules.d/65-labyrinth-live-bfq.rules",
+    // the boot entry with speech: archiso's units, their links (scripts/build.sh) and their helper
+    "/etc/systemd/system/livecd-alsa-unmuter.service",
+    "/etc/systemd/system/livecd-talk.service",
+    "/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service",
+    "/etc/systemd/system/multi-user.target.wants/livecd-talk.service",
+    "/usr/local/bin/livecd-sound",
+    "/usr/local/share/livecd-sound/asound.conf.in",
+    "/usr/local/share/livecd-sound/LICENSE",
 ];
+
+/// The live medium's own packages (profile/packages.base), for its boot entry with speech: espeakup, the sounds and the ALSA
+/// tools archiso's livecd-sound uses.
+pub const LIVE_PACKAGES: [&str; 3] = ["espeakup", "livecd-sounds", "alsa-utils"];
 
 const RESUME: &str = include_str!("text/labyrinth-resume.conf");
 const OVERLAY: &str = include_str!("text/labyrinth-snapshot-overlay.conf");
@@ -157,12 +170,19 @@ fn run(r: &str) -> Res {
         rm(&format!("{r}{f}"))?;
     }
     let _ = fs::remove_dir(format!("{r}/etc/systemd/system/greetd.service.d"));
+    let _ = fs::remove_dir(format!("{r}/etc/systemd/system/sound.target.wants"));
+    let _ = fs::remove_dir(format!("{r}/usr/local/share/livecd-sound"));
     let home = format!("{r}/home/live");
     sh::rm_rf(&home).map_err(|e| fail(&format!("cannot remove {home}"), e))?;
     // the package lists the live medium's pacman started with (scripts/build.sh): the installed system fetches its own
     let lists = format!("{r}/usr/share/labyrinth/sync");
     sh::rm_rf(&lists).map_err(|e| fail(&format!("cannot remove {lists}"), e))?;
     say("removed live-only configuration");
+
+    // the live medium's own packages; never against a mock root
+    if r.is_empty() {
+        remove_live_packages();
+    }
 
     // the serial-port login is for testing the live medium; on a desktop it fails and restarts every 10 seconds: off and masked
     rm(&format!("{r}/etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service"))?;
@@ -264,6 +284,39 @@ fn run(r: &str) -> Res {
     Ok(())
 }
 
+/// The live medium's own packages this system has (one `pacman -Q`), removed in one pacman run; should that fail (another
+/// package needs one of them), each on its own, so the rest still goes.
+fn remove_live_packages() {
+    let have = sh::installed(&LIVE_PACKAGES);
+    let names: Vec<&str> = LIVE_PACKAGES.into_iter().filter(|p| have.contains(*p)).collect();
+    if names.is_empty() {
+        return;
+    }
+    let hooks = sh::is_dir(crate::hardware::INSTALL_HOOKS);
+    if sh::quiet(&removal(&names, hooks)) {
+        say(&format!("removed the live medium's own packages: {}", names.join(" ")));
+        return;
+    }
+    for n in names {
+        if sh::quiet(&removal(&[n], hooks)) {
+            say(&format!("removed the live medium's own package {n}"));
+        } else {
+            say(&format!("kept {n}: another package needs it"));
+        }
+    }
+}
+
+/// `pacman -Rns --noconfirm NAMES`, with the install's folder of masked pacman hooks when it is there (`hooks`; the images
+/// are built after the clean-up), as labyrinth-hardware-setup gives it.
+pub fn removal<'a>(names: &[&'a str], hooks: bool) -> Vec<&'a str> {
+    let mut argv = vec!["pacman", "-Rns", "--noconfirm"];
+    argv.extend_from_slice(names);
+    if hooks {
+        argv.extend(["--hookdir", "/etc/pacman.d/hooks", "--hookdir", crate::hardware::INSTALL_HOOKS]);
+    }
+    argv
+}
+
 /// sed's s|WHAT|WITH|g (WITH holds none of sed's special characters: pkgbase_ok).
 fn replace_all(text: &[u8], what: &[u8], with: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
@@ -294,5 +347,14 @@ mod tests {
         assert!(pkgbase_ok("linux-cachyos-lts") && pkgbase_ok("linux6.12+x_y"));
         assert!(!pkgbase_ok("") && !pkgbase_ok("a b") && !pkgbase_ok("a/b") && !pkgbase_ok("a|b"));
         assert_eq!(replace_all(b"x%PKGBASE%y%PKGBASE%", b"%PKGBASE%", b"k"), b"xkyk");
+    }
+
+    #[test]
+    fn the_live_packages_go_with_the_hooks_masked_while_the_install_has_them() {
+        assert_eq!(removal(&LIVE_PACKAGES, false), ["pacman", "-Rns", "--noconfirm", "espeakup", "livecd-sounds", "alsa-utils"]);
+        assert_eq!(
+            removal(&["espeakup"], true),
+            ["pacman", "-Rns", "--noconfirm", "espeakup", "--hookdir", "/etc/pacman.d/hooks", "--hookdir", "/run/yggdrasil-install/hooks"]
+        );
     }
 }

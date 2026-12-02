@@ -17,6 +17,11 @@
 /usr/share/applications/labyrinth-install.desktop
 /usr/share/yggdrasil/integrations/labyrinth-installer.conf
 /etc/udev/rules.d/65-labyrinth-live-bfq.rules
+# the boot entry with speech: archiso's units and their helper
+/etc/systemd/system/livecd-alsa-unmuter.service
+/etc/systemd/system/livecd-talk.service
+/usr/local/bin/livecd-sound
+/usr/local/share/livecd-sound/*
 
 # archiso's keyring unit: on the medium, and an installed system's safety net when its keyring is missing
 /etc/systemd/system/pacman-init.service
