@@ -103,7 +103,17 @@ pub struct Plan {
     pub remove: Vec<String>,
 }
 
-/// The plan for these chips; `installed` says whether a package is installed (pacman -Q).
+/// Every package a plan may name: each vendor's (with the 32-bit ones) and GPU switching's.
+pub fn every(kernels: &[String]) -> BTreeSet<String> {
+    let mut every: BTreeSet<String> = BTreeSet::new();
+    for v in [NVIDIA, AMD, INTEL] {
+        every.extend(vendor(v, kernels, true));
+    }
+    every.insert("nvidia-prime".into());
+    every
+}
+
+/// The plan for these chips; `installed` says whether a package is installed (asked only about packages in `every`).
 pub fn plan(c: Chips, kernels: &[String], bits32: bool, installed: &dyn Fn(&str) -> bool) -> Plan {
     let mut wanted: BTreeSet<String> = BTreeSet::new();
     for (on, v) in [(c.nvidia, NVIDIA), (c.amd, AMD), (c.intel, INTEL)] {
@@ -114,11 +124,7 @@ pub fn plan(c: Chips, kernels: &[String], bits32: bool, installed: &dyn Fn(&str)
     if c.nvidia && c.two() {
         wanted.insert("nvidia-prime".into());
     }
-    let mut every: BTreeSet<String> = BTreeSet::new();
-    for v in [NVIDIA, AMD, INTEL] {
-        every.extend(vendor(v, kernels, true));
-    }
-    every.insert("nvidia-prime".into());
+    let every = every(kernels);
     Plan {
         install: wanted.iter().filter(|p| !installed(p)).cloned().collect(),
         remove: every.difference(&wanted).filter(|p| installed(p)).cloned().collect(),
@@ -167,6 +173,19 @@ mod tests {
         assert_eq!(chips_of(&[nic]), Chips::default(), "no graphics chip");
         let d = sys(&[nv, intel]);
         assert_eq!(controllers(&d.0.to_string_lossy()), ["0x10de:0x1e07", "0x8086:0xa7a0"]);
+    }
+
+    #[test]
+    fn a_plan_asks_only_about_every_packages() {
+        let every = every(&kernels());
+        for c in [Chips { nvidia: true, intel: true, ..Chips::default() }, Chips { amd: true, ..Chips::default() }, Chips::default()] {
+            for bits32 in [false, true] {
+                plan(c, &kernels(), bits32, &|p| {
+                    assert!(every.contains(p), "{p} is not in every()");
+                    true
+                });
+            }
+        }
     }
 
     #[test]

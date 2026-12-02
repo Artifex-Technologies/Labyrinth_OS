@@ -23,13 +23,14 @@ fn world(chips: &[(&str, &str)], installed: &[&str], install_works: bool) -> Wor
     let bin = d.p("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let calls = d.p("calls");
+    let queries = d.p("queries");
     let have = installed.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(" ");
     let s_code = if install_works { 0 } else { 1 };
     stub(
         &bin,
         "pacman",
         &format!(
-            "case \"$1\" in\n  -Q) for p in {have}; do [ \"$p\" = \"$2\" ] && exit 0; done; exit 1;;\n  -S) echo \"pacman $*\" >> {calls}; exit {s_code};;\n  *) echo \"pacman $*\" >> {calls};;\nesac"
+            "case \"$1\" in\n  -Q) shift; echo \"pacman -Q $*\" >> {queries}; rc=0\n    for n in \"$@\"; do f=; for p in {have}; do [ \"$p\" = \"$n\" ] && f=1; done\n      if [ -n \"$f\" ]; then echo \"$n 1.0-1\"; else echo \"error: package '$n' was not found\" >&2; rc=1; fi; done\n    exit $rc;;\n  -S) echo \"pacman $*\" >> {calls}; exit {s_code};;\n  *) echo \"pacman $*\" >> {calls};;\nesac"
         ),
     );
     stub(&bin, "systemctl", &format!("echo \"systemctl $*\" >> {calls}"));
@@ -52,6 +53,10 @@ impl World {
 
     fn calls(&self) -> Vec<String> {
         read(&self.d.p("calls")).lines().map(String::from).collect()
+    }
+
+    fn queries(&self) -> Vec<String> {
+        read(&self.d.p("queries")).lines().map(String::from).collect()
     }
 }
 
@@ -79,12 +84,30 @@ fn intel_only_gets_its_32_bit_driver_first_and_loses_nvidias() {
     assert_eq!(read(&w.d.p("record")), "0x8086:0xa7a0\n");
 }
 
+/// One `pacman -Q` for every package it asks about (LAB-66), with the same answers as one call each gave.
+#[test]
+fn one_package_query_for_every_name() {
+    let w = world(&[INTEL], &["steam", "nvidia-utils", "asusctl", "vulkan-intel", "intel-media-driver"], true);
+    let said = w.run(&[]);
+    let q = w.queries();
+    assert_eq!(q.len(), 1, "{q:?}");
+    let names: Vec<&str> = q[0].split(' ').skip(2).collect();
+    for n in ["steam", "asusctl", "rog-control-center", "nvidia-utils", "linux-cachyos-nvidia-open", "lib32-vulkan-intel", "vulkan-radeon"]
+    {
+        assert!(names.contains(&n), "{n} not asked: {q:?}");
+    }
+    assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-vulkan-intel".to_string()), "steam is installed: {:?}", w.calls());
+    assert!(said.contains("not an ASUS computer: removing asusctl"), "{said}");
+    assert!(w.calls().contains(&"pacman -Rns --noconfirm asusctl".to_string()), "{:?}", w.calls());
+}
+
 #[test]
 fn the_start_does_nothing_while_the_chips_match_the_record() {
     let w = world(&[NVIDIA], &["nvidia-utils", "nvidia-settings", "linux-cachyos-nvidia-open"], true);
     write(&w.d.p("record"), "0x10de:0x1e07\n");
     assert_eq!(w.run(&["--if-changed"]), "");
     assert!(w.calls().is_empty());
+    assert!(w.queries().is_empty(), "nothing asked while the chips match");
     // the card swapped for Intel's: the next start acts
     let w2 = world(&[INTEL], &["nvidia-utils"], true);
     write(&w2.d.p("record"), "0x10de:0x1e07\n");

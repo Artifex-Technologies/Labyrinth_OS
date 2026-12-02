@@ -78,6 +78,28 @@ pub fn quiet<S: AsRef<OsStr>>(argv: &[S]) -> bool {
     run(argv, Io::Null, Io::Null) == 0
 }
 
+/// The packages of `names` that are installed: one `pacman -Q a b c` for all of them (found ones are printed as "name
+/// version", missing ones only as errors), never one call per name. Nothing is asked for no names: `pacman -Q` alone would
+/// list every package.
+pub fn installed(names: &[&str]) -> std::collections::BTreeSet<String> {
+    if names.is_empty() {
+        return Default::default();
+    }
+    let mut argv = vec!["pacman", "-Q"];
+    argv.extend_from_slice(names);
+    installed_in(names, &capture(&argv, Io::Null).1)
+}
+
+/// What `pacman -Q names` printed, as the installed names among them.
+pub fn installed_in(names: &[&str], stdout: &[u8]) -> std::collections::BTreeSet<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|n| names.contains(n))
+        .map(String::from)
+        .collect()
+}
+
 /// `$(cmd)` with its errors where asked: the exit code and the output as it came.
 pub fn capture<S: AsRef<OsStr>>(argv: &[S], err: Io) -> (i32, Vec<u8>) {
     let _ = io::stdout().flush();
@@ -673,6 +695,14 @@ pub fn os(b: &[u8]) -> &OsStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_packages_from_one_query() {
+        let out = b"steam 1.0.0.85-1\nnvidia-utils 580.1-1\nsomething-else 1\n";
+        let have = installed_in(&["steam", "nvidia-utils", "asusctl"], out);
+        assert_eq!(have.into_iter().collect::<Vec<_>>(), ["nvidia-utils", "steam"], "only the names asked, found ones only");
+        assert!(installed(&[]).is_empty(), "nothing asked, nothing run");
+    }
 
     #[test]
     fn lines_like_sed() {

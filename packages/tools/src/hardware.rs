@@ -47,9 +47,16 @@ impl Ctx {
     }
 }
 
-/// The packages of this list that are installed (pacman -Q each).
-fn installed(pkgs: &[&'static str]) -> Vec<&'static str> {
-    pkgs.iter().copied().filter(|p| sh::quiet(&["pacman", "-Q", p])).collect()
+/// ASUS's tools, kept on ASUS computers only.
+const ASUS: [&str; 2] = ["rog-control-center", "asusctl"];
+
+/// Every package this program asks about, in one `pacman -Q` (not one call each): every graphics driver a plan may name,
+/// Steam (which wants the 32-bit ones) and ASUS's tools.
+pub fn asked(kernels: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = gpu::every(kernels).into_iter().collect();
+    v.push("steam".into());
+    v.extend(ASUS.map(String::from));
+    v
 }
 
 fn env_or(name: &str, default: &str) -> String {
@@ -96,8 +103,11 @@ pub fn main(args: &[String]) -> i32 {
 
     // what these chips need, installed first, then what another vendor would need removed: a program that needs a driver
     // (Steam's games) always has one. Without the internet nothing is removed and the next start tries again.
-    let bits32 = sh::quiet(&["pacman", "-Q", "steam"]);
-    let plan = gpu::plan(chips, &gpu::kernels(&modules), bits32, &|p| sh::quiet(&["pacman", "-Q", p]));
+    let kernels = gpu::kernels(&modules);
+    let names = asked(&kernels);
+    let have = sh::installed(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let bits32 = have.contains("steam");
+    let plan = gpu::plan(chips, &kernels, bits32, &|p| have.contains(p));
     let mut done = true;
     if !plan.install.is_empty() {
         c.say(&format!("installing the drivers these chips need: {}", plan.install.join(" ")));
@@ -143,7 +153,7 @@ pub fn main(args: &[String]) -> i32 {
     if vendor.starts_with("ASUSTeK") {
         c.say(&format!("ASUS computer ({vendor}): keeping ASUS tools"));
     } else {
-        let pk = installed(&["rog-control-center", "asusctl"]);
+        let pk: Vec<&str> = ASUS.into_iter().filter(|p| have.contains(*p)).collect();
         if !pk.is_empty() {
             c.say(&format!("not an ASUS computer: removing {}", pk.join(" ")));
             let mut argv = vec!["pacman", "-Rns", "--noconfirm"];

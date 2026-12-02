@@ -247,6 +247,9 @@ pub fn main() -> i32 {
     let entries = std::fs::read(CFG).map(|b| sh::lines(&b).into_iter().filter(|l| menuentry(l)).count()).unwrap_or(0);
     say(&format!("grub.cfg looks usable ({entries} entries)"));
 
+    // the packages asked about below, in one pacman -Q
+    let have = sh::installed(&["libratbag", "kdeconnect"]);
+
     // 2a. services (`systemctl enable` works in a chroot: it only makes links)
     for unit in [
         "NetworkManager.service",
@@ -257,7 +260,7 @@ pub fn main() -> i32 {
         "yggdrasil-powerlimit.service",
     ] {
         // gaming mice (libratbag) are on the full image only; D-Bus starts ratbagd when Piper asks
-        if unit == "ratbagd.service" && !sh::quiet(&["pacman", "-Qq", "libratbag"]) {
+        if unit == "ratbagd.service" && !have.contains("libratbag") {
             continue;
         }
         if sh::quiet(&["systemctl", "enable", unit]) {
@@ -277,7 +280,7 @@ pub fn main() -> i32 {
             ],
         );
         set_lines("/etc/ufw/ufw.conf", &[(&["ENABLED="], "ENABLED=yes")]);
-        if sh::quiet(&["pacman", "-Qq", "kdeconnect"])
+        if have.contains("kdeconnect")
             && sh::is_file("/etc/ufw/applications.d/kdeconnect")
             && !sh::grep("/etc/ufw/user.rules", |l| sh::contains(l, "KDE Connect"))
         {
