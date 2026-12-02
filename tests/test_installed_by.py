@@ -18,7 +18,7 @@ ELSEWHERE = {
     # LykanOS's app: LykanOS's own Agora catalog lists it and installs it from [labyrinth]
     # Limbo's analysis guest image installs YARA-X's scanner from [labyrinth]; nothing on this computer needs it
     "yara-x": "Limbo's analysis image",
-    # the own compositor is tried by hand (packages/compositor/session/install-session.sh) until it becomes the session
+    # the own compositor is installed by hand (its package) until the ISO starts it as the session
     "yggdrasil-compositor": "tried by hand until it is the session",
 }
 
