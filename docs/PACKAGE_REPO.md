@@ -40,7 +40,8 @@ it). So `packages/pkgbuilds/yara-x` builds it here, my own recipe (the AUR's was
 - A clean build takes about 3 minutes and 1.4 GB of build files; the package is 8.5 MB (`yr` 30 MB, glibc and gcc-libs only).
 - Pinned like any recipe not built from our own repositories: built once per version and skipped while that version is in
   the repository. Not on the ISO (nothing there needs it), so an ISO build leaves it out unless named.
-- A new YARA-X release is my choice: `pkgver` and the checksum in the recipe, `pkgrel` back to 1. If Arch ever packages
+- A new YARA-X release is my choice: `pkgver` and the checksum in the recipe, `pkgrel` back to 1. The daily publish and a
+  weekly CI run (`labyrinth-publish-repo pins`) say when one is out, for every recipe pinned this way. If Arch ever packages
   `yara-x`, theirs wins (this repository is listed last) and the recipe can go.
 
 ## Built from someone else's source: the reading fonts

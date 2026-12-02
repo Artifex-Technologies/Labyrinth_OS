@@ -684,7 +684,7 @@ pub fn build_all(recipes: Vec<Recipe>, s: &Settings) -> R<Report> {
 // --- the ISO's local repository ------------------------------------------------------------------------------------------
 
 /// The Labyrinth_OS checkout this is run in (or below).
-fn labyrinth_here() -> R<PathBuf> {
+pub fn labyrinth_here() -> R<PathBuf> {
     let start = std::env::current_dir().map_err(|e| format!("error: cannot tell the current folder: {e}"))?;
     start
         .ancestors()

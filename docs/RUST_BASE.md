@@ -34,7 +34,9 @@ package that relied on it made `pacman -Syu` fail outright on a system without C
 GNU sudo and either distribution's sudo-rs.
 
 The cost: sudo-rs's security releases reach installed systems only when the recipe is moved to them, not through Arch or
-CachyOS. A new upstream release is published the same day it is noticed.
+CachyOS. A new upstream release is noticed without my looking: the daily publish shows a notification once for each new
+release of a pinned recipe, and CI's weekly run of `labyrinth-publish-repo pins` fails while one is behind. It is published
+the same day it is noticed.
 
 ## The sudoers in the swap
 

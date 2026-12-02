@@ -570,6 +570,16 @@ pub fn publish(opts: &Options) -> R<Vec<String>> {
         let (title, body) = crate::notify::failures_text(&report.failed);
         crate::notify::send(&title, &body);
     }
+    // a newer release of a pinned upstream project is told once, on the desktop and in the journal (LAB-41)
+    if !opts.dry_run {
+        let recipes = src.join("Labyrinth_OS").join("packages").join("pkgbuilds");
+        let mut notify = |title: &str, body: &str| {
+            crate::notify::send(title, body);
+        };
+        for line in crate::pins::tell_new(&recipes, &work.join("pins-told.json"), &crate::pins::ask_github, &mut notify) {
+            say(&line);
+        }
+    }
     if same_heads && report.built.is_empty() && !opts.force {
         say("nothing changed since the last publish");
         return Ok(failed);

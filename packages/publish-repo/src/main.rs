@@ -2,6 +2,7 @@
 //!     labyrinth-publish-repo --force    build and publish even if nothing changed
 //!     labyrinth-publish-repo --dry-run  build and sign, show what would be uploaded, upload nothing
 //!     labyrinth-publish-repo build [--force] [NAME...]  the ISO's local repository, from this checkout (src/build.rs)
+//!     labyrinth-publish-repo pins       the recipes built from a pinned upstream release that are behind (src/pins.rs)
 
 use labyrinth_publish_repo::args::{parse, Parsed};
 use labyrinth_publish_repo::publish::{publish, Options};
@@ -38,6 +39,15 @@ fn main() {
                     labyrinth_publish_repo::notify::send("Labyrinth packages: the publish stopped", first);
                 }
                 1
+            }
+        },
+        Parsed::Pins => match labyrinth_publish_repo::build::labyrinth_here() {
+            Ok(root) => {
+                labyrinth_publish_repo::pins::report(&root.join("packages").join("pkgbuilds"), &labyrinth_publish_repo::pins::ask_github)
+            }
+            Err(msg) => {
+                eprintln!("{msg}");
+                2
             }
         },
         Parsed::Build { names, force } => match labyrinth_publish_repo::build::local(&names, force) {

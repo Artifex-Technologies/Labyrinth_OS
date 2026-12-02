@@ -1,6 +1,6 @@
 //! The command line, as the script's argparse read it: --force, --dry-run, -h/--help, a long option shortened as long as it
 //! stays unambiguous (--dry), anything else refused with exit code 2. `build [--force] [NAME...]` builds the ISO's local
-//! repository instead (src/build.rs).
+//! repository instead (src/build.rs); `pins` compares the pinned upstream releases with the newest (src/pins.rs).
 
 use std::ffi::OsString;
 
@@ -15,6 +15,8 @@ pub enum Parsed {
         names: Vec<String>,
         force: bool,
     },
+    /// The recipes built from a pinned upstream release, compared with the newest release.
+    Pins,
     Help(String),
     /// What goes to standard error; exit code 2.
     Refused(String),
@@ -63,7 +65,9 @@ pub fn help(prog: &str) -> String {
          release \"packages\" (Labyrinth's pacman repository).\n\n\
          options:\n  -h, --help  show this help message and exit\n  --force     publish even when no source changed\n  \
          --dry-run   build and sign, upload nothing\n\n\
-         {prog} build [--force] [NAME ...] builds the ISO's local repository instead ({prog} build --help).\n",
+         {prog} build [--force] [NAME ...] builds the ISO's local repository instead ({prog} build --help).\n\
+         {prog} pins says which of this checkout's recipes built from a pinned upstream release on GitHub are behind its\n\
+         newest release (exit code 1; 2 when GitHub could not be asked). The publish asks too, and tells each new one once.\n",
         usage(prog)
     )
 }
@@ -71,6 +75,13 @@ pub fn help(prog: &str) -> String {
 pub fn parse(prog: &str, args: &[OsString]) -> Parsed {
     if args.first().is_some_and(|a| a == "build") {
         return parse_build(prog, &args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "pins") {
+        return match args.get(1).map(|a| a.to_string_lossy().into_owned()) {
+            None => Parsed::Pins,
+            Some(h) if h == "-h" || h == "--help" => Parsed::Help(help(prog)),
+            Some(a) => Parsed::Refused(format!("usage: {prog} pins\n{prog} pins: error: unrecognized arguments: {a}\n")),
+        };
     }
     let (mut force, mut dry_run, mut want_help) = (false, false, false);
     let mut extras: Vec<String> = Vec::new();

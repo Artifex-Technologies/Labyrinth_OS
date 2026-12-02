@@ -19,7 +19,14 @@ runs only on the PC that holds the signing key, from my user timer. Since 2026-1
 ```
 labyrinth-publish-repo                      # the publish: builds what changed in the fresh copies, then publishes
 labyrinth-publish-repo build [--force] [NAME ...]   # the ISO's local repository, run inside a Labyrinth_OS checkout
+labyrinth-publish-repo pins                 # the recipes built from a pinned upstream release that are behind it
 ```
+
+- Pinned upstream releases (`src/pins.rs`): every recipe whose source is a GitHub tag archive or release download
+  (labyrinth-sudo-rs, yara-x, otf-opendyslexic) is compared with that project's newest release (no draft or pre-release;
+  only pre-releases: the newest of them), asked of GitHub's API through curl (`GITHUB_TOKEN` on curl's standard input when
+  set). `pins` prints one line each and ends with 1 when one is behind, 2 when GitHub could not be asked; CI runs it weekly.
+  The publish asks too and shows a notification once for each newer release (`pins-told.json` in its working folder).
 
 - Only what changed: each recipe's key (the files makepkg says it makes, the recipe as committed, the commits its git
   sources point at, `scripts/makepkg.conf`, the checkout's uncommitted changes) is compared with its last good build's in

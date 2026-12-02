@@ -5,7 +5,8 @@ on:
   push:
   pull_request:
   schedule:
-    - cron: "53 5 * * 1" # the audit weekly, for advisories published after the last change
+    - cron: "53 5 * * 1" # the audit weekly, for advisories published after the last change; the pinned releases (job pins)
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -59,3 +60,22 @@ jobs:
           LABYRINTH_CLEANUP=$d/labyrinth-install-cleanup bash tests/test_install_cleanup.sh
           LABYRINTH_SARINA_ASK=$d/labyrinth-sarina-ask python3 tests/test_labyrinth_sarina_ask.py
           LABYRINTH_SARINA_SPEAK=$d/labyrinth-sarina-speak python3 tests/test_sarina_speak.py
+  # LAB-41: the recipes built from a pinned upstream release (labyrinth-sudo-rs, yara-x, ...) compared with each project's newest
+  # release, weekly; a failed run is how I hear of a new one. Not on pushes: an upstream release is no fault of a change.
+  pins:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:latest
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git rust curl
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - name: Pinned upstream releases are the newest
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          (cd packages/publish-repo && cargo build --quiet --locked)
+          packages/publish-repo/target/debug/labyrinth-publish-repo pins
