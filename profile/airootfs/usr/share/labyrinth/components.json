@@ -114,7 +114,12 @@
       "notes": "The browser extension installs from your browser's store.",
       "aur": [
         "proton-pass-bin"
-      ]
+      ],
+      "installed_as": {
+        "proton-pass-bin": [
+          "proton-pass"
+        ]
+      }
     },
     {
       "id": "proton-mail",

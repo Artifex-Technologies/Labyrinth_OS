@@ -201,3 +201,24 @@ fn the_user_who_asked_is_sudos_or_pkexecs() {
     std::env::remove_var("PKEXEC_UID");
     assert_eq!(asking_user(), "", "root's own shell: no one");
 }
+
+/// A component's package counts as there when the same program is installed under another name (`installed_as`): Proton
+/// Pass from the CachyOS repository (proton-pass) for the AUR's proton-pass-bin, which conflicts with it, so installing it
+/// failed. Nothing is installed then, and removing takes away the one that is there.
+#[test]
+fn an_installed_twin_counts_as_the_package() {
+    let m = load_ok(&manifest_path());
+    let c = m.get("proton-pass").unwrap();
+    let have = vec!["proton-pass".to_string(), "base-devel".to_string()];
+    assert_eq!(state(c, &have).unwrap(), "installed");
+    assert_eq!(effective_packages(c, &have).unwrap(), ["proton-pass"]);
+    let none: Vec<String> = vec![];
+    assert_eq!(state(c, &none).unwrap(), "not installed");
+    assert_eq!(effective_packages(c, &none).unwrap(), ["proton-pass-bin"], "nothing there: the component's own name");
+    assert!(plan_install(&["proton-pass".into()], &m, &have, &|_| false, false).unwrap().is_empty(), "nothing to install");
+    let rm = plan_remove(&["proton-pass".into()], &m, &have).unwrap();
+    assert_eq!(rm.last().unwrap().1.last().unwrap(), "proton-pass", "{rm:?}");
+    // the component's own package wins when both somehow are
+    let both = vec!["proton-pass".to_string(), "proton-pass-bin".to_string()];
+    assert_eq!(effective_packages(c, &both).unwrap(), ["proton-pass-bin"]);
+}

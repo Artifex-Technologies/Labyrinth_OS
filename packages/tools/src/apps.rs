@@ -135,8 +135,29 @@ pub fn all_packages(c: &Comp) -> R<Vec<String>> {
     Ok(out)
 }
 
+/// The installed names that stand in for `p` (`installed_as`: the same program under another name, such as a repository's
+/// build of an AUR package that conflicts with it).
+fn twins(c: &Comp, p: &str) -> R<Vec<String>> {
+    match c.get("installed_as") {
+        None => Ok(vec![]),
+        Some(Value::Object(m)) => texts(m.get(p)),
+        Some(_) => Err(Crash("TypeError: \"installed_as\" is not an object".into())),
+    }
+}
+
+/// The component's packages as they are on this computer: each one's own name, or, when it is missing and a twin of it
+/// (`installed_as`) is installed, that twin's name.
+pub fn effective_packages(c: &Comp, installed: &[String]) -> R<Vec<String>> {
+    let mut out = vec![];
+    for p in all_packages(c)? {
+        let twin = if installed.contains(&p) { None } else { twins(c, &p)?.into_iter().find(|t| installed.contains(t)) };
+        out.push(twin.unwrap_or(p));
+    }
+    Ok(out)
+}
+
 pub fn state(c: &Comp, installed: &[String]) -> R<&'static str> {
-    let pk = all_packages(c)?;
+    let pk = effective_packages(c, installed)?;
     let have = pk.iter().filter(|p| installed.contains(p)).count();
     Ok(if have == pk.len() {
         "installed"
@@ -213,13 +234,18 @@ fn name_of(c: &Comp) -> R<String> {
     c.get("name").map(py::pyjson::py_str).ok_or_else(|| Crash("KeyError: 'name'".into()))
 }
 
+/// A twin of `p` (`installed_as`) is installed: `p` itself is not installed over it.
+fn twin_installed(c: &Comp, p: &str, installed: &[String]) -> R<bool> {
+    Ok(twins(c, p)?.iter().any(|t| installed.contains(t)))
+}
+
 pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_repos: &dyn Fn(&str) -> bool, fresh: bool) -> R<Vec<Step>> {
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut steps: Vec<Step> = vec![];
     let mut repo: Vec<String> = vec![];
     for i in chosen {
         for p in texts(comp(i)?.get("packages"))? {
-            if !installed.contains(&p) && !repo.contains(&p) {
+            if !installed.contains(&p) && !repo.contains(&p) && !twin_installed(comp(i)?, &p, installed)? {
                 repo.push(p);
             }
         }
@@ -240,7 +266,7 @@ pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_re
     let mut aur: Vec<String> = vec![];
     for i in chosen {
         for p in texts(comp(i)?.get("aur"))? {
-            if !installed.contains(&p) && !aur.contains(&p) {
+            if !installed.contains(&p) && !aur.contains(&p) && !twin_installed(comp(i)?, &p, installed)? {
                 aur.push(p);
             }
         }
@@ -368,7 +394,7 @@ pub fn plan_teardown(chosen: &[String], m: &Manifest, installed: &[String]) -> R
     let mut steps: Vec<Step> = vec![];
     for i in chosen {
         let c = comp(i)?;
-        if !all_packages(c)?.iter().any(|p| installed.contains(p)) {
+        if !effective_packages(c, installed)?.iter().any(|p| installed.contains(p)) {
             continue;
         }
         let units = texts(c.get("enable_global"))?;
@@ -391,7 +417,7 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String]) -> R<V
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut pk: Vec<String> = vec![];
     for i in chosen {
-        for p in all_packages(comp(i)?)? {
+        for p in effective_packages(comp(i)?, installed)? {
             if installed.contains(&p) && !pk.contains(&p) {
                 pk.push(p);
             }

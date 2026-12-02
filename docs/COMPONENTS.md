@@ -16,7 +16,7 @@ the machine only when that cannot be reached.
 | `containers` | Podman + Distrobox: Fedora/Debian/Ubuntu userlands whose apps show up in the app menu | See below |
 | `flatpak` | Flatpak (Flathub) | See below |
 | `proton-drive` | rclone + FUSE, mount service, `minos-cloud` links | No official Linux client exists |
-| `proton-pass` | Proton Pass, from the AUR's `proton-pass-bin` (Proton's own release) | Agora's updates keep it current |
+| `proton-pass` | Proton Pass, from the AUR's `proton-pass-bin` (Proton's own release) | Agora's updates keep it current. CachyOS's own build (`proton-pass`, which conflicts with it) counts as installed when it is there (`installed_as`) |
 | `proton-mail` | Proton Mail (and Calendar), from the AUR's `proton-mail-bin` | Bridge for other mail programs: `protonmail-bridge` (Arch) |
 | `proton-mail-bridge` | Proton Mail Bridge, from Arch's repository (`protonmail-bridge`) | Proton Mail in Thunderbird and other mail programs; paid plans |
 | `proton-lumo` | Lumo, Proton's AI assistant, from the AUR's `lumo-bin` (Proton's own release) | A window on Proton's service; nothing of it runs on this computer |
@@ -76,6 +76,11 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   software), yay for the AUR packages (Proton Pass, Proton Mail, VS Code: yay shows each build file
   and asks first), and makepkg for a recipe only when the repository cannot be reached. It needs the
   network and the administrator password.
+- **The same program under another name** (`installed_as` in components.json: a package name mapped to the names that stand
+  in for it): when the component's package is missing and one of them is installed, the component counts as installed,
+  nothing is installed over it, and removing the component removes the one that is there. Proton Pass has it since
+  2026-12-01: CachyOS packages `proton-pass`, which conflicts with the AUR's `proton-pass-bin`, so the install failed on a
+  computer that had the CachyOS one.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
   `--preset minimal`, or `--components steam,obsidian`) writes `profile/packages.x86_64`
   from `profile/packages.base` plus the chosen components. Choosing at build time puts
