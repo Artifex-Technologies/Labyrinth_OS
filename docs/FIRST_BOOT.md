@@ -86,6 +86,11 @@ locked), GRUB with Labyrinth's menu, snapper, a swap file for hibernation, and t
 ## 5. The first start
 
 - With encryption, GRUB asks for the disk password first. You type it once: the system opens the disk with a key kept inside it.
+  GRUB takes about 3.5 seconds to check the password, on purpose: the password's key slot is Argon2id with 512 MiB of memory,
+  so every guess at a stolen disk's password costs that memory and time. GRUB needs the memory free while it checks; 1 GiB in
+  the computer is the least I tested. A disk installed from an earlier ISO keeps the PBKDF2 slot it was made with. Details:
+  "The encrypted disk's key slots" in
+  [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
 - The GRUB menu shows for about 2 seconds, then the boot screen, then Yggdrasil's login screen (greetd).
 - At the first login, the parts ticked on the Optional software page that were not on the stick are installed, online. Notifications
   say what is happening, and the password box asks once. Without a network it tries again at the next login; Agora can install
