@@ -9,7 +9,7 @@
 # Clean build here: about 3 minutes (4 jobs, nice 19), 1.4 GB of build files; yr is 30 MB (an 8.5 MB package).
 
 pkgname=yara-x
-pkgver=1.23.0
+pkgver=1.25.0
 pkgrel=1
 pkgdesc="YARA-X command-line scanner (yr), VirusTotal's Rust rewrite of YARA"
 arch=('x86_64')
@@ -22,7 +22,7 @@ conflicts=('yara-x-bin' 'yara-x-git')
 # !lto: makepkg's -flto is for C and C++ only; C code built with it inside a Rust program can fail to link
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/VirusTotal/yara-x/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('d01d74cd1df2761bd63325138964ac5fe9f9c9f52636910d19e288a16a8b2630')
+sha256sums=('4ecb118f9b6d2bef8123bb553d4d8f0c46ae2b43c24a5607521f5904cc55a624')
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -32,7 +32,7 @@ prepare() {
 
 build() {
   cd "$pkgname-$pkgver"
-  # yara-x 1.23 needs Rust 1.95 (its rust-version)
+  # yara-x 1.25 needs Rust 1.95 (its rust-version)
   cargo build --release --locked --offline -p yara-x-cli --bin yr
 }
 
