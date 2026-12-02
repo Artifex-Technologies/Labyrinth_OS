@@ -71,8 +71,10 @@ moving on is a newer package.
 
 The publish (`labyrinth-publish-repo`, `packages/publish-repo`) publishes the newest build of each package unless the published one is the same program
 at the same version; a release is always published, so every system shows the new version. If a build differs from the
-published one but its version is not newer, the publish says so and keeps the published one: the recipe's `_version` line is
-missing a folder the package is built from.
+published one but its version is not newer, the publish keeps the published one, and says why. Built with another toolchain
+(the compilers, the linker or the C library in its .BUILDINFO differ: rust 1.99.1 and 1.100.0 gave three packages new bytes
+and nothing new in November) it lists them on one line, and nothing is wrong. Built with the same toolchain it warns: the
+recipe's `_version` line is missing a folder the package is built from.
 
 ## Making a release
 

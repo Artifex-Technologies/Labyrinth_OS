@@ -52,6 +52,25 @@ pub fn built_at_home(buildinfo: &str) -> bool {
     })
 }
 
+/// The packages a build was made with that change a program's bytes by themselves (the compilers, the linker, the C
+/// library): their `installed = NAME-VERSION` lines of a .BUILDINFO, sorted. Two builds of the same sources with other
+/// versions of these differ without anything new in them (LAB-76: rust 1.99.1, then 1.100.0).
+pub fn toolchain(buildinfo: &str) -> Vec<String> {
+    const TOOLS: &[&str] = &["rust", "gcc", "gcc-libs", "glibc", "llvm", "llvm-libs", "clang", "lld", "binutils", "go"];
+    let mut out: Vec<String> = splitlines(buildinfo)
+        .into_iter()
+        .filter_map(|l| l.strip_prefix("installed = "))
+        .filter(|p| {
+            // NAME-VERSION-RELEASE-ARCH: the name is all but the last three parts
+            let parts: Vec<&str> = p.rsplitn(4, '-').collect();
+            parts.len() == 4 && TOOLS.contains(&parts[3])
+        })
+        .map(str::to_string)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 /// The names a recipe makes: its first `pkgname=` line, a single name or a (list), quotes taken off. The text is the
 /// PKGBUILD as read (any line endings).
 pub fn recipe_pkgnames(pkgbuild: &str) -> Vec<String> {
@@ -83,6 +102,19 @@ pub fn release_of(version: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toolchain_is_read_from_a_buildinfo() {
+        let info = "format = 2\npkgname = x\ninstalled = rust-1:1.100.0-1-x86_64\ninstalled = gcc-libs-16.2.1+r23-3-x86_64_v3\n\
+                    installed = rustup-1.28-1-x86_64\ninstalled = glibc-2.44+r78-1-x86_64_v3\ninstalled = zlib-1:1.3-1-x86_64\n";
+        assert_eq!(
+            toolchain(info),
+            ["gcc-libs-16.2.1+r23-3-x86_64_v3", "glibc-2.44+r78-1-x86_64_v3", "rust-1:1.100.0-1-x86_64"],
+            "rustup and zlib are not the toolchain"
+        );
+        assert_ne!(toolchain(info), toolchain(&info.replace("1.100.0", "1.99.1")));
+        assert!(toolchain("").is_empty());
+    }
 
     #[test]
     fn an_epoch_gets_a_name_github_keeps() {

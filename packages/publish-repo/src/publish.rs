@@ -345,16 +345,22 @@ fn choose(labyrinth: &Path, repo_dir: &Path, published_dir: &Path) -> R<BTreeMap
         }
     }
     let mut chosen = BTreeMap::new();
+    let mut retooled: Vec<String> = Vec::new();
     for (name, (ver, f)) in newest {
         let pick = match published.get(&name) {
             Some((old_ver, old_f)) if vercmp(&ver, old_ver)? <= 0 => {
-                // the build number did not move although the program did: its recipe's _version line misses a folder it is
-                // built from, and installed systems would never get this change
                 if f != *old_f && content(&f)? != content(old_f)? {
-                    say(&format!(
-                        "warning: {name} {ver} differs from the published {old_ver} but is not newer: not published (does its \
-                         recipe's _version line name every folder it is built from? docs/VERSIONING.md)"
-                    ));
+                    if toolchain_of(&f)? != toolchain_of(old_f)? {
+                        // the same sources built with another compiler or C library: nothing new for installed systems
+                        retooled.push(name.clone());
+                    } else {
+                        // the build number did not move although the program did: its recipe's _version line misses a folder
+                        // it is built from, and installed systems would never get this change
+                        say(&format!(
+                            "warning: {name} {ver} differs from the published {old_ver} but is not newer: not published (does its \
+                             recipe's _version line name every folder it is built from? docs/VERSIONING.md)"
+                        ));
+                    }
                 }
                 Chosen { path: old_f.clone(), published: true }
             }
@@ -367,7 +373,20 @@ fn choose(labyrinth: &Path, repo_dir: &Path, published_dir: &Path) -> R<BTreeMap
         };
         chosen.insert(name, pick);
     }
+    if !retooled.is_empty() {
+        say(&format!(
+            "{} built again with another toolchain and nothing else new, so their published builds stay: {}",
+            retooled.len(),
+            retooled.join(", ")
+        ));
+    }
     Ok(chosen)
+}
+
+/// The toolchain a package was built with (pkg::toolchain), from its .BUILDINFO; nothing for a package without one.
+fn toolchain_of(path: &Path) -> R<Vec<String>> {
+    let info = Cmd::new([OsStr::new("bsdtar"), OsStr::new("-xOf"), path.as_os_str(), OsStr::new(".BUILDINFO")]).text_or_none()?;
+    Ok(info.map(|t| pkg::toolchain(&t)).unwrap_or_default())
 }
 
 // --- 5: signing ----------------------------------------------------------------------------------------------------------
