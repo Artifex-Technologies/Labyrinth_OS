@@ -175,6 +175,31 @@ fn removing_undoes_the_setup_first_in_one_step() {
     assert!(plan_teardown(&ids(&["weather"]), &m, &[]).unwrap().is_empty(), "nothing installed, nothing to switch off");
 }
 
+/// LAB-80: eSpeak NG is the screen reader's voice and gives Sarina's spoken replies their phonemes. Removing the screen reader
+/// leaves it while Sarina is installed, and takes it when both go or Sarina is not there.
+#[test]
+fn a_package_another_installed_component_lists_stays() {
+    let _g = plain_env();
+    let m = load_ok(&manifest_path());
+    let pk = |c: &str| all_packages(m.get(c).unwrap()).unwrap();
+    let removed = |chosen: &[&str], have: &[String]| -> Vec<String> {
+        let steps = plan_remove(&ids(chosen), &m, have).unwrap();
+        let rs = steps.iter().find(|s| s.1.contains(&"-Rs".to_string()));
+        rs.map(|s| s.1.iter().skip_while(|a| *a != "-Rs").skip(1).cloned().collect()).unwrap_or_default()
+    };
+    let espeak = "espeak-ng".to_string();
+    assert!(pk("accessibility").contains(&espeak) && pk("sarina").contains(&espeak));
+    let both: Vec<String> = pk("accessibility").into_iter().chain(pk("sarina")).collect();
+    let r = removed(&["accessibility"], &both);
+    assert!(!r.contains(&espeak) && r.contains(&"orca".to_string()), "{r:?}");
+    assert!(!r.iter().any(|p| pk("sarina").contains(p)), "nothing of Sarina's: {r:?}");
+    assert!(removed(&["accessibility", "sarina"], &both).contains(&espeak), "both go");
+    let without_sarina = pk("accessibility");
+    assert!(removed(&["accessibility"], &without_sarina).contains(&espeak), "nothing else lists it");
+    let sarina_partly: Vec<String> = both.iter().filter(|p| **p != "sarina-git").cloned().collect();
+    assert!(removed(&["accessibility"], &sarina_partly).contains(&espeak), "a component half there keeps nothing");
+}
+
 #[test]
 fn the_setup_step_names_this_program_where_a_test_puts_it() {
     let _g = plain_env();

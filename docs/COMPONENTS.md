@@ -26,7 +26,7 @@ the machine only when that cannot be reached.
 | `creative` | Darktable and OBS Studio | Krita, GIMP, Ardour and more are in Agora one by one |
 | `virtualization` | QEMU, libvirt, UEFI firmware, dnsmasq, nftables (for Limbo) | |
 | `dev` | Node.js, npm, jq, the GitHub CLI, pip, fd, bubblewrap and socat: what Claude Code and most command-line development want (git is in the base system) | See [CLAUDE_CODE.md](CLAUDE_CODE.md); on in every preset except `minimal` |
-| `sarina` | Sarina, with her reverse-engineering tools (Java for Ghidra, Node for REA, bubblewrap, binutils) | Optional; the installer offers her |
+| `sarina` | Sarina, with the reverse-engineering tools (Java for Ghidra, Node for REA, bubblewrap, binutils) and eSpeak NG (the phonemes of Sarina's spoken replies, shared with the screen reader) | Optional; the installer offers Sarina |
 | `heimdall` | Heimdall, with ClamAV (its malware scanning) and ClamAV's signature updates | Optional; the installer offers it. It dissects malware inside Limbo's sealed guest, not on the host. The private microphone is not part of it: `heimdall-private-mic-git` is in the base system, on every install ([LOCATION_SOUNDS.md](LOCATION_SOUNDS.md)). So is `heimdall-multilink-git`, several internet connections at once, off until switched on in Settings > Wi-Fi & Network (Heimdall's `docs/MULTILINK.md`). `heimdall-yara-check-git` (YARA-X's check of rule drafts) is in the package repository only, not on the ISO: Heimdall works without it |
 | `kairos` | Kairos, Labyrinth's own frame generation (preview; `labyrinth-framegen` until 2026-11-07): a Vulkan layer for 64- and 32-bit games and its launcher | Settings > Games chooses games and 2x/3x/4x |
 | `frame-generation` | lsfg-vk (Lossless Scaling's frame generation), from its source in the AUR | Needs Lossless Scaling from Steam; CC BY-NC-ND, so not part of Labyrinth itself |
@@ -34,7 +34,7 @@ the machine only when that cannot be reached.
 | `icarus` | Icarus, Artifex's vehicle diagnostics and tuning app (OBD adapters, trouble codes, live data, ECU maps) | From the package repository; brings a udev rule (uaccess) for tuners with no Linux driver of their own. No emissions deletes, no immobilizer or odometer changes |
 | Devices: `logitech`, `gaming-mice`, `razer`, `ckb-next`, `xbox-controllers`, `hp-printers` | Solaar; Piper + libratbag; OpenRazer; ckb-next (Corsair); xpadneo; HPLIP | Not on the ISO: the installer offers them (ticked when such a USB device is plugged in) and installs them at the first login. Razer and xpadneo bring dkms and both kernels' headers, which only drivers built on the machine need |
 | Devices: `firmware-updates` | fwupd, from Arch's `extra` repository (CachyOS's rebuild of it where that comes first): firmware for the BIOS, Thunderbolt, docks, fingerprint readers, disks and more from the Linux Vendor Firmware Service (LVFS, no account) | Not on the ISO. Ticked on a laptop, with a Thunderbolt or USB4 controller (`/sys/bus/thunderbolt/devices/domain0`), or with a fingerprint reader fwupd 2.1.10 updates (by exact USB id). Set after the install to share no firmware with other computers on the network (`P2pPolicy=nothing`; passim, which fwupd brings, would offer it). Settings > General > Software Update > Firmware lists and installs the updates (Yggdrasil's docs/APPS_SETTINGS.md) |
-| Accessibility: `accessibility` | Orca (screen reader), Speech Dispatcher with eSpeak NG, brltty (braille displays) | On the ISO (the `everything` and `full` presets) but not in the base system: the installer offers it under "Accessibility", ticked by itself when the stick was started with its boot entry with speech (`accessibility=on` on the kernel command line, `chosen_if_cmdline`); unticked, the install removes it. Super+Alt+S starts Orca |
+| Accessibility: `accessibility` | Orca (screen reader), Speech Dispatcher with eSpeak NG, brltty (braille displays) | On the ISO (the `everything` and `full` presets) but not in the base system: the installer offers it under "Accessibility", ticked by itself when the stick was started with its boot entry with speech (`accessibility=on` on the kernel command line, `chosen_if_cmdline`); unticked, the install removes it (eSpeak NG stays when Sarina is ticked). Super+Alt+S starts Orca |
 | This laptop: `fingerprint`, `thermald`, `on-screen-keyboard` | fprintd + libfprint; thermald; wvkbd (AUR) | Not on the ISO. Ticked by the hardware: a fingerprint reader libfprint supports (by exact USB id), an Intel laptop whose firmware does not run the cooling itself (not a ThinkPad with DYTC: thermald stops there), a tablet-mode switch. Installing fprintd changes nothing in PAM; fingerprint for sudo is a switch in Settings > Users, off until I turn it on. See HARDWARE.md |
 | `local-ai` | Ollama for Sarina (CUDA on NVIDIA, Vulkan otherwise), with Labyrinth's settings for it (`labyrinth-ollama-tuning`) | Not in the image (~6 GB with CUDA); Sarina offers to install it on first use. Competes with games for GPU memory |
 
@@ -83,6 +83,8 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   nothing is installed over it, and removing the component removes the one that is there. Proton Pass has it since
   2026-12-01: CachyOS packages `proton-pass`, which conflicts with the AUR's `proton-pass-bin`, so the install failed on a
   computer that had the CachyOS one.
+- **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
+  eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
   `--preset minimal`, or `--components steam,obsidian`) writes `profile/packages.x86_64`
   from `profile/packages.base` plus the chosen components. Choosing at build time puts
@@ -130,10 +132,11 @@ service. See Yggdrasil's `packages/device-offers/README.md`.
 
 ## How much each adds
 
-What each component adds to a computer installed with the base system (`profile/packages.base`): the installed size of its
-packages and of their dependencies that the base system does not already have, from the repositories' own figures (pacman's
-installed size in the sync databases of CachyOS, Arch and Labyrinth, in pacman.conf's order; a dependency that several
-packages provide counts as the first one). Worked out on 2026-12-01; packages change size with their updates. Components
+What each component adds to a computer installed with the base system (`profile/packages.base`, without the live medium's
+own packages, which the install removes): the installed size of its packages and of their dependencies that the base system
+does not already have, from the repositories' own figures (pacman's installed size in the sync databases of CachyOS, Arch and
+Labyrinth, in pacman.conf's order; a dependency that several packages provide counts as the first one). Worked out on
+2026-12-01 (`sarina` again on 2026-12-02, with eSpeak NG); packages change size with their updates. Components
 share dependencies (`sarina` and `reverse-engineering` are nearly the same list), so two together add less than their sum.
 A component that only builds from the AUR shows its size once it is built.
 
@@ -158,7 +161,7 @@ A component that only builds from the AUR shows its size once it is built.
 | `local-ai` | 6.1 GiB | 6 |
 | `containers` | 281 MiB | 14 |
 | `flatpak` | 103 MiB | 24 |
-| `sarina` | 616 MiB | 14 |
+| `sarina` | 634 MiB | 17 |
 | `daedalus-cad` | 48 MiB | 1 |
 | `icarus` | 39 MiB | 1 |
 | `heimdall` | 193 MiB | 6 |

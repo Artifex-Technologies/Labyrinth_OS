@@ -413,12 +413,20 @@ pub fn plan_teardown(chosen: &[String], m: &Manifest, installed: &[String]) -> R
     Ok(steps)
 }
 
+/// Removing components takes their packages, except those another component that stays installed lists (eSpeak NG is the
+/// screen reader's voice and Sarina's phonemes), as the installer keeps what a chosen part needs.
 pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String]) -> R<Vec<Step>> {
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
+    let mut staying: Vec<String> = vec![];
+    for (i, c) in &m.comps {
+        if !chosen.contains(i) && state(c, installed)? == "installed" {
+            staying.extend(effective_packages(c, installed)?);
+        }
+    }
     let mut pk: Vec<String> = vec![];
     for i in chosen {
         for p in effective_packages(comp(i)?, installed)? {
-            if installed.contains(&p) && !pk.contains(&p) {
+            if installed.contains(&p) && !pk.contains(&p) && !staying.contains(&p) {
                 pk.push(p);
             }
         }

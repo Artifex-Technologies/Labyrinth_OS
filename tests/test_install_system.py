@@ -258,6 +258,23 @@ class Extras(unittest.TestCase):
         p = inst.extras_plan(self.cat, [], self.comps, {"heimdall-git"})
         self.assertEqual((p["remove"], p["keep"], p["queue"]), (["heimdall-git"], [], []))
 
+    def test_unticking_the_screen_reader_keeps_what_sarina_needs(self):
+        """LAB-80: eSpeak NG is the screen reader's voice and gives Sarina's spoken replies their phonemes (sarina-git's
+        optional dependency). On the everything medium, with the screen reader unticked and Sarina ticked, the install
+        removes Orca and the rest but keeps it."""
+        with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:
+            medium = set(f.read().split())
+        reader = set(self.comps["accessibility"]["packages"])
+        self.assertIn("espeak-ng", self.comps["sarina"]["packages"])
+        self.assertTrue(reader | {"sarina-git"} <= medium, "both on the everything medium")
+        p = inst.extras_plan(self.cat, ["sarina"], self.comps, medium)
+        self.assertIn("sarina", p["keep"])
+        self.assertEqual(set(p["remove"]) & reader, reader - {"espeak-ng"})
+        p = inst.extras_plan(self.cat, [], self.comps, medium)
+        self.assertTrue(reader <= set(p["remove"]), "neither ticked: it goes with the screen reader")
+        p = inst.extras_plan(self.cat, ["sarina", "accessibility"], self.comps, medium)
+        self.assertFalse(set(p["remove"]) & reader)
+
     def test_the_plan_names_known_parts_only(self):
         base = {"disk": "/dev/vda", "mode": "erase", "encrypt": False, "user": {"name": "A", "login": "a", "password": "longenough"},
                 "hostname": "x", "timezone": "UTC", "locale": "en_US.UTF-8", "keymap": "us"}
