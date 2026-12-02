@@ -44,7 +44,9 @@ to the live desktop, the live session starts Orca by itself (`labyrinth-live-scr
 the Super+Alt+S switch) and reads the installer, and the installer finds the screen reader ticked; after the other entries
 Orca does not start. The installed system has none of the entry's units, helper or packages (espeakup, livecd-sounds,
 alsa-utils), nor the live screen reader's unit, nor archiso's start-up image hooks (mkinitcpio-archiso), and its images still
-build and start. The entries without speech start no `systemd-udev-settle.service` (`systemd-analyze blame` does not list
+build and start. After an install from a normal entry, GRUB's menu has "Memory Tester (memtest86+)" and it starts, and
+`pacman -Qk memtest86+-efi` finds no missing files; after an install from the "run from memory" entry, the installer's last
+page notes that memtest86+-efi's next update (or `sudo pacman -S memtest86+-efi`) brings its files. The entries without speech start no `systemd-udev-settle.service` (`systemd-analyze blame` does not list
 it): the unmuter waits for udev itself, only when its condition holds.
 
 ## Done

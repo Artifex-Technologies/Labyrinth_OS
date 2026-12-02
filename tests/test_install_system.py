@@ -560,5 +560,33 @@ class LiveMediumPackages(unittest.TestCase):
         self.assertRegex(self.read(conf_d, "archiso.conf"), adds, "the pattern finds the live image's own line")
 
 
+
+class MemoryTester(unittest.TestCase):
+    """LAB-82: installed systems keep memtest86+-efi, and GRUB's "Memory Tester" entry is there from the first start: the
+    installer integration names the package in boot_files_from_medium, so Yggdrasil's install program copies its .efi files
+    from the medium's /boot/memtest86+ (where mkarchiso puts them; it empties the image's /boot) into the new system's /boot,
+    checked against the package's record, before the boot menu is written. Reads the files only."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_installer_takes_its_boot_files_from_the_medium(self):
+        self.assertEqual(conf_values()["boot_files_from_medium"].split(), ["memtest86+-efi"])
+        self.assertIn("memtest86+-efi", self.read("profile", "packages.base").split("\n"), "in every image")
+        self.assertNotIn("memtest86+", self.read("packages", "tools", "src", "install_cleanup.rs"), "the clean-up keeps it")
+        # the medium's own entry starts the copy mkarchiso put in the medium's /boot/memtest86+, the package's path, which the
+        # install program looks for under the medium
+        entry = self.read("profile", "efiboot", "loader", "entries", "04-archiso-memtest86+x64.conf")
+        self.assertRegex(entry, r"(?m)^efi\s+/boot/memtest86\+/memtest86x64\.efi$")
+
+    def test_yggdrasils_install_program_reads_the_key(self):
+        conf = os.path.join(YGG, "packages", "install-system", "src", "conf.rs")
+        if not os.path.isfile(conf):
+            self.skipTest(f"no Yggdrasil checkout at {YGG}")
+        with open(conf, encoding="utf-8") as f:
+            self.assertIn('conf.text("boot_files_from_medium")', f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

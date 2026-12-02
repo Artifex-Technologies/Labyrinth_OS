@@ -53,7 +53,10 @@ tell the other side.
   this repository for someone with an account) and adds Labyrinth's self-check and package list to it.
 - **Who uses it:** Yggdrasil (Settings, Agora, the installer, the panel).
 - **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files` (since
-  2026-11-26), so updates bring a changed file. The installer's file stays on the live medium only.
+  2026-11-26), so updates bring a changed file. The installer's file stays on the live medium only. It names `memtest86+-efi`
+  in `boot_files_from_medium` (the package's .efi files copied from the medium's /boot into the installed system's, checked
+  against its record): Yggdrasil `803a087` and later; an older one ignores the key, and an installed system then has no
+  memory tester entry in GRUB until the package's next update.
 
 ## Optional parts and component ids the desktop names
 

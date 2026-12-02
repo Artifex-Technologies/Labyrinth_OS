@@ -80,7 +80,8 @@ dosfstools
 zram-generator
 mkinitcpio
 # live medium: archiso's initramfs hooks (labyrinth-install-cleanup removes them from the installed system) and the UEFI
-# memory tester
+# memory tester, which installed systems keep: the installer copies its .efi files from the medium's /boot (mkarchiso empties
+# the image's), so GRUB's "Memory Tester" entry is there from the first start (labyrinth-installer.conf)
 mkinitcpio-archiso
 memtest86+-efi
 # live medium only, for its boot entry with speech (accessibility=on): espeakup reads the text console aloud; archiso's
