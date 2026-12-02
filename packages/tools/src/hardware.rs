@@ -1,12 +1,14 @@
 //! labyrinth-hardware-setup [--dry-run] [--if-changed]: the drivers and device tools this computer needs, and no others: the
 //! graphics drivers its chips need (the gpu module decides: installed first, then the other vendors' removed), NVIDIA's
-//! sleep services and power setting only with NVIDIA, GPU switching for two graphics chips, ASUS's tools. The installer runs
-//! it on the installed system (the image carries every driver and installs offline); labyrinth-hardware-setup.service runs
+//! sleep services and power setting only with NVIDIA, GPU switching for two graphics chips, ASUS's tools. The install runs
+//! it on the installed system from labyrinth-install-cleanup, before the start-up images are built (the image carries every
+//! driver and installs offline): Yggdrasil's install then has its folder of masked pacman hooks in /run, and every pacman
+//! here is given it (`--hookdir`), so the images are built once, afterwards; labyrinth-hardware-setup.service runs
 //! it at each start with --if-changed, which does nothing while the chips match the record of the last run
 //! (/var/lib/labyrinth/hardware-chips), so a swapped card gets its driver and loses the old one, and the start-up images are
 //! rebuilt for the new chips (their drivers and firmware were chosen for the old ones). Output and calls go to
-//! /var/log/labyrinth-hardware.log. LABYRINTH_HW_SYS, LABYRINTH_HW_MODULES and LABYRINTH_HW_RECORD (tests only) are another
-//! /sys, /usr/lib/modules and record.
+//! /var/log/labyrinth-hardware.log. LABYRINTH_HW_SYS, LABYRINTH_HW_MODULES, LABYRINTH_HW_RECORD and LABYRINTH_HW_HOOKS
+//! (tests only) are another /sys, /usr/lib/modules, record and hook folder.
 
 use crate::gpu;
 use crate::sh::{self, Io};
@@ -15,6 +17,9 @@ const LOG: &str = "/var/log/labyrinth-hardware.log";
 /// The display controllers at the last run that finished.
 const RECORD: &str = "/var/lib/labyrinth/hardware-chips";
 const NVIDIA_POWER: &str = "/etc/modprobe.d/labyrinth-nvidia-power.conf";
+/// Yggdrasil's install's folder of masked pacman hooks (the start-up images' own), there only while the install's clean-up
+/// runs.
+const INSTALL_HOOKS: &str = "/run/yggdrasil-install/hooks";
 
 struct Ctx {
     dry: bool,
@@ -71,6 +76,15 @@ pub fn main(args: &[String]) -> i32 {
     let sys = env_or("LABYRINTH_HW_SYS", "/sys");
     let modules = env_or("LABYRINTH_HW_MODULES", "/usr/lib/modules");
     let record = env_or("LABYRINTH_HW_RECORD", RECORD);
+    // during the install: the system's own hook folder and the install's, whose same-named hook wins (masked); without
+    // --hookdir pacman reads /etc/pacman.d/hooks, so it is named first
+    let hooks = env_or("LABYRINTH_HW_HOOKS", INSTALL_HOOKS);
+    let hookdirs: Vec<&str> = if sh::is_dir(&hooks) { vec!["--hookdir", "/etc/pacman.d/hooks", "--hookdir", &hooks] } else { vec![] };
+    let pacman = |op: &[&'static str]| -> Vec<&str> {
+        let mut v: Vec<&str> = op.to_vec();
+        v.extend(&hookdirs);
+        v
+    };
     let flags: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let c = Ctx { dry: flags.contains(&"--dry-run") };
 
@@ -111,7 +125,7 @@ pub fn main(args: &[String]) -> i32 {
     let mut done = true;
     if !plan.install.is_empty() {
         c.say(&format!("installing the drivers these chips need: {}", plan.install.join(" ")));
-        let mut argv = vec!["pacman", "-S", "--needed", "--noconfirm"];
+        let mut argv = pacman(&["pacman", "-S", "--needed", "--noconfirm"]);
         argv.extend(plan.install.iter().map(String::as_str));
         if !c.run(&argv) {
             c.say("could not install them (no internet?): nothing is removed, and the next start tries again");
@@ -131,12 +145,14 @@ pub fn main(args: &[String]) -> i32 {
     }
     if done && !plan.remove.is_empty() {
         c.say(&format!("removing the drivers no chip here needs: {}", plan.remove.join(" ")));
-        let mut argv = vec!["pacman", "-Rns", "--noconfirm"];
+        let mut argv = pacman(&["pacman", "-Rns", "--noconfirm"]);
         argv.extend(plan.remove.iter().map(String::as_str));
         if !c.run(&argv) {
             // something else needs one of them: each on its own, so the rest still goes
             for p in &plan.remove {
-                if !c.run(&["pacman", "-Rns", "--noconfirm", p]) {
+                let mut one = pacman(&["pacman", "-Rns", "--noconfirm"]);
+                one.push(p);
+                if !c.run(&one) {
                     c.say(&format!("kept {p}: another package needs it"));
                 }
             }
@@ -156,7 +172,7 @@ pub fn main(args: &[String]) -> i32 {
         let pk: Vec<&str> = ASUS.into_iter().filter(|p| have.contains(*p)).collect();
         if !pk.is_empty() {
             c.say(&format!("not an ASUS computer: removing {}", pk.join(" ")));
-            let mut argv = vec!["pacman", "-Rns", "--noconfirm"];
+            let mut argv = pacman(&["pacman", "-Rns", "--noconfirm"]);
             argv.extend(&pk);
             c.run(&argv);
         }

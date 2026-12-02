@@ -40,6 +40,8 @@ fn world(chips: &[(&str, &str)], installed: &[&str], install_works: bool) -> Wor
         ("LABYRINTH_HW_SYS".into(), d.p("sys")),
         ("LABYRINTH_HW_MODULES".into(), d.p("modules")),
         ("LABYRINTH_HW_RECORD".into(), d.p("record")),
+        // not during an install (no such folder)
+        ("LABYRINTH_HW_HOOKS".into(), d.p("no-hooks")),
     ];
     World { d, env }
 }
@@ -99,6 +101,32 @@ fn one_package_query_for_every_name() {
     assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-vulkan-intel".to_string()), "steam is installed: {:?}", w.calls());
     assert!(said.contains("not an ASUS computer: removing asusctl"), "{said}");
     assert!(w.calls().contains(&"pacman -Rns --noconfirm asusctl".to_string()), "{:?}", w.calls());
+}
+
+/// During Yggdrasil's install (its folder of masked hooks is there): every pacman transaction gets the system's hook folder
+/// and the install's, so the start-up images are not rebuilt for each removal (LAB-66 step 6).
+#[test]
+fn during_the_install_pacman_skips_the_image_hook() {
+    let mut w = world(
+        &[INTEL],
+        &["steam", "nvidia-utils", "lib32-nvidia-utils", "linux-cachyos-nvidia-open", "vulkan-intel", "intel-media-driver", "asusctl"],
+        true,
+    );
+    let hooks = w.d.p("install-hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    w.env.retain(|(k, _)| k != "LABYRINTH_HW_HOOKS");
+    w.env.push(("LABYRINTH_HW_HOOKS".into(), hooks.clone()));
+    w.run(&[]);
+    let flags = format!("--hookdir /etc/pacman.d/hooks --hookdir {hooks}");
+    let calls = w.calls();
+    for call in [
+        format!("pacman -S --needed --noconfirm {flags} lib32-vulkan-intel"),
+        format!("pacman -Rns --noconfirm {flags} lib32-nvidia-utils linux-cachyos-nvidia-open nvidia-utils"),
+        format!("pacman -Rns --noconfirm {flags} asusctl"),
+    ] {
+        assert!(calls.contains(&call), "{call} not in {calls:?}");
+    }
+    assert!(!calls.iter().any(|c| c.starts_with("mkinitcpio")), "{calls:?}");
 }
 
 #[test]

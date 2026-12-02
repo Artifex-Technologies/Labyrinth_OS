@@ -1,9 +1,10 @@
 //! labyrinth-install-bootfinish: the installer's last step, run inside the installed system after GRUB is in place. The bash
 //! script of the same name with the same steps, output, calls and exit code: the boot menu must be usable (the one fatal check),
 //! then services, the firewall's defaults, zram, the boot menu's settings, hibernation (a swap file on its own subvolume),
-//! drivers for this hardware, snapshots, one new grub.cfg and the boot menu theme, each of which may fail with a warning only.
+//! snapshots, one new grub.cfg and the boot menu theme, each of which may fail with a warning only. (The drivers for this
+//! hardware come earlier, from labyrinth-install-cleanup, before the start-up images are built.)
 //!
-//! The programs (systemctl, pacman, findmnt, btrfs, snapper, grub-mkconfig, labyrinth-hardware-setup, the theme) are started
+//! The programs (systemctl, pacman, findmnt, btrfs, snapper, grub-mkconfig, the theme) are started
 //! with their arguments; the edits of /etc/default/grub, ufw's files and /etc/fstab (the script's sed -i, grep and >>), the
 //! swap size (awk on /proc/meminfo, df) and the file writes are done here.
 //!
@@ -385,11 +386,6 @@ pub fn main() -> i32 {
 
     if hibernate().is_err() {
         warn("hibernate not set up");
-    }
-
-    // drivers and device tools for this computer: what the hardware does not need is removed (offline)
-    if sh::have("labyrinth-hardware-setup") && sh::status(&["labyrinth-hardware-setup"]) != 0 {
-        warn("hardware setup did not finish (see /var/log/labyrinth-hardware.log)");
     }
 
     // 2c. snapshots: snapper on the root subvolume, grub-btrfs for the boot menu

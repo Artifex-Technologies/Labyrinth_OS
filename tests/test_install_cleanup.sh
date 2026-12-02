@@ -16,7 +16,11 @@ if [[ -z $script ]]; then
   echo "SKIP: labyrinth-install-cleanup is not built (cargo build --release in packages/tools) and LABYRINTH_CLEANUP is not set"
   exit 0
 fi
-run() { "$script"; }
+# labyrinth-hardware-setup must never run against a mock root: a stand-in that says so if it is started
+stubs=$(mktemp -d)
+printf '#!/bin/sh\necho started >> %s/hardware-setup-ran\n' "$stubs" >"$stubs/labyrinth-hardware-setup"
+chmod +x "$stubs/labyrinth-hardware-setup"
+run() { PATH="$stubs:$PATH" "$script"; }
 pass=0; failn=0
 ok()   { printf 'PASS %s\n' "$1"; pass=$((pass+1)); }
 bad()  { printf 'FAIL %s\n' "$1"; failn=$((failn+1)); }
@@ -94,6 +98,9 @@ r=$(mkroot ""); mkdir -p "$r/usr/lib/modules/x"; printf 'a|b;c\n' >"$r/usr/lib/m
 LABYRINTH_ROOT=$r run >/dev/null 2>&1; rc=$?
 check "rejects odd pkgbase" "[ $rc -ne 0 ]"
 rm -rf "$r"
+
+check "hardware setup never ran against a mock root" "[ ! -e $stubs/hardware-setup-ran ]"
+rm -rf "$stubs"
 
 printf '\n%d passed, %d failed\n' "$pass" "$failn"
 [ "$failn" -eq 0 ]

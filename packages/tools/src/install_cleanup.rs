@@ -1,6 +1,8 @@
 //! labyrinth-install-cleanup: runs inside the installed system right after the installer copied the live image onto the disk.
 //! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules), seeds /etc/skel,
-//! puts the kernels back in /boot and writes a stock initramfs preset for each, and adds the resume and snapshot-overlay hooks.
+//! puts the kernels back in /boot and writes a stock initramfs preset for each, adds the resume and snapshot-overlay hooks, and
+//! then runs labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the
+//! images' pacman hook meanwhile, so a computer that loses drivers no longer builds its images twice).
 //! The bash script of the same name with the same steps, output, files, calls and exit codes; LABYRINTH_ROOT (tests only)
 //! puts a folder in front of every path, as it did.
 //!
@@ -249,6 +251,14 @@ fn run(r: &str) -> Res {
     let f = format!("{conf_d}/labyrinth-snapshot-overlay.conf");
     sh::write(&f, OVERLAY.as_bytes()).map_err(|e| fail(&format!("cannot write {f}"), e))?;
     say("added the snapshot overlay hook drop-in");
+
+    // 7. the drivers and device tools this computer needs, and no others, now that the presets are written and before the
+    // installer builds the start-up images: its folder of masked pacman hooks (/run/yggdrasil-install/hooks) is there while
+    // this runs, and labyrinth-hardware-setup gives it to pacman, so the images are built once, for the drivers that stay
+    // (NVIDIA's power setting is in modprobe.d by then too). Never against a mock root.
+    if r.is_empty() && sh::have("labyrinth-hardware-setup") && sh::status(&["labyrinth-hardware-setup"]) != 0 {
+        say("WARNING: hardware setup did not finish (see /var/log/labyrinth-hardware.log)");
+    }
     Ok(())
 }
 
