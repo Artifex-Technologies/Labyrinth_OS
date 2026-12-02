@@ -205,7 +205,7 @@ rollback until 2026-11-15; git has them), and Sarina's integration file names th
 
 Found while measuring: on my PC `~/.local/bin` comes first in the desktop's PATH and still held a Python
 `labyrinth-ask-sarina` and a dev build of `sarina` from 2026-11-10, so Super+S ran those and not `/usr/bin/sarina-voice`. They
-move to a dated folder (`~/.local/lib/labyrinth-py-backup/2026-11-11/`); a week later that folder goes.
+were taken out of `~/.local/bin` and are gone.
 
 Spoken answers are one or two short sentences now (the rules file and Sarina's spoken brief), and a spoken question skips the
 model's hidden thinking (`LABYRINTH_VOICE_THINK=off`, the default now; `computer` or `on` in `sarina.env` bring it back).
