@@ -1,7 +1,8 @@
 //! labyrinth-install-bootfinish: the installer's last step, run inside the installed system after GRUB is in place. The bash
 //! script of the same name with the same steps, output, calls and exit code: the boot menu must be usable (the one fatal check),
 //! then services, the firewall's defaults, zram, the boot menu's settings, hibernation (a swap file on its own subvolume),
-//! snapshots, one new grub.cfg and the boot menu theme, each of which may fail with a warning only. (The drivers for this
+//! snapshots, and one new grub.cfg, written by the boot menu theme (a plain one only when the theme cannot be installed),
+//! each of which may fail with a warning only. (The drivers for this
 //! hardware come earlier, from labyrinth-install-cleanup, before the start-up images are built.)
 //!
 //! The programs (systemctl, pacman, findmnt, btrfs, snapper, grub-mkconfig, the theme) are started
@@ -422,8 +423,22 @@ pub fn main() -> i32 {
         warn("root is not btrfs or snapper is missing; skipping snapshots");
     }
 
-    // 2d. one grub.cfg for all of the above; the installer's is kept if this fails
-    if sh::is_file(DEFAULT_GRUB) {
+    // 2d. one grub.cfg for all of the above, with os-prober once (LAB-66): the theme's installer writes it; it puts the old
+    // menu and settings back when its result is unusable, and then a plain one is written; the installer's is kept if that
+    // fails too
+    let themed = if sh::executable(GRUB_THEME) && sh::have("rsvg-convert") {
+        if sh::status(&[GRUB_THEME]) == 0 {
+            say("boot menu theme installed");
+            true
+        } else {
+            warn("could not install the boot menu theme; writing a plain menu");
+            false
+        }
+    } else {
+        warn("labyrinth-grub-theme or rsvg-convert is missing; plain boot menu");
+        false
+    };
+    if !themed && sh::is_file(DEFAULT_GRUB) {
         let new = "/boot/grub/grub.cfg.new";
         if sh::quiet(&["grub-mkconfig", "-o", new]) && sh::grep(new, menuentry) {
             match std::fs::rename(new, CFG) {
@@ -434,17 +449,6 @@ pub fn main() -> i32 {
             let _ = sh::rm_f(new);
             warn("could not regenerate grub.cfg; keeping the installer's (no hibernate until it is regenerated)");
         }
-    }
-
-    // 2e. the boot menu theme: it puts the old menu back itself when the result is unusable
-    if sh::executable(GRUB_THEME) && sh::have("rsvg-convert") {
-        if sh::status(&[GRUB_THEME]) == 0 {
-            say("boot menu theme installed");
-        } else {
-            warn("could not install the boot menu theme (the plain menu stays)");
-        }
-    } else {
-        warn("labyrinth-grub-theme or rsvg-convert is missing; plain boot menu");
     }
     0
 }

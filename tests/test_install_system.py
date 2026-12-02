@@ -50,10 +50,15 @@ class TheIntegrationFile(unittest.TestCase):
         self.assertEqual(c["command"], "/usr/bin/yggdrasil-install-system")
         # Labyrinth's own steps come with the labyrinth-tools package (/usr/bin), which the image installs
         pkgbuild = open(os.path.join(ROOT, "packages", "pkgbuilds", "labyrinth-tools", "PKGBUILD")).read()
-        for key in ("cleanup", "finish", "boot_menu_theme"):
+        for key in ("cleanup", "finish"):
             name = os.path.basename(c[key])
             self.assertEqual(c[key], "/usr/bin/" + name, key)
             self.assertRegex(pkgbuild, r"\b%s\b" % re.escape(name), f"{key}: labyrinth-tools installs {name}")
+        # the menu's look comes from the last checks (after their settings and os-prober), not as a third menu (LAB-66)
+        self.assertNotIn("boot_menu_theme", c)
+        bootfinish = open(os.path.join(ROOT, "packages", "tools", "src", "bootfinish.rs")).read()
+        self.assertIn("/usr/bin/labyrinth-grub-theme", bootfinish)
+        self.assertRegex(pkgbuild, r"\blabyrinth-grub-theme\b")
         for key in ("browsers", "extras", "components"):
             self.assertTrue(os.path.isfile(AIROOTFS + c[key]), f"{key}: {c[key]} is on the medium")
         self.assertIn("nvidia_drm.modeset=1", c["kernel_options"].split())
