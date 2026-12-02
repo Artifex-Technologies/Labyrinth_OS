@@ -38,7 +38,7 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 | Tablet mode and rotation | Folding the screen back flips the tablet-mode switch (thinkpad_acpi's "ThinkPad Extra Buttons"); `/usr/lib/yggdrasil/tablet watch` then turns the screen with the accelerometer (iio-sensor-proxy, on the ISO), the touchscreen and pen with it, and shows the on-screen keyboard while no keyboard is plugged in. Settings > Displays > Tablet mode: Lock rotation, On-screen keyboard. | Yggdrasil `934c24e` |
 | On-screen keyboard | wvkbd from the AUR | component `on-screen-keyboard`, ticked when the computer has a tablet-mode switch |
 | Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (off until I turn it on; an administrator's password to change; the password always works too). The lock screen and password boxes still take the password only (planned: Yggdrasil docs/DESKTOP.md). | component `fingerprint`, ticked when a reader libfprint supports is plugged in; Yggdrasil `934c24e` |
-| Firmware updates | Not on the ISO: fwupd is not installed. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. | not offered yet |
+| Firmware updates | fwupd, not on the ISO: the installer offers it under Devices, ticked on a laptop, with a Thunderbolt controller, or with a fingerprint reader fwupd updates; Agora has it too. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. Settings > General > Software Update > Firmware lists the updates and installs one at a time (no restart by itself); Refresh fetches LVFS's list, only when pressed. | component `firmware-updates`; Yggdrasil `b18bcc6`, `be69006` |
 
 ### The fingerprint reader
 

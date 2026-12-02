@@ -33,6 +33,7 @@ the machine only when that cannot be reached.
 | `daedalus-cad` | Daedalus CAD, Artifex's SketchUp-style modeler | From the package repository |
 | `icarus` | Icarus, Artifex's vehicle diagnostics and tuning app (OBD adapters, trouble codes, live data, ECU maps) | From the package repository; brings a udev rule (uaccess) for tuners with no Linux driver of their own. No emissions deletes, no immobilizer or odometer changes |
 | Devices: `logitech`, `gaming-mice`, `razer`, `ckb-next`, `xbox-controllers`, `hp-printers` | Solaar; Piper + libratbag; OpenRazer; ckb-next (Corsair); xpadneo; HPLIP | Not on the ISO: the installer offers them (ticked when such a USB device is plugged in) and installs them at the first login. Razer and xpadneo bring dkms and both kernels' headers, which only drivers built on the machine need |
+| Devices: `firmware-updates` | fwupd, from Arch's `extra` repository (CachyOS's rebuild of it where that comes first): firmware for the BIOS, Thunderbolt, docks, fingerprint readers, disks and more from the Linux Vendor Firmware Service (LVFS, no account) | Not on the ISO. Ticked on a laptop, with a Thunderbolt or USB4 controller (`/sys/bus/thunderbolt/devices/domain0`), or with a fingerprint reader fwupd 2.1.10 updates (by exact USB id). Set after the install to share no firmware with other computers on the network (`P2pPolicy=nothing`; passim, which fwupd brings, would offer it). Settings > General > Software Update > Firmware lists and installs the updates (Yggdrasil's docs/APPS_SETTINGS.md) |
 | This laptop: `fingerprint`, `thermald`, `on-screen-keyboard` | fprintd + libfprint; thermald; wvkbd (AUR) | Not on the ISO. Ticked by the hardware: a fingerprint reader libfprint supports (by exact USB id), an Intel laptop whose firmware does not run the cooling itself (not a ThinkPad with DYTC: thermald stops there), a tablet-mode switch. Installing fprintd changes nothing in PAM; fingerprint for sudo is a switch in Settings > Users, off until I turn it on. See HARDWARE.md |
 | `local-ai` | Ollama for Sarina (CUDA on NVIDIA, Vulkan otherwise), with Labyrinth's settings for it (`labyrinth-ollama-tuning`) | Not in the image (~6 GB with CUDA); Sarina offers to install it on first use. Competes with games for GPU memory |
 
@@ -92,8 +93,10 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
 
 The installer's **Optional software** page (`/usr/share/labyrinth/installer-extras.json`) offers Sarina and Heimdall under "AI
 and security", the device components under "Devices", each ticked when such a USB device is plugged in, and a laptop's under
-"This laptop", ticked by what the computer is (`chosen_if_machine`: processor maker, battery, tablet-mode switch) or by the
-exact reader (`chosen_if_usb` with vendor:product). Where a maker also makes other things, its id counts only for its kind of device
+"This laptop", ticked by what the computer is (`chosen_if_machine`: processor maker, battery, tablet-mode switch, a path that
+must not or must exist) or by the exact reader (`chosen_if_usb` with vendor:product). `chosen_if_machine` may be a list of
+rules of which any one will do: Firmware updates (fwupd) is ticked on a laptop or with a Thunderbolt controller, and by the
+fingerprint readers whose firmware fwupd updates. Where a maker also makes other things, its id counts only for its kind of device
 (`usb_kind`, read from the device's USB interfaces): Logitech and Corsair for keyboards and mice, the gaming-mouse makers for mice
 (plus the exact mice libratbag supports from smaller makers), HP for printers, Microsoft for Xbox controllers. So a Corsair fan
 controller does not tick ckb-next, and a HyperX mouse (HP's vendor id) does not tick HPLIP. HP scanners without a printer part are

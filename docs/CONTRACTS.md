@@ -55,6 +55,19 @@ tell the other side.
 - **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files` (since
   2026-11-26), so updates bring a changed file. The installer's file stays on the live medium only.
 
+## Optional parts and component ids the desktop names
+
+- **What:** `profile/airootfs/usr/share/labyrinth/installer-extras.json`, the installer's optional parts and the installed
+  system's device list (Yggdrasil's installer and its device offers read it, through `labyrinth-installer.conf`'s `extras` and
+  `labyrinth-packages.conf`'s `devices`), in the shape Yggdrasil's docs/INSTALLER.md defines. The `firmware-updates` entry
+  uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller): Yggdrasil `be69006` and
+  later; an older one ticks it only by its fingerprint readers. And the component and Agora entry ids that Yggdrasil's
+  Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
+  when this computer's offers list it), `kairos` and `frame-generation` (Games).
+- **Who uses it:** Yggdrasil (the installer, `yggdrasil-device-offers`, Settings).
+- **Where:** components.json, installer-extras.json and agora/catalog.json under `profile/airootfs/usr/share/labyrinth/`.
+  Renaming one of those ids changes Yggdrasil's Settings in the same push.
+
 ## Sarina's voice unit and settings
 
 - **What:** the user unit `labyrinth-voiced.service` starts `/usr/bin/sarina-voiced` (Sarina's voice service); the image's

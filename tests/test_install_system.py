@@ -3,6 +3,7 @@ lists, and labyrinth-first-components. The install program itself is Yggdrasil's
 its own tests are in Yggdrasil's packages/install-system); the tests that run it load the Python script it replaced, which
 Yggdrasil kept for a rollback until 2026-11-15, from git, so they need a Yggdrasil checkout with that commit next to this
 repository (or YGGDRASIL_DIR) and are skipped without one. python tests/test_install_system.py"""
+import json
 import os
 import re
 import subprocess
@@ -211,7 +212,7 @@ class Extras(unittest.TestCase):
         # a maker's id counts only for its kind of device where the maker makes other things too (Yggdrasil's device_offers)
         kinds = {e["id"]: e.get("usb_kind") for e in devices}
         self.assertEqual(kinds, {"logitech": "input", "gaming-mice": "mouse", "razer": None, "ckb-next": "input",
-                                 "xbox-controllers": "gamepad", "hp-printers": "printer"},
+                                 "xbox-controllers": "gamepad", "hp-printers": "printer", "firmware-updates": None},
                          "a Corsair fan controller is no keyboard, a HyperX mouse (HP's id) no printer, a webcam no mouse")
         mice = next(e for e in devices if e["id"] == "gaming-mice")["chosen_if_usb"]
         self.assertTrue({"046d", "1038", "1e7d", "0b05", "258a:0036"} <= set(mice), "libratbag's makers")
@@ -268,6 +269,71 @@ class Extras(unittest.TestCase):
             self.assertEqual(inst.check_plan(dict(base, extras="sarina")), "unknown optional part chosen")
         finally:
             inst.EXTRAS_FILE = old
+
+
+class FirmwareUpdates(unittest.TestCase):
+    """fwupd (LAB-17): a component from Arch's repositories, never on the medium, offered under Devices and ticked by the
+    hardware that gets firmware from LVFS. Reads the JSON files only, so it runs without a Yggdrasil checkout."""
+
+    def setUp(self):
+        with open(EXTRAS, encoding="utf-8") as f:
+            self.extras = json.load(f)["extras"]
+        with open(COMPONENTS, encoding="utf-8") as f:
+            self.comps = json.load(f)
+        self.entry = next(e for e in self.extras if e["id"] == "firmware-updates")
+        self.comp = next(c for c in self.comps["components"] if c["id"] == "firmware-updates")
+
+    def test_the_component_is_fwupd_from_arch_and_shares_nothing(self):
+        c = self.comp
+        self.assertEqual(c["packages"], ["fwupd"])
+        self.assertFalse(c.get("aur") or c.get("pkgbuild") or c.get("unverified_packages") or c.get("iso_packages"),
+                         "Arch's own package: no AUR build, no recipe of ours")
+        self.assertIn(["fwupdtool", "modify-config", "fwupd", "P2pPolicy", "nothing"], c["after_install"],
+                      "passim, which fwupd pulls in, would offer downloaded firmware to the local network")
+        self.assertFalse(c["proprietary"])
+        self.assertFalse(any("firmware-updates" in p for p in self.comps["presets"].values()), "in no preset: never on an ISO")
+        with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:
+            self.assertNotIn("fwupd", f.read().split(), "device software is only online")
+
+    def test_offered_under_devices_and_ticked_by_the_hardware(self):
+        e = self.entry
+        self.assertEqual((e["group"], e["name"], e["components"]), ("Devices", "Firmware updates (fwupd, LVFS)", ["firmware-updates"]))
+        self.assertNotIn("chosen_if_exists", e)
+        self.assertNotIn("chosen", e)
+        # any one of: a laptop, a Thunderbolt or USB4 controller (Yggdrasil's device offers since 2026-12-02)
+        self.assertEqual(e["chosen_if_machine"], [{"battery": True}, {"present": "/sys/bus/thunderbolt/devices/domain0"}])
+        # the fingerprint readers fwupd 2.1.10 updates (its elanfp, goodix-moc and synaptics-prometheus quirks), by exact device
+        fp = e["chosen_if_usb"]
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", v) for v in fp), "never a whole maker: they make touchpads too")
+        self.assertEqual(fp, sorted(set(fp)))
+        self.assertEqual(len(fp), 37)
+        self.assertTrue({"06cb:00fc", "27c6:6594", "04f3:0c7e"} <= set(fp))
+        self.assertNotIn("usb_kind", e)
+        devices = [x["id"] for x in self.extras if x.get("group") == "Devices"]
+        self.assertEqual(devices[-1], "firmware-updates", "after the vendors' tools, before This laptop")
+
+    def test_every_machine_rule_uses_keys_yggdrasil_knows(self):
+        known = {"cpu_vendor", "battery", "tablet_switch", "absent", "present"}
+        for e in self.extras:
+            rules = e.get("chosen_if_machine")
+            if rules is None:
+                continue
+            rules = rules if isinstance(rules, list) else [rules]
+            self.assertTrue(rules, e["id"])
+            for r in rules:
+                self.assertTrue(r and set(r) <= known, (e["id"], r))
+                for k in ("absent", "present"):
+                    self.assertTrue(r.get(k, "/").startswith("/"), (e["id"], k))
+
+    def test_agora_and_the_docs_name_it(self):
+        with open(os.path.join(AIROOTFS, "usr", "share", "labyrinth", "agora", "catalog.json"), encoding="utf-8") as f:
+            catalog = json.load(f)
+        apps = catalog["apps"] if isinstance(catalog, dict) else catalog
+        entry = next(a for a in apps if a["id"] == "firmware-updates")
+        self.assertEqual(entry["source"], {"type": "component", "id": "firmware-updates"}, "Settings opens Agora at this id")
+        with open(os.path.join(ROOT, "docs", "COMPONENTS.md"), encoding="utf-8") as f:
+            doc = f.read()
+        self.assertRegex(doc, r"\| `firmware-updates` \| [0-9.]+ MiB \| 4 \|", "its size, worked out like the others")
 
 
 if __name__ == "__main__":
