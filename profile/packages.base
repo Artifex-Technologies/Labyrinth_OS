@@ -102,8 +102,7 @@ labyrinth-keyring
 labyrinth-system-files
 # the AUR helper: Agora installs AUR apps (Proton Pass, Proton Mail, VS Code...) and takes their updates with it
 yay
-# what the desktop's own programs use: Night Light's helper, screenshots, the clipboard, media keys, the browser
-hyprsunset
+# what the desktop's own programs use: screenshots, the clipboard, media keys, the browser
 grim
 slurp
 wl-clipboard
