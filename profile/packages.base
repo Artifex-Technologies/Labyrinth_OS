@@ -144,6 +144,9 @@ yggdrasil-portal
 yggdrasil-agora
 yggdrasil-calculator
 yggdrasil-taskmanager
+# Event Viewer: the journal, kernel, sign-in and sudo events and the package log, in Windows' Event Viewer's layout (Settings >
+# System > Tools, the start menu, Minos's menu)
+yggdrasil-events
 # the leak watch: a warning when a program's memory keeps growing (a timer; nothing stays running)
 yggdrasil-leakwatch
 # the crash watch (a user service, off until turned on): a notice when one of your programs crashes, "Ask Sarina" when she is
