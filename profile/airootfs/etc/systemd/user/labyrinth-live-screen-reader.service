@@ -1,0 +1,19 @@
+# Live medium only (labyrinth-install-cleanup removes it, and scripts/build.sh's link to it, from the installed system): after
+# the boot entry with speech (accessibility=on on the kernel line) the live desktop starts the screen reader by itself, so the
+# installer can be heard without first finding Super+Alt+S. It runs the desktop's own switch, the program that shortcut runs
+# (Yggdrasil's yggdrasil-screen-reader: it starts Orca when none runs). Orca stays in this unit until the session ends, or
+# until the shortcut stops it.
+[Unit]
+Description=Screen reader after the boot entry with speech
+ConditionKernelCommandLine=accessibility=on
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# the switch's exit code is its notification's, which fails while the panel is not up yet: Orca runs either way
+ExecStart=-/usr/bin/yggdrasil-screen-reader
+
+[Install]
+WantedBy=xdg-desktop-autostart.target

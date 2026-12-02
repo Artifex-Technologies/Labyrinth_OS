@@ -17,9 +17,10 @@
 /usr/share/applications/labyrinth-install.desktop
 /usr/share/yggdrasil/integrations/labyrinth-installer.conf
 /etc/udev/rules.d/65-labyrinth-live-bfq.rules
-# the boot entry with speech: archiso's units and their helper
+# the boot entry with speech: archiso's units and their helper, and the live desktop's screen reader
 /etc/systemd/system/livecd-alsa-unmuter.service
 /etc/systemd/system/livecd-talk.service
+/etc/systemd/user/labyrinth-live-screen-reader.service
 /usr/local/bin/livecd-sound
 /usr/local/share/livecd-sound/*
 

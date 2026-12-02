@@ -56,6 +56,12 @@ mkroot() {  # $1 = list of kernel pkgbases
   printf '#!/usr/bin/env bash\n' >"$r/usr/local/bin/livecd-sound"
   printf 'x\n' >"$r/usr/local/share/livecd-sound/asound.conf.in"
   printf 'GPL\n' >"$r/usr/local/share/livecd-sound/LICENSE"
+  # the live desktop's screen reader after it, and a user unit every account keeps (components' enable_global)
+  mkdir -p "$r/etc/systemd/user/xdg-desktop-autostart.target.wants" "$r/etc/systemd/user/default.target.wants"
+  printf '[Unit]\n' >"$r/etc/systemd/user/labyrinth-live-screen-reader.service"
+  ln -s /etc/systemd/user/labyrinth-live-screen-reader.service \
+    "$r/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service"
+  ln -s /usr/lib/systemd/user/yggdrasil-weather-record.timer "$r/etc/systemd/user/default.target.wants/yggdrasil-weather-record.timer"
   for k in $1; do
     mkdir -p "$r/usr/lib/modules/6.99-$k"
     printf '%s\n' "$k" >"$r/usr/lib/modules/6.99-$k/pkgbase"
@@ -84,6 +90,8 @@ check "the speech entry's units removed"  "[ ! -e $r/etc/systemd/system/livecd-a
 check "and their links (and the empty wants folder)" "[ ! -L $r/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service ] && [ ! -e $r/etc/systemd/system/sound.target.wants ] && [ ! -L $r/etc/systemd/system/multi-user.target.wants/livecd-talk.service ]"
 check "other services' links kept"       "[ -L $r/etc/systemd/system/multi-user.target.wants/NetworkManager.service ]"
 check "the speech entry's helper removed" "[ ! -e $r/usr/local/bin/livecd-sound ] && [ ! -e $r/usr/local/share/livecd-sound ]"
+check "the live screen reader's unit and link removed" "[ ! -e $r/etc/systemd/user/labyrinth-live-screen-reader.service ] && [ ! -L $r/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service ] && [ ! -e $r/etc/systemd/user/xdg-desktop-autostart.target.wants ]"
+check "other user units' links kept"     "[ -L $r/etc/systemd/user/default.target.wants/yggdrasil-weather-record.timer ]"
 check "desktop config seeded to skel"    "[ -f $r/etc/skel/.config/yggdrasil/appearance.conf ]"
 check "no LTS warning when LTS present"  "! grep -q WARNING <<<\"\$out\""
 rm -rf "$r"

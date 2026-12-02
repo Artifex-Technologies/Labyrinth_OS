@@ -25,7 +25,8 @@ Plasma, SDDM, Calamares) are in this file's git history: `git log -p -- docs/STA
   Erase a disk or choose partitions by hand (beside Windows, keeping its EFI partition); LUKS2 encryption on by default; btrfs with
   snapper and grub-btrfs; GRUB with Labyrinth's theme. Calamares was removed on 2026-11-07 (df5b5a2); there is no fallback installer.
   The stick's boot entry with speech (`accessibility=on`) reads the text console aloud (archiso's units with espeakup, on the live
-  medium only) and makes the installer tick the screen reader, which is otherwise left off; not yet tried by booting an ISO.
+  medium only), starts Orca in the live desktop and makes the installer tick the screen reader, which is otherwise left off; not
+  yet tried by booting an ISO.
 - **Software:** the ISO stays under 4 GB. Vivaldi is the one browser on it. The installer's Browsers page adds others; its Optional
   software page offers Sarina, Heimdall and device software, which install at the first login, online. Agora has the rest
   ([COMPONENTS.md](COMPONENTS.md)).

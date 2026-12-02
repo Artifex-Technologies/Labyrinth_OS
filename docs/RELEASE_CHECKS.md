@@ -40,10 +40,12 @@ stick off its disk list), and an install with a browser ticked that the medium l
 the lists the ISO was built from (`/usr/share/labyrinth/sync`, copied into the live system's `/var/lib/pacman/sync` at start)
 and the live keyring, and installs it without a full upgrade. And the boot menu's entry with speech (`accessibility=on`):
 archiso's `livecd-alsa-unmuter` and `livecd-talk` units start espeakup, which reads the text console aloud, the screen comes back
-to the live desktop, and the installer finds the screen reader ticked; the installed system has none of the entry's units,
-helper or packages (espeakup, livecd-sounds, alsa-utils), nor archiso's start-up image hooks (mkinitcpio-archiso), and
-its images still build and start. The entries without speech start no `systemd-udev-settle.service`
-(`systemd-analyze blame` does not list it): the unmuter waits for udev itself, only when its condition holds.
+to the live desktop, the live session starts Orca by itself (`labyrinth-live-screen-reader.service`, a user unit that runs
+the Super+Alt+S switch) and reads the installer, and the installer finds the screen reader ticked; after the other entries
+Orca does not start. The installed system has none of the entry's units, helper or packages (espeakup, livecd-sounds,
+alsa-utils), nor the live screen reader's unit, nor archiso's start-up image hooks (mkinitcpio-archiso), and its images still
+build and start. The entries without speech start no `systemd-udev-settle.service` (`systemd-analyze blame` does not list
+it): the unmuter waits for udev itself, only when its condition holds.
 
 ## Done
 

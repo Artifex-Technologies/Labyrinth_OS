@@ -130,6 +130,11 @@ ln -sf /usr/lib/systemd/system/serial-getty@.service "$sysd/getty.target.wants/s
 mkdir -p "$sysd/sound.target.wants"
 ln -sf /etc/systemd/system/livecd-alsa-unmuter.service "$sysd/sound.target.wants/livecd-alsa-unmuter.service"
 ln -sf /etc/systemd/system/livecd-talk.service "$sysd/multi-user.target.wants/livecd-talk.service"
+# and the live desktop's screen reader after it (the session's autostart starts it; it checks the word too)
+userd="$profile_build_dir/airootfs/etc/systemd/user"
+mkdir -p "$userd/xdg-desktop-autostart.target.wants"
+ln -sf /etc/systemd/user/labyrinth-live-screen-reader.service \
+  "$userd/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service"
 # Printing is built in (Settings > Printers): CUPS starts when something prints, Avahi finds the printers on the network
 mkdir -p "$sysd/sockets.target.wants"
 ln -sf /usr/lib/systemd/system/cups.socket "$sysd/sockets.target.wants/cups.socket"

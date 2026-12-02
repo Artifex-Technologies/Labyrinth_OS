@@ -1,6 +1,7 @@
 //! labyrinth-install-cleanup: runs inside the installed system right after the installer copied the live image onto the disk.
 //! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules; the units, helper
-//! and packages of its boot entry with speech; archiso's start-up image hooks), seeds /etc/skel,
+//! and packages of its boot entry with speech, and the screen reader the live desktop starts after it; archiso's start-up
+//! image hooks), seeds /etc/skel,
 //! puts the kernels back in /boot and writes a stock initramfs preset for each, adds the resume and snapshot-overlay hooks, and
 //! then runs labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the
 //! images' pacman hook meanwhile, so a computer that loses drivers no longer builds its images twice).
@@ -19,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const LIVE_ONLY: [&str; 20] = [
+const LIVE_ONLY: [&str; 22] = [
     "/etc/mkinitcpio.conf.d/archiso.conf",
     "/etc/greetd/live.toml",
     "/etc/systemd/system/greetd.service.d/live.conf",
@@ -42,6 +43,9 @@ const LIVE_ONLY: [&str; 20] = [
     "/usr/local/bin/livecd-sound",
     "/usr/local/share/livecd-sound/asound.conf.in",
     "/usr/local/share/livecd-sound/LICENSE",
+    // and the live desktop's screen reader after it, with its link
+    "/etc/systemd/user/labyrinth-live-screen-reader.service",
+    "/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service",
 ];
 
 /// The live medium's own packages (profile/packages.base): for its boot entry with speech, espeakup, the sounds and the ALSA
@@ -173,6 +177,7 @@ fn run(r: &str) -> Res {
     }
     let _ = fs::remove_dir(format!("{r}/etc/systemd/system/greetd.service.d"));
     let _ = fs::remove_dir(format!("{r}/etc/systemd/system/sound.target.wants"));
+    let _ = fs::remove_dir(format!("{r}/etc/systemd/user/xdg-desktop-autostart.target.wants"));
     let _ = fs::remove_dir(format!("{r}/usr/local/share/livecd-sound"));
     let home = format!("{r}/home/live");
     sh::rm_rf(&home).map_err(|e| fail(&format!("cannot remove {home}"), e))?;

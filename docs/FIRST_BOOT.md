@@ -36,8 +36,8 @@ Afterwards Windows may call the stick unusable or write-protected. `scripts/wind
 
 Pick the stick's UEFI entry in the firmware's boot menu (F12 on Dell, F11 or F8 on many others). The boot screen shows
 Labyrinth's logo, then the Yggdrasil desktop comes up by itself: the live user is signed in without a password. The stick's own
-menu also has an entry "with speech": it reads the text console aloud, and the installer then has the screen reader ticked
-(Super+Alt+S starts Orca on the desktop). Try it before installing:
+menu also has an entry "with speech": it reads the text console aloud, the live desktop starts the Orca screen reader by
+itself (Super+Alt+S stops and starts it), and the installer then has the screen reader ticked. Try it before installing:
 
 - Does every screen come up at its full resolution and refresh rate? Is the network up (top bar)?
 - Tap the **Super** (Windows) key: the start menu opens. Super+Return opens a terminal (Ghostty), Super+E opens Minos.

@@ -365,6 +365,8 @@ class SpeechBootEntry(unittest.TestCase):
              "/usr/local/bin/livecd-sound", "/usr/local/share/livecd-sound/asound.conf.in", "/usr/local/share/livecd-sound/LICENSE"]
     LINKS = ["/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service",
              "/etc/systemd/system/multi-user.target.wants/livecd-talk.service"]
+    # LAB-79: the live desktop's screen reader after the entry with speech
+    READER = "labyrinth-live-screen-reader.service"
 
     def setUp(self):
         with open(EXTRAS, encoding="utf-8") as f:
@@ -400,7 +402,7 @@ class SpeechBootEntry(unittest.TestCase):
         """Each Linux boot entry's kernel line given to systemd as its own (SYSTEMD_PROC_CMDLINE), and the units' conditions
         evaluated from the files on the medium."""
         entries = os.path.join(ROOT, "profile", "efiboot", "loader", "entries")
-        units = [("--system", "system", u) for u in self.UNITS]
+        units = [("--system", "system", u) for u in self.UNITS] + [("--user", "user", self.READER)]
         tried = []
         for n in sorted(os.listdir(entries)):
             options = re.findall(r"^options\s+(.*)$", self.read(entries, n), re.M)
@@ -416,6 +418,46 @@ class SpeechBootEntry(unittest.TestCase):
             tried.append(n)
         self.assertIn("01-archiso-linux.conf", tried)
         self.assertIn("02-archiso-speech-linux.conf", tried)
+
+    def test_the_live_desktop_starts_the_screen_reader_after_it(self):
+        """LAB-79: after the entry with speech the live session starts Orca by itself, through the desktop's own switch, so
+        the installer can be heard without Super+Alt+S; on the live medium only."""
+        unit = self.read("profile", "airootfs", "etc", "systemd", "user", self.READER)
+        self.assertIn(f"ConditionKernelCommandLine={self.WORD}\n", unit)
+        self.assertIn("ExecStart=-/usr/bin/yggdrasil-screen-reader\n", unit, "its notification may fail; Orca runs anyway")
+        self.assertIn("Type=oneshot\nRemainAfterExit=yes\n", unit, "Orca, started in the unit's group, outlives the switch")
+        self.assertIn("PartOf=graphical-session.target\nAfter=graphical-session.target\n", unit, "and ends with the session")
+        self.assertIn("WantedBy=xdg-desktop-autostart.target\n", unit)
+        link = f"/etc/systemd/user/xdg-desktop-autostart.target.wants/{self.READER}"
+        build = self.read("scripts", "build.sh")
+        self.assertIn('userd="$profile_build_dir/airootfs/etc/systemd/user"', build)
+        self.assertIn(f"ln -sf /etc/systemd/user/{self.READER} \\\n  \"$userd/{link.removeprefix('/etc/systemd/user/')}\"",
+                      build)
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        self.assertNotIn(f"/etc/systemd/user/{self.READER}", packaged, "labyrinth-system-files must not bring it")
+        for f in (f"/etc/systemd/user/{self.READER}", link):
+            self.assertIn(f'"{f}"', self.cleanup, f"{f}: labyrinth-install-cleanup removes it")
+        # never in the live user's home: the clean-up seeds every new account's /etc/skel from /home/live/.config
+        for _, _, files in os.walk(os.path.join(AIROOTFS, "home", "live")):
+            self.assertNotIn(self.READER, files)
+        self.assertIn("orca", self.read("profile", "packages.x86_64").split(), "Orca is on the medium")
+
+    @unittest.skipUnless(os.path.isfile(os.path.join(YGG, "packages", "compositor", "src", "shortcuts.rs")),
+                         f"no Yggdrasil checkout at {YGG}")
+    def test_it_runs_what_super_alt_s_runs(self):
+        """The switch the unit runs is the one Yggdrasil's compositor binds to Super+Alt+S, from a package on the medium, and
+        Yggdrasil's session starts the autostart target the unit is linked into."""
+        def ygg(*parts):
+            with open(os.path.join(YGG, *parts), encoding="utf-8") as f:
+                return f.read()
+        prog = re.search(r'b\("Super\+Alt\+S", exec\("([^"]+)"\)', ygg("packages", "compositor", "src", "shortcuts.rs")).group(1)
+        self.assertIn(f"ExecStart=-/usr/bin/{prog}\n", self.read("profile", "airootfs", "etc", "systemd", "user", self.READER))
+        self.assertIn(f'"$pkgdir/usr/bin/{prog}"', ygg("packages", "pkgbuilds", "yggdrasil-session-base", "PKGBUILD"))
+        self.assertIn("yggdrasil-session-base", self.read("profile", "packages.base").split())
+        target = ygg("packages", "session", "systemd", "yggdrasil-session.target")
+        self.assertRegex(target, r"(?m)^Wants=.*\bxdg-desktop-autostart\.target\b")
+        self.assertRegex(target, r"(?m)^BindsTo=graphical-session\.target$")
 
     def test_no_entry_starts_udev_settle(self):
         """LAB-81: archiso's unmuter wanted systemd-udev-settle.service. A condition is checked only when its unit is about to
