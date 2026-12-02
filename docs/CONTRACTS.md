@@ -68,6 +68,19 @@ tell the other side.
 - **Where:** components.json, installer-extras.json and agora/catalog.json under `profile/airootfs/usr/share/labyrinth/`.
   Renaming one of those ids changes Yggdrasil's Settings in the same push.
 
+## Every session's nice limit (`/etc/security/limits.d/20-labyrinth-nice.conf`)
+
+- **What:** every sign-in gets RLIMIT_NICE 20, soft and hard (`* - nice 0`): an account's programs may go back down to nice
+  0 after being lowered, never below. pam_limits sets it for the desktop's session (greetd's PAM service) and for the account's
+  service manager (`user@.service`, PAM service `systemd-user`), so the desktop's apps have it whichever of the two starts
+  them. A line for one user or group still wins (GameMode's `@gamemode` -10).
+- **Who uses it:** Yggdrasil's Task Manager: turning Efficiency mode off puts a program back at its earlier priority (normal,
+  nice 0, for most; a higher one than normal comes back to normal); where the limit is lower it says the priority stays low
+  until the program restarts. Set priority > Normal after Low or Below normal works without a password too.
+- **Where:** `profile/airootfs/etc/security/limits.d/20-labyrinth-nice.conf`, owned by `labyrinth-system-files`;
+  `tests/test_system_files.py`; [YGGDRASIL.md](YGGDRASIL.md), "Process priority". Yggdrasil's side: its docs/CONTRACTS.md
+  and `packages/taskmanager/README.md`.
+
 ## Sarina's voice unit and settings
 
 - **What:** the user unit `labyrinth-voiced.service` starts `/usr/bin/sarina-voiced` (Sarina's voice service); the image's

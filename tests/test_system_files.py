@@ -33,13 +33,20 @@ class SystemFiles(unittest.TestCase):
     def test_what_it_owns_and_what_it_leaves(self):
         packaged = listed()
         for f in ("/usr/share/labyrinth/agora/catalog.json", "/usr/share/labyrinth/components.json",
-                  "/usr/share/yggdrasil/integrations/labyrinth-security.conf", "/etc/yggdrasil/dock"):
+                  "/usr/share/yggdrasil/integrations/labyrinth-security.conf", "/etc/yggdrasil/dock",
+                  "/etc/security/limits.d/20-labyrinth-nice.conf"):
             self.assertIn(f, packaged)
         for f in ("/etc/greetd/live.toml", "/etc/sudoers.d/00-live-nopasswd", "/usr/share/yggdrasil/integrations/labyrinth-installer.conf",
                   "/etc/pacman.conf", "/etc/os-release", "/usr/share/polkit-1/actions/org.labyrinth.distress.policy"):
             self.assertNotIn(f, packaged)
         self.assertFalse([f for f in packaged if f.startswith("/home/")], "nothing in a home folder")
         self.assertEqual(listed("recipes"), ["/usr/share/polkit-1/actions/org.labyrinth.distress.policy"])
+
+    def test_sessions_may_go_back_to_normal_priority_never_above(self):
+        # RLIMIT_NICE 20 for every sign-in (pam_limits): nice down to 0, never below; Yggdrasil's Task Manager relies on it
+        conf = AIROOTFS / "etc" / "security" / "limits.d" / "20-labyrinth-nice.conf"
+        lines = [l.split() for l in conf.read_text(encoding="utf-8").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertEqual(lines, [["*", "-", "nice", "0"]])
 
     def test_every_rule_still_matches_a_file(self):
         files = every_file()
