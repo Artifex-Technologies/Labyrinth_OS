@@ -22,8 +22,9 @@ builds on from others is listed here.
 - **CachyOS** (GPL-2.0 for linux-cachyos packaging): repos and kernels consumed as
   packages, not forked.
 - **archiso** (GPL-3.0-or-later, the archiso authors, Arch Linux): the live medium's boot entry with speech uses its releng
-  profile's (archiso 92) `livecd-sound` helper and `asound.conf.in` unchanged, its `livecd-alsa-unmuter.service` unchanged,
-  and its `livecd-talk.service` changed to go back to the desktop's console (each unit says so at its top):
+  profile's (archiso 92) `livecd-sound` helper and `asound.conf.in` unchanged, its `livecd-alsa-unmuter.service` changed to
+  wait for udev itself instead of pulling in `systemd-udev-settle.service` on every start-up, and its `livecd-talk.service`
+  changed to go back to the desktop's console (each unit says what changed at its top):
   `profile/airootfs/usr/local/bin/livecd-sound`, `profile/airootfs/usr/local/share/livecd-sound/`, where the licence text is
   (`LICENSE`), and `profile/airootfs/etc/systemd/system/livecd-*.service`. They stay on the live medium:
   `labyrinth-install-cleanup` removes them from an installed system.

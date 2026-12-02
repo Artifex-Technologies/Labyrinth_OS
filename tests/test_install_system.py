@@ -6,6 +6,7 @@ repository (or YGGDRASIL_DIR) and are skipped without one. python tests/test_ins
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import types
@@ -376,6 +377,48 @@ class SpeechBootEntry(unittest.TestCase):
         self.assertIn("vt = 7\n", live)
         self.assertIn("ExecStartPost=/usr/bin/chvt 7\n", talk, "back to the live desktop's console, not a text one")
         self.assertIn("ExecStartPost=systemctl start espeakup.service\n", talk)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
+    def test_the_units_run_after_the_entry_with_speech_only(self):
+        """Each Linux boot entry's kernel line given to systemd as its own (SYSTEMD_PROC_CMDLINE), and the units' conditions
+        evaluated from the files on the medium."""
+        entries = os.path.join(ROOT, "profile", "efiboot", "loader", "entries")
+        units = [("--system", "system", u) for u in self.UNITS]
+        tried = []
+        for n in sorted(os.listdir(entries)):
+            options = re.findall(r"^options\s+(.*)$", self.read(entries, n), re.M)
+            if not options:
+                continue
+            for mode, folder, unit in units:
+                env = dict(os.environ, SYSTEMD_PROC_CMDLINE=" ".join(options),
+                           SYSTEMD_UNIT_PATH=os.path.join(AIROOTFS, "etc", "systemd", folder))
+                r = subprocess.run(["systemd-analyze", mode, "condition", f"--unit={unit}"], env=env, capture_output=True,
+                                   text=True, timeout=60)
+                self.assertIn(r.returncode, (0, 1), r.stderr)
+                self.assertEqual(r.returncode == 0, n == "02-archiso-speech-linux.conf", (n, unit, r.stdout, r.stderr))
+            tried.append(n)
+        self.assertIn("01-archiso-linux.conf", tried)
+        self.assertIn("02-archiso-speech-linux.conf", tried)
+
+    def test_no_entry_starts_udev_settle(self):
+        """LAB-81: archiso's unmuter wanted systemd-udev-settle.service. A condition is checked only when its unit is about to
+        run, after what the unit wants is queued, so every start-up ran that deprecated service, the entries without speech
+        too. Nothing on the medium pulls it in now; the unmuter waits for udev itself, behind its condition."""
+        pulls = re.compile(r"^(Wants|Requires|Requisite|BindsTo|Upholds)=.*\bsystemd-udev-settle\.service\b", re.M)
+        for d, _, files in os.walk(os.path.join(AIROOTFS, "etc", "systemd")):
+            for n in files:
+                p = os.path.join(d, n)
+                self.assertNotEqual(n, "systemd-udev-settle.service", f"{p}: a link pulls it in")
+                if not os.path.islink(p):
+                    self.assertNotRegex(self.read(p), pulls, p)
+        self.assertNotIn("systemd-udev-settle", self.read("scripts", "build.sh"), "nor a link scripts/build.sh makes")
+        unmuter = self.read("profile", "airootfs", "etc", "systemd", "system", "livecd-alsa-unmuter.service")
+        self.assertIn("ExecStartPre=-/usr/bin/udevadm settle\n", unmuter, "the sound cards' udev events handled first")
+        self.assertIn("After=systemd-udev-trigger.service sound.target\n", unmuter)
+        self.assertIn("ExecStart=/usr/local/bin/livecd-sound -u\n", unmuter)
+        self.assertIn("WantedBy=sound.target\n", unmuter)
+        self.assertIn("Changed for Labyrinth OS on 2026-12-02", unmuter, "archiso's GPL: the change is said in the file")
+        self.assertIn("`livecd-alsa-unmuter.service` changed", self.read("THIRD_PARTY_NOTICES.md"))
 
     def test_the_installer_ticks_the_screen_reader_after_it(self):
         e = next(x for x in self.extras if x["id"] == "accessibility")

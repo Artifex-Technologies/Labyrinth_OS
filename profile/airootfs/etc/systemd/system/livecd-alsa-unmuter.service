@@ -1,15 +1,20 @@
-# archiso's (configs/releng, archiso 92; GPL-3.0-or-later, see THIRD_PARTY_NOTICES.md), unchanged but for this comment: the
-# live medium's boot entry with speech (accessibility=on) unmutes every sound card for espeakup. Live medium only:
-# labyrinth-install-cleanup removes it, and scripts/build.sh's link to it, from the installed system.
+# archiso's (configs/releng, archiso 92; GPL-3.0-or-later, see THIRD_PARTY_NOTICES.md): the live medium's boot entry with
+# speech (accessibility=on) unmutes every sound card for espeakup. Changed for Labyrinth OS on 2026-12-02: archiso's
+# Wants=systemd-udev-settle.service is gone. A unit's condition is checked only when it is about to run, after what it wants
+# has been queued, so that line started the deprecated udev-settle service on every start-up, the entries without speech too;
+# the unit now waits for udev itself (udevadm settle, ExecStartPre), which happens only once its condition holds. Live
+# medium only: labyrinth-install-cleanup removes it, and scripts/build.sh's link to it, from the installed system.
 [Unit]
 Description=Unmute All Sound Card Controls For Use With The Live Arch Environment
 # This needs to run after the audio device becomes available.
-Wants=systemd-udev-settle.service
-After=systemd-udev-settle.service sound.target
+After=systemd-udev-trigger.service sound.target
 ConditionKernelCommandLine=accessibility=on
 
 [Service]
 Type=oneshot
+# every sound card's udev events handled first, which archiso's udev-settle dependency waited for; should it time out, the
+# cards there are still get unmuted
+ExecStartPre=-/usr/bin/udevadm settle
 ExecStart=/usr/local/bin/livecd-sound -u
 
 [Install]
