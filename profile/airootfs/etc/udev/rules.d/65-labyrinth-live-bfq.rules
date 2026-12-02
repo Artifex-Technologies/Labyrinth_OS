@@ -1,0 +1,8 @@
+# The live medium only (labyrinth-install-cleanup removes it from an installed system, profile/not-packaged.txt keeps it out
+# of labyrinth-system-files): the BFQ I/O scheduler for USB drives, SD cards and optical drives. The installer's check of the
+# medium (yggdrasil-install-system --check-medium) reads the whole system image in the idle I/O class while the pages are
+# answered, and only BFQ honours that class: under another scheduler the read would compete with the live session's own.
+# After 60-persistent-storage.rules, which sets ID_BUS.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", ATTR{queue/scheduler}="bfq"
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="mmcblk[0-9]*", ATTR{queue/scheduler}="bfq"
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sr[0-9]*", ATTR{queue/scheduler}="bfq"

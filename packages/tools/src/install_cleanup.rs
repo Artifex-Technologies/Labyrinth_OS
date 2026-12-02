@@ -18,7 +18,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const LIVE_ONLY: [&str; 12] = [
+const LIVE_ONLY: [&str; 13] = [
     "/etc/mkinitcpio.conf.d/archiso.conf",
     "/etc/greetd/live.toml",
     "/etc/systemd/system/greetd.service.d/live.conf",
@@ -31,6 +31,8 @@ const LIVE_ONLY: [&str; 12] = [
     "/etc/tmpfiles.d/labyrinth-live-sync.conf",
     "/usr/share/applications/labyrinth-install.desktop",
     "/usr/share/yggdrasil/integrations/labyrinth-installer.conf",
+    // the BFQ scheduler for USB, SD card and optical drives, for the installer's check of the medium
+    "/etc/udev/rules.d/65-labyrinth-live-bfq.rules",
 ];
 
 const RESUME: &str = include_str!("text/labyrinth-resume.conf");

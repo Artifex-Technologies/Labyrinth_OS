@@ -41,6 +41,8 @@ mkroot() {  # $1 = list of kernel pkgbases
   mkdir -p "$r/usr/share/labyrinth/sync" "$r/etc/tmpfiles.d"
   printf 'core list' >"$r/usr/share/labyrinth/sync/core.db"
   printf 'C /var/lib/pacman/sync\n' >"$r/etc/tmpfiles.d/labyrinth-live-sync.conf"
+  mkdir -p "$r/etc/udev/rules.d"
+  printf 'ACTION=="add"\n' >"$r/etc/udev/rules.d/65-labyrinth-live-bfq.rules"
   for k in $1; do
     mkdir -p "$r/usr/lib/modules/6.99-$k"
     printf '%s\n' "$k" >"$r/usr/lib/modules/6.99-$k/pkgbase"
@@ -64,6 +66,7 @@ check "autologin removed"                "[ ! -e $r/etc/greetd/live.toml ] && [ 
 check "login screen config kept"         "[ -e $r/etc/greetd/config.toml ]"
 check "live home removed"                "[ ! -d $r/home/live ]"
 check "the live package lists removed"   "[ ! -e $r/usr/share/labyrinth/sync ] && [ ! -e $r/etc/tmpfiles.d/labyrinth-live-sync.conf ]"
+check "the live BFQ rule removed"        "[ ! -e $r/etc/udev/rules.d/65-labyrinth-live-bfq.rules ]"
 check "desktop config seeded to skel"    "[ -f $r/etc/skel/.config/yggdrasil/appearance.conf ]"
 check "no LTS warning when LTS present"  "! grep -q WARNING <<<\"\$out\""
 rm -rf "$r"

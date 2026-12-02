@@ -65,6 +65,14 @@ class TheIntegrationFile(unittest.TestCase):
         self.assertEqual(set(c["reserved_logins"].split()), {"heimdall", "sarina"})
         # the window fetches the install's downloads beforehand while the choices are made (Yggdrasil's INSTALLER.md)
         self.assertEqual(c["prefetch"], "yes")
+        # and checks the medium while they are made (LAB-66): BFQ on the live medium for the idle I/O class, live only
+        self.assertEqual(c["check_medium"], "yes")
+        rule = os.path.join(AIROOTFS, "etc", "udev", "rules.d", "65-labyrinth-live-bfq.rules")
+        text = open(rule).read()
+        for match in ('ENV{ID_BUS}=="usb"', 'KERNEL=="mmcblk[0-9]*"', 'KERNEL=="sr[0-9]*"'):
+            self.assertIn(match + ', ATTR{queue/scheduler}="bfq"', text)
+        cleanup = open(os.path.join(ROOT, "packages", "tools", "src", "install_cleanup.rs")).read()
+        self.assertIn('"/etc/udev/rules.d/65-labyrinth-live-bfq.rules"', cleanup)
 
     def test_the_first_login_list_is_where_labyrinth_first_components_reads_it(self):
         first = open(FIRST).read()
