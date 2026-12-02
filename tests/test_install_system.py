@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 
@@ -400,21 +401,25 @@ class SpeechBootEntry(unittest.TestCase):
     @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
     def test_the_units_run_after_the_entry_with_speech_only(self):
         """Each Linux boot entry's kernel line given to systemd as its own (SYSTEMD_PROC_CMDLINE), and the units' conditions
-        evaluated from the files on the medium."""
+        evaluated from the files on the medium. A user manager wants a runtime folder (CI's account has none): a private one."""
         entries = os.path.join(ROOT, "profile", "efiboot", "loader", "entries")
         units = [("--system", "system", u) for u in self.UNITS] + [("--user", "user", self.READER)]
         tried = []
+        runtime = tempfile.TemporaryDirectory()
+        self.addCleanup(runtime.cleanup)
         for n in sorted(os.listdir(entries)):
             options = re.findall(r"^options\s+(.*)$", self.read(entries, n), re.M)
             if not options:
                 continue
             for mode, folder, unit in units:
-                env = dict(os.environ, SYSTEMD_PROC_CMDLINE=" ".join(options),
+                env = dict(os.environ, SYSTEMD_PROC_CMDLINE=" ".join(options), XDG_RUNTIME_DIR=runtime.name,
                            SYSTEMD_UNIT_PATH=os.path.join(AIROOTFS, "etc", "systemd", folder))
                 r = subprocess.run(["systemd-analyze", mode, "condition", f"--unit={unit}"], env=env, capture_output=True,
                                    text=True, timeout=60)
-                self.assertIn(r.returncode, (0, 1), r.stderr)
-                self.assertEqual(r.returncode == 0, n == "02-archiso-speech-linux.conf", (n, unit, r.stdout, r.stderr))
+                # the verdict, not an error that also exits 1 (a manager that could not start, a unit not found)
+                verdict = r.stderr.strip().splitlines()[-1:]
+                self.assertIn(verdict, (["Conditions succeeded."], ["Conditions failed."]), (n, unit, r.stderr))
+                self.assertEqual(verdict == ["Conditions succeeded."], n == "02-archiso-speech-linux.conf", (n, unit, r.stderr))
             tried.append(n)
         self.assertIn("01-archiso-linux.conf", tried)
         self.assertIn("02-archiso-speech-linux.conf", tried)
