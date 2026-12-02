@@ -626,7 +626,18 @@ mod tests {
         let second = hold_lock(&dir).expect_err("a second publish must be refused");
         assert!(second.contains("another publish is running"), "{second}");
         drop(first);
-        hold_lock(&dir).expect("free again once the first has ended");
+        // Another test's program started while the lock file was open holds a copy of it until its own exec (flock locks go with
+        // the open file, and a forked child shares it for that moment), so the lock may still be held for an instant: LAB-73's
+        // flake on 15569f6. The publish itself starts nothing while it takes the lock.
+        let mut free = hold_lock(&dir);
+        for _ in 0..100 {
+            if free.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            free = hold_lock(&dir);
+        }
+        free.expect("free again once the first has ended");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
