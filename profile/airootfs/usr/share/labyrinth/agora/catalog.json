@@ -262,6 +262,7 @@
   {
    "id": "designcraft",
    "name": "DesignCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Page layout and publishing (ArtCraft)",
    "description": "A Rust desktop app for page layout, in the spirit of InDesign.",
    "category": "Create",
@@ -286,6 +287,7 @@
   {
    "id": "vectorcraft",
    "name": "VectorCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Vector illustration (ArtCraft)",
    "description": "A Rust desktop app for vector drawing, in the spirit of Illustrator.",
    "category": "Create",
@@ -310,6 +312,7 @@
   {
    "id": "photocraft",
    "name": "PhotoCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Photo editing (ArtCraft)",
    "description": "A Rust desktop app for photo editing, in the spirit of Photoshop.",
    "category": "Create",
@@ -334,6 +337,7 @@
   {
    "id": "filmcraft",
    "name": "FilmCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Video editing (ArtCraft)",
    "description": "A Rust desktop app for video editing, in the spirit of Premiere. Optional speech and voice models download from Hugging Face.",
    "category": "Create",
@@ -358,6 +362,7 @@
   {
    "id": "soundcraft",
    "name": "SoundCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Audio production (ArtCraft)",
    "description": "A Rust desktop app for audio production, in the spirit of Pro Tools.",
    "category": "Create",
@@ -382,6 +387,7 @@
   {
    "id": "cadcraft",
    "name": "CADCraft",
+   "publisher": "ArtCraft",
    "subtitle": "CAD (ArtCraft)",
    "description": "A Rust desktop app for technical drawing, in the spirit of AutoCAD.",
    "category": "Create",
@@ -406,6 +412,7 @@
   {
    "id": "figcraft",
    "name": "FigCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Interface design (ArtCraft)",
    "description": "A Rust desktop app for interface design, in the spirit of Figma. Built from source, so it takes a while to install.",
    "category": "Create",
@@ -454,6 +461,7 @@
   {
    "id": "pdfcraft",
    "name": "PdfCraft",
+   "publisher": "ArtCraft",
    "subtitle": "PDF editing (ArtCraft)",
    "description": "A Rust desktop app for reading and editing PDFs, in the spirit of Acrobat.",
    "category": "Work",
@@ -478,6 +486,7 @@
   {
    "id": "wordcraft",
    "name": "WordCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Word processing (ArtCraft)",
    "description": "A Rust desktop app for documents, in the spirit of Word.",
    "category": "Work",
@@ -502,6 +511,7 @@
   {
    "id": "gridcraft",
    "name": "GridCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Spreadsheets (ArtCraft)",
    "description": "A Rust desktop app for spreadsheets, in the spirit of Excel.",
    "category": "Work",
@@ -526,6 +536,7 @@
   {
    "id": "deckcraft",
    "name": "DeckCraft",
+   "publisher": "ArtCraft",
    "subtitle": "Presentations (ArtCraft)",
    "description": "A Rust desktop app for slides, in the spirit of PowerPoint.",
    "category": "Work",
@@ -841,6 +852,7 @@
   {
    "id": "saga-md",
    "name": "Saga MD",
+   "publisher": "Artifex Technologies",
    "subtitle": "Read Markdown and text files",
    "description": "Yggdrasil's own Markdown reader: a Markdown or text file in one page, formatted (headings, lists, tables, pictures, code) or as its source, which you can also edit and save. Ctrl+E switches between the two; there is never a second pane. Links to other Markdown files open in it, pictures from the web are never fetched and HTML in a file is never run. Comes with Labyrinth, and opens .md and .txt files by default.",
    "category": "Work",
@@ -890,6 +902,7 @@
   {
    "id": "kairos",
    "name": "Kairos frame generation",
+   "publisher": "Artifex Technologies",
    "subtitle": "More frames in your games, made by Labyrinth (preview)",
    "description": "Kairos, Labyrinth's own frame generation for Vulkan and Proton games, old 32-bit ones too: the game draws, the graphics card estimates the motion and draws the frames in between. Nothing else to buy. Choose games and 2x, 3x or 4x in Settings > Games. An early preview.",
    "category": "Play",
@@ -1081,6 +1094,7 @@
   {
    "id": "game-2048",
    "name": "2048",
+   "publisher": "Artifex Technologies",
    "subtitle": "Slide, merge, reach 2048",
    "description": "The sliding-tile puzzle: move with the arrow keys (or WASD, hjkl, or by dragging), merge equal tiles and reach 2048. Undo, stats, board sizes from 3x3 to 6x6, and four modes: Classic, Fibonacci, Evil (the game picks the worst place for each new tile) and Daily (the same game for everyone each day). Colours follow your accent. Rewritten in Rust from Omarchy's 2048 plugin; works offline.",
    "category": "Play",
@@ -1101,6 +1115,7 @@
   {
    "id": "sudoku",
    "name": "Sudoku",
+   "publisher": "Artifex Technologies",
    "subtitle": "Classic puzzles and a survival challenge",
    "description": "Sudoku with Easy, Medium and Hard puzzles that always have exactly one solution, and a Survival Challenge: three lives, a wrong number costs one, a solved board gives two back and moves you up a tier, up to Extreme. Pencil notes that clean themselves up, hints, undo and redo, best times, full mouse and keyboard control. Rewritten in Rust from Omarchy's Sudoku plugin; works offline.",
    "category": "Play",
@@ -1323,6 +1338,7 @@
   {
    "id": "sarina",
    "name": "Sarina",
+   "publisher": "Artifex Technologies",
    "subtitle": "Local AI assistant",
    "description": "Labyrinth's own assistant: a helper and companion that runs on your computer, with your files and your voice staying on it.",
    "category": "Develop",
@@ -1422,6 +1438,7 @@
   {
    "id": "heimdall",
    "name": "Heimdall",
+   "publisher": "Artifex Technologies",
    "subtitle": "Security watcher, with or without Sarina",
    "description": "Labyrinth's security watcher: it keeps an eye on file changes, connections and open ports, logins, known holes in your packages and kernels, network impersonation and malware, holds suspicious files and explains every alert in plain language with what to do next. You see and act on everything in Settings > Security. Works on its own; with Sarina it can also explain things in conversation.",
    "category": "Security",
@@ -1443,6 +1460,7 @@
   {
    "id": "limbo",
    "name": "Limbo",
+   "publisher": "Artifex Technologies",
    "subtitle": "Disposable virtual machines",
    "description": "Open risky files and run risky programs in a throw-away virtual machine.",
    "category": "Security",
@@ -1787,6 +1805,7 @@
   {
    "id": "weather",
    "name": "Weather",
+   "publisher": "Artifex Technologies",
    "subtitle": "Forecast and rain alerts in the top bar",
    "description": "The temperature in the top bar from three forecast models and an ensemble, weighted by how well each has matched measured temperatures near you; click it for the details. When rain is coming in the next two hours the pill says \"rain in 20 min\" and one notification arrives before it starts. It starts with your time zone's main city; in its settings (the card's Settings button) choose Automatic to find your place from nearby Wi-Fi through beaconDB, or search for a city. Open-Meteo and aviationweather.gov receive only the coordinates of your place. The rain view follows Omarchy's weather-nowcast plugin.",
    "category": "Plugins",
@@ -1807,6 +1826,7 @@
   {
    "id": "daedalus-cad",
    "name": "Daedalus CAD",
+   "publisher": "Artifex Technologies",
    "subtitle": "SketchUp-style 3D modeling and sheet metal",
    "description": "A 3D modeler written from scratch in Rust by Artifex, laid out like SketchUp: draw lines, rectangles, circles and polygons, push/pull faces into solids, check a model is a valid solid and repair it, and turn bent sheet-metal profiles into flat patterns for laser, waterjet and bending services (DXF with cut and bend layers). Saves its own .daedalus files; opens and exports STL, OBJ, DXF and DAE; works in mm, cm, m, inches or feet and inches.",
    "category": "Create",
@@ -1827,6 +1847,7 @@
   {
    "id": "icarus",
    "name": "Icarus",
+   "publisher": "Artifex Technologies",
    "subtitle": "Vehicle diagnostics and tuning",
    "description": "Plug an OBD adapter into a car or truck and see what its computers say: every module's trouble codes in plain words with where to start, live data, freeze frames, and tests that run the fan, pumps or throttle while you hold a button. It also opens ECU maps and shows what a tune changed. Made by Artifex, in Rust.",
    "category": "Utilities",
@@ -2162,6 +2183,7 @@
   {
    "id": "agent-usage",
    "name": "Agents",
+   "publisher": "Artifex Technologies",
    "subtitle": "AI agents and Claude's limits in the top bar",
    "description": "One pill in the top bar: how many AI agents are running, with a ring for the busiest limit. Click it for each agent (Claude Code's sessions, Sarina, other agents) with its state, usage and last activity, and each of Claude's limits (weekly, 5-hour, per model) with when it resets and, for the week, how far an even pace would be.",
    "category": "Plugins",
@@ -2207,6 +2229,7 @@
   {
    "id": "timer",
    "name": "Timer",
+   "publisher": "Artifex Technologies",
    "subtitle": "Countdowns in the top bar",
    "description": "A timer in the top bar: its logo when idle, the countdown when running. Click it for a card with presets (1 to 45 minutes) and your own length; pause, add a minute or reset. It rings with a notification and a sound, and nothing runs while it counts. Rewritten in Rust from Omarchy's timer plugin.",
    "category": "Plugins",
@@ -2227,6 +2250,7 @@
   {
    "id": "health-mode",
    "name": "Health Mode",
+   "publisher": "Artifex Technologies",
    "subtitle": "Breaks for your eyes and body",
    "description": "Reminders to look away (20-20-20), move, drink water and breathe, with a meal and a wind-down reminder at times you pick. Held while you are away or locked, quiet hours and pause, and a countdown to the next one in the top bar. Rewritten in Rust from Omarchy's health-mode plugin.",
    "category": "Plugins",
@@ -2248,6 +2272,7 @@
   {
    "id": "browser-warm",
    "name": "Browser warm start",
+   "publisher": "Artifex Technologies",
    "subtitle": "New browser windows at once",
    "description": "Keeps your Chromium-family default browser (Brave, Vivaldi, Chromium, Chrome, Edge) started in the background with no window, so a new window opens immediately. Costs about 0.5 to 0.8 GB of memory. Never used for a browser you set to run sandboxed; after an update it waits until the browser has no windows before restarting it. Firefox has no such mode. Rewritten in Rust from Omarchy's speedup-browser-startup plugin.",
    "category": "Plugins",
@@ -2267,6 +2292,7 @@
   {
    "id": "controllers",
    "name": "Controller support",
+   "publisher": "Artifex Technologies",
    "subtitle": "Battery, lights and alerts for game controllers",
    "description": "See your controller's battery in the top bar while it is connected; click it for a rumble test, disconnecting and the lightbar colour. You get a notification when it connects, runs low or is fully charged, and the lights you picked come back every time it connects. Works with PlayStation 4 and 5 controllers, Xbox controllers (add Xbox controller support for Bluetooth) and others Linux knows. Pair controllers in Settings > Bluetooth > Controllers. Rewritten in Rust from the ideas of Omarchy's Bluechip, bt-battery and DualSense plugins.",
    "category": "Plugins",
