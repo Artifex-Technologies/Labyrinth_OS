@@ -123,6 +123,71 @@ when online. One notification names what is missing for this computer's devices:
 Nothing installs without the click. Nothing polls or keeps running: udev, the dispatcher and the session start a short user
 service. See Yggdrasil's `packages/device-offers/README.md`.
 
+## How much each adds
+
+What each component adds to a computer installed with the base system (`profile/packages.base`): the installed size of its
+packages and of their dependencies that the base system does not already have, from the repositories' own figures (pacman's
+installed size in the sync databases of CachyOS, Arch and Labyrinth, in pacman.conf's order; a dependency that several
+packages provide counts as the first one). Worked out on 2026-12-01; packages change size with their updates. Components
+share dependencies (`sarina` and `reverse-engineering` are nearly the same list), so two together add less than their sum.
+A component that only builds from the AUR shows its size once it is built.
+
+| Component | Adds | Packages |
+| --- | --- | --- |
+| `steam` | 2.3 GiB | 126 |
+| `kairos` | 995 KiB | 1 |
+| `frame-generation` | 235 MiB | 17 |
+| `spotify` | 21 MiB | 10 |
+| `obsidian` | 363 MiB | 5 |
+| `vscode` | built from the AUR (visual-studio-code-bin) | |
+| `weather` | 3.0 MiB | 1 |
+| `proton-drive` | 112 MiB | 1 |
+| `proton-pass` | built from the AUR (proton-pass-bin) | |
+| `proton-mail` | 342 MiB | 5 |
+| `proton-vpn` | 802 MiB | 72 |
+| `accessibility` | 133 MiB | 34 |
+| `creative` | 815 MiB | 59 |
+| `virtualization` | 233 MiB | 80 |
+| `reverse-engineering` | 596 MiB | 13 |
+| `limbo` | 2.6 MiB | 1 |
+| `local-ai` | 6.1 GiB | 6 |
+| `containers` | 281 MiB | 14 |
+| `flatpak` | 103 MiB | 24 |
+| `sarina` | 616 MiB | 14 |
+| `daedalus-cad` | 48 MiB | 1 |
+| `icarus` | 39 MiB | 1 |
+| `heimdall` | 193 MiB | 6 |
+| `dev` | 162 MiB | 23 |
+| `asus` | nothing: already in the base system | 0 |
+| `coolercontrol` | 567 MiB | 32 |
+| `openrgb` | 96 MiB | 10 |
+| `ckb-next` | 98 MiB | 13 |
+| `logitech` | 14 MiB | 9 |
+| `gaming-mice` | 15 MiB | 5 |
+| `hp-printers` | 49 MiB | 3 |
+| `fingerprint` | 3.6 MiB | 3 |
+| `firmware-updates` | 21 MiB | 4 |
+| `thunderbolt` | 487 KiB | 1 |
+| `thermald` | 1.5 MiB | 2 |
+| `on-screen-keyboard` | built from the AUR (wvkbd) | |
+| `razer` | 1.3 GiB (and input-remapper-bin from the AUR) | 28 |
+| `waydroid` | 12 MiB | 8 |
+| `agent-usage` | 535 KiB | 1 |
+| `proton-lumo` | built from the AUR (lumo-bin) | |
+| `proton-meet` | built from the AUR (proton-meet-bin) | |
+| `proton-mail-bridge` | 291 MiB | 19 |
+| `proton-pass-cli` | built from the AUR (proton-pass-cli-bin) | |
+| `standard-notes` | built from the AUR (standardnotes-bin) | |
+| `proton-authenticator` | 14 MiB (and proton-authenticator-bin from the AUR) | 1 |
+| `timer` | 455 KiB | 1 |
+| `health-mode` | 528 KiB | 1 |
+| `browser-warm` | 463 KiB | 1 |
+| `controllers` | 524 KiB | 1 |
+| `xbox-controllers` | 1.3 GiB | 18 |
+| `game-2048` | 20 MiB | 1 |
+| `sudoku` | 19 MiB | 1 |
+
 ## Known limitations
 
-- Sizes are not listed: none has been measured.
+- The sizes are worked out from the repositories' figures, not read from an installed computer, and the AUR-only components
+  have none until they are built.
