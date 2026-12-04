@@ -33,8 +33,12 @@ Building the ISO (`labyrinth-publish-repo build && sudo scripts/build.sh`: the f
 root; needs archiso, the CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB), booting it in a
 VM (`scripts/vm`), installing (`yggdrasil-installer` with `yggdrasil-install-system`), and after the reboot `labyrinth-selfcheck`
 and the checks in [FIRST_BOOT.md](FIRST_BOOT.md) §6, among them AppArmor on (`aa-enabled`) with no profile in enforce mode
-(`labyrinth-selfcheck`) after each entry of the stick's menu and on the installed system. The encrypted-disk install has been
-run on real hardware, beside Windows; Secure Boot enrolment has not been exercised. Two install paths only a VM run shows: an install with the image copied into
+(`labyrinth-selfcheck`) after each entry of the stick's menu and on the installed system. `scripts/build.sh` ends by saying how
+many AppArmor profiles the image has compiled for its kernel (`scripts/image-apparmor-cache.sh`: only when the computer that
+builds it runs that kernel with AppArmor on; otherwise it says why there are none), and stops with an error when the image
+has that kernel but no compiled profiles, or still has the build's hook; on the stick, `systemd-analyze blame | grep
+apparmor` shows how long loading the profiles took. The encrypted-disk install has been run on real hardware, beside
+Windows; Secure Boot enrolment has not been exercised. Two install paths only a VM run shows: an install with the image copied into
 memory at boot (the boot menu's "run from memory" entry, `copytoram=y`; the other entries start the desktop straight from
 the stick, `copytoram=n`, rather than wait for archiso to read the whole image into memory; the installer then copies `/run/archiso/copytoram/airootfs.sfs` and keeps the
 stick off its disk list), and an install with a browser ticked that the medium lacks (Firefox): the new system's pacman takes

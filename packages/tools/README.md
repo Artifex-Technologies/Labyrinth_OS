@@ -13,7 +13,7 @@ while games and a local model share the computer).
 | `labyrinth-appnet` | per-app network rules (nftables) | at boot and login, from Settings (pkexec) | done |
 | `labyrinth-launch` | starts apps in their own scope and slice | every app started from the dock, start menu, Settings | done |
 | `labyrinth-apps` | Labyrinth's optional software (Agora's component installer, the first login) | on demand | done |
-| `labyrinth-selfcheck` | is the desktop in a sane state (after an upgrade) | on demand | done |
+| `labyrinth-selfcheck` | is the desktop in a sane state (after an upgrade); `--fix-apparmor` (root) puts AppArmor's kernel word on an older install's GRUB line | on demand | done |
 | `ipconfig` | Windows' `ipconfig` from `ip` and NetworkManager | on demand | done |
 | `steam_playall` (was `steam_playall.py`) | Steam Play for all titles in Steam's config.vdf | `labyrinth-gaming setup` | done |
 | `labyrinth-first-components` | the optional parts chosen in the installer, at the first login | the session's autostart | done |

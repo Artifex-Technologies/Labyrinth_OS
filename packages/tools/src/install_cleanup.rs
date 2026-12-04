@@ -1,7 +1,7 @@
 //! labyrinth-install-cleanup: runs inside the installed system right after the installer copied the live image onto the disk.
 //! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules; the units, helper
 //! and packages of its boot entry with speech, and the screen reader the live desktop starts after it; archiso's start-up
-//! image hooks), seeds /etc/skel,
+//! image hooks; the AppArmor profiles compiled for the stick's kernel), seeds /etc/skel,
 //! puts the kernels back in /boot and writes a stock initramfs preset for each, adds the resume and snapshot-overlay hooks, and
 //! then runs labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the
 //! images' pacman hook meanwhile, so a computer that loses drivers no longer builds its images twice).
@@ -186,6 +186,11 @@ fn run(r: &str) -> Res {
     // the package lists the live medium's pacman started with (scripts/build.sh): the installed system fetches its own
     let lists = format!("{r}/usr/share/labyrinth/sync");
     sh::rm_rf(&lists).map_err(|e| fail(&format!("cannot remove {lists}"), e))?;
+    // AppArmor's profiles compiled for the stick's kernel (scripts/image-apparmor-cache.sh): the installed system compiles
+    // them at each start, as without a cache, rather than keep one whose freshness rests on file times alone and that
+    // nothing removes once its kernel is gone
+    let aa_cache = format!("{r}/var/cache/apparmor");
+    sh::rm_rf(&aa_cache).map_err(|e| fail(&format!("cannot remove {aa_cache}"), e))?;
     say("removed live-only configuration");
 
     // the live medium's own packages; never against a mock root

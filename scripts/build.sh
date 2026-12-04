@@ -168,6 +168,12 @@ PY
   echo "    enabled $kind unit $name"
 done
 
+# AppArmor's profiles compiled for the medium's kernel while mkarchiso installs the packages, so the stick does not compile them
+# at each start (LAB-95): a pacman hook in the build's copy of airootfs, with this computer's kernel's AppArmor features (used
+# when it runs the kernel the image gets, with AppArmor on), which removes itself again (scripts/image-apparmor-cache.sh)
+echo "==> AppArmor's profiles compiled for the medium's kernel"
+"$repo_root/scripts/image-apparmor-cache.sh" prepare "$profile_build_dir/airootfs"
+
 # mkarchiso remembers the steps it finished in the work directory and skips them next time, so a second build in the same folder
 # would reuse the first build's packages and ignore everything changed since. Every build starts from nothing.
 echo "==> Clearing the previous mkarchiso work directory"
@@ -187,4 +193,6 @@ rm -rf --one-file-system "${lists:?}"
 echo "==> Running mkarchiso"
 mkdir -p "$out_dir"
 mkarchiso -v -w "$work_dir/iso" -o "$out_dir" "$profile_build_dir"
+echo "==> AppArmor's compiled profiles in the image"
+"$repo_root/scripts/image-apparmor-cache.sh" check "$work_dir/iso/x86_64/airootfs"
 echo "==> Done: $out_dir"

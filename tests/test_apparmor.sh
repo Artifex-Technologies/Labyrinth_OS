@@ -24,7 +24,7 @@ check "labyrinth-selfcheck names the same word" "grep -qF 'APPARMOR_WORD: &str =
 check "apparmor is in the base system" "grep -qx apparmor '$here/profile/packages.base' && grep -qx apparmor '$here/profile/packages.x86_64'"
 check "the image enables apparmor.service" \
   "grep -qxF 'ln -sf /usr/lib/systemd/system/apparmor.service \"\$sysd/multi-user.target.wants/apparmor.service\"' '$here/scripts/build.sh'"
-check "the installed system keeps it (labyrinth-install-cleanup leaves it)" "! grep -q apparmor '$here/packages/tools/src/install_cleanup.rs'"
+check "the installed system keeps it (labyrinth-install-cleanup leaves it)" "! grep -q apparmor.service '$here/packages/tools/src/install_cleanup.rs'"
 
 # user namespaces stay allowed: nothing of ours turns on AppArmor's restriction of them
 check "the user-namespace restriction is not turned on" \
