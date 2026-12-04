@@ -51,7 +51,9 @@ update of Minos or Settings, which depend on both since 2026-12-04 (Yggdrasil's 
 
 **Not a component: what the base system has.** No component names a package of the base list (`tests/test_labyrinth_apps.py`),
 and removing one never takes a base package: `labyrinth-apps remove` and the installer's optional parts hold back every name in
-`/usr/share/labyrinth/packages.base`, the base list `labyrinth-system-files` puts on every system (LAB-91, 2026-12-04). The
+`/usr/share/labyrinth/packages.base`, the base list `labyrinth-system-files` puts on every system (LAB-91, 2026-12-04).
+`labyrinth-apps remove` names what it held back, before anything else (`kept: asusctl (on every install)`), and then says
+`nothing to do` when that was all the component had (LAB-93). The
 `asus` component (asusctl and ROG Control Center) named only base packages, so it is gone like `proton-drive`: the installer
 keeps both on ASUS computers and removes them on others (`labyrinth-hardware-setup`); `sudo pacman -S asusctl
 rog-control-center` brings them back. `frame-generation` no longer names vulkan-tools, which every install has.

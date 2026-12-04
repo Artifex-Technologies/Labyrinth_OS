@@ -187,11 +187,22 @@ fn removing_components_never_takes_a_base_package() {
     let o = run(APPS, &["remove", "x", "--dry-run"], &env);
     let said = out(&o);
     assert_eq!(code(&o), 0, "{said}");
-    assert!(said.contains("pacman -Rs darktable") && !said.contains("asusctl") && !said.contains("vulkan-tools"), "{said}");
+    // the held-back ones are named, with why (LAB-93), and the removal takes the component's own package only
+    assert_eq!(said.lines().next(), Some("kept: asusctl, vulkan-tools (on every install)"), "{said}");
+    assert!(said.lines().any(|l| l.trim_start().ends_with("pacman -Rs darktable")), "{said}");
+    // a component made only of base packages says what it kept, then that nothing is left to do
+    let only = r#"{"components": [{"id": "x", "name": "X", "description": "d", "packages": ["asusctl", "vulkan-tools"]}]}"#;
+    std::fs::write(env.iter().find(|(k, _)| k == "LABYRINTH_COMPONENTS").map(|(_, v)| v).unwrap(), only).unwrap();
+    for dry in [true, false] {
+        let args: &[&str] = if dry { &["remove", "x", "--dry-run"] } else { &["remove", "x"] };
+        let o = run(APPS, args, &env);
+        assert_eq!((code(&o), out(&o).as_str()), (0, "kept: asusctl, vulkan-tools (on every install)\nnothing to do\n"), "{args:?}");
+    }
+    std::fs::write(env.iter().find(|(k, _)| k == "LABYRINTH_COMPONENTS").map(|(_, v)| v).unwrap(), comp).unwrap();
     env.retain(|(k, _)| k != "LABYRINTH_BASE_PACKAGES");
     env.push(("LABYRINTH_BASE_PACKAGES".into(), w._d.p("no-such-list")));
     let o = run(APPS, &["remove", "x", "--dry-run"], &env);
-    assert!(out(&o).contains("pacman -Rs asusctl vulkan-tools darktable"), "{}", out(&o));
+    assert!(out(&o).contains("pacman -Rs asusctl vulkan-tools darktable") && !out(&o).contains("kept:"), "{}", out(&o));
 }
 
 #[test]

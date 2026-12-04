@@ -431,8 +431,9 @@ pub fn plan_teardown(chosen: &[String], m: &Manifest, installed: &[String]) -> R
 
 /// Removing components takes their packages, except those another component that stays installed lists (eSpeak NG is the
 /// screen reader's voice and Sarina's phonemes), as the installer keeps what a chosen part needs, and those of the base system
-/// (`base`): a component that also names one (asusctl, vulkan-tools until LAB-91) leaves it where every install has it.
-pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: &[String]) -> R<Vec<Step>> {
+/// (`base`): a component that also names one (asusctl, vulkan-tools until LAB-91) leaves it where every install has it. The
+/// steps, and the installed base packages held back that way, which `remove` names (LAB-93).
+pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: &[String]) -> R<(Vec<Step>, Vec<String>)> {
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut staying: Vec<String> = vec![];
     for (i, c) in &m.comps {
@@ -440,11 +441,15 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: 
             staying.extend(effective_packages(c, installed)?);
         }
     }
-    let mut pk: Vec<String> = vec![];
+    let (mut pk, mut kept): (Vec<String>, Vec<String>) = (vec![], vec![]);
     for i in chosen {
         for p in effective_packages(comp(i)?, installed)? {
-            if installed.contains(&p) && !pk.contains(&p) && !staying.contains(&p) && !base.contains(&p) {
-                pk.push(p);
+            if !installed.contains(&p) || staying.contains(&p) {
+                continue;
+            }
+            let into = if base.contains(&p) { &mut kept } else { &mut pk };
+            if !into.contains(&p) {
+                into.push(p);
             }
         }
     }
@@ -466,7 +471,7 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: 
         cmd.extend(pk.iter().cloned());
         steps.push((format!("remove {} package(s) and their unneeded dependencies", pk.len()), sudo(cmd), None));
     }
-    Ok(steps)
+    Ok((steps, kept))
 }
 
 /// shutil.copytree(src, dst) (links followed, as copytree does by default): the folders with their modes, the files with copy2.
@@ -693,7 +698,11 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
         let steps = if cmd == "install" {
             plan_install(&chosen, &m, &installed, &in_repos, never_synced(None))?
         } else {
-            plan_remove(&chosen, &m, &installed, &base_packages(&base_list()))?
+            let (steps, kept) = plan_remove(&chosen, &m, &installed, &base_packages(&base_list()))?;
+            if !kept.is_empty() {
+                println!("kept: {} (on every install)", kept.join(", "));
+            }
+            steps
         };
         if steps.is_empty() {
             println!("nothing to do");
