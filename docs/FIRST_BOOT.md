@@ -101,6 +101,7 @@ locked), GRUB with Labyrinth's menu, snapper, a swap file for hibernation, and t
 - `systemctl is-system-running` says `running`; `systemctl --failed` lists nothing.
 - No live leftovers: `ls /etc/sudoers.d` has no `00-live-nopasswd`, `/etc/greetd` has no `live.toml`, and there is no `live` user.
 - **Firewall:** `sudo ufw status` says active, incoming denied, outgoing allowed. Settings > Firewall shows the same.
+- **AppArmor:** `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says "AppArmor: on" with how many profiles are loaded.
 - **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". A snapshots submenu appears in GRUB once a snapshot exists.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
   Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows.

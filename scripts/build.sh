@@ -120,6 +120,8 @@ ln -sf /usr/lib/systemd/system/graphical.target "$sysd/default.target"
 # the login screen: greetd with Yggdrasil's greeter (on the live medium it signs the live user in, see greetd.service.d/live.conf)
 ln -sf /usr/lib/systemd/system/greetd.service "$sysd/display-manager.service"
 ln -sf /usr/lib/systemd/system/NetworkManager.service "$sysd/multi-user.target.wants/NetworkManager.service"
+# AppArmor's profiles, loaded at every start (the unit's own WantedBy; it skips itself when the kernel word is missing)
+ln -sf /usr/lib/systemd/system/apparmor.service "$sysd/multi-user.target.wants/apparmor.service"
 ln -sf /usr/lib/systemd/system/bluetooth.service "$sysd/bluetooth.target.wants/bluetooth.service"
 ln -sf /dev/null "$sysd/systemd-firstboot.service"
 ln -sf /etc/systemd/system/pacman-init.service "$sysd/multi-user.target.wants/pacman-init.service"

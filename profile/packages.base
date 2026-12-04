@@ -101,6 +101,9 @@ bluez
 bluez-utils
 # firewall: incoming blocked, outgoing allowed (like Windows); System Settings > Firewall
 ufw
+# AppArmor: its profile loader (apparmor.service, enabled by scripts/build.sh), apparmor_parser, aa-status and aa-enabled; the
+# kernel word that switches it on is on the boot entries and in labyrinth-installer.conf (tests/test_apparmor.sh)
+apparmor
 # terminal: Ghostty (GPU, tabs in the title bar, F12 drop-down); replaced Konsole and Yakuake
 ghostty
 # the Yggdrasil look: colours, GTK theme, icons

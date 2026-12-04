@@ -69,6 +69,7 @@ archlinux-keyring
 bluez
 bluez-utils
 ufw
+apparmor
 ghostty
 yggdrasil-theme
 liki-icon-theme
