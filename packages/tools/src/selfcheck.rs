@@ -17,6 +17,9 @@ use std::time::Duration;
 
 pub const DOC: &str = include_str!("doc/labyrinth-selfcheck.txt");
 
+mod apparmor;
+use apparmor::apparmor;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Ok,
@@ -245,57 +248,6 @@ pub fn login_screen_problem(display_manager: &str, greetd_config: &str) -> Optio
         return Some("/etc/greetd/config.toml has no greeter command".into());
     }
     None
-}
-
-/// The kernel word that switches AppArmor on (linux-cachyos builds it in but leaves it out of its list); it is on the medium's
-/// boot entries and in the installer's kernel options (labyrinth-installer.conf).
-pub const APPARMOR_WORD: &str = "lsm=landlock,lockdown,yama,integrity,apparmor,bpf";
-
-/// AppArmor, read from `sys` (/sys): on when its module says Y and it is in the kernel's list of active security modules, then
-/// how many profiles are loaded in each mode. Off is a warning (Labyrinth confines nothing of its own yet).
-pub fn apparmor(sys: &str) -> (Status, String) {
-    let read = |p: &str| std::fs::read_to_string(format!("{sys}/{p}")).unwrap_or_default();
-    let module = read("module/apparmor/parameters/enabled");
-    if module.is_empty() {
-        return (Status::Warn, "this kernel has no AppArmor".into());
-    }
-    if module.trim() != "Y" || !read("kernel/security/lsm").trim().split(',').any(|m| m == "apparmor") {
-        return (
-            Status::Warn,
-            format!(
-                "off: add {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub, then \
-                 sudo grub-mkconfig -o /boot/grub/grub.cfg and restart"
-            ),
-        );
-    }
-    match profile_modes(&format!("{sys}/kernel/security/apparmor/policy/profiles")) {
-        None => (Status::Ok, "on (its profiles could not be read)".into()),
-        Some([0, 0, 0]) => (Status::Warn, "on, but no profiles are loaded: sudo systemctl enable --now apparmor.service".into()),
-        Some([enforce, complain, other]) => {
-            let other = if other > 0 { format!(", {other} in other modes") } else { String::new() };
-            (Status::Ok, format!("on: {enforce} profiles in enforce mode, {complain} in complain mode{other}"))
-        }
-    }
-}
-
-/// The loaded profiles under `dir` (AppArmor's policy/profiles: a folder per profile with its `mode` file, its child profiles
-/// in its own `profiles` folder), counted as [enforce, complain, other]; None when `dir` cannot be read. Read there because
-/// apparmor/profiles, the one list of them all, is root's only.
-fn profile_modes(dir: &str) -> Option<[usize; 3]> {
-    let mut n = [0; 3];
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let p = e.path();
-        match std::fs::read_to_string(p.join("mode")) {
-            Result::Ok(m) if m.trim() == "enforce" => n[0] += 1,
-            Result::Ok(m) if m.trim() == "complain" => n[1] += 1,
-            Result::Ok(_) => n[2] += 1,
-            Err(_) => continue,
-        }
-        if let Some(c) = profile_modes(&p.join("profiles").to_string_lossy()) {
-            (0..3).for_each(|i| n[i] += c[i]);
-        }
-    }
-    Some(n)
 }
 
 /// The checks in order: (status, name, detail).
@@ -592,72 +544,6 @@ mod tests {
         assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] upgraded hyprland (1)\n", "hyprland"), Some("2026-10-16T06:32:12"));
         assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] upgraded hyprland-extra (1)\n", "hyprland"), None);
         assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] removed hyprland (1)\n", "hyprland"), None);
-    }
-
-    /// A made-up /sys: AppArmor's module switch, the kernel's active list and its loaded profiles (`name` and the `mode` file).
-    fn sys(enabled: Option<&str>, lsm: &str, profiles: &[(&str, &str)]) -> TempDir {
-        let d = TempDir::new();
-        if let Some(e) = enabled {
-            std::fs::create_dir_all(d.p("module/apparmor/parameters")).unwrap();
-            std::fs::write(d.p("module/apparmor/parameters/enabled"), e).unwrap();
-        }
-        std::fs::create_dir_all(d.p("kernel/security/apparmor/policy/profiles")).unwrap();
-        std::fs::write(d.p("kernel/security/lsm"), lsm).unwrap();
-        for (path, mode) in profiles {
-            let at = d.p(&format!("kernel/security/apparmor/policy/profiles/{path}"));
-            std::fs::create_dir_all(&at).unwrap();
-            std::fs::write(format!("{at}/mode"), format!("{mode}\n")).unwrap();
-        }
-        d
-    }
-
-    const ON: &str = "capability,landlock,lockdown,yama,apparmor,bpf";
-
-    #[test]
-    fn apparmor_on_counts_its_profiles_by_mode() {
-        let profiles = [
-            ("ping.1", "enforce"),
-            ("avahi-daemon.2", "enforce"),
-            ("vivaldi-bin.3", "unconfined"),
-            ("heimdalld.4", "complain"),
-            // a child profile sits in its parent's own profiles folder
-            ("nvidia_modprobe.5", "enforce"),
-            ("nvidia_modprobe.5/profiles/kmod.6", "enforce"),
-        ];
-        let d = sys(Some("Y\n"), ON, &profiles);
-        let (s, detail) = apparmor(&d.p(""));
-        assert_eq!(s, Status::Ok);
-        assert_eq!(detail, "on: 4 profiles in enforce mode, 1 in complain mode, 1 in other modes");
-        let d = sys(Some("Y\n"), ON, &[("ping.1", "enforce"), ("heimdalld.2", "complain")]);
-        assert_eq!(apparmor(&d.p("")).1, "on: 1 profiles in enforce mode, 1 in complain mode");
-    }
-
-    #[test]
-    fn apparmor_off_is_a_warning_that_says_how_to_switch_it_on() {
-        // built into the kernel but not in its list (linux-cachyos without the word): the module says N
-        let d = sys(Some("N\n"), "capability,landlock,lockdown,yama,bpf", &[]);
-        let (s, detail) = apparmor(&d.p(""));
-        assert_eq!(s, Status::Warn);
-        assert!(detail.starts_with("off: add lsm=landlock,lockdown,yama,integrity,apparmor,bpf to GRUB_CMDLINE_LINUX_DEFAULT"), "{detail}");
-        assert!(detail.contains("grub-mkconfig -o /boot/grub/grub.cfg"));
-        // the switch says Y but another module took its place in the list: still off
-        let d = sys(Some("Y"), "capability,landlock,lockdown,yama,bpf", &[]);
-        assert_eq!(apparmor(&d.p("")).0, Status::Warn);
-        // a kernel without it
-        let d = sys(None, "capability,landlock,lockdown,yama,bpf", &[]);
-        assert_eq!(apparmor(&d.p("")), (Status::Warn, "this kernel has no AppArmor".into()));
-    }
-
-    #[test]
-    fn apparmor_on_without_profiles_or_their_folder() {
-        // on, but apparmor.service loaded nothing
-        let d = sys(Some("Y\n"), ON, &[]);
-        let (s, detail) = apparmor(&d.p(""));
-        assert_eq!(s, Status::Warn);
-        assert!(detail.contains("apparmor.service"), "{detail}");
-        // on, and the folder cannot be read: no count, no warning
-        std::fs::remove_dir_all(d.p("kernel/security/apparmor")).unwrap();
-        assert_eq!(apparmor(&d.p("")), (Status::Ok, "on (its profiles could not be read)".into()));
     }
 
     /// Fixed 2026-11-11: kernel versions were sorted as text, so a leftover 7.9 module folder counted as newer than a running 7.10.

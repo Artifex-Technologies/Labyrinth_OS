@@ -103,11 +103,16 @@ For games, Settings > Games (Yggdrasil) has frame generation per game (Labyrinth
   - AppArmor is on. CachyOS's kernel has it built in but leaves it out of its list of security modules; the kernel word
     `lsm=landlock,lockdown,yama,integrity,apparmor,bpf`, on every Linux entry of the stick's boot menu and in the installed
     system's GRUB line, switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` at every start. Nothing
-    of Labyrinth's own is confined yet: the profiles loaded are the ones the `apparmor` package brings, as they come (a few
-    programs in enforce mode, among them ping and the Avahi daemon; most only let an app create user namespaces). `aa-enabled`
-    says `Yes`, and `labyrinth-selfcheck` says how many profiles are loaded in enforce and in complain mode. To start once
-    without it, press `e` on the entry in GRUB's menu, delete the word from the line that starts with `linux`, and press
-    Ctrl+X (in the stick's menu, `e` opens the entry's line and Enter starts it).
+    of Labyrinth's own is confined yet: the profiles loaded are the ones the `apparmor` package brings (most only let an app
+    create user namespaces), and each of them that would enforce (65 files in apparmor 4.1.8, among them ping, the Avahi daemon
+    and `unix-chkpwd`, the password check of the lock and login screens) is loaded in complain mode instead: it logs what it
+    would refuse and refuses nothing. A link named like the profile's file in `/etc/apparmor.d/force-complain` does that
+    (`apparmor_parser` looks there for each file it loads); `tests/test_apparmor_profiles.py` reads the package's profiles and
+    fails when one that enforces has no link. `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says how many profiles are
+    loaded in enforce and in complain mode, and warns about a profile in enforce mode that is not on its list of enforcing
+    profiles (empty). `journalctl -k -g 'apparmor="ALLOWED"'` shows what a profile in complain mode would have refused. To
+    start once without it, press `e` on the entry in GRUB's menu, delete the word from the line that starts with `linux`, and
+    press Ctrl+X (in the stick's menu, `e` opens the entry's line and Enter starts it).
 
   User namespaces stay on, since Steam, Flatpak and browsers need them, and so does nested virtualisation; AppArmor does not
   restrict them.

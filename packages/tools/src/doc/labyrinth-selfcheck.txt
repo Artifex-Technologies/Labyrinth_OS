@@ -7,7 +7,8 @@ What it looks at (read-only, nothing is changed):
   * the session needs a log out: the compositor started before it or Yggdrasil's session, lock screen or panel were last
     upgraded (a lock screen newer than its session can fail to start: this really happened under Plasma on 2026-10-16)
   * the running kernel is not the newest installed one (reboot)
-  * AppArmor is on (the kernel word lsm=...,apparmor,...), and how many profiles are loaded in enforce and in complain mode
+  * AppArmor is on (the kernel word lsm=...,apparmor,...), and how many profiles are loaded in enforce and in complain mode;
+    a profile in enforce mode that is not on Labyrinth's list of enforcing profiles (empty) is a warning
   * the compositor reports the screen(s), and the panel is running
   * greetd is the login screen and its greeter is installed
   * who owns the notification service (should be the Labyrinth panel)

@@ -18,7 +18,7 @@ check "no entry names another list of security modules" "[[ -z \$(grep -h '^opti
 conf=$here/profile/airootfs/usr/share/yggdrasil/integrations/labyrinth-installer.conf
 check "the installed system's GRUB line carries it (the installer's kernel_options)" \
   "grep '^kernel_options = ' '$conf' | grep -q ' $word\( \|\$\)'"
-check "labyrinth-selfcheck names the same word" "grep -qF 'APPARMOR_WORD: &str = \"$word\";' '$here/packages/tools/src/selfcheck.rs'"
+check "labyrinth-selfcheck names the same word" "grep -qF 'APPARMOR_WORD: &str = \"$word\";' '$here/packages/tools/src/selfcheck/apparmor.rs'"
 
 # the package and its service, on the medium and so on the installed system (the installer copies the image's links)
 check "apparmor is in the base system" "grep -qx apparmor '$here/profile/packages.base' && grep -qx apparmor '$here/profile/packages.x86_64'"
