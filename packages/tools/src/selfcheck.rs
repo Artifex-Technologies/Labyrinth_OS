@@ -450,6 +450,9 @@ pub fn worst(results: &[(Status, String, String)]) -> i32 {
 }
 
 pub fn main(argv: &[String]) -> i32 {
+    if argv.iter().skip(1).any(|a| a == "--fix-apparmor") {
+        return apparmor::fix_main();
+    }
     let quiet = argv.iter().skip(1).any(|a| a == "--quiet");
     let results = match checks() {
         Result::Ok(r) => r,

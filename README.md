@@ -110,8 +110,11 @@ For games, Settings > Games (Yggdrasil) has frame generation per game (Labyrinth
     (`apparmor_parser` looks there for each file it loads); `tests/test_apparmor_profiles.py` reads the package's profiles and
     fails when one that enforces has no link. `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says how many profiles are
     loaded in enforce and in complain mode, and warns about a profile in enforce mode that is not on its list of enforcing
-    profiles (empty). `journalctl -k -g 'apparmor="ALLOWED"'` shows what a profile in complain mode would have refused. To
-    start once without it, press `e` on the entry in GRUB's menu, delete the word from the line that starts with `linux`, and
+    profiles (empty). `journalctl -k -g 'apparmor="ALLOWED"'` shows what a profile in complain mode would have refused. An
+    install made before the installer had the word keeps its old GRUB line (updates leave `/etc/default/grub` alone), and
+    `labyrinth-selfcheck` says AppArmor is off: `sudo labyrinth-selfcheck --fix-apparmor` adds the word at the end of
+    `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, writes GRUB's menu and says to restart; it changes
+    nothing when the line already names another `lsm=` list. To start once without it, press `e` on the entry in GRUB's menu, delete the word from the line that starts with `linux`, and
     press Ctrl+X (in the stick's menu, `e` opens the entry's line and Enter starts it).
 
   User namespaces stay on, since Steam, Flatpak and browsers need them, and so does nested virtualisation; AppArmor does not

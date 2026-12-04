@@ -2,6 +2,14 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
 
   labyrinth-selfcheck            print a list of checks: ok, warn or FAIL, with what to do
   labyrinth-selfcheck --quiet    print only warnings and failures; exit status 1 on any FAIL, 2 on a warning
+  sudo labyrinth-selfcheck --fix-apparmor
+                                 the one option that changes something: AppArmor off on an install made before the
+                                 installer put its kernel word on GRUB's line. Adds lsm=landlock,lockdown,yama,integrity,
+                                 apparmor,bpf (one word) at the end of GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub,
+                                 leaving every other word and line as it is, writes /boot/grub/grub.cfg with grub-mkconfig
+                                 and says to restart. Changes nothing (exit status 1, and says why) when that line already
+                                 has another lsm= list or apparmor=0, or is not one it can read for certain; puts the file
+                                 back when grub-mkconfig fails.
 
 What it looks at (read-only, nothing is changed):
   * the session needs a log out: the compositor started before it or Yggdrasil's session, lock screen or panel were last
