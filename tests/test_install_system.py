@@ -1,43 +1,25 @@
 """Tests for Labyrinth's side of the installer: its integration file (labyrinth-installer.conf), the browser and optional-part
 lists, and labyrinth-first-components. The install program itself is Yggdrasil's yggdrasil-install-system (since 2026-11-07;
-its own tests are in Yggdrasil's packages/install-system); most tests that run it load the Python script it replaced, which
-Yggdrasil kept for a rollback until 2026-11-15, from git, so they need a Yggdrasil checkout with that commit next to this
-repository (or YGGDRASIL_DIR) and are skipped without one. TheInstallProgram runs the Rust program itself on Labyrinth's lists
-(a cargo build, so only when asked: LABYRINTH_INSTALL_PROGRAM_TEST=1). python tests/test_install_system.py"""
+its own tests are in Yggdrasil's packages/install-system). What it does with Labyrinth's lists and settings, TheInstallProgram
+checks by running that program's tests for an OS's own files on Labyrinth's (a cargo build in a Yggdrasil checkout next to
+this repository, or YGGDRASIL_DIR, so only when asked: LABYRINTH_INSTALL_PROGRAM_TEST=1); the other tests read Labyrinth's
+files. python tests/test_install_system.py"""
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
-import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AIROOTFS = os.path.join(ROOT, "profile", "airootfs")
 CONF = os.path.join(AIROOTFS, "usr", "share", "yggdrasil", "integrations", "labyrinth-installer.conf")
 YGG = os.environ.get("YGGDRASIL_DIR") or os.path.join(os.path.dirname(ROOT), "Yggdrasil")
-# the Python script its Rust port (packages/install-system) replaced on 2026-11-11; the two do the same (Yggdrasil's
-# packages/install-system/parity/compare.py), and the script can be loaded here. Yggdrasil kept it for a rollback until
-# 2026-11-15; it comes from git, the last commit that had it (CI fetches that commit into its shallow clone).
-YGG_REV = "f9c76a5b6af82198f91b242a4460628d41770599"
-TOOL = "packages/installer/helpers/python/install-system"
-inst = None
-try:
-    source = subprocess.run(["git", "-C", YGG, "show", f"{YGG_REV}:{TOOL}"], capture_output=True, check=True).stdout
-except (OSError, subprocess.CalledProcessError):
-    source = None
-if source:
-    inst = types.ModuleType("install_system")
-    sys.modules["install_system"] = inst
-    exec(compile(source, TOOL, "exec"), inst.__dict__)
 # labyrinth-tools' Rust program (the image runs /usr/bin/labyrinth-first-components)
 FIRST = os.path.join(ROOT, "packages", "tools", "src", "first_components.rs")
-needs_program = unittest.skipUnless(inst, f"no Yggdrasil checkout with commit {YGG_REV[:7]} at {YGG}")
-# the Rust program's test that takes an OS's own lists (Yggdrasil 1218f5a; install-system reads base_packages since 4494c38)
+# the install program and its tests for an OS's own files (Yggdrasil dc05340; the base list since 1218f5a)
 INSTALL_PROGRAM = os.path.join(YGG, "packages", "install-system")
-OWN_LISTS_TEST = "an_os_s_own_lists_never_take_its_base_system"
 
 
 def conf_values(path=CONF):
@@ -97,27 +79,21 @@ class TheIntegrationFile(unittest.TestCase):
         self.assertEqual(packages["first_login"], c["first_login"])
         self.assertEqual(packages["components"], c["components"])
 
-    @needs_program
-    def test_labyrinth_installs_as_it_did_with_its_own_program(self):
-        inst.configure(conf_values(), {"NAME": "Labyrinth OS", "ID": "labyrinth"})
-        try:
-            self.assertEqual(inst.SFS, "/run/archiso/bootmnt/labyrinth/x86_64/airootfs.sfs", "profiledef.sh's install_dir")
-            self.assertEqual((inst.TARGET, inst.MAPPER), ("/mnt/labyrinth-install", "labyrinth-root"))
-            self.assertEqual(inst.GRUB_DEFAULTS["GRUB_DISTRIBUTOR"], "Labyrinth")
-            self.assertIn("openrazer", inst.GROUPS)
-            self.assertEqual(inst.check_plan({"disk": "/dev/vda", "mode": "erase", "user": {"name": "A", "login": "sarina", "password": "x"},
-                                              "hostname": "x", "timezone": "UTC", "locale": "en_US.UTF-8", "keymap": "us"}),
-                             "that account name is taken by the system")
-        finally:
-            inst.configure({}, {})
-
-    @needs_program
-    def test_the_live_account_is_the_one_the_installer_knows(self):
-        # the install hands a saved network only the live account could use (permissions=user:live:;) to the new account: the
-        # live medium's account must be the one it looks for
-        sysusers = open(os.path.join(AIROOTFS, "etc", "sysusers.d", "live.conf")).read().splitlines()
-        self.assertEqual([l.split()[1] for l in sysusers if l.startswith("u ")], [inst.LIVE_USER])
-        self.assertIn(inst.LIVE_USER, inst.RESERVED)
+    def test_the_install_program_finds_labyrinths_medium_and_names_it(self):
+        """What the install program takes from this file and os-release (its test an_os_s_settings_make_its_install, run by
+        TheInstallProgram) meets the rest of Labyrinth: the system image under archiso's place for os-release's ID, which is
+        profiledef.sh's install_dir; the encrypted system opened as ID-root, the name labyrinth-rescue looks for; the boot
+        menu named Labyrinth; and the group Razer's software needs given to the new account."""
+        c = conf_values()
+        release = conf_values(os.path.join(AIROOTFS, "etc", "os-release"))
+        with open(os.path.join(ROOT, "profile", "profiledef.sh"), encoding="utf-8") as f:
+            install_dir = re.search(r'(?m)^install_dir="([^"]+)"$', f.read()).group(1)
+        self.assertNotIn("medium", c, "the image is found where archiso puts it")
+        self.assertEqual(release["ID"], install_dir)
+        with open(os.path.join(ROOT, "packages", "tools", "src", "rescue.rs"), encoding="utf-8") as f:
+            self.assertIn(f'pub const MAPPER: &str = "{release["ID"]}-root";', f.read())
+        self.assertEqual(c["name"], "Labyrinth")
+        self.assertIn("openrazer", c["groups"].split())
 
     def test_usb_wifi_adapters_have_their_firmware_on_the_medium(self):
         # the installer's Network step joins Wi-Fi on the live medium, and the installed system is a copy of it: the firmware
@@ -131,103 +107,92 @@ class TheIntegrationFile(unittest.TestCase):
 
 
 CATALOG = os.path.join(AIROOTFS, "usr", "share", "labyrinth", "installer-browsers.json")
+EXTRAS = os.path.join(AIROOTFS, "usr", "share", "labyrinth", "installer-extras.json")
+COMPONENTS = os.path.join(AIROOTFS, "usr", "share", "labyrinth", "components.json")
+# what the install program's tests read from the system image besides the lists the integration file names
+IMAGE_FILES = ("/etc/os-release", "/etc/sysusers.d", "/etc/xdg/mimeapps.list", "/etc/yggdrasil/dock")
 
 
 @unittest.skipUnless(os.environ.get("LABYRINTH_INSTALL_PROGRAM_TEST") == "1", "builds Yggdrasil's install program: LABYRINTH_INSTALL_PROGRAM_TEST=1")
 class TheInstallProgram(unittest.TestCase):
-    def test_a_part_left_off_never_takes_a_base_package(self):
-        """LAB-92: the install program (Yggdrasil's Rust one, not the replaced script the other tests load) with Labyrinth's
-        optional parts, components and base list, as labyrinth-installer.conf names them (base_packages): every part left off
-        with all of their packages installed, the install removes the parts' own packages and no base package (CI's rust job;
-        release-check.sh without quick)."""
-        with open(os.path.join(INSTALL_PROGRAM, "tests", "install.rs")) as f:
-            self.assertIn(f"fn {OWN_LISTS_TEST}()", f.read(), f"Yggdrasil at {YGG} predates the test (1218f5a or later)")
+    """Yggdrasil's install program (Rust) with Labyrinth's files: each test runs one of its tests for an OS's own files
+    (Yggdrasil's packages/install-system/tests/install.rs, README "Tests and parity") with YGGDRASIL_INSTALL_OS_CONF set to
+    labyrinth-installer.conf and YGGDRASIL_INSTALL_OS_ROOT to a temporary image root holding Labyrinth's lists and image
+    files where the installed medium has them (the base list where labyrinth-system-files puts it). Nothing outside the
+    temporary folders is read or written: the installs run on the test's made-up computer. CI's rust job and
+    release-check.sh without quick."""
+
+    def run_rust_test(self, name):
+        with open(os.path.join(INSTALL_PROGRAM, "tests", "install.rs"), encoding="utf-8") as f:
+            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (dc05340 or later)")
         c = conf_values()
         with tempfile.TemporaryDirectory() as root:
-            # each list where the integration file says it is: the medium's own, and the base list where
-            # labyrinth-system-files puts it
-            for key, src in (("extras", AIROOTFS + c["extras"]), ("components", AIROOTFS + c["components"]),
-                             ("base_packages", os.path.join(ROOT, "profile", "packages.base"))):
-                os.makedirs(os.path.dirname(root + c[key]), exist_ok=True)
-                shutil.copy(src, root + c[key])
+            files = [(AIROOTFS + c[k], c[k]) for k in ("browsers", "extras", "components")]
+            files += [(os.path.join(ROOT, "profile", "packages.base"), c["base_packages"])]
+            files += [(AIROOTFS + p, p) for p in IMAGE_FILES]
+            for src, dest in files:
+                os.makedirs(os.path.dirname(root + dest), exist_ok=True)
+                (shutil.copytree if os.path.isdir(src) else shutil.copy)(src, root + dest)
             env = dict(os.environ, YGGDRASIL_INSTALL_OS_CONF=CONF, YGGDRASIL_INSTALL_OS_ROOT=root)
             env.setdefault("CARGO_BUILD_JOBS", "4")
 
             def run(env):
-                return subprocess.run(["cargo", "test", "--quiet", "--test", "install", OWN_LISTS_TEST, "--", "--exact"],
+                return subprocess.run(["cargo", "test", "--quiet", "--test", "install", name, "--", "--exact"],
                                       cwd=INSTALL_PROGRAM, env=env, capture_output=True, text=True)
 
-            # the test passes at once without its two variables: with the lists not where it is told, it must fail
+            # the test passes at once without its two variables: with the files not where it is told, it must fail
             missing = run(dict(env, YGGDRASIL_INSTALL_OS_ROOT=os.path.join(root, "nowhere")))
             self.assertNotEqual(missing.returncode, 0, missing.stdout + missing.stderr)
             r = run(env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("1 passed", r.stdout)
 
+    def test_a_part_left_off_never_takes_a_base_package(self):
+        """LAB-92: every part left off with all of their packages installed, the install removes the parts' own packages
+        and no package of the base list (base_packages)."""
+        self.run_rust_test("an_os_s_own_lists_never_take_its_base_system")
 
-@needs_program
+    def test_labyrinths_settings_make_its_install(self):
+        """Name, system image, target and encrypted system's name from labyrinth-installer.conf and os-release; Heimdall's,
+        Sarina's and the live medium's accounts refused for the new account; an encrypted install names GRUB's menu
+        Labyrinth, starts the kernel with kernel_options and gives the new account the groups."""
+        self.run_rust_test("an_os_s_settings_make_its_install")
+
+    def test_the_browsers_are_offered_and_chosen_as_listed(self):
+        """Every browser on installer-browsers.json read; choosing some removes the others and installs their own; the plan
+        names known browsers only; each one chosen opens web links (Labyrinth's mimeapps.list) and takes the browser's place
+        in Labyrinth's dock."""
+        self.run_rust_test("an_os_s_browsers_are_offered_and_chosen_as_listed")
+
+    def test_the_optional_parts_are_offered_and_planned_as_listed(self):
+        """Every part and component read; on the medium kept or removed, otherwise left for the first login; a part left
+        off never takes what a chosen one needs (LAB-80: eSpeak NG with Sarina ticked and the screen reader not) or the base
+        system has; the plan names known parts only; the first-login list written."""
+        self.run_rust_test("an_os_s_optional_parts_are_offered_and_planned_as_listed")
+
+
 class Browsers(unittest.TestCase):
-    def setUp(self):
-        self.cat = inst.browser_catalog(CATALOG)
+    """Labyrinth's browser list; what the install program does with it: TheInstallProgram."""
 
     def test_the_offered_browsers_are_the_linux_ones(self):
-        ids = [b["id"] for b in self.cat]
-        self.assertEqual(ids, ["vivaldi", "firefox", "brave", "librewolf", "mullvad-browser", "waterfox"])
-        self.assertEqual([b["id"] for b in self.cat if b.get("chosen")], ["vivaldi"], "Vivaldi is chosen to start with")
-        for b in self.cat:
-            self.assertTrue(b.get("packages") or b.get("flatpak"), b["id"])
+        with open(CATALOG, encoding="utf-8") as f:
+            cat = json.load(f)["browsers"]
+        self.assertEqual([b["id"] for b in cat], ["vivaldi", "firefox", "brave", "librewolf", "mullvad-browser", "waterfox"])
+        self.assertEqual([b["id"] for b in cat if b.get("chosen")], ["vivaldi"], "Vivaldi is chosen to start with")
+        for b in cat:
+            self.assertTrue(b.get("packages"), b["id"])
             self.assertTrue(b.get("desktop"), b["id"])
-        self.assertEqual(inst.browser_catalog("/nonexistent.json"), [])
-
-    def test_a_choice_removes_the_others_and_installs_its_own(self):
-        p = inst.browser_plan(self.cat, ["librewolf", "brave"])
-        self.assertIn("vivaldi", p["remove"])
-        self.assertIn("vivaldi-ffmpeg-codecs", p["remove"])
-        self.assertIn("firefox", p["remove"])
-        self.assertEqual(p["install"], ["brave-bin", "librewolf"])
-        self.assertEqual(p["flatpaks"], [], "no browser on the list comes from Flathub")
-        none = inst.browser_plan(self.cat, [])
-        self.assertEqual((none["install"], none["flatpaks"]), ([], []))
-        self.assertIn("vivaldi", none["remove"])
-
-    def test_the_plan_names_known_browsers_only(self):
-        base = {"disk": "/dev/vda", "mode": "erase", "encrypt": False, "user": {"name": "A", "login": "a", "password": "longenough"},
-                "hostname": "x", "timezone": "UTC", "locale": "en_US.UTF-8", "keymap": "us"}
-        old = inst.BROWSERS_FILE
-        inst.BROWSERS_FILE = CATALOG
-        try:
-            self.assertIsNone(inst.check_plan(base), "no browsers key: the medium's browsers stay")
-            self.assertIsNone(inst.check_plan(dict(base, browsers=["brave", "firefox"], default_browser="firefox")))
-            self.assertIsNone(inst.check_plan(dict(base, browsers=[])))
-            self.assertEqual(inst.check_plan(dict(base, browsers=["duckduckgo"])), "unknown browser chosen")
-            self.assertEqual(inst.check_plan(dict(base, browsers="vivaldi")), "unknown browser chosen")
-            self.assertEqual(inst.check_plan(dict(base, browsers=["brave"], default_browser="vivaldi")), "the default browser must be one of those chosen")
-        finally:
-            inst.BROWSERS_FILE = old
-
-    def test_the_default_browser_opens_links_and_sits_in_the_dock(self):
-        mime = "# comment\n[Default Applications]\nx-scheme-handler/http=vivaldi-stable.desktop\ntext/html=vivaldi-stable.desktop\nvideo/mp4=yggdrasil-player.desktop\n"
-        out = inst.mimeapps_with_browser(mime, "librewolf.desktop")
-        self.assertIn("x-scheme-handler/http=librewolf.desktop", out)
-        self.assertIn("x-scheme-handler/https=librewolf.desktop", out, "a missing key is added")
-        self.assertIn("video/mp4=yggdrasil-player.desktop", out)
-        self.assertNotIn("vivaldi", out)
-        self.assertIn("text/html=x.desktop", inst.mimeapps_with_browser("", "x.desktop"))
-        dock = "# pins\nminos\nvivaldi-stable\nfirefox\nsteam\n"
-        ids = {"vivaldi-stable", "firefox", "librewolf"}
-        self.assertEqual(inst.dock_with_browser(dock, ids, "librewolf"), "# pins\nminos\nlibrewolf\nsteam\n")
-        self.assertEqual(inst.dock_with_browser(dock, ids, None), "# pins\nminos\nsteam\n")
+            self.assertNotIn("flatpak", b, "no browser on the list comes from Flathub")
 
 
-EXTRAS = os.path.join(ROOT, "profile", "airootfs", "usr", "share", "labyrinth", "installer-extras.json")
-COMPONENTS = os.path.join(ROOT, "profile", "airootfs", "usr", "share", "labyrinth", "components.json")
-
-
-@needs_program
 class Extras(unittest.TestCase):
+    """Labyrinth's optional parts; what the install program does with them: TheInstallProgram."""
+
     def setUp(self):
-        self.cat = inst.extras_catalog(EXTRAS)
-        self.comps = inst.components(COMPONENTS)
+        with open(EXTRAS, encoding="utf-8") as f:
+            self.cat = json.load(f)["extras"]
+        with open(COMPONENTS, encoding="utf-8") as f:
+            self.comps = {c["id"]: c for c in json.load(f)["components"]}
 
     def test_sarina_and_heimdall_are_offered_as_components(self):
         ai = [e for e in self.cat if e.get("group") == "AI and security"]
@@ -237,7 +202,6 @@ class Extras(unittest.TestCase):
             self.assertFalse(e.get("chosen"), "never chosen outright: only when the medium carries it or the device is plugged in")
         for e in ai:
             self.assertTrue(e.get("chosen_if_exists", "").startswith("/usr/bin/"), e["id"])
-        self.assertEqual(inst.extras_catalog("/nonexistent.json"), [])
 
     def test_device_software_is_offered_only_online_and_ticked_by_the_device(self):
         devices = [e for e in self.cat if e.get("group") == "Devices"]
@@ -255,8 +219,6 @@ class Extras(unittest.TestCase):
         mice = next(e for e in devices if e["id"] == "gaming-mice")["chosen_if_usb"]
         self.assertTrue({"046d", "1038", "1e7d", "0b05", "258a:0036"} <= set(mice), "libratbag's makers")
         # nothing of it is on the medium, so choosing it queues it for the first login (online)
-        p = inst.extras_plan(self.cat, ["razer"], self.comps, set())
-        self.assertEqual(p["queue"], ["razer"])
         razer = self.comps["razer"]["packages"]
         self.assertTrue({"dkms", "linux-cachyos-headers", "linux-cachyos-lts-headers"} <= set(razer), "a driver built on the machine brings what it needs")
 
@@ -283,47 +245,18 @@ class Extras(unittest.TestCase):
         self.assertEqual(self.comps["on-screen-keyboard"]["aur"], ["wvkbd"])
         self.assertFalse(self.comps["fingerprint"].get("enable_system") or self.comps["fingerprint"].get("after_install"),
                          "installing fprintd changes nothing in PAM: fingerprint sign-in is the owner's switch in Settings")
-        p = inst.extras_plan(self.cat, ["fingerprint", "thermald", "on-screen-keyboard"], self.comps, set())
-        self.assertEqual(p["queue"], ["fingerprint", "thermald", "on-screen-keyboard"], "all at the first login, online")
 
-    def test_on_the_medium_kept_or_removed_otherwise_left_for_the_first_login(self):
-        everything = {"sarina-git", "heimdall-git", "clamav"}
-        p = inst.extras_plan(self.cat, ["heimdall"], self.comps, everything)
-        self.assertEqual((p["remove"], p["keep"], p["queue"]), (["sarina-git"], ["heimdall"], []))
-        p = inst.extras_plan(self.cat, ["sarina", "heimdall"], self.comps, set())
-        self.assertEqual((p["remove"], p["keep"], p["queue"]), ([], [], ["sarina", "heimdall"]), "an end-user medium: both at the first login")
-        p = inst.extras_plan(self.cat, [], self.comps, {"heimdall-git"})
-        self.assertEqual((p["remove"], p["keep"], p["queue"]), (["heimdall-git"], [], []))
-
-    def test_unticking_the_screen_reader_keeps_what_sarina_needs(self):
+    def test_sarina_shares_espeak_ng_with_the_screen_reader(self):
         """LAB-80: eSpeak NG is the screen reader's voice and gives Sarina's spoken replies their phonemes (sarina-git's
-        optional dependency). On the everything medium, with the screen reader unticked and Sarina ticked, the install
-        removes Orca and the rest but keeps it."""
+        optional dependency), so both parts list it, and both are on the everything medium. That the install, with the screen
+        reader unticked and Sarina ticked, removes Orca and the rest but keeps it, is the install program's rule for a package
+        a chosen part needs (TheInstallProgram's optional parts)."""
         with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:
             medium = set(f.read().split())
         reader = set(self.comps["accessibility"]["packages"])
+        self.assertIn("espeak-ng", reader)
         self.assertIn("espeak-ng", self.comps["sarina"]["packages"])
         self.assertTrue(reader | {"sarina-git"} <= medium, "both on the everything medium")
-        p = inst.extras_plan(self.cat, ["sarina"], self.comps, medium)
-        self.assertIn("sarina", p["keep"])
-        self.assertEqual(set(p["remove"]) & reader, reader - {"espeak-ng"})
-        p = inst.extras_plan(self.cat, [], self.comps, medium)
-        self.assertTrue(reader <= set(p["remove"]), "neither ticked: it goes with the screen reader")
-        p = inst.extras_plan(self.cat, ["sarina", "accessibility"], self.comps, medium)
-        self.assertFalse(set(p["remove"]) & reader)
-
-    def test_the_plan_names_known_parts_only(self):
-        base = {"disk": "/dev/vda", "mode": "erase", "encrypt": False, "user": {"name": "A", "login": "a", "password": "longenough"},
-                "hostname": "x", "timezone": "UTC", "locale": "en_US.UTF-8", "keymap": "us"}
-        old = inst.EXTRAS_FILE
-        inst.EXTRAS_FILE = EXTRAS
-        try:
-            self.assertIsNone(inst.check_plan(dict(base, extras=["sarina"])))
-            self.assertIsNone(inst.check_plan(dict(base, extras=[])))
-            self.assertEqual(inst.check_plan(dict(base, extras=["not-a-part"])), "unknown optional part chosen")
-            self.assertEqual(inst.check_plan(dict(base, extras="sarina")), "unknown optional part chosen")
-        finally:
-            inst.EXTRAS_FILE = old
 
 
 class FirmwareUpdates(unittest.TestCase):

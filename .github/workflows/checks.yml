@@ -26,11 +26,9 @@ jobs:
         run: |
           useradd -m ci
           chown -R ci "$GITHUB_WORKSPACE"
-          # the installer tests run Yggdrasil's install program with Labyrinth's settings (tests/test_install_system.py): its Python
-          # script, taken from the commit that last had it (removed 2026-11-15), which never moves; the Rust program itself runs
-          # in the rust job below, from a pinned commit of its own
+          # a Yggdrasil checkout beside it: the release check parses its package recipes, and tests/test_install_system.py reads
+          # a few of its files; the install program's tests with Labyrinth's files run in the rust job below, from a pinned commit
           su ci -c "git clone --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git /home/ci/Yggdrasil"
-          su ci -c "git -C /home/ci/Yggdrasil fetch --quiet --depth 1 origin f9c76a5b6af82198f91b242a4460628d41770599"
           su ci -c "cd '$GITHUB_WORKSPACE' && YGGDRASIL_DIR=/home/ci/Yggdrasil scripts/release-check.sh quick"
   rust:
     runs-on: ubuntu-latest
@@ -61,11 +59,12 @@ jobs:
           LABYRINTH_CLEANUP=$d/labyrinth-install-cleanup bash tests/test_install_cleanup.sh
           LABYRINTH_SARINA_ASK=$d/labyrinth-sarina-ask python3 tests/test_labyrinth_sarina_ask.py
           LABYRINTH_SARINA_SPEAK=$d/labyrinth-sarina-speak python3 tests/test_sarina_speak.py
-      - name: Yggdrasil's install program on Labyrinth's optional parts and base list (LAB-92)
+      - name: Yggdrasil's install program on Labyrinth's lists and settings (LAB-92, LAB-97)
         run: |
-          # pinned: install-system reads base_packages since 4494c382, and the test that takes an OS's own lists is 1218f5ac
+          # pinned: the install program's tests for an OS's own files (its settings, browsers and optional parts) are dc053406,
+          # the one for its base list 1218f5ac
           git init --quiet /tmp/Yggdrasil
-          git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git 1218f5ac78c894626c865441850b640d80fcc01b
+          git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git dc053406096f0d8460781e1ee6375db5ded2679d
           git -C /tmp/Yggdrasil checkout --quiet FETCH_HEAD
           YGGDRASIL_DIR=/tmp/Yggdrasil LABYRINTH_INSTALL_PROGRAM_TEST=1 python3 tests/test_install_system.py -v TheInstallProgram
   # LAB-41: the recipes built from a pinned upstream release (labyrinth-sudo-rs, yara-x, ...) compared with each project's newest

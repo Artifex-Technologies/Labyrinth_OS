@@ -69,8 +69,8 @@ if ((quick)); then warn "quick mode: Rust tests and the dependency audit were sk
     [[ $n == pkgbuilds ]] && continue
     step "cargo test $n" bash -c "cd '$d' && CARGO_TARGET_DIR=\${CARGO_TARGET_DIR:-/tmp/labyrinth-release-target/$n} cargo test --quiet"
   done
-  # Yggdrasil's install program on Labyrinth's optional parts and base list (LAB-92), built outside Yggdrasil's own target
-  step "install program with Labyrinth's lists" env LABYRINTH_INSTALL_PROGRAM_TEST=1 \
+  # Yggdrasil's install program on Labyrinth's lists and settings (LAB-92, LAB-97), built outside Yggdrasil's own target
+  step "install program with Labyrinth's lists and settings" env LABYRINTH_INSTALL_PROGRAM_TEST=1 \
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/labyrinth-release-target/install-system}" \
     python3 -W ignore tests/test_install_system.py TheInstallProgram
   if command -v cargo-audit >/dev/null; then
