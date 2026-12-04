@@ -46,8 +46,8 @@ older installs too. Atkinson Hyperlegible and its Mono are the default. Five of 
 adds about 112 MiB, fuse3 was already there as a dependency), so Settings > Cloud Storage and Minos's Cloud sign in to Google
 Drive, OneDrive, Dropbox, Box, WebDAV and Proton Drive and mount them with nothing else to install. They were the
 `proton-drive` component until then; it had nothing else of its own (the mount unit comes with Minos), so it is gone, and a
-system that had chosen it keeps both packages. An install made before then without the
-component does not get them from an update (Minos and Settings only suggest them); Settings > Cloud Storage shows the command.
+system that had chosen it keeps both packages. An install made before then without the component gets them with its next
+update of Minos or Settings, which depend on both since 2026-12-04 (Yggdrasil's YGG-255).
 
 **Not a component: what the base system has.** No component names a package of the base list (`tests/test_labyrinth_apps.py`),
 and removing one never takes a base package: `labyrinth-apps remove` and the installer's optional parts hold back every name in
