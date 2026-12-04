@@ -67,7 +67,7 @@ for args in [[], ["-h"], ["--help"], ["nope"], ["info"], ["info", "a", "b"], ["-
 case("list and info", [{"args": ["list"]}] + [{"args": ["info", i]} for i in ("a", "b", "c", "long-name-component", "zzz")])
 case("the repository's components.json: list, info, dry runs", [{"args": ["list"]}, {"args": ["info", "steam"]}, {"args": ["install", "--preset", "everything", "--dry-run"]},
                                                                    {"args": ["remove", "--preset", "everything", "--dry-run"]}],
-     env={"LABYRINTH_COMPONENTS": REAL, "INSTALLED": "obsidian rclone limbo-git"})
+     env={"LABYRINTH_COMPONENTS": REAL, "INSTALLED": "obsidian darktable limbo-git"})
 case("install everything, for real (stand-ins), the build in a copy", [{"args": ["install", "a", "b", "c", "a"]}], env={"USER": "tester"})
 case("install from Agora: its password box", [{"args": ["install", "a", "b", "c"]}], env={"AGORA_SUDO": os.path.join(W, "bin", "agora-sudo"), "SUDO_USER": "ada"})
 case("install from Agora under the old name", [{"args": ["install", "c", "--dry-run"]}], env={"LABYRINTH_SUDO": "/x/my sudo"})

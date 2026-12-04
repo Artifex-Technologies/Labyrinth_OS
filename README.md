@@ -151,7 +151,7 @@ is built and what is not.
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md): decisions and rationale
 - [STATUS.md](docs/STATUS.md): what is built and what is not
-- [COMPONENTS.md](docs/COMPONENTS.md): optional software (Spotify, Obsidian, Steam, Proton Drive/Pass ...)
+- [COMPONENTS.md](docs/COMPONENTS.md): optional software (Spotify, Obsidian, Steam, Proton Pass ...)
 - [PACKAGE_REPO.md](docs/PACKAGE_REPO.md): the signed package repository that keeps installed systems up to date
 - [RUST_PORT_REMAINING.md](docs/RUST_PORT_REMAINING.md): what of ours is not Rust yet, and why
 - [HARDWARE.md](docs/HARDWARE.md): the machines it is tested on

@@ -47,11 +47,11 @@ fn has_row(out: &str, id: &str, state: &str) -> bool {
 
 #[test]
 fn list_shows_state() {
-    let w = world(&["obsidian", "rclone"], true);
+    let w = world(&["obsidian", "darktable"], true);
     let (rc, out, _) = run_apps(&w, &["list"]);
     assert_eq!(rc, 0);
     assert!(has_row(&out, "obsidian", "installed"));
-    assert!(has_row(&out, "proton-drive", "partial"));
+    assert!(has_row(&out, "creative", "partial"));
     assert!(has_row(&out, "steam", "not installed"));
 }
 
@@ -131,10 +131,31 @@ fn unknown_component_and_preset() {
 
 #[test]
 fn remove_only_touches_installed_packages() {
-    let w = world(&["rclone"], true);
-    let (_, out, _) = run_apps(&w, &["remove", "proton-drive", "--dry-run"]);
-    assert!(out.contains("pacman -Rs rclone"));
-    assert!(!out.contains("fuse3"));
+    let w = world(&["darktable"], true);
+    let (_, out, _) = run_apps(&w, &["remove", "creative", "--dry-run"]);
+    assert!(out.contains("pacman -Rs darktable"));
+    assert!(!out.contains("obs-studio"));
+}
+
+/// rclone and fuse3 are on every install (packages.base, LAB-87): Settings > Cloud Storage and Minos's cloud drives need them.
+/// labyrinth-apps removes a component's packages without looking at the base list, so no component may name them: removing
+/// every component leaves them, and the old proton-drive component that carried them is gone, so removing it removes nothing.
+#[test]
+fn removing_components_never_takes_the_cloud_drive_tools() {
+    let w = world(&["rclone", "fuse3", "darktable"], true);
+    let (rc, out, e) = run_apps(&w, &["remove", "proton-drive", "--dry-run"]);
+    assert_eq!(rc, 2, "{out}{e}");
+    assert!(e.contains("unknown component") && !out.contains("pacman"), "{out}{e}");
+    let (_, list, _) = run_apps(&w, &["list"]);
+    let ids: Vec<&str> = list.lines().take_while(|l| !l.is_empty()).filter_map(|l| l.split_whitespace().next()).collect();
+    assert!(ids.len() > 40 && ids.contains(&"creative"), "{list}");
+    let mut args = vec!["remove"];
+    args.extend(&ids);
+    args.push("--dry-run");
+    let (rc, out, e) = run_apps(&w, &args);
+    assert_eq!(rc, 0, "{out}{e}");
+    assert!(out.contains("pacman -Rs darktable"), "{out}");
+    assert!(!out.split_whitespace().any(|x| x == "rclone" || x == "fuse3"), "{out}");
 }
 
 #[test]

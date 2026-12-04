@@ -15,7 +15,6 @@ the machine only when that cannot be reached.
 | `vscode` | Microsoft's official VS Code, from the AUR's `visual-studio-code-bin` (Microsoft's own release, downloaded from Microsoft; Agora's updates keep it current) | Microsoft's licence does not allow passing it on, so it is not in Labyrinth's repository. Arch's `code` is the open-source build with a different marketplace; the two conflict |
 | `containers` | Podman + Distrobox: Fedora/Debian/Ubuntu userlands whose apps show up in the app menu | See below |
 | `flatpak` | Flatpak (Flathub) | See below |
-| `proton-drive` | rclone + FUSE, mount service, `minos-cloud` links | No official Linux client exists |
 | `proton-pass` | Proton Pass, from the AUR's `proton-pass-bin` (Proton's own release) | Agora's updates keep it current. CachyOS's own build (`proton-pass`, which conflicts with it) counts as installed when it is there (`installed_as`) |
 | `proton-mail` | Proton Mail (and Calendar), from the AUR's `proton-mail-bin` | Bridge for other mail programs: `protonmail-bridge` (Arch) |
 | `proton-mail-bridge` | Proton Mail Bridge, from Arch's repository (`protonmail-bridge`) | Proton Mail in Thunderbird and other mail programs; paid plans |
@@ -42,6 +41,14 @@ the machine only when that cannot be reached.
 OpenDyslexic Mono are in the base system on every install (about 1.5 MB together), so the installer's Font page and Settings >
 Appearance > Font can offer them offline; Yggdrasil's Settings and theme packages depend on them, so updates bring them to
 older installs too. Atkinson Hyperlegible and its Mono are the default. Five of them are built in this repository ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
+
+**Not a component: cloud drives.** rclone and fuse3 are in the base system on every install since 2026-12-04 (LAB-87; rclone
+adds about 112 MiB, fuse3 was already there as a dependency), so Settings > Cloud Storage and Minos's Cloud sign in to Google
+Drive, OneDrive, Dropbox, Box, WebDAV and Proton Drive and mount them with nothing else to install. They were the
+`proton-drive` component until then; it had nothing else of its own (the mount unit comes with Minos), so it is gone, and a
+system that had chosen it keeps both packages. No component may name them: the installer and `labyrinth-apps remove` take a
+dropped component's packages without looking at the base list. An install made before then without the
+component does not get them from an update (Minos and Settings only suggest them); Settings > Cloud Storage shows the command.
 
 **Presets:** `minimal` (nothing extra), `gaming` (steam), `creative` (creative +
 obsidian), `full` (everything but Sarina: the release ISO for other people, where Sarina, the reverse-engineering tools and
@@ -149,7 +156,6 @@ A component that only builds from the AUR shows its size once it is built.
 | `obsidian` | 363 MiB | 5 |
 | `vscode` | built from the AUR (visual-studio-code-bin) | |
 | `weather` | 3.0 MiB | 1 |
-| `proton-drive` | 112 MiB | 1 |
 | `proton-pass` | built from the AUR (proton-pass-bin) | |
 | `proton-mail` | 342 MiB | 5 |
 | `proton-vpn` | 802 MiB | 72 |

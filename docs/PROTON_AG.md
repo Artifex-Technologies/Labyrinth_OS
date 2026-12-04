@@ -14,11 +14,12 @@ AUR recipe that downloads it from Proton (checked: the recipes fetch from proton
 | Proton Pass | passwords, Proton's desktop app | AUR `proton-pass-bin` |
 | Proton Pass command line | `pass-cli`, for scripts and terminals | AUR `proton-pass-cli-bin` |
 | Proton VPN | Proton's Linux VPN app | Arch `proton-vpn-gtk-app` |
-| Proton Drive | a mount of the drive in Minos (no official Linux client exists) | rclone, below |
 | Authenticator | Proton Authenticator and Yggdrasil's window on its codes | AUR `proton-authenticator-bin` |
 | Lumo | Proton's AI assistant, its desktop app (a window on Proton's service) | AUR `lumo-bin` |
 | Proton Meet | encrypted video calls, Proton's desktop app | AUR `proton-meet-bin` |
 | Standard Notes | encrypted notes; part of Proton since 2024, with its own accounts | AUR `standardnotes-bin` |
+
+Proton Drive is not in Agora: it is built in, through rclone, which every install has (LAB-87, below).
 
 Not offered, because Proton has no Linux program for them: Proton Wallet, Proton Docs and Sheets, a separate Calendar app (it
 is part of the Mail app) and SimpleLogin (a browser extension and a website). Lumo's developer API is announced and not open;
@@ -31,7 +32,7 @@ There is no official Proton Drive client for Linux. What exists:
 | Option | How it works | Verdict |
 | --- | --- | --- |
 | `donniedice/protondrive-linux` | Tauri window around Proton's web app; AGPL-3.0; experimental folder sync, no mount | Not a file-manager integration, and AGPL; rejected |
-| rclone `protondrive` backend | rclone speaks to Proton Drive and can FUSE-mount it | **Chosen for now**: packaged, mounts at `~/ProtonDrive` |
+| rclone `protondrive` backend | rclone speaks to Proton Drive and can FUSE-mount it | **Chosen for now**: in the base system (with fuse3) since 2026-12-04, mounts at `~/ProtonDrive` |
 | The `proton-drive` CLI in your `Documents\Github` folder | A single Bun-compiled executable (Linux ELF + Windows exe). Embeds `@protontech/drive-sdk`, Proton's own SDK. Not signed | Promising; blocked on provenance and its command list (see below) |
 
 ### How it appears in minos

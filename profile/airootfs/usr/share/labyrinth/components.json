@@ -96,17 +96,6 @@
       "notes": "Works right away for your time zone's main city. For your exact place, open the Weather card in the top bar, press Settings and choose Automatic (nearby Wi-Fi, through beaconDB) or search for a place."
     },
     {
-      "id": "proton-drive",
-      "name": "Proton Drive (rclone)",
-      "description": "rclone with FUSE, to mount Proton Drive at ~/ProtonDrive and to link and verify folders with minos-cloud. No official Proton Drive client exists for Linux.",
-      "proprietary": false,
-      "packages": [
-        "rclone",
-        "fuse3"
-      ],
-      "notes": "One-time: run `rclone config`, create a remote named proton of type protondrive. Minos's Cloud > Proton Drive signs in and starts the mount (the proton-drive user unit comes with Minos)."
-    },
-    {
       "id": "proton-pass",
       "name": "Proton Pass",
       "description": "Proton's official desktop app, from the AUR's proton-pass-bin: Proton's own release, downloaded from Proton when it is installed. Agora's updates keep it current.",
@@ -629,7 +618,6 @@
     "everything": [
       "steam",
       "weather",
-      "proton-drive",
       "proton-pass",
       "proton-vpn",
       "accessibility",
@@ -646,7 +634,6 @@
     "full": [
       "steam",
       "weather",
-      "proton-drive",
       "proton-pass",
       "proton-vpn",
       "accessibility",

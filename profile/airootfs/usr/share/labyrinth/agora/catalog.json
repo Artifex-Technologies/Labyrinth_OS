@@ -773,22 +773,6 @@
    "publisher": "KeePassXC Team"
   },
   {
-   "id": "proton-drive",
-   "name": "Proton Drive",
-   "subtitle": "Encrypted cloud storage",
-   "description": "Mounts your Proton Drive as a folder in Minos.",
-   "category": "Work",
-   "subcategory": "Cloud",
-   "source": {
-    "type": "component",
-    "id": "proton-drive"
-   },
-   "icon": "proton-drive",
-   "logo": "protondrive",
-   "reviewed": true,
-   "tags": []
-  },
-  {
    "id": "proton-vpn",
    "name": "Proton VPN",
    "subtitle": "VPN",

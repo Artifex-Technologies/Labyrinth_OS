@@ -132,6 +132,8 @@ poppler
 ffmpegthumbnailer
 unrar
 gparted
+rclone
+fuse3
 cups
 cups-filters
 cups-pdf
@@ -154,9 +156,6 @@ lib32-vulkan-radeon
 lib32-vulkan-intel
 # component: weather
 yggdrasil-weather
-# component: proton-drive
-rclone
-fuse3
 # component: proton-vpn
 proton-vpn-gtk-app
 # component: accessibility

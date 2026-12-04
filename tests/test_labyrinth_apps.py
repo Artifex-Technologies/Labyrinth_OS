@@ -45,6 +45,21 @@ class Generator(unittest.TestCase):
         text = gen.compose(self.base, self.data, [])
         self.assertNotIn("yggdrasil-weather", text)
 
+    def test_every_install_has_the_cloud_drive_tools(self):
+        """LAB-87: Settings > Cloud Storage and Minos's cloud drives sign in and mount through rclone and FUSE, so both are in the
+        base list, on an install that chose no component too. The installer and labyrinth-apps remove a dropped component's
+        packages without looking at the base list, so no component names them (the proton-drive component that did is gone)."""
+        text = gen.compose(self.base, self.data, [])
+        for p in ("rclone", "fuse3"):
+            self.assertIn(f"\n{p}\n", text)
+            self.assertIn(p, self.base)
+            for c in self.data["components"]:
+                named = c.get("packages", []) + c.get("iso_packages", []) + c.get("aur", []) + [c.get("pkgbuild")]
+                named += [n for k, v in c.get("installed_as", {}).items() for n in [k] + v]
+                self.assertNotIn(p, named, c["id"])
+        self.assertNotIn("proton-drive", [c["id"] for c in self.data["components"]])
+        self.assertNotIn("proton-drive", [i for ids in self.data["presets"].values() for i in ids])
+
     def test_unknown_component_fails(self):
         with self.assertRaises(KeyError):
             gen.compose(self.base, self.data, ["nope"])

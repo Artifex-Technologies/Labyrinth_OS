@@ -198,6 +198,11 @@ ffmpegthumbnailer
 unrar
 # Minos: partitions (its Partition... item opens GParted)
 gparted
+# cloud drives, built in (LAB-87): Settings > Cloud Storage and Minos's Cloud sign in to Google Drive, OneDrive, Dropbox, Box,
+# WebDAV and Proton Drive and mount them through rclone and FUSE. No component may list them: the installer and labyrinth-apps
+# remove a dropped component's packages without looking at this list
+rclone
+fuse3
 # printing, built in (Settings > Printers): CUPS, network printers found by themselves (Avahi), USB printers that need no driver
 # (ipp-usb), drivers for HP, Epson, Canon and most others, and a "Print to PDF" printer
 cups
