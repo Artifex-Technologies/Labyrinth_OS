@@ -1,6 +1,7 @@
 //! labyrinth-apps: installs or removes Labyrinth's optional software (list, info, install ID... / --preset NAME, remove ID...,
 //! --dry-run), from /usr/share/labyrinth/components.json: pacman packages, AUR packages through yay, and builds of the PKGBUILDs
-//! in /usr/share/labyrinth/pkgbuilds. Agora (the app store) calls it, with AGORA_SUDO for its password box. A component's root
+//! in /usr/share/labyrinth/pkgbuilds. Removing never takes a package of the base system (/usr/share/labyrinth/packages.base,
+//! LAB-91). Agora (the app store) calls it, with AGORA_SUDO for its password box. A component's root
 //! steps beside its packages (setup commands, groups, services) are one step, `labyrinth-apps setup ID...` (and `teardown ID...`
 //! before a removal), which Agora's sudo stand-in runs through its root helper; and Agora, the device offers and the first
 //! login run the whole install under that stand-in as a broker, so the yay it starts asks through the same program and an
@@ -8,7 +9,8 @@
 //!
 //! It replaced the Python script of the same name: the same commands, plan, output, environment (LABYRINTH_COMPONENTS,
 //! LABYRINTH_PKGBUILDS, LABYRINTH_PACMAN_SYNC, AGORA_SUDO, LABYRINTH_SUDO) and exit codes, until setup and teardown were added
-//! (2026-11-27; LABYRINTH_APPS names this program for the tests). Its help text is src/doc/labyrinth-apps.txt.
+//! (2026-11-27; LABYRINTH_APPS names this program for the tests) and the base list held back from a removal (2026-12-04;
+//! LABYRINTH_BASE_PACKAGES names another list). Its help text is src/doc/labyrinth-apps.txt.
 //!
 //! Not 1:1: each "==>" line is written as its step starts (the script's output was block-buffered when it was not a terminal, so
 //! in Agora or a log the lines came after the steps' own output); for a components.json that is not JSON the parser's own words
@@ -25,6 +27,20 @@ fn manifest() -> String {
 
 fn pkgbuilds() -> String {
     py::env_get("LABYRINTH_PKGBUILDS", "/usr/share/labyrinth/pkgbuilds")
+}
+
+/// The base system's list (profile/packages.base, which labyrinth-system-files puts on every system).
+fn base_list() -> String {
+    py::env_get("LABYRINTH_BASE_PACKAGES", "/usr/share/labyrinth/packages.base")
+}
+
+/// The base system's packages: one name a line, '#' starting a comment. None when the list cannot be read (a system whose
+/// labyrinth-system-files is older than the list): then a removal holds back only what other components keep, as before.
+pub fn base_packages(path: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return vec![];
+    };
+    text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
 pub type Comp = Map<String, Value>;
@@ -414,8 +430,9 @@ pub fn plan_teardown(chosen: &[String], m: &Manifest, installed: &[String]) -> R
 }
 
 /// Removing components takes their packages, except those another component that stays installed lists (eSpeak NG is the
-/// screen reader's voice and Sarina's phonemes), as the installer keeps what a chosen part needs.
-pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String]) -> R<Vec<Step>> {
+/// screen reader's voice and Sarina's phonemes), as the installer keeps what a chosen part needs, and those of the base system
+/// (`base`): a component that also names one (asusctl, vulkan-tools until LAB-91) leaves it where every install has it.
+pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: &[String]) -> R<Vec<Step>> {
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut staying: Vec<String> = vec![];
     for (i, c) in &m.comps {
@@ -426,7 +443,7 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String]) -> R<V
     let mut pk: Vec<String> = vec![];
     for i in chosen {
         for p in effective_packages(comp(i)?, installed)? {
-            if installed.contains(&p) && !pk.contains(&p) && !staying.contains(&p) {
+            if installed.contains(&p) && !pk.contains(&p) && !staying.contains(&p) && !base.contains(&p) {
                 pk.push(p);
             }
         }
@@ -676,7 +693,7 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
         let steps = if cmd == "install" {
             plan_install(&chosen, &m, &installed, &in_repos, never_synced(None))?
         } else {
-            plan_remove(&chosen, &m, &installed)?
+            plan_remove(&chosen, &m, &installed, &base_packages(&base_list()))?
         };
         if steps.is_empty() {
             println!("nothing to do");

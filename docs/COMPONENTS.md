@@ -46,9 +46,15 @@ older installs too. Atkinson Hyperlegible and its Mono are the default. Five of 
 adds about 112 MiB, fuse3 was already there as a dependency), so Settings > Cloud Storage and Minos's Cloud sign in to Google
 Drive, OneDrive, Dropbox, Box, WebDAV and Proton Drive and mount them with nothing else to install. They were the
 `proton-drive` component until then; it had nothing else of its own (the mount unit comes with Minos), so it is gone, and a
-system that had chosen it keeps both packages. No component may name them: the installer and `labyrinth-apps remove` take a
-dropped component's packages without looking at the base list. An install made before then without the
+system that had chosen it keeps both packages. An install made before then without the
 component does not get them from an update (Minos and Settings only suggest them); Settings > Cloud Storage shows the command.
+
+**Not a component: what the base system has.** No component names a package of the base list (`tests/test_labyrinth_apps.py`),
+and removing one never takes a base package: `labyrinth-apps remove` and the installer's optional parts hold back every name in
+`/usr/share/labyrinth/packages.base`, the base list `labyrinth-system-files` puts on every system (LAB-91, 2026-12-04). The
+`asus` component (asusctl and ROG Control Center) named only base packages, so it is gone like `proton-drive`: the installer
+keeps both on ASUS computers and removes them on others (`labyrinth-hardware-setup`); `sudo pacman -S asusctl
+rog-control-center` brings them back. `frame-generation` no longer names vulkan-tools, which every install has.
 
 **Presets:** `minimal` (nothing extra), `gaming` (steam), `creative` (creative +
 obsidian), `full` (everything but Sarina: the release ISO for other people, where Sarina, the reverse-engineering tools and
@@ -84,7 +90,8 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   (add `--dry-run` to see the commands). It uses pacman (Labyrinth's signed repository for its own
   software), yay for the AUR packages (Proton Pass, Proton Mail, VS Code: yay shows each build file
   and asks first), and makepkg for a recipe only when the repository cannot be reached. It needs the
-  network and the administrator password.
+  network and the administrator password. Removing takes a component's packages except those another installed component
+  lists and those of the base system.
 - **The same program under another name** (`installed_as` in components.json: a package name mapped to the names that stand
   in for it): when the component's package is missing and one of them is installed, the component counts as installed,
   nothing is installed over it, and removing the component removes the one that is there. Proton Pass has it since
@@ -172,7 +179,6 @@ A component that only builds from the AUR shows its size once it is built.
 | `icarus` | 39 MiB | 1 |
 | `heimdall` | 193 MiB | 6 |
 | `dev` | 162 MiB | 23 |
-| `asus` | nothing: already in the base system | 0 |
 | `coolercontrol` | 567 MiB | 32 |
 | `openrgb` | 96 MiB | 10 |
 | `ckb-next` | 98 MiB | 13 |

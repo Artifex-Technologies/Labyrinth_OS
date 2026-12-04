@@ -43,10 +43,9 @@
     {
       "id": "frame-generation",
       "name": "Lossless Scaling frame generation (lsfg-vk)",
-      "description": "lsfg-vk, which brings Lossless Scaling's frame generation to Linux games (a Vulkan layer: on for the games you choose in its window), built from its author's source at a released version (the AUR's lsfg-vk). Also vulkan-tools, so Settings > Games can name each graphics card exactly, and gamescope, which carries the extra frames to a second graphics card (Settings > Games, experimental). Its licence (CC BY-NC-ND 4.0) keeps it out of Labyrinth itself; Agora installs and updates it.",
+      "description": "lsfg-vk, which brings Lossless Scaling's frame generation to Linux games (a Vulkan layer: on for the games you choose in its window), built from its author's source at a released version (the AUR's lsfg-vk). Also gamescope, which carries the extra frames to a second graphics card (Settings > Games, experimental). Its licence (CC BY-NC-ND 4.0) keeps it out of Labyrinth itself; Agora installs and updates it.",
       "proprietary": false,
       "packages": [
-        "vulkan-tools",
         "gamescope"
       ],
       "aur": [
@@ -281,17 +280,6 @@
         "socat"
       ],
       "notes": "Claude Code itself is installed per user: curl -fsSL https://claude.ai/install.sh | bash (see docs/CLAUDE_CODE.md)"
-    },
-    {
-      "id": "asus",
-      "name": "ASUS laptop and tablet tools",
-      "description": "asusctl and ROG Control Center: fan and power profiles, keyboard lighting, battery charge limit on ASUS laptops and tablets (ROG, TUF, Zenbook, ROG Flow). The installer already keeps them on ASUS computers.",
-      "proprietary": false,
-      "packages": [
-        "asusctl",
-        "rog-control-center"
-      ],
-      "notes": "Open ROG Control Center from the start menu."
     },
     {
       "id": "coolercontrol",

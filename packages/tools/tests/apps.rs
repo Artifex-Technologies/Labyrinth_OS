@@ -30,10 +30,16 @@ fn world(installed: &[&str], with_pacman: bool) -> World {
     let env = vec![
         ("PATH".into(), bin.clone()),
         ("LABYRINTH_COMPONENTS".into(), manifest),
+        ("LABYRINTH_BASE_PACKAGES".into(), base_list()),
         ("LABYRINTH_PACMAN_SYNC".into(), d.p("sync")),
         ("USER".into(), "tester".into()),
     ];
     World { _d: d, env }
+}
+
+/// The repository's base list (profile/packages.base, /usr/share/labyrinth/packages.base on a system).
+fn base_list() -> String {
+    format!("{}/../../profile/packages.base", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn run_apps(w: &World, args: &[&str]) -> (i32, String, String) {
@@ -137,25 +143,55 @@ fn remove_only_touches_installed_packages() {
     assert!(!out.contains("obs-studio"));
 }
 
-/// rclone and fuse3 are on every install (packages.base, LAB-87): Settings > Cloud Storage and Minos's cloud drives need them.
-/// labyrinth-apps removes a component's packages without looking at the base list, so no component may name them: removing
-/// every component leaves them, and the old proton-drive component that carried them is gone, so removing it removes nothing.
+/// No removal takes a package of the base system (LAB-91; rclone and fuse3 for Settings > Cloud Storage and Minos's cloud drives
+/// since LAB-87, asusctl, vulkan-tools ...). With every base package installed, removing every component leaves them all, and
+/// the components that only carried base packages are gone (proton-drive, asus), so removing one removes nothing. labyrinth-apps
+/// holds the base list back itself: a component that names base packages takes only its own, and without the list it took all.
 #[test]
-fn removing_components_never_takes_the_cloud_drive_tools() {
-    let w = world(&["rclone", "fuse3", "darktable"], true);
-    let (rc, out, e) = run_apps(&w, &["remove", "proton-drive", "--dry-run"]);
-    assert_eq!(rc, 2, "{out}{e}");
-    assert!(e.contains("unknown component") && !out.contains("pacman"), "{out}{e}");
+fn removing_components_never_takes_a_base_package() {
+    let base: Vec<String> = std::fs::read_to_string(base_list())
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    for p in ["rclone", "fuse3", "asusctl", "rog-control-center", "vulkan-tools"] {
+        assert!(base.iter().any(|b| b == p), "{p} is in packages.base");
+    }
+    let mut have: Vec<&str> = base.iter().map(String::as_str).collect();
+    have.push("darktable");
+    let w = world(&have, true);
+    for gone in ["proton-drive", "asus"] {
+        let (rc, said, e) = run_apps(&w, &["remove", gone, "--dry-run"]);
+        assert_eq!(rc, 2, "{said}{e}");
+        assert!(e.contains("unknown component") && !said.contains("pacman"), "{said}{e}");
+    }
     let (_, list, _) = run_apps(&w, &["list"]);
     let ids: Vec<&str> = list.lines().take_while(|l| !l.is_empty()).filter_map(|l| l.split_whitespace().next()).collect();
-    assert!(ids.len() > 40 && ids.contains(&"creative"), "{list}");
+    assert!(ids.len() > 40 && ids.contains(&"creative") && ids.contains(&"frame-generation"), "{list}");
     let mut args = vec!["remove"];
     args.extend(&ids);
     args.push("--dry-run");
-    let (rc, out, e) = run_apps(&w, &args);
-    assert_eq!(rc, 0, "{out}{e}");
-    assert!(out.contains("pacman -Rs darktable"), "{out}");
-    assert!(!out.split_whitespace().any(|x| x == "rclone" || x == "fuse3"), "{out}");
+    let (rc, said, e) = run_apps(&w, &args);
+    assert_eq!(rc, 0, "{said}{e}");
+    assert!(said.contains("pacman -Rs darktable"), "{said}");
+    let taken: Vec<&str> = said.split_whitespace().filter(|x| base.iter().any(|b| b == x)).collect();
+    assert!(taken.is_empty(), "base packages removed: {taken:?}\n{said}");
+
+    let made = w._d.p("components.json");
+    let comp = r#"{"components": [{"id": "x", "name": "X", "description": "d", "packages": ["asusctl", "vulkan-tools", "darktable"]}]}"#;
+    std::fs::write(&made, comp).unwrap();
+    let mut env = w.env.clone();
+    env.retain(|(k, _)| k != "LABYRINTH_COMPONENTS");
+    env.push(("LABYRINTH_COMPONENTS".into(), made));
+    let o = run(APPS, &["remove", "x", "--dry-run"], &env);
+    let said = out(&o);
+    assert_eq!(code(&o), 0, "{said}");
+    assert!(said.contains("pacman -Rs darktable") && !said.contains("asusctl") && !said.contains("vulkan-tools"), "{said}");
+    env.retain(|(k, _)| k != "LABYRINTH_BASE_PACKAGES");
+    env.push(("LABYRINTH_BASE_PACKAGES".into(), w._d.p("no-such-list")));
+    let o = run(APPS, &["remove", "x", "--dry-run"], &env);
+    assert!(out(&o).contains("pacman -Rs asusctl vulkan-tools darktable"), "{}", out(&o));
 }
 
 #[test]

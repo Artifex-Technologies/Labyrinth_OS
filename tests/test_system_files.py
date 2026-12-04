@@ -42,6 +42,18 @@ class SystemFiles(unittest.TestCase):
         self.assertFalse([f for f in packaged if f.startswith("/home/")], "nothing in a home folder")
         self.assertEqual(listed("recipes"), ["/usr/share/polkit-1/actions/org.labyrinth.distress.policy"])
 
+    def test_the_base_list_is_where_labyrinth_apps_and_the_installer_read_it(self):
+        # LAB-91: removing a component (labyrinth-apps, the installer's optional parts) never takes a base package
+        recipe = (OWN / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn('_base="$startdir/../../../profile/packages.base"', recipe)
+        self.assertIn('install -Dm644 -- "$_base" "$pkgdir/usr/share/labyrinth/packages.base"', recipe)
+        self.assertIn('_version "$startdir" "$_src" "$_base"', recipe, "a change to the list raises the build number")
+        apps = (ROOT / "packages" / "tools" / "src" / "apps.rs").read_text(encoding="utf-8")
+        self.assertIn('"/usr/share/labyrinth/packages.base"', apps)
+        conf = (AIROOTFS / "usr" / "share" / "yggdrasil" / "integrations" / "labyrinth-installer.conf").read_text(encoding="utf-8")
+        self.assertIn("\nbase_packages = /usr/share/labyrinth/packages.base\n", conf)
+        self.assertFalse((AIROOTFS / "usr" / "share" / "labyrinth" / "packages.base").exists(), "one list: profile/packages.base")
+
     def test_sessions_may_go_back_to_normal_priority_never_above(self):
         # RLIMIT_NICE 20 for every sign-in (pam_limits): nice down to 0, never below; Yggdrasil's Task Manager relies on it
         conf = AIROOTFS / "etc" / "security" / "limits.d" / "20-labyrinth-nice.conf"

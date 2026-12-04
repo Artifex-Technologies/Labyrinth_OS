@@ -2120,29 +2120,6 @@
    "logo": "razer"
   },
   {
-   "id": "asus",
-   "name": "ASUS laptop tools",
-   "subtitle": "ROG, TUF and Zenbook control",
-   "description": "asusctl and ROG Control Center: fan and power profiles, keyboard lighting and the battery charge limit on ASUS laptops and tablets.",
-   "category": "Play",
-   "subcategory": "Gaming Gear",
-   "source": {
-    "type": "component",
-    "id": "asus"
-   },
-   "icon": "rog-control-center",
-   "reviewed": true,
-   "tags": [
-    "asus",
-    "rog",
-    "tuf",
-    "armoury crate",
-    "fans",
-    "keyboard"
-   ],
-   "logo": "asus"
-  },
-  {
    "id": "waydroid",
    "name": "Waydroid",
    "subtitle": "Android apps on Labyrinth",

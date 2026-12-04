@@ -4,7 +4,9 @@
 # needs, what each machine writes for itself and what other packages own stay out (profile/not-packaged.txt,
 # scripts/system-files.sh); scripts/build.sh takes the rest out of the ISO's own copy of airootfs, so the image gets them from
 # here. Files in /etc are kept when a machine changed them (the installer writes the dock and the default browser): pacman
-# puts the new version beside them as .pacnew.
+# puts the new version beside them as .pacnew. Beside them goes the base system's package list (profile/packages.base, as
+# /usr/share/labyrinth/packages.base), which labyrinth-apps and the installer read so that removing a component never takes a
+# package every install has (LAB-91).
 pkgname=labyrinth-system-files
 pkgver=1.0.0
 pkgrel=1
@@ -14,10 +16,11 @@ url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')
 options=('!strip' '!debug')
 _src="$startdir/../../../profile/airootfs"
-# The version is the system's; the build number counts the commits since that release which touch these files, the list of
-# what stays out, the lister and this recipe (scripts/package-version.sh, docs/VERSIONING.md)
+_base="$startdir/../../../profile/packages.base"
+# The version is the system's; the build number counts the commits since that release which touch these files, the base list,
+# the list of what stays out, the lister and this recipe (scripts/package-version.sh, docs/VERSIONING.md)
 . "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$_src" "$startdir/../../../profile/not-packaged.txt" "$startdir/../../../scripts/system-files.sh"
+_version "$startdir" "$_src" "$_base" "$startdir/../../../profile/not-packaged.txt" "$startdir/../../../scripts/system-files.sh"
 mapfile -t _files < <("$startdir/../../../scripts/system-files.sh")
 backup=()
 for _f in "${_files[@]}"; do
@@ -35,4 +38,5 @@ package() {
       install -Dm644 -- "$_src$f" "$pkgdir$f"
     fi
   done
+  install -Dm644 -- "$_base" "$pkgdir/usr/share/labyrinth/packages.base"
 }

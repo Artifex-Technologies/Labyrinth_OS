@@ -12,4 +12,6 @@ labyrinth-apps: install or remove Labyrinth's optional software.
 Components are described in /usr/share/labyrinth/components.json. Packages come from
 pacman; components with a "pkgbuild" are built with makepkg from
 /usr/share/labyrinth/pkgbuilds/<name>/ (a copy in a temp dir, so the source is never
-modified). Installing needs network access and sudo.
+modified). Removing takes a component's packages, except those another installed component
+lists and those of the base system (/usr/share/labyrinth/packages.base). Installing needs
+network access and sudo.

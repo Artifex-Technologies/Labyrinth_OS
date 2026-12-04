@@ -58,6 +58,16 @@ tell the other side.
   against its record): Yggdrasil `803a087` and later; an older one ignores the key, and an installed system then has no
   memory tester entry in GRUB until the package's next update.
 
+## The base system's package list (`/usr/share/labyrinth/packages.base`)
+
+- **What:** `profile/packages.base` as it is in the repository (one package name a line, `#` comment lines), installed by
+  `labyrinth-system-files` as `/usr/share/labyrinth/packages.base`; `labyrinth-installer.conf` names it in `base_packages`.
+  An optional part or component that is not chosen or is removed never takes one of these packages away (LAB-91).
+- **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts, YGG-256); Labyrinth's own
+  `labyrinth-apps remove`. An older installer ignores the key; a system whose `labyrinth-system-files` predates the list holds
+  back only what another component keeps.
+- **Where:** `profile/packages.base`; the recipe `packages/pkgbuilds/labyrinth-system-files`.
+
 ## Optional parts and component ids the desktop names
 
 - **What:** `profile/airootfs/usr/share/labyrinth/installer-extras.json`, the installer's optional parts and the installed
