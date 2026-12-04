@@ -1,5 +1,7 @@
 """The cases of labyrinth-apps (loaded by compare.py): the repository's components.json and made-up ones; pacman, yay, makepkg,
-sudo, usermod and systemctl are stand-ins (PATH has no system folders, so nothing real is ever installed)."""
+sudo, usermod and systemctl are stand-ins (PATH has no system folders, so nothing real is ever installed). The base list the
+Rust program holds back from a removal (LAB-91) is a made-up one in the world that no case's component names, never the
+computer's /usr/share/labyrinth/packages.base: the script had no such list, so the two stay alike (the Rust tests cover it)."""
 import json
 import os
 
@@ -8,6 +10,7 @@ import __main__ as P
 W = P.WORLD
 REAL = os.path.join(P.REPO, "profile", "airootfs", "usr", "share", "labyrinth", "components.json")
 MAN = os.path.join(W, "components.json")
+BASE = os.path.join(W, "packages.base")
 PB = os.path.join(W, "pkgbuilds")
 PACMAN = r"""#!/bin/sh
 line=pacman
@@ -43,6 +46,7 @@ def world(manifest=MADE, pkgbuilds=True):
         P.write(os.path.join(W, "bin", "pacman"), PACMAN, 0o755)
         P.write(os.path.join(W, "bin", "makepkg"), MAKEPKG, 0o755)
         P.write(MAN, manifest if isinstance(manifest, (str, bytes)) else json.dumps(manifest))
+        P.write(BASE, "# made up: no component of any case names these\nparity-base-a\nparity-base-b\n")
         if pkgbuilds:
             P.write(os.path.join(PB, "c-git", "PKGBUILD"), "pkgname=c-git\n")
             P.write(os.path.join(PB, "c-git", "sub", "x.patch"), "x\n")
@@ -53,7 +57,8 @@ def world(manifest=MADE, pkgbuilds=True):
 
 
 ENV = {"PATH": os.path.join(W, "bin") + ":" + os.path.join(W, "pybin"), "LABYRINTH_COMPONENTS": MAN, "LABYRINTH_PKGBUILDS": PB,
-       "LABYRINTH_PACMAN_SYNC": os.path.join(W, "sync"), "TMPDIR": os.path.join(W, "tmp"), "INSTALLED": "pa l"}
+       "LABYRINTH_BASE_PACKAGES": BASE, "LABYRINTH_PACMAN_SYNC": os.path.join(W, "sync"), "TMPDIR": os.path.join(W, "tmp"),
+       "INSTALLED": "pa l"}
 
 
 def case(name, steps, manifest=MADE, env=None, **k):

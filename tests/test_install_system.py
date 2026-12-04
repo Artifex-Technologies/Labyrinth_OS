@@ -1,8 +1,9 @@
 """Tests for Labyrinth's side of the installer: its integration file (labyrinth-installer.conf), the browser and optional-part
 lists, and labyrinth-first-components. The install program itself is Yggdrasil's yggdrasil-install-system (since 2026-11-07;
-its own tests are in Yggdrasil's packages/install-system); the tests that run it load the Python script it replaced, which
+its own tests are in Yggdrasil's packages/install-system); most tests that run it load the Python script it replaced, which
 Yggdrasil kept for a rollback until 2026-11-15, from git, so they need a Yggdrasil checkout with that commit next to this
-repository (or YGGDRASIL_DIR) and are skipped without one. python tests/test_install_system.py"""
+repository (or YGGDRASIL_DIR) and are skipped without one. TheInstallProgram runs the Rust program itself on Labyrinth's lists
+(a cargo build, so only when asked: LABYRINTH_INSTALL_PROGRAM_TEST=1). python tests/test_install_system.py"""
 import json
 import os
 import re
@@ -34,6 +35,9 @@ if source:
 # labyrinth-tools' Rust program (the image runs /usr/bin/labyrinth-first-components)
 FIRST = os.path.join(ROOT, "packages", "tools", "src", "first_components.rs")
 needs_program = unittest.skipUnless(inst, f"no Yggdrasil checkout with commit {YGG_REV[:7]} at {YGG}")
+# the Rust program's test that takes an OS's own lists (Yggdrasil 1218f5a; install-system reads base_packages since 4494c38)
+INSTALL_PROGRAM = os.path.join(YGG, "packages", "install-system")
+OWN_LISTS_TEST = "an_os_s_own_lists_never_take_its_base_system"
 
 
 def conf_values(path=CONF):
@@ -127,6 +131,38 @@ class TheIntegrationFile(unittest.TestCase):
 
 
 CATALOG = os.path.join(AIROOTFS, "usr", "share", "labyrinth", "installer-browsers.json")
+
+
+@unittest.skipUnless(os.environ.get("LABYRINTH_INSTALL_PROGRAM_TEST") == "1", "builds Yggdrasil's install program: LABYRINTH_INSTALL_PROGRAM_TEST=1")
+class TheInstallProgram(unittest.TestCase):
+    def test_a_part_left_off_never_takes_a_base_package(self):
+        """LAB-92: the install program (Yggdrasil's Rust one, not the replaced script the other tests load) with Labyrinth's
+        optional parts, components and base list, as labyrinth-installer.conf names them (base_packages): every part left off
+        with all of their packages installed, the install removes the parts' own packages and no base package (CI's rust job;
+        release-check.sh without quick)."""
+        with open(os.path.join(INSTALL_PROGRAM, "tests", "install.rs")) as f:
+            self.assertIn(f"fn {OWN_LISTS_TEST}()", f.read(), f"Yggdrasil at {YGG} predates the test (1218f5a or later)")
+        c = conf_values()
+        with tempfile.TemporaryDirectory() as root:
+            # each list where the integration file says it is: the medium's own, and the base list where
+            # labyrinth-system-files puts it
+            for key, src in (("extras", AIROOTFS + c["extras"]), ("components", AIROOTFS + c["components"]),
+                             ("base_packages", os.path.join(ROOT, "profile", "packages.base"))):
+                os.makedirs(os.path.dirname(root + c[key]), exist_ok=True)
+                shutil.copy(src, root + c[key])
+            env = dict(os.environ, YGGDRASIL_INSTALL_OS_CONF=CONF, YGGDRASIL_INSTALL_OS_ROOT=root)
+            env.setdefault("CARGO_BUILD_JOBS", "4")
+
+            def run(env):
+                return subprocess.run(["cargo", "test", "--quiet", "--test", "install", OWN_LISTS_TEST, "--", "--exact"],
+                                      cwd=INSTALL_PROGRAM, env=env, capture_output=True, text=True)
+
+            # the test passes at once without its two variables: with the lists not where it is told, it must fail
+            missing = run(dict(env, YGGDRASIL_INSTALL_OS_ROOT=os.path.join(root, "nowhere")))
+            self.assertNotEqual(missing.returncode, 0, missing.stdout + missing.stderr)
+            r = run(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("1 passed", r.stdout)
 
 
 @needs_program
