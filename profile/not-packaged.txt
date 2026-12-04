@@ -23,6 +23,8 @@
 /etc/systemd/user/labyrinth-live-screen-reader.service
 /usr/local/bin/livecd-sound
 /usr/local/share/livecd-sound/*
+# the boot menu's Rescue entries: labyrinth-rescue on the first console
+/etc/systemd/system/labyrinth-rescue.service
 
 # archiso's keyring unit: on the medium, and an installed system's safety net when its keyring is missing
 /etc/systemd/system/pacman-init.service

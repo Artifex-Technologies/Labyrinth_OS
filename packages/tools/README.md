@@ -19,6 +19,7 @@ while games and a local model share the computer).
 | `labyrinth-first-components` | the optional parts chosen in the installer, at the first login | the session's autostart | done |
 | `labyrinth-agent` (was in /usr/local/sbin) | the gate: the root actions the engineering agent may take alone, each checked (its rules account may run this and nothing else as root) | on demand, through `claude-sudo` | done |
 | `labyrinth-agent-rec` (new, 2026-11-19) | the recorder of the agent's root sessions: checks each command against the agent's rules (`sudo -l -U AGENT-rules`), runs it and records its input, output and errors in /var/log/labyrinth-agent (`list`, `replay` for root); the one program sudo lets the agent's account run as root | every `claude-sudo` | new |
+| `labyrinth-rescue` (new, 2026-12-04, LAB-12) | the rescue from the USB stick: opens an encrypted system, shows its snapshots, repairs GRUB as the installer installed it, rolls back (labyrinth-rollback's code) and opens a shell inside ([docs/RESCUE.md](../../docs/RESCUE.md)) | the stick's Rescue entries (first console), `sudo labyrinth-rescue` | new |
 
 Each module (`src/*.rs`) says what it is and where it is not 1:1. Where a script stopped with a traceback (exit code 1), its port
 stops too, with exit code 1 and one line on standard error. `src/pycompat` is a copy of Yggdrasil's `packages/pycompat` (the few

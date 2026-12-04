@@ -20,6 +20,7 @@
 //!
 //! The shell scripts' ports (sh: what they share):
 //!   rollback         labyrinth-rollback            the whole system back to a snapshot, and back again
+//!   rescue           labyrinth-rescue              a system that no longer starts put right from the USB stick (new, LAB-12)
 //!   bootfinish       labyrinth-install-bootfinish  the installer's last step in the installed system
 //!   install_cleanup  labyrinth-install-cleanup     the live medium's pieces out of the installed system, the kernels back
 //!   agent_setup      labyrinth-agent-setup         the engineering agent's own account and its sudo rules
@@ -65,6 +66,7 @@ pub mod pycompat;
 pub mod pyre;
 pub mod quarantine;
 pub mod rea;
+pub mod rescue;
 pub mod rollback;
 pub mod sarina;
 pub mod sarina_setting;

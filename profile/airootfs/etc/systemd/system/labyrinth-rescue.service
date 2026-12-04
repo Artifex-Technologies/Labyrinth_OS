@@ -1,0 +1,24 @@
+# Live medium only (labyrinth-install-cleanup removes it from the installed system): the boot menu's Rescue entries start the
+# live system without its desktop (systemd.unit=multi-user.target) and pull this in (systemd.wants=labyrinth-rescue.service), so
+# labyrinth-rescue runs on the first console in place of its login prompt, and starts again after its last Enter (docs/RESCUE.md). The
+# other entries never start it.
+[Unit]
+Description=Labyrinth rescue on the first console
+ConditionKernelCommandLine=labyrinth.rescue=1
+ConditionPathExists=/run/archiso
+# with speech (accessibility=on): after archiso's console speech has asked for the sound card and started espeakup
+After=systemd-user-sessions.service plymouth-quit-wait.service livecd-talk.service
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+Type=idle
+# the speech entry's unit ends on the desktop's console (7); the rescue is on the first
+ExecStartPre=-/usr/bin/chvt 1
+ExecStart=/usr/bin/labyrinth-rescue --console
+Restart=always
+RestartSec=1
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes

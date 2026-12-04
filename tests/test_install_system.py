@@ -368,6 +368,8 @@ class SpeechBootEntry(unittest.TestCase):
              "/etc/systemd/system/multi-user.target.wants/livecd-talk.service"]
     # LAB-79: the live desktop's screen reader after the entry with speech
     READER = "labyrinth-live-screen-reader.service"
+    # the install medium's entry with speech, and the rescue's (docs/RESCUE.md: the console read aloud, no desktop)
+    SPEECH = ["02-archiso-speech-linux.conf", "06-archiso-rescue-speech-linux.conf"]
 
     def setUp(self):
         with open(EXTRAS, encoding="utf-8") as f:
@@ -388,7 +390,7 @@ class SpeechBootEntry(unittest.TestCase):
             options = re.findall(r"^options\s+(.*)$", self.read(entries, n), re.M)
             if any(self.WORD in o.split() for o in options):
                 saying.append(n)
-        self.assertEqual(saying, ["02-archiso-speech-linux.conf"])
+        self.assertEqual(saying, self.SPEECH)
         for u in self.UNITS:
             text = self.read("profile", "airootfs", "etc", "systemd", "system", u)
             self.assertIn(f"ConditionKernelCommandLine={self.WORD}\n", text, u)
@@ -419,7 +421,7 @@ class SpeechBootEntry(unittest.TestCase):
                 # the verdict, not an error that also exits 1 (a manager that could not start, a unit not found)
                 verdict = r.stderr.strip().splitlines()[-1:]
                 self.assertIn(verdict, (["Conditions succeeded."], ["Conditions failed."]), (n, unit, r.stderr))
-                self.assertEqual(verdict == ["Conditions succeeded."], n == "02-archiso-speech-linux.conf", (n, unit, r.stderr))
+                self.assertEqual(verdict == ["Conditions succeeded."], n in self.SPEECH, (n, unit, r.stderr))
             tried.append(n)
         self.assertIn("01-archiso-linux.conf", tried)
         self.assertIn("02-archiso-speech-linux.conf", tried)

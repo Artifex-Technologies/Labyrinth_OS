@@ -73,6 +73,8 @@ os-prober
 ntfs-3g
 efibootmgr
 grub-btrfs
+# arch-chroot: the rescue's GRUB repair and shell inside the installed system (labyrinth-rescue, docs/RESCUE.md)
+arch-install-scripts
 # grub-btrfsd (snapshot entries) needs inotifywait; hostname for scripts
 inotify-tools
 inetutils

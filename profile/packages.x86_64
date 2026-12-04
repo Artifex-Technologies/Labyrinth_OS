@@ -51,6 +51,7 @@ os-prober
 ntfs-3g
 efibootmgr
 grub-btrfs
+arch-install-scripts
 inotify-tools
 inetutils
 dosfstools

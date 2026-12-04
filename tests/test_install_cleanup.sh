@@ -56,6 +56,8 @@ mkroot() {  # $1 = list of kernel pkgbases
   printf '#!/usr/bin/env bash\n' >"$r/usr/local/bin/livecd-sound"
   printf 'x\n' >"$r/usr/local/share/livecd-sound/asound.conf.in"
   printf 'GPL\n' >"$r/usr/local/share/livecd-sound/LICENSE"
+  # the boot menu's Rescue entries' unit
+  printf '[Unit]\n' >"$r/etc/systemd/system/labyrinth-rescue.service"
   # the live desktop's screen reader after it, and a user unit every account keeps (components' enable_global)
   mkdir -p "$r/etc/systemd/user/xdg-desktop-autostart.target.wants" "$r/etc/systemd/user/default.target.wants"
   printf '[Unit]\n' >"$r/etc/systemd/user/labyrinth-live-screen-reader.service"
@@ -89,6 +91,7 @@ check "the live BFQ rule removed"        "[ ! -e $r/etc/udev/rules.d/65-labyrint
 check "the speech entry's units removed"  "[ ! -e $r/etc/systemd/system/livecd-alsa-unmuter.service ] && [ ! -e $r/etc/systemd/system/livecd-talk.service ]"
 check "and their links (and the empty wants folder)" "[ ! -L $r/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service ] && [ ! -e $r/etc/systemd/system/sound.target.wants ] && [ ! -L $r/etc/systemd/system/multi-user.target.wants/livecd-talk.service ]"
 check "other services' links kept"       "[ -L $r/etc/systemd/system/multi-user.target.wants/NetworkManager.service ]"
+check "the Rescue entries' unit removed"  "[ ! -e $r/etc/systemd/system/labyrinth-rescue.service ]"
 check "the speech entry's helper removed" "[ ! -e $r/usr/local/bin/livecd-sound ] && [ ! -e $r/usr/local/share/livecd-sound ]"
 check "the live screen reader's unit and link removed" "[ ! -e $r/etc/systemd/user/labyrinth-live-screen-reader.service ] && [ ! -L $r/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service ] && [ ! -e $r/etc/systemd/user/xdg-desktop-autostart.target.wants ]"
 check "other user units' links kept"     "[ -L $r/etc/systemd/user/default.target.wants/yggdrasil-weather-record.timer ]"

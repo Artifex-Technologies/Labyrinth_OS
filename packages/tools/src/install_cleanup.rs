@@ -20,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const LIVE_ONLY: [&str; 22] = [
+const LIVE_ONLY: [&str; 23] = [
     "/etc/mkinitcpio.conf.d/archiso.conf",
     "/etc/greetd/live.toml",
     "/etc/systemd/system/greetd.service.d/live.conf",
@@ -46,6 +46,8 @@ const LIVE_ONLY: [&str; 22] = [
     // and the live desktop's screen reader after it, with its link
     "/etc/systemd/user/labyrinth-live-screen-reader.service",
     "/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service",
+    // the boot menu's Rescue entries' unit (they pull it in on the kernel's command line: no link)
+    "/etc/systemd/system/labyrinth-rescue.service",
 ];
 
 /// The live medium's own packages (profile/packages.base): for its boot entry with speech, espeakup, the sounds and the ALSA

@@ -27,6 +27,9 @@ Plasma, SDDM, Calamares) are in this file's git history: `git log -p -- docs/STA
   The stick's boot entry with speech (`accessibility=on`) reads the text console aloud (archiso's units with espeakup, on the live
   medium only), starts Orca in the live desktop and makes the installer tick the screen reader, which is otherwise left off; not
   yet tried by booting an ISO.
+- **Rescue:** the stick's Rescue entries (one with speech) start `labyrinth-rescue` on a text console: it opens an encrypted
+  system, shows its snapshots, repairs GRUB as the installer installed it, rolls back to a snapshot and opens a shell inside
+  the system ([RESCUE.md](RESCUE.md)). Tested against a stand-in for the computer; not yet run from a built ISO.
 - **Software:** the ISO stays under 4 GB. Vivaldi is the one browser on it. The installer's Browsers page adds others; its Optional
   software page offers Sarina, Heimdall and device software, which install at the first login, online. Agora has the rest
   ([COMPONENTS.md](COMPONENTS.md)).

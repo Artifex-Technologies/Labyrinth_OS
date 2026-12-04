@@ -1,0 +1,11 @@
+labyrinth-rescue: put an installed Labyrinth OS right from the Labyrinth USB stick when it no longer starts.
+
+  sudo labyrinth-rescue             a guided session: every step is shown, then asked with yes or no
+  sudo labyrinth-rescue --dry-run   print the commands it would run; runs none of them (it only lists the disks)
+  options: --device DEV (the installed system's btrfs or encrypted partition, as lsblk -p names it; found by itself),
+           --console (the rescue console's: at the end it waits for Enter, then its service starts it again)
+
+It finds the installed system's partition and opens it with the disk password when it is encrypted, shows the snapshots,
+repairs GRUB as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a shell inside
+the system. On every way out, Ctrl+C included, it unmounts what it mounted and closes what it opened. The boot menu's
+Rescue entries start it on the first console; docs/RESCUE.md in the Labyrinth OS repository says more.

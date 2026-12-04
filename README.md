@@ -155,6 +155,7 @@ is built and what is not.
 - [PACKAGE_REPO.md](docs/PACKAGE_REPO.md): the signed package repository that keeps installed systems up to date
 - [RUST_PORT_REMAINING.md](docs/RUST_PORT_REMAINING.md): what of ours is not Rust yet, and why
 - [HARDWARE.md](docs/HARDWARE.md): the machines it is tested on
+- [RESCUE.md](docs/RESCUE.md): the USB stick as the rescue medium: repair GRUB, roll back to a snapshot, a shell inside the system
 - [RELEASE_CHECKS.md](docs/RELEASE_CHECKS.md): what `scripts/release-check.sh` checks before a release
 - [VERSIONING.md](docs/VERSIONING.md): versions (Labyrinth OS 1.0 and each app's own), build numbers, and how to make a release
 - [DISTRESS_PASSWORD.md](docs/DISTRESS_PASSWORD.md), [PHONE_HOME.md](docs/PHONE_HOME.md): security, and what the system talks to
