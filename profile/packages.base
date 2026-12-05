@@ -71,6 +71,8 @@ librsvg
 # finds Windows and other systems on the disks for the boot menu (dual boot)
 os-prober
 ntfs-3g
+# installing beside Windows: the installer shrinks Windows' NTFS partition to make room (ntfsresize; YGG-309)
+ntfsprogs
 efibootmgr
 grub-btrfs
 # arch-chroot: the rescue's GRUB repair and shell inside the installed system (labyrinth-rescue, docs/RESCUE.md)
