@@ -35,7 +35,7 @@ shell tests of labyrinth-tools' programs on that debug build. Watch it by the fu
 
 ## 3. Rules
 
-- **Push every commit as you make it**; do not ask first. Pull (`git pull --rebase`) before committing, stage by explicit
+- **Land work through pull requests**: one per finished item, on a branch named after its ID, merged with a merge commit once CI is green (`gh pr merge --merge --delete-branch`); do not ask first. Small doc fixes may go straight to main. Pull (`git pull --rebase`) before committing, stage by explicit
   path, and check the diff names no host name, network address, SSID, BSSID, MAC address, serial, account name or the
   owner's name, and no private repository. Docs are written in the first person as the owner ("I decided"), and say
   "Sarina", not "her".
