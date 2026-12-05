@@ -49,6 +49,7 @@ grub
 librsvg
 os-prober
 ntfs-3g
+ntfsprogs
 efibootmgr
 grub-btrfs
 arch-install-scripts
