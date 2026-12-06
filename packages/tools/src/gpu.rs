@@ -1,14 +1,16 @@
 //! The graphics drivers a computer needs, from the chips in it: every display controller (PCI class 0x03) by its vendor.
 //! One place decides, for labyrinth-hardware-setup (at install, and at a start where the chips changed), labyrinth-gaming
-//! and the Steam component. Mesa is always kept (it also draws with the processor alone); each vendor adds its own Vulkan
-//! and video drivers, NVIDIA its kernel module for every installed kernel; the 32-bit ones only where Steam is installed;
-//! GPU switching only with two chips. Everything another vendor would need is unwanted.
+//! (what it installs, and which chips' drivers its check looks at) and the Steam component. Mesa is always kept (it also
+//! draws with the processor alone); each vendor adds its own Vulkan and video drivers, NVIDIA its kernel module for every
+//! installed kernel; the 32-bit ones only where Steam is installed; GPU switching only with two chips. Everything another
+//! vendor would need is unwanted.
 
 use std::collections::BTreeSet;
 
-const NVIDIA: &str = "0x10de";
-const AMD: &str = "0x1002";
-const INTEL: &str = "0x8086";
+/// The graphics vendors' PCI ids, as /sys and `vulkaninfo` write them.
+pub const NVIDIA: &str = "0x10de";
+pub const AMD: &str = "0x1002";
+pub const INTEL: &str = "0x8086";
 
 /// The graphics chips found, by vendor.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,18 +25,55 @@ impl Chips {
     pub fn two(&self) -> bool {
         [self.nvidia, self.amd, self.intel].iter().filter(|x| **x).count() > 1
     }
+
+    /// Is a chip of this vendor (NVIDIA, AMD or INTEL) here?
+    pub fn has(&self, vendor: &str) -> bool {
+        match vendor {
+            NVIDIA => self.nvidia,
+            AMD => self.amd,
+            INTEL => self.intel,
+            _ => false,
+        }
+    }
+}
+
+/// Every display controller's folder under `sys`/bus/pci/devices (PCI class 0x03).
+fn displays(sys: &str) -> Vec<String> {
+    crate::sh::glob(&format!("{sys}/bus/pci/devices"), |_| true)
+        .into_iter()
+        .filter(|d| crate::sh::cat(&format!("{d}/class")).unwrap_or_default().starts_with("0x03"))
+        .collect()
+}
+
+fn vendor_of(device: &str) -> String {
+    crate::sh::cat(&format!("{device}/vendor")).unwrap_or_default().trim().to_string()
 }
 
 /// Every display controller under `sys` (/sys, or a made-up one in tests) as "vendor:device", sorted: what the boot-time
 /// check compares with its record.
 pub fn controllers(sys: &str) -> Vec<String> {
-    let mut out: Vec<String> = crate::sh::glob(&format!("{sys}/bus/pci/devices"), |_| true)
+    let mut out: Vec<String> = displays(sys)
         .into_iter()
-        .filter(|d| crate::sh::cat(&format!("{d}/class")).unwrap_or_default().starts_with("0x03"))
         .map(|d| {
-            let v = crate::sh::cat(&format!("{d}/vendor")).unwrap_or_default();
             let p = crate::sh::cat(&format!("{d}/device")).unwrap_or_default();
-            format!("{}:{}", v.trim(), p.trim())
+            format!("{}:{}", vendor_of(&d), p.trim())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The kernel driver each of this vendor's display controllers under `sys` is bound to (the name its `driver` link points
+/// at; "" for one with none), sorted.
+pub fn drivers(sys: &str, vendor: &str) -> Vec<String> {
+    let mut out: Vec<String> = displays(sys)
+        .into_iter()
+        .filter(|d| vendor_of(d) == vendor)
+        .map(|d| {
+            std::fs::read_link(format!("{d}/driver"))
+                .ok()
+                .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default()
         })
         .collect();
     out.sort();
@@ -147,6 +186,12 @@ mod tests {
         d
     }
 
+    /// The device `i` of a made-up tree bound to `driver`, as the kernel links it.
+    fn bind(d: &crate::testutil::TempDir, i: usize, driver: &str) {
+        std::os::unix::fs::symlink(format!("../../../bus/pci/drivers/{driver}"), d.p(&format!("bus/pci/devices/0000:0{i}:00.0/driver")))
+            .unwrap();
+    }
+
     fn chips_of(devs: &[(&str, &str, &str)]) -> Chips {
         let d = sys(devs);
         chips(&controllers(&d.0.to_string_lossy()))
@@ -173,6 +218,28 @@ mod tests {
         assert_eq!(chips_of(&[nic]), Chips::default(), "no graphics chip");
         let d = sys(&[nv, intel]);
         assert_eq!(controllers(&d.0.to_string_lossy()), ["0x10de:0x1e07", "0x8086:0xa7a0"]);
+    }
+
+    #[test]
+    fn drivers_of_one_vendors_display_controllers() {
+        let d = sys(&[
+            ("0x030000", "0x8086", "0xa7a0"),
+            ("0x030200", "0x10de", "0x28e0"),
+            ("0x020000", "0x8086", "0x15f3"),
+            ("0x038000", "0x1002", "0x15bf"),
+            ("0x030000", "0x1002", "0x747e"),
+        ]);
+        bind(&d, 0, "i915");
+        bind(&d, 1, "nvidia");
+        bind(&d, 2, "e1000e");
+        bind(&d, 4, "amdgpu");
+        let s = d.0.to_string_lossy();
+        assert_eq!(drivers(&s, INTEL), ["i915"], "the network card is not a display controller");
+        assert_eq!(drivers(&s, NVIDIA), ["nvidia"]);
+        assert_eq!(drivers(&s, AMD), ["", "amdgpu"], "one without a driver");
+        assert!(drivers(&s, "0x1af4").is_empty());
+        let c = chips(&controllers(&s));
+        assert!(c.has(INTEL) && c.has(NVIDIA) && c.has(AMD) && !c.has("0x1af4"));
     }
 
     #[test]
