@@ -1,5 +1,5 @@
-# Runs the checks that need no root and no hardware, on every push and pull request.
-# Not yet run on GitHub (written 2026-10-16): if the first run fails on a missing tool, add it to the pacman line below.
+# Runs the checks that need no root and no hardware, on every push and pull request; a tool a check needs goes on the job's
+# pacman line.
 name: checks
 on:
   push:

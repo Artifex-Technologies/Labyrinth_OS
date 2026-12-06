@@ -54,12 +54,11 @@ intel-media-driver
 # greetd shows in cage
 greetd
 cage
-# diagnostics for the driver lab
+# hardware facts for Settings, the Task Manager and labyrinth-selfcheck (lspci, lsusb, vulkaninfo)
 pciutils
 usbutils
-glmark2
-iperf3
 vulkan-tools
+# Python: labyrinth-sarina-voice-setup makes Piper's environment with it, and many AUR recipes build with it
 python
 # git: Claude Code and every project need it
 git
@@ -71,7 +70,7 @@ librsvg
 # finds Windows and other systems on the disks for the boot menu (dual boot)
 os-prober
 ntfs-3g
-# installing beside Windows: the installer shrinks Windows' NTFS partition to make room (ntfsresize; YGG-309)
+# installing beside Windows: the installer shrinks Windows' NTFS partition to make room (ntfsresize)
 ntfsprogs
 efibootmgr
 grub-btrfs
@@ -106,7 +105,7 @@ ufw
 # AppArmor: its profile loader (apparmor.service, enabled by scripts/build.sh), apparmor_parser, aa-status and aa-enabled; the
 # kernel word that switches it on is on the boot entries and in labyrinth-installer.conf (tests/test_apparmor.sh)
 apparmor
-# terminal: Ghostty (GPU, tabs in the title bar, F12 drop-down); replaced Konsole and Yakuake
+# terminal: Ghostty (GPU, tabs in the title bar, F12 drop-down)
 ghostty
 # the Yggdrasil look: colours, GTK theme, icons
 yggdrasil-theme
@@ -147,7 +146,7 @@ ttf-atkinson-hyperlegible-mono
 ttf-lexend
 otf-opendyslexic
 otf-opendyslexic-mono
-# Labyrinth's own file explorer, built from packages/pkgbuilds into the local repo
+# Yggdrasil's file explorer (Minos) and Settings, from the [labyrinth] repository
 yggdrasil-minos
 yggdrasil-settings
 # spelling: the library and the user service that shares one word list between apps; English to start (more in Settings > Keyboard)
@@ -166,15 +165,14 @@ yggdrasil-taskmanager
 yggdrasil-events
 # the leak watch: a warning when a program's memory keeps growing (a timer; nothing stays running)
 yggdrasil-leakwatch
-# the crash watch (a user service, off until turned on): a notice when one of your programs crashes, "Ask Sarina" when she is
-# installed (replaced labyrinth-crash-watch, Python + journalctl, 2026-11-09)
+# the crash watch (a user service, off until turned on): a notice when one of your programs crashes, "Ask Sarina" when Sarina
+# is installed
 yggdrasil-crashwatch
-# app usage for Settings > Apps (sort by usage): a user service that follows each app's scopes in the cgroup tree (replaced
-# the Python labyrinth-appusage, which asked systemctl every 30 s, 2026-11-10)
+# app usage for Settings > Apps (sort by usage): a user service that follows each app's scopes in the cgroup tree
 yggdrasil-appusage
 # game time: background updates and chores wait while a game runs and catch up afterwards; security keeps running
 yggdrasil-gametime
-# Saga MD, the Markdown reader: one page, formatted or as the source (replaced ghostwriter, KDE's, 2026-11-08)
+# Saga MD, the Markdown reader: one page, formatted or as the source
 saga-md
 yggdrasil-panel
 yggdrasil-clipboard
@@ -194,8 +192,8 @@ yggdrasil-installer
 yggdrasil-player
 # the boot screen (Settings > Appearance > Boot screen; theme labyrinth-rain)
 plymouth
+# the keyring that keeps apps' passwords (yggdrasil-keyring-sync keeps its password in step with the login password)
 gnome-keyring
-python-dbus
 # power modes (Performance / Balanced / Power saver) for Settings and the battery applet
 power-profiles-daemon
 # Minos: archives (7z), PDF and video previews, RAR
@@ -205,7 +203,7 @@ ffmpegthumbnailer
 unrar
 # Minos: partitions (its Partition... item opens GParted)
 gparted
-# cloud drives, built in (LAB-87): Settings > Cloud Storage and Minos's Cloud sign in to Google Drive, OneDrive, Dropbox, Box,
+# cloud drives, built in: Settings > Cloud Storage and Minos's Cloud sign in to Google Drive, OneDrive, Dropbox, Box,
 # WebDAV and Proton Drive and mount them through rclone and FUSE. No component may list them: the installer and labyrinth-apps
 # remove a dropped component's packages without looking at this list
 rclone

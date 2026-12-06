@@ -38,8 +38,6 @@ greetd
 cage
 pciutils
 usbutils
-glmark2
-iperf3
 vulkan-tools
 python
 git
@@ -128,7 +126,6 @@ yggdrasil-installer
 yggdrasil-player
 plymouth
 gnome-keyring
-python-dbus
 power-profiles-daemon
 7zip
 poppler

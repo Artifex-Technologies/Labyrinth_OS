@@ -5,12 +5,6 @@ work/
 out/
 repo/
 
-# Community macOS icons imported with labyrinth-icon for local ISO builds (only computer.png, the
-# supplied This PC icon, is committed).
-profile/airootfs/usr/share/icons/Labyrinth/apps/scalable/*
-!profile/airootfs/usr/share/icons/Labyrinth/apps/scalable/.keep
-!profile/airootfs/usr/share/icons/Labyrinth/apps/scalable/computer.png
-
 # makepkg build output (labyrinth-publish-repo build): sources, the staging folders and the packages themselves
 packages/pkgbuilds/*/src/
 packages/pkgbuilds/*/pkg/

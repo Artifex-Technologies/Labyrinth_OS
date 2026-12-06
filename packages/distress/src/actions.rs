@@ -100,7 +100,7 @@ pub fn extra_steps(cfg: &Config, ctx: &Ctx) -> Vec<Planned> {
         Extra::WipeKeys => {
             if cfg.wipe_keys {
                 for (_, home) in &ctx.users {
-                    for rel in [".ssh", ".gnupg", ".local/share/keyrings", ".local/share/kwalletd", ".config/labyrinth/vault"] {
+                    for rel in [".ssh", ".gnupg", ".local/share/keyrings", ".config/labyrinth/vault"] {
                         v.push(Planned { why: format!("Delete {home}/{rel}"), step: Step::Remove(format!("{home}/{rel}")) });
                     }
                 }

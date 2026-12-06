@@ -17,7 +17,7 @@
 //!
 //! State: /var/lib/labyrinth/app-network-viewers.json (readable by all; it holds app ids only), {UID: {"on": bool,
 //! "seeded": [ids it set to ask], "had_rule": [ids that already had a rule]}}. LABYRINTH_APPNET_VIEWERS names another file;
-//! set to "" it switches the defaults off (the parity harness's worlds, which predate them).
+//! set to "" it switches the defaults off.
 
 use super::{load_state, save_json, valid_app, Rules};
 use crate::py::{self, Map, Value, R};

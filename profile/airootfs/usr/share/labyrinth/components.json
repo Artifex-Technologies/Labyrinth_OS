@@ -85,14 +85,14 @@
     {
       "id": "weather",
       "name": "Weather (forecast and rain alerts)",
-      "description": "Labyrinth's weather engine: GFS, ECMWF and ICON models plus a 30-member ensemble, with an honest uncertainty range, scored against measured airport temperatures over time, and a rain nowcast for the next two hours (Open-Meteo's 15-minute data). The temperature sits in the top bar with \"rain in 20 min\" when a shower is coming, and one notification arrives before it. Uses Open-Meteo and aviationweather.gov, which receive the coordinates of your place. The place comes from your time zone until you choose Automatic (nearby Wi-Fi network IDs and your IP address go to beaconDB, an open non-profit database) or search for one.",
+      "description": "Labyrinth's weather engine: GFS, ECMWF and ICON models plus a 30-member ensemble, with an honest uncertainty range, scored against measured airport temperatures over time, and a rain nowcast for the next two hours (Open-Meteo's 15-minute data). The temperature sits in the top bar with \"rain in 20 min\" when a shower is coming, and one notification arrives before it. Uses Open-Meteo and aviationweather.gov, which receive the coordinates of your place. The place comes from your time zone until you choose Automatic (your IP address only, looked up at beaconDB, an open non-profit database; nothing while a VPN is on) or search for one.",
       "proprietary": false,
       "pkgbuild": "yggdrasil-weather",
       "enable_global": [
         "yggdrasil-weather-record.timer",
         "yggdrasil-weather-nowcast.timer"
       ],
-      "notes": "Works right away for your time zone's main city. For your exact place, open the Weather card in the top bar, press Settings and choose Automatic (nearby Wi-Fi, through beaconDB) or search for a place."
+      "notes": "Works right away for your time zone's main city. For your exact place, open the Weather card in the top bar, press Settings and choose Automatic (your IP address, through beaconDB) or search for a place."
     },
     {
       "id": "proton-pass",
@@ -168,7 +168,7 @@
     {
       "id": "reverse-engineering",
       "name": "Reverse engineering (REA and Ghidra, sandboxed)",
-      "description": "REA (MIT, an MCP/CLI for reverse engineering) with the NSA's Ghidra, run by labyrinth-rea inside a bubblewrap sandbox (no network, no home, read-only files), for Sarina's reverse_engineer tool and for you. Static analysis only; analysing, not running, drivers, firmware and suspicious files. Labyrinth bundles these with Sarina (her reverse-engineering tool); this component is for Chymaera.",
+      "description": "REA (MIT, an MCP/CLI for reverse engineering) with the NSA's Ghidra, run by labyrinth-rea inside a bubblewrap sandbox (no network, no home, read-only files), for Sarina's reverse_engineer tool and for you. Static analysis only; analysing, not running, drivers, firmware and suspicious files. The sarina component installs these too (Sarina's reverse_engineer tool); this component installs them without Sarina.",
       "proprietary": false,
       "packages": [
         "jdk21-openjdk",
@@ -350,7 +350,7 @@
     {
       "id": "fingerprint",
       "name": "Fingerprint reader (fprintd)",
-      "description": "fprintd and libfprint: enrol your fingers in Settings > Users. Enrolling waits until Secure Boot is on and the system disk is encrypted (a fingerprint is only as safe as the system that checks it); signing in with a finger is off until you turn it on there (for sudo first; the lock screen and password boxes come later).",
+      "description": "fprintd and libfprint: enrol your fingers in Settings > Users. Enrolling waits until Secure Boot is on and the system disk is encrypted (a fingerprint is only as safe as the system that checks it); using a finger for sudo is off until you turn it on there; the lock screen, password boxes and login screen do not take a finger.",
       "proprietary": false,
       "packages": [
         "fprintd",
@@ -385,7 +385,7 @@
       "packages": [
         "bolt"
       ],
-      "notes": "A new device is approved once: boltctl list, then boltctl enroll --policy auto UUID. Settings will ask instead later."
+      "notes": "A new device is approved once: boltctl list, then boltctl enroll --policy auto UUID."
     },
     {
       "id": "thermald",

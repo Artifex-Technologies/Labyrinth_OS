@@ -3,9 +3,9 @@
 //! The Python script of the same name with the same option (--quiet), checks, order, output and exit codes (1 on a FAIL, 2 on a
 //! warning); its help text is src/doc/labyrinth-selfcheck.txt.
 //!
-//! Since 2026-11-29 the desktop it checks is Yggdrasil on its own compositor (the script checked Hyprland): the session's age is
-//! the compositor's, its packages are yggdrasil-compositor and yggdrasil-session-base, and the screens are the compositor's own
-//! list (`yggdrasil-compositor ctl outputs`).
+//! The desktop it checks is Yggdrasil on its own compositor: the session's age is the compositor's, its packages are
+//! yggdrasil-compositor and yggdrasil-session-base, and the screens are the compositor's own list
+//! (`yggdrasil-compositor ctl outputs`).
 //!
 //! Not 1:1 otherwise: a tool's output that is not UTF-8 has its bad bytes replaced (the script stopped); kernel module folders whose names
 //! are not UTF-8 have their bad bytes replaced; JSON with NaN, Infinity or a lone surrogate counts as not JSON.
@@ -481,10 +481,10 @@ mod tests {
     use super::*;
     use crate::testutil::{env_lock, TempDir};
 
-    const LOG: &str = "[2026-10-14T10:00:00-0600] [ALPM] installed hyprland (0.56.1-1)
-[2026-10-16T06:32:12-0600] [ALPM] upgraded hyprland (0.56.1-1 -> 0.56.2-1)
+    const LOG: &str = "[2026-10-14T10:00:00-0600] [ALPM] installed mesa (0.56.1-1)
+[2026-10-16T06:32:12-0600] [ALPM] upgraded mesa (0.56.1-1 -> 0.56.2-1)
 [2026-10-16T06:32:12-0600] [ALPM] upgraded yggdrasil-lock (0.1.0-1 -> 0.1.0-2)
-[2026-10-16T07:00:00-0600] [ALPM] upgraded hyprland-extra (1 -> 2)
+[2026-10-16T07:00:00-0600] [ALPM] upgraded mesa-extra (1 -> 2)
 ";
 
     #[test]
@@ -494,9 +494,9 @@ mod tests {
         let f = d.p("pacman.log");
         std::fs::write(&f, LOG).unwrap();
         let want = py::mktime(2026, 10, 16, 6, 32, 12);
-        assert_eq!(last_upgrade_epoch("hyprland", &f).unwrap(), Some(want)); // not hyprland-extra, not the older install
+        assert_eq!(last_upgrade_epoch("mesa", &f).unwrap(), Some(want)); // not mesa-extra, not the older install
         assert_eq!(last_upgrade_epoch("nothing", &f).unwrap(), None);
-        assert_eq!(last_upgrade_epoch("hyprland", "/nonexistent").unwrap(), None);
+        assert_eq!(last_upgrade_epoch("mesa", "/nonexistent").unwrap(), None);
     }
 
     #[test]
@@ -534,7 +534,7 @@ mod tests {
         let conf = "vt = 7\n[default_session]\ncommand = \"cage -s -- /usr/bin/yggdrasil-greeter\"\nuser = \"greeter\"\n";
         assert_eq!(login_screen_problem("/usr/lib/systemd/system/greetd.service", conf), None);
         assert!(login_screen_problem("", conf).unwrap().contains("enable"));
-        assert!(login_screen_problem("/usr/lib/systemd/system/sddm.service", conf).unwrap().contains("sddm.service"));
+        assert!(login_screen_problem("/usr/lib/systemd/system/lightdm.service", conf).unwrap().contains("lightdm.service"));
         assert!(login_screen_problem("/usr/lib/systemd/system/greetd.service", "vt = 7\n").unwrap().contains("no greeter"));
     }
 
@@ -544,9 +544,9 @@ mod tests {
         assert!(has_greeter_command("command = \"a\"b\"  \r\n"));
         assert!(!has_greeter_command("command = \"x\" # c\n"));
         assert!(!has_greeter_command("  xcommand = \"x\"\n"));
-        assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] upgraded hyprland (1)\n", "hyprland"), Some("2026-10-16T06:32:12"));
-        assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] upgraded hyprland-extra (1)\n", "hyprland"), None);
-        assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] removed hyprland (1)\n", "hyprland"), None);
+        assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] upgraded mesa (1)\n", "mesa"), Some("2026-10-16T06:32:12"));
+        assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] upgraded mesa-extra (1)\n", "mesa"), None);
+        assert_eq!(log_stamp("[2026-10-16T06:32:12-0600] [ALPM] removed mesa (1)\n", "mesa"), None);
     }
 
     /// Fixed 2026-11-11: kernel versions were sorted as text, so a leftover 7.9 module folder counted as newer than a running 7.10.

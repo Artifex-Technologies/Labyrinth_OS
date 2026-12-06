@@ -5,7 +5,7 @@
    "id": "krita",
    "name": "Krita",
    "subtitle": "Digital painting and illustration",
-   "description": "A full painting studio: brushes, layers, animation. Made by the KDE community.",
+   "description": "A full painting studio: brushes, layers, animation.",
    "category": "Create",
    "subcategory": "Graphics & Design",
    "source": {
@@ -279,7 +279,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.designcraft",
    "appstream": "ai.storyteller.designcraft",
    "repo": "https://github.com/storytold/designcraft"
@@ -304,7 +304,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.vectorcraft",
    "appstream": "ai.storyteller.vectorcraft",
    "repo": "https://github.com/storytold/vectorcraft"
@@ -329,7 +329,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.photocraft",
    "appstream": "ai.storyteller.photocraft",
    "repo": "https://github.com/storytold/photocraft"
@@ -354,7 +354,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.filmcraft",
    "appstream": "ai.storyteller.filmcraft",
    "repo": "https://github.com/storytold/filmcraft"
@@ -379,7 +379,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.soundcraft",
    "appstream": "ai.storyteller.soundcraft",
    "repo": "https://github.com/storytold/soundcraft"
@@ -404,7 +404,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.cadcraft",
    "appstream": "ai.storyteller.cadcraft",
    "repo": "https://github.com/storytold/cadcraft"
@@ -429,7 +429,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.figcraft",
    "appstream": "ai.storyteller.figcraft",
    "repo": "https://github.com/storytold/figcraft"
@@ -478,7 +478,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.pdfcraft",
    "appstream": "ai.storyteller.pdfcraft",
    "repo": "https://github.com/storytold/pdfcraft"
@@ -503,7 +503,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.wordcraft",
    "appstream": "ai.storyteller.wordcraft",
    "repo": "https://github.com/storytold/wordcraft"
@@ -528,7 +528,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.gridcraft",
    "appstream": "ai.storyteller.gridcraft",
    "repo": "https://github.com/storytold/gridcraft"
@@ -553,7 +553,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-10-16 (docs/ARTCRAFT_REVIEW.md): prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
    "launch": "ai.storyteller.deckcraft",
    "appstream": "ai.storyteller.deckcraft",
    "repo": "https://github.com/storytold/deckcraft"
@@ -2347,10 +2347,7 @@
   "yggdrasil-settings",
   "yggdrasil-weather",
   "limbo-git",
-  "mactahoe-icon-theme",
-  "sarina-git",
-  "whitesur-cursor-theme",
-  "whitesur-gtk-theme"
+  "sarina-git"
  ],
  "aur_updates_ok": [
   "visual-studio-code-bin",
