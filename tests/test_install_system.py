@@ -7,6 +7,7 @@ files. python tests/test_install_system.py"""
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -563,6 +564,7 @@ class SnapshotsBeforeUpdates(unittest.TestCase):
     """LAB-109: snap-pac, snapper's pacman hook, is in every image and stays on the installed system, so each update has a
     snapshot from before it: snapper's kind "pre", which `labyrinth-rollback last-update` and Settings' "Before a change" go
     back to. Its hook takes them for the configurations snapper lists, and the installer's last step makes the "root" one.
+    LAB-116: labyrinth-tools depends on it, so systems installed before it joined the base list get it with an update.
     Reads the files only."""
 
     def read(self, *parts):
@@ -590,6 +592,16 @@ class SnapshotsBeforeUpdates(unittest.TestCase):
         self.assertRegex(self.read("packages", "tools", "src", "bootfinish.rs"),
                          r'"snapper",\s*"--no-dbus",\s*"-c",\s*"root",\s*"create-config",\s*"/"')
         self.assertIn('kind == "pre"', self.read("packages", "tools", "src", "rollback.rs"))
+
+    def test_an_update_brings_it_to_systems_installed_without_it(self):
+        # the base list reaches only new installs; a dependency of labyrinth-tools, which every install has and keeps (its
+        # rollback reads these snapshots), reaches the older ones with their next update
+        self.assertIn("labyrinth-tools", self.read("profile", "packages.base").split("\n"))
+        recipe = self.read("packages", "pkgbuilds", "labyrinth-tools", "PKGBUILD")
+        lex = shlex.shlex(recipe[re.search(r"(?m)^depends=\(", recipe).end():], posix=True, punctuation_chars="()")
+        depends = list(iter(lex.get_token, ")"))
+        self.assertIn("snap-pac", depends, "labyrinth-tools' depends")
+        self.assertIn("snapper", depends, "labyrinth-tools' depends")
 
 
 if __name__ == "__main__":
