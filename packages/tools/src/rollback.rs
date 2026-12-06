@@ -411,8 +411,8 @@ fn numbers(dir: &str) -> Vec<String> {
     nums
 }
 
-/// The snapshot taken right before the last update: the newest of snapper's kind "pre" (the package manager's hook takes one
-/// before every transaction), from the snapshots' (number, kind) in ascending order.
+/// The snapshot taken right before the last update: the newest of snapper's kind "pre" (snap-pac, snapper's pacman hook on
+/// every install, takes one before every package transaction), from the snapshots' (number, kind) in ascending order.
 pub fn last_pre(snaps: &[(String, String)]) -> Option<&str> {
     snaps.iter().rev().find(|(_, kind)| kind == "pre").map(|(n, _)| n.as_str())
 }

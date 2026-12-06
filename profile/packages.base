@@ -11,6 +11,8 @@ intel-ucode
 amd-ucode
 btrfs-progs
 snapper
+# snapper's pacman hook: a snapshot before and after every update (labyrinth-rollback last-update, Settings > Restore points)
+snap-pac
 sbctl
 networkmanager
 pipewire
