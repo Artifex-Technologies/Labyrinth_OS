@@ -9,7 +9,7 @@
 
 The ISO is whatever this writes; components left out can still be installed later with
 labyrinth-apps (needs network). Output has no trailing comments (mkarchiso's parser
-leaves whitespace on them; see Chymaera_OS/CLAUDE.md).
+leaves whitespace on them).
 """
 import argparse
 import json

@@ -1,17 +1,16 @@
 # Flashing the ISO and the first boot
 
-How to write the ISO to a USB stick, try Labyrinth live, install it, and what to check after the first start. Updated
-2026-11-07: Yggdrasil is the desktop, greetd the login screen, and Yggdrasil's installer the only installer.
+How to write the ISO to a USB stick, try Labyrinth live, install it, and what to check after the first start. Yggdrasil is the
+desktop, its greeter (through greetd) the login screen, and Yggdrasil's installer the installer.
 
 ## What you need
 
-- The ISO (`labyrinth-DATE-x86_64.iso`, under 4 GB) and its `SHA256SUMS`.
+- The ISO (`labyrinth-VERSION-DATE-x86_64.iso`, for example `labyrinth-1.0.0-2026.11.11-x86_64.iso`) and its SHA-256 checksum.
 - A USB stick of **8 GB or more**. Everything on it is erased.
 - A screen, a keyboard and a mouse. A network helps: the parts chosen on the installer's Optional software page come from the
-  internet at the first login. There is no need to connect before starting the installer: its step after the language joins a
-  Wi-Fi network (a USB Wi-Fi adapter works too, see HARDWARE.md), and it can be skipped; with a cable already connected, or
-  without any Wi-Fi adapter, the step is not shown.
-  A network joined there is kept for the installed system.
+  internet at the first login. There is no need to connect before starting the installer: its Network page joins a Wi-Fi
+  network (a USB Wi-Fi adapter works too, see [HARDWARE.md](HARDWARE.md)), and it can be skipped; with a cable already
+  connected, or without any Wi-Fi adapter, the page is not shown. A network joined there is kept for the installed system.
 
 ## 1. Flash the USB stick (on Windows)
 
@@ -21,14 +20,18 @@ How to write the ISO to a USB stick, try Labyrinth live, install it, and what to
 4. Press START. If Rufus asks, choose **"Write in DD Image mode"**. Do not choose ISO mode.
 5. Wait for READY (about 5 to 15 minutes), then eject the stick.
 
-Optional check: in PowerShell, `Get-FileHash <path to iso> -Algorithm SHA256` should match `SHA256SUMS`.
+Optional check: in PowerShell, `Get-FileHash <path to iso> -Algorithm SHA256` should match the published checksum.
 
-Afterwards Windows may call the stick unusable or write-protected. `scripts/windows/Reset-UsbDrive.cmd` fixes that (see the README).
+Afterwards Windows may call the stick unusable or write-protected, and Rufus or diskpart refuse it.
+`scripts/windows/Reset-UsbDrive.cmd` (double-click; it asks for administrator rights) lists only USB drives, clears the write
+protection, wipes the stick and formats it again (exFAT by default; `-Fs none` leaves it empty for Rufus). Everything on the
+chosen stick is erased. A stick with a physical lock switch, or one that has worn out, cannot be fixed this way; the script says
+which.
 
 ## 2. Firmware (BIOS) settings
 
 - **Boot mode: UEFI** (not Legacy or CSM). The installer needs UEFI.
-- **Secure Boot: off.** Labyrinth does not set up Secure Boot yet.
+- **Secure Boot: off.** Labyrinth does not set up Secure Boot; the installer says in its log whether it is on.
 - **Storage: AHCI.** Some PCs (Dell's often) ship with "RAID On", under which Linux cannot see an M.2 drive. Changing it stops an
   existing Windows on that machine from booting, so only change it on a disk you will erase.
 
@@ -37,7 +40,8 @@ Afterwards Windows may call the stick unusable or write-protected. `scripts/wind
 Pick the stick's UEFI entry in the firmware's boot menu (F12 on Dell, F11 or F8 on many others). The boot screen shows
 Labyrinth's logo, then the Yggdrasil desktop comes up by itself: the live user is signed in without a password. The stick's own
 menu also has an entry "with speech": it reads the text console aloud, the live desktop starts the Orca screen reader by
-itself (Super+Alt+S stops and starts it), and the installer then has the screen reader ticked. Try it before installing:
+itself (Super+Alt+S stops and starts it), and the installer then has the screen reader ticked. The menu's Rescue entries are
+for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it before installing:
 
 - Does every screen come up at its full resolution and refresh rate? Is the network up (top bar)?
 - Tap the **Super** (Windows) key: the start menu opens. Super+Return opens a terminal (Ghostty), Super+E opens Minos.
@@ -46,8 +50,11 @@ itself (Super+Alt+S stops and starts it), and the installer then has the screen 
 ## 4. Install
 
 1. Tap Super, type "install", and open **Install Labyrinth**.
-2. The pages, in order:
+2. The pages, in order (pictures of each in
+   [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md)):
    - **Welcome:** the language.
+   - **Appearance:** the desktop's layout (macOS-style top bar and dock, or a Windows-style taskbar) and the system font
+     (Atkinson Hyperlegible by default; Lexend and OpenDyslexic are there too).
    - **Network:** join a Wi-Fi network (a secured one asks for its password; **Hidden network…** takes a name that is not
      broadcast), or **Skip**. Without a network, device software, browsers not on the stick and the latest updates wait until
      you connect in Settings > Wi-Fi & Network. With a network cable already connected, or on a computer without Wi-Fi, this
@@ -57,44 +64,53 @@ itself (Super+Alt+S stops and starts it), and the installer then has the screen 
      a home network with the real address in Heimdall (`sudo heimdall-wifi-guard trust --home --real-address` while connected)
      so it keeps using the real one. Heimdall's levels: plain `sudo heimdall-wifi-guard trust` makes a network **trusted** (no
      "untrusted" notices, every protection kept, a private address); `trust --home` makes it your home network (the device list
-     and discovery on). A network cable gets the same private address (since 2026-11-18): for a wired home network whose router
-     reserves an address for this computer, run `sudo heimdall-wifi-guard trust --home --real-address` while plugged in, or use
-     "This is my home network" on the wired network's page in Settings. To let others on one network find this computer (casting, printers, KDE Connect, Syncthing) whatever its
-     level: `sudo heimdall-wifi-guard discoverable on`, or the switch on the network's page in Settings > Wi-Fi & Network, which
-     asks for the password.
+     and discovery on). A network cable gets the same private address: for a wired home network whose router reserves an
+     address for this computer, run `sudo heimdall-wifi-guard trust --home --real-address` while plugged in, or use "This is my
+     home network" on the wired network's page in Settings. To let others on one network find this computer (casting,
+     printers, Syncthing) whatever its level: `sudo heimdall-wifi-guard discoverable on`, or the switch on the network's page in
+     Settings > Wi-Fi & Network, which asks for the password.
    - Plugged in later: a cable connects by itself (the offline notes go); a USB Wi-Fi adapter brings a **Join a Wi-Fi network**
      button on the page you are on, and you come back there after joining. Once online, the installer already downloads the
      browsers and optional software you chose (the summary says how far it is), so the install is quicker.
    - **Keyboard:** first the arrangement (QWERTY, QWERTZ, AZERTY, Dvorak, Colemak or another alphabet), then the layout. Try it in
      the box.
-   - **Time zone:** search by place.
-   - **Disk:** choose the disk, then erase all of it or choose partitions by hand (for example beside Windows, keeping its EFI
-     partition). Encryption is on by default: type its password twice.
+   - **Time zone:** click your part of the world map, or pick from the list beside it (search by city, country or offset).
+   - **Disk:** choose the disk, then how: beside Windows (when the disk holds it), erase all of it, or choose partitions by hand
+     (for example keeping Windows' EFI partition). Encryption is on by default: type its password twice. **Next** asks once
+     more before anything is written; from then on the system is copied while you answer the remaining pages, and there is no
+     way back to this page.
    - **Your account:** your name, the account name, the computer's name, the password twice.
    - **Browsers:** Vivaldi is on the medium; tick others (Firefox, Brave, LibreWolf ...) and pick the default.
-   - **Optional software:** Sarina and Heimdall, and device software (Logitech, gaming mice, Razer, Corsair, Xbox controllers, HP
-     printers). An entry is ticked already when such a device is plugged in. The screen reader is ticked when the stick was
-     started with speech.
-   - **Summary:** check it, and tick the box that says the disk is erased.
+   - **Optional software:** Sarina and Heimdall, Steam, device software (Logitech, gaming mice, Razer, Corsair, Xbox
+     controllers, HP printers, firmware updates), a laptop's fingerprint reader, cooling and on-screen keyboard, and the screen
+     reader. An entry is ticked already when it fits this computer (such a device plugged in, a laptop, the medium carrying it);
+     the screen reader is ticked when the stick was started with speech. See [COMPONENTS.md](COMPONENTS.md).
+   - **Summary:** every choice on one page; **Install** finishes the work.
 3. **Installing** shows each step. When it says it is done, press **Restart now** and remove the stick.
 
 What it does: a 1 GiB EFI partition and the rest for the system (or the partitions you chose), LUKS2 if encryption is on, btrfs
 with `@`, `@home`, `@cache` and `@log`, the system copied from the stick, your account (an administrator with sudo; root stays
-locked), GRUB with Labyrinth's menu, snapper, a swap file for hibernation, and the firewall on. Details:
+locked), GRUB with Labyrinth's menu, snapper, zram and a swap file for hibernation, and the firewall on. Details:
 [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
 
 ## 5. The first start
 
 - With encryption, GRUB asks for the disk password first. You type it once: the system opens the disk with a key kept inside it.
-  GRUB takes about 3.5 seconds to check the password, on purpose: the password's key slot is Argon2id with 512 MiB of memory,
-  so every guess at a stolen disk's password costs that memory and time. GRUB needs the memory free while it checks; 1 GiB in
-  the computer is the least I tested. A disk installed from an earlier ISO keeps the PBKDF2 slot it was made with. Details:
-  "The encrypted disk's key slots" in
+  GRUB takes about 3.5 seconds to check the password, on purpose: the password's key slot is Argon2id with up to 512 MiB of
+  memory, so every guess at a stolen disk's password costs that memory and time. GRUB needs the memory free while it checks;
+  1 GiB in the computer is the least I tested. Details: "The encrypted disk's key slots" in
   [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
-- The GRUB menu shows for about 2 seconds, then the boot screen, then Yggdrasil's login screen (greetd).
+- The GRUB menu shows for about 2 seconds, then the boot screen, then Yggdrasil's login screen.
+
+  ![The boot menu: Labyrinth Linux, its advanced options, and the firmware's own entries](../assets/screenshots/boot-menu.png)
+
+  *The boot menu (in a virtual machine): Labyrinth with its emblem, its advanced options, the
+  UEFI firmware settings, and any other system found on the disks. Theme:
+  [grub-evodevo](https://github.com/ftonneau/grub-evodevo), MIT.*
+
 - At the first login, the parts ticked on the Optional software page that were not on the stick are installed, online. Notifications
-  say what is happening, and the password box asks once. Without a network it tries again at the next login; Agora can install
-  them at any time.
+  say what is happening, and the password box asks once. Without a network they are installed as soon as the computer comes
+  online; Agora can install them at any time.
 
 ## 6. What to check
 
@@ -104,20 +120,22 @@ locked), GRUB with Labyrinth's menu, snapper, a swap file for hibernation, and t
 - **AppArmor:** `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says "AppArmor: on: 0 profiles in enforce mode" with how many
   are loaded in complain mode (the apparmor package's profiles that would enforce load in complain mode,
   `/etc/apparmor.d/force-complain`); `journalctl -k -g 'apparmor="DENIED"'` finds nothing.
-- **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". A snapshots submenu appears in GRUB once a snapshot exists.
+- **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". A snapshots submenu appears in GRUB once a snapshot
+  exists; Settings > Restore points lists them.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
   Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows.
 - Vivaldi (or the default you chose) opens web links, Minos previews files, sound and the network work, and wireless keyboards do
   not drop keys.
 
-If anything fails, note what is on the screen (a photo works).
+If anything fails, note what is on the screen (a photo works). When the system does not start at all, the stick's Rescue
+entries repair it ([RESCUE.md](RESCUE.md)).
 
-## 7. Sarina (if you chose her)
+## 7. Sarina (if you chose Sarina)
 
-Open **Sarina** from the start menu. It starts the model server (Ollama) if it is not running, and if no model is installed it
-suggests one that fits your memory and asks before downloading it (a few gigabytes). **Sarina Console** opens her web console in
-the browser. From a terminal: `labyrinth-sarina`, `labyrinth-sarina gui`, `labyrinth-sarina model`. Super+S asks her a question by
-voice (tap to start, tap again to send).
+Open **Sarina** from the start menu. It installs the model server (Ollama) if it is not there, asking first, starts it if it is
+not running, and if no model is installed it suggests one that fits your memory and asks before downloading it (a few
+gigabytes). **Sarina Console** opens Sarina's web console in the browser. From a terminal: `labyrinth-sarina`,
+`labyrinth-sarina gui`, `labyrinth-sarina model`. Super+S asks Sarina a question by voice (tap to start, tap again to send).
 
 ## 8. Monitors
 
@@ -136,16 +154,20 @@ The Windows shortcuts work:
 | Super + L | Lock |
 | Super + V | Clipboard history |
 | Super + Shift + S, Print | Screenshot (area, window or screen) |
-| Ctrl + Shift + Esc | Running programs (`btop`) |
-| Super + arrow keys | Snap the window (up maximizes, down minimizes) |
+| Ctrl + Shift + Esc | Task Manager |
+| Super + arrow keys | Snap the window (left and right halves, up maximizes, down minimizes) |
 | Super + T | Tile or float the window |
 | Alt + Tab, Alt + F4 | Switch windows, close a window |
 | Super + F | Full screen |
 | Super + N, Super + C | Notifications, calendar |
+| Super + A | Quick settings |
 | Super + / | Every shortcut |
+
+The full list is Yggdrasil's
+[SHORTCUTS.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/SHORTCUTS.md).
 
 **Settings** (Super + I) is Yggdrasil's own: Wi-Fi & Network, Bluetooth, displays, sound, keyboard, printers, power, appearance,
 apps, games, security, the firewall, restore points, users, date and time.
 
-In the terminal, `cls` clears the screen and `ipconfig` / `ipconfig /all` print the network setup in the Windows layout
+In a terminal, `cls` clears the screen and `ipconfig` / `ipconfig /all` print the network setup in the Windows layout
 (`/release`, `/renew` and `/flushdns` work too). `ip a` shows the Linux view.

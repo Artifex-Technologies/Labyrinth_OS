@@ -1,106 +1,61 @@
 # Architecture
 
-## 1. Base: CachyOS, not Arch + patches
+## 1. Base: CachyOS, not Arch plus patches
 
-- Repos: `cachyos-v3`, `cachyos-core-v3`, `cachyos-extra-v3`. The 9900K has AVX2
-  but not AVX-512, so `-v4` would not run. Do not use `znver4`.
-- Kernel: `linux-cachyos` (EEVDF, Clang ThinLTO) by default and `linux-cachyos-lts`
-  always installed as the **bootable fallback**. (`linux-cachyos-bore` was dropped
-  2026-10-11: a third kernel meant a third initramfs and DKMS build on every install and
-  update; `sudo pacman -S linux-cachyos-bore linux-cachyos-bore-headers` adds it back.)
-- Do not hand-roll a kernel. Rewriting Linux is out of scope; CachyOS already
-  tracks and patches it.
-- Build system: archiso profile with CachyOS repos in `profile/pacman.conf`. Labyrinth's own
-  packages come from a local `[labyrinth]` repository, signed with the Labyrinth key and checked
-  (`SigLevel = Required`; [PACKAGE_REPO.md](PACKAGE_REPO.md)).
-- Installer: Yggdrasil's installer window (`yggdrasil-installer`) and its install program
-  (`yggdrasil-install-system`, Labyrinth's own until 2026-11-07), which copies the live image onto the disk; Labyrinth's
-  `labyrinth-installer.conf` names its clean-up, last checks and boot menu theme. Calamares, the
-  first plan ([INSTALLER.md](INSTALLER.md), kept for its reasoning), was removed on 2026-11-07.
+- **Repositories:** CachyOS's `cachyos-v3`, `cachyos-core-v3` and `cachyos-extra-v3` first, then `cachyos`, Arch's `core`,
+  `extra` and `multilib`, and Labyrinth's own `[labyrinth]` last (`profile/pacman.conf` for the ISO's build,
+  `profile/airootfs/etc/pacman.conf` for the installed system). The `-v3` repositories need an x86-64-v3 processor (AVX2).
+- **Kernels:** `linux-cachyos` by default and `linux-cachyos-lts` always installed as the bootable fallback, each with
+  NVIDIA's open modules prebuilt for it (`-nvidia-open`), so no module is rebuilt at a kernel update. I do not build a kernel
+  of my own: CachyOS tracks and patches Linux.
+- **Labyrinth's own packages** come from the signed `[labyrinth]` repository (`SigLevel = Required`): the desktop, Labyrinth's
+  tools, the Artifex apps and a few fonts ([PACKAGE_REPO.md](PACKAGE_REPO.md)). A package of the same name in Arch's or
+  CachyOS's repositories always wins, except `coreutils` and `sudo`, which `[labyrinth]` swaps for their packaged Rust
+  versions ([RUST_BASE.md](RUST_BASE.md)).
+- **Build:** an archiso profile (`profile/`). `profile/packages.base` is the base system; `scripts/gen-packages.py` adds the
+  chosen components from `components.json` and writes `profile/packages.x86_64`. `labyrinth-publish-repo build` builds the
+  local repository, then `scripts/build.sh` (as root) runs mkarchiso.
+- **Installer:** Yggdrasil's installer window and its install program, which copies the live image onto the disk;
+  `labyrinth-installer.conf` names Labyrinth's clean-up, last checks, kernel options and lists ([INSTALLER.md](INSTALLER.md)).
 
-## 2. GPU (RTX 2080 Ti)
+## 2. Graphics
 
-- Default: `linux-cachyos-nvidia-open` (prebuilt, matches the kernel, no DKMS
-  rebuild per kernel bump). Turing is supported by the open modules.
-- Candidates the Driver Lab may compare: proprietary `nvidia` / `nvidia-dkms`,
-  `nvidia-open-dkms`, and nouveau + NVK (Mesa). Wayland: `nvidia_drm.modeset=1`,
-  `nvidia_drm.fbdev=1`.
-- The i9-9900K has an Intel UHD 630 iGPU. Keep it enabled: it is the display
-  fallback if the NVIDIA stack breaks, and it enables passthrough testing of
-  the 2080 Ti (the Driver Lab idea, in my private plans).
-- Gaming: Steam, Proton-CachyOS, gamemode, mangohud, lib32 NVIDIA/Vulkan.
+- The medium carries every driver, so it starts and installs offline on any computer. At the install, and at each start
+  where the display chips differ from the last record, `labyrinth-hardware-setup` keeps only what this computer's chips need:
+  Mesa always; `vulkan-intel` and `intel-media-driver` for Intel; `vulkan-radeon` for AMD; for NVIDIA the open module for each
+  kernel, `nvidia-utils`, `nvidia-settings` and its sleep services; the 32-bit Vulkan driver where Steam is installed; and
+  GPU switching (`nvidia-prime`, `switcheroo-control`) with two chips.
+- NVIDIA on Wayland: `nvidia_drm.modeset=1 nvidia_drm.fbdev=1` on the kernel line; video memory is kept across sleep.
+- Two mkinitcpio hooks keep the start-up image small: `labyrinth-gpu-firmware` leaves out the firmware of NVIDIA generations
+  the computer does not have, and `labyrinth-kms` leaves out modules blacklisted in modprobe.d (nouveau wherever nvidia-utils
+  blacklists it). Details in [INSTALLER.md](INSTALLER.md).
+- Gaming: Steam, Proton-CachyOS, GameMode and MangoHud come with the `steam` component ([PROTON_GAMES.md](PROTON_GAMES.md)).
 
 ## 3. Desktop: Yggdrasil
 
-Yggdrasil, our own desktop, in its own repository
-([Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)), runs on its
-own compositor (on Hyprland until 2026-11-29). Login is greetd with
-Yggdrasil's greeter. KDE (Plasma, KWin, SDDM) left on 2026-10-24, and the Omarchy-style tiling
-desktop on 2026-11-05; Omarchy remains a source of ideas (keyboard-first shortcuts, plugins rebuilt
-for Yggdrasil). Yggdrasil is shared with LykanOS (formerly Chymaera OS), which is moving to it.
-What Labyrinth adds to the desktop (Heimdall, Sarina, the installer's steps) plugs in through
-integration files in `/usr/share/yggdrasil/integrations`.
+Yggdrasil, the desktop, is developed in its own repository
+([Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)) and runs on its own compositor (on
+Smithay). The login screen is Yggdrasil's greeter in greetd. Labyrinth installs the desktop's packages from `[labyrinth]`
+and plugs its own parts (Heimdall, Sarina, the installer's steps, the distress password, the report a problem form) in
+through integration files in `/usr/share/yggdrasil/integrations` ([YGGDRASIL.md](YGGDRASIL.md)).
 
-Speed targets (to be measured, not promised): GRUB with a 2 s timeout,
-a `systemd-analyze` budget tracked per release, no unneeded boot services,
-zram, Btrfs (zstd; `@`, `@home`, `@cache`, `@log`) with snapper and grub-btrfs
-snapshot entries (GRUB, not Limine; reasons in INSTALLER.md) so a bad update rolls
-back from the boot menu.
+## 4. Disk and snapshots
 
-Creative / CAD / gaming layer, all optional ([COMPONENTS.md](COMPONENTS.md)): the `creative`
-component (Darktable, OBS Studio); Krita, GIMP, Ardour and more one by one in Agora; Steam +
-Proton; Daedalus_CAD (native Rust).
-
-## 4. File explorer: `minos`
-
-EdenExplorer is Windows-only (NT file APIs, Recycle Bin, shell context menu), so
-it cannot be ported as-is. Its **feature set and UX** are the spec. Rust + egui
-like the original (MIT; attribution goes in THIRD_PARTY_NOTICES). Linux
-substitutions:
-
-| Eden (Windows) | Labyrinth (Linux) |
-| --- | --- |
-| NT-level directory access | `std::fs` / `getdents64`, `inotify` for live updates |
-| Recycle Bin | freedesktop Trash spec |
-| Raw/unmounted drives, phones | `udisks2` over D-Bus; MTP via gvfs/libmtp |
-| Shell context menu | `.desktop` actions, "Open with" via MIME database |
-| Env-var address bar | `$VAR` / `~` expansion |
-
-Keep: tabs + pinning + session restore, saved history, split pane, media gallery,
-tags/folder colors, multi-column sort, favorites sidebar, real-time index search.
-A Sarina hook ("organize these photos", "find duplicate takes") is not built.
-`packages/minos` currently holds only the GUI-independent core
-(tabs, history, address expansion).
+Btrfs with zstd compression and the subvolumes `@`, `@home`, `@cache` and `@log`, so a snapshot of the system leaves logs and
+caches out; snapper takes snapshots of `@` and grub-btrfs lists them in the boot menu, so a bad update rolls back from there
+(or with `labyrinth-rollback`, [RESCUE.md](RESCUE.md)). GRUB is the boot loader because it reads Btrfs: the kernels live
+inside the snapshotted root, so a rollback never leaves kernel and modules out of step. Swap is zram, plus a swap file on its
+own subvolume for hibernation. The system partition is encrypted with LUKS2 by default.
 
 ## 5. Artifex apps
 
-| App | Packaging | Notes |
+| App | Packaging | What it is |
 | --- | --- | --- |
-| Sarina | `sarina-git` PKGBUILD | Local model on the 2080 Ti (11 GB VRAM) competes with games for VRAM: needs a policy |
-| Limbo | PKGBUILD, needs libvirt/QEMU/KVM | Linux guests verified; **Windows guests never run** |
-| Heimdall | PKGBUILD | Watches Sarina |
-| Daedalus_CAD | cargo build, wgpu/Vulkan | Needs working Vulkan on NVIDIA |
-| Argus_App | Qt 6 build, udev rules (`setup_rules.sh`) | Flipper Zero console |
+| Sarina | `sarina-git` | the optional local AI assistant; its model shares the graphics card with games and leaves it when idle |
+| Heimdall | `heimdall-git`, plus `heimdall-private-mic-git` and `heimdall-multilink-git` on every install | the security watcher |
+| Limbo | `limbo-git` (needs libvirt, QEMU and KVM) | disposable virtual machines and sandboxes |
+| Kairos | `kairos-git` | frame generation for games (a Vulkan layer, a preview) |
+| Daedalus CAD | `daedalus-cad-git` (wgpu on Vulkan) | 3D modelling and CAD |
+| Icarus | `icarus-git` | vehicle diagnostics and tuning |
 
-BlackArch is deliberately **not** included; this is a daily driver.
-
-## 6. Replacing Windows: practical constraints
-
-- Back up first; a full-disk install wipes Windows. Windows could live on in a
-  Limbo guest (license-gated) for Windows-only apps.
-- Some anti-cheat games (EAC/BattlEye configurations) do not run on Linux. Check
-  ProtonDB for your library before committing.
-- Adobe apps, Resolve Studio features and some DAW plugins are the usual pain
-  points. List what you depend on and each one gets mapped to a replacement.
-- Secure Boot: needs `sbctl` key enrollment, or disable it.
-
-## 7. Obsidian
-
-Installed from the official Arch `extra` repo (`obsidian`, repackaging upstream's
-release; depends on `electron43`), so nothing is rebuilt or vendored here. The app
-is proprietary (`LicenseRef-Obsidian`); the `github.com/obsidianmd` repos are
-releases, docs, plugin API and tooling, not the app's source. Your account,
-Sync and plugins work as on other platforms. Vaults are plain folders, so a vault
-can live inside a linked Proton Drive folder and be checked with
-`minos-cloud verify`; avoid running Obsidian Sync and Proton Drive on the
-same vault at once.
+Each is a component ([COMPONENTS.md](COMPONENTS.md)) and an entry in Agora ([AGORA_APPS.md](AGORA_APPS.md)).

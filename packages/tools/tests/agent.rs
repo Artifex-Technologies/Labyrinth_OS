@@ -1,6 +1,5 @@
 //! labyrinth-agent run as a program, only where that is harmless wherever the tests run (CI runs them as root): the help, and
-//! the refusal when not root. Everything it does as root is tested on made-up answers (src/agent/tests.rs) and against the
-//! script in a namespace of its own (parity/cases_agent.py).
+//! the refusal when not root. Everything it does as root is tested on made-up answers (src/agent/tests.rs).
 
 use std::process::Command;
 

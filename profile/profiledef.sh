@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
-# Modelled on Chymaera_OS/profile/profiledef.sh.
+# archiso's profile settings for the Labyrinth OS ISO.
 iso_name="labyrinth"
 iso_label="LABYRINTH_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 iso_publisher="Labyrinth OS <https://github.com/Artifex-Technologies/Labyrinth_OS>"

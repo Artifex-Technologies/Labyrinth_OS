@@ -116,7 +116,7 @@ IMAGE_FILES = ("/etc/os-release", "/etc/sysusers.d", "/etc/xdg/mimeapps.list", "
 @unittest.skipUnless(os.environ.get("LABYRINTH_INSTALL_PROGRAM_TEST") == "1", "builds Yggdrasil's install program: LABYRINTH_INSTALL_PROGRAM_TEST=1")
 class TheInstallProgram(unittest.TestCase):
     """Yggdrasil's install program (Rust) with Labyrinth's files: each test runs one of its tests for an OS's own files
-    (Yggdrasil's packages/install-system/tests/install.rs, README "Tests and parity") with YGGDRASIL_INSTALL_OS_CONF set to
+    (Yggdrasil's packages/install-system/tests/install.rs, README "Tests") with YGGDRASIL_INSTALL_OS_CONF set to
     labyrinth-installer.conf and YGGDRASIL_INSTALL_OS_ROOT to a temporary image root holding Labyrinth's lists and image
     files where the installed medium has them (the base list where labyrinth-system-files puts it). Nothing outside the
     temporary folders is read or written: the installs run on the test's made-up computer. CI's rust job and

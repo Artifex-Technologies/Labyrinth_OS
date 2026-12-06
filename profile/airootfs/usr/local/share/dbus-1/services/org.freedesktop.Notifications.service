@@ -1,5 +1,5 @@
-# Notifications are shown by Yggdrasil's panel. Here, ahead of /usr/share (where mako has its own file for this name), so a
-# notification sent before the panel is up starts the panel, not mako.
+# Notifications are shown by Yggdrasil's panel. Here, ahead of /usr/share (where another notification program may have its own
+# file for this name), so a notification sent before the panel is up starts the panel, not that program.
 # SystemdService: D-Bus asks systemd to start the panel's own unit (made from /etc/xdg/autostart/yggdrasil-panel.desktop), so
 # a panel started this way gets that unit's drop-in (Restart=on-failure, ExitType=main) and is the same panel the session's
 # autostart and yggdrasil-session's crash recovery look after, never a second one beside it. dbus-broker passes the name to

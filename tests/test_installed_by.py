@@ -15,11 +15,8 @@ SHARE = ROOT / "profile" / "airootfs" / "usr" / "share" / "labyrinth"
 
 # Published, but installed some other way; each with its reason.
 ELSEWHERE = {
-    # LykanOS's app: LykanOS's own Agora catalog lists it and installs it from [labyrinth]
     # Limbo's analysis guest image installs YARA-X's scanner from [labyrinth]; nothing on this computer needs it
     "yara-x": "Limbo's analysis image",
-    # the own compositor is installed by hand (its package) until the ISO starts it as the session
-    "yggdrasil-compositor": "tried by hand until it is the session",
     # findutils and diffutils in Rust: they conflict with GNU's and replace nothing (CLAUDE.md lets [labyrinth] replace only
     # coreutils and sudo), so they are swapped in on purpose with pacman -S (docs/RUST_BASE.md)
     "labyrinth-findutils-rs": "swapped in by hand (pacman -S)",

@@ -8,8 +8,8 @@ follows: what this is, build and test, rules, contracts, open work, know-how.
 Labyrinth OS is a CachyOS-based daily and gaming distribution with Yggdrasil as its desktop. This repository holds the
 archiso profile (`profile/`), Labyrinth's own Rust programs (`packages/tools` is `labyrinth-tools`, plus `distress`,
 `distress-pam` and `publish-repo`), the recipes of the signed `[labyrinth]` package repository (`packages/pkgbuilds/`), the
-build and release scripts (`scripts/`) and the tests (`tests/`). What the OS is today: [docs/STATUS.md](docs/STATUS.md); the
-design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The desktop's code is in the Yggdrasil repository, checked out next to
+build and release scripts (`scripts/`) and the tests (`tests/`). What the OS is: [README.md](README.md); the design:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The desktop's code is in the Yggdrasil repository, checked out next to
 this one (`../Yggdrasil`, or `YGGDRASIL_DIR`).
 
 ## 2. Build and test
@@ -80,7 +80,10 @@ docs/plans/BACKLOG.md and docs/plans/LOG.md (private; ask the owner).
   [docs/VERSIONING.md](docs/VERSIONING.md), `scripts/release.sh`.
 - **Publishing** (`labyrinth-publish-repo`) builds from fresh clones of each repository's `main` on GitHub, never from a
   working tree, so a change reaches the repository only once it is pushed. [docs/PACKAGE_REPO.md](docs/PACKAGE_REPO.md).
-- **Programs on the image**: `profile/airootfs/usr/local/bin` holds the image's own names (many are links into
-  `labyrinth-tools` or `sarina-voice`); labyrinth-tools' programs are one Rust binary picked by name (`packages/tools/src/bin`).
+- **Programs on the image**: `profile/airootfs/usr/local/bin` holds the image's own names (links to `sarina-voice` and
+  `clear`, and archiso's `livecd-sound`); labyrinth-tools' programs are one Rust crate with a small binary each
+  (`packages/tools/src/bin`, [packages/tools/README.md](packages/tools/README.md)).
+- **Agora's catalog and its page**: `docs/AGORA_APPS.md` lists every app `profile/airootfs/usr/share/labyrinth/agora/catalog.json`
+  offers on Labyrinth; `tests/test_agora_apps_doc.py` fails when the two disagree, so a catalog change updates the page.
 - **Out of the tree**: `out/` holds built ISOs; never commit it.
 - **Hardware notes** per machine (firmware settings, what works): [docs/HARDWARE.md](docs/HARDWARE.md).

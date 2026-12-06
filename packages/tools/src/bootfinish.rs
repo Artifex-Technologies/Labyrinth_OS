@@ -250,7 +250,7 @@ pub fn main() -> i32 {
     say(&format!("grub.cfg looks usable ({entries} entries)"));
 
     // the packages asked about below, in one pacman -Q
-    let have = sh::installed(&["libratbag", "kdeconnect"]);
+    let have = sh::installed(&["libratbag"]);
 
     // 2a. services (`systemctl enable` works in a chroot: it only makes links)
     for unit in [
@@ -282,12 +282,6 @@ pub fn main() -> i32 {
             ],
         );
         set_lines("/etc/ufw/ufw.conf", &[(&["ENABLED="], "ENABLED=yes")]);
-        if have.contains("kdeconnect")
-            && sh::is_file("/etc/ufw/applications.d/kdeconnect")
-            && !sh::grep("/etc/ufw/user.rules", |l| sh::contains(l, "KDE Connect"))
-        {
-            warn("KDE Connect is installed; allow it with: sudo ufw allow 'KDE Connect'");
-        }
         if sh::quiet(&["systemctl", "enable", "ufw.service"]) {
             say("firewall on (incoming blocked, outgoing allowed)");
         } else {

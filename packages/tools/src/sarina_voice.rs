@@ -229,7 +229,7 @@ pub fn ask(args: &[String]) -> i32 {
     if !owner.is_empty() {
         prompt.push_str(&format!("{owner}, "));
     }
-    prompt.push_str("Sarina, Labyrinth, Heimdall, Fylgja, Minos, LykanOS, Chymaera, Limbo, Obsidian, Hyprland");
+    prompt.push_str("Sarina, Labyrinth, Heimdall, Fylgja, Minos, Yggdrasil, Agora, Limbo, Obsidian");
     if !words.is_empty() {
         prompt.push_str(&format!(", {words}"));
     }
