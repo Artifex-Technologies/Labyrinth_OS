@@ -3,7 +3,7 @@
 # WSL), after `labyrinth-publish-repo build` (packages/publish-repo, as a normal user) has filled repo/x86_64/.
 #
 #   1. Makes the CachyOS keyring and mirrorlists available on this build host.
-#   2. Copies profile/ to a work directory, points [labyrinth] at the absolute repo path,
+#   2. Copies profile/ (what git tracks) to a work directory, points [labyrinth] at the absolute repo path,
 #      and creates the service symlinks (they are not kept in git: Windows checkouts turn
 #      symlinks into text files).
 #   3. Runs mkarchiso, then writes each new ISO's checksum beside it.
@@ -23,6 +23,27 @@ iso_checksum() {
   local dir name
   dir=$(dirname -- "$1"); name=$(basename -- "$1")
   (cd -- "$dir" && sha256sum -- "$name" >"$name.sha256.part" && mv -f -- "$name.sha256.part" "$name.sha256")
+}
+
+# Copies the checkout's profile/ into $2 (the work copy), only the files git tracks: a file left in profile/ that git does not
+# track (an old import, a stray copy, an editor's leftover) never reaches the image, and each one left out is named. Outside
+# a git checkout (an unpacked release tarball) the whole folder. Root runs the build on a checkout a normal user owns, hence
+# safe.directory; the copies are root's, as cp made them (tests/test_build_profile_copy.sh runs this function on its own).
+copy_profile() {
+  local root=$1 dest=$2 f
+  local -a g=(git -c "safe.directory=$root" -C "$root/profile")
+  if ! "${g[@]}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    mkdir -p -- "$(dirname -- "$dest")"
+    cp -r "$root/profile" "$dest"
+    return
+  fi
+  while IFS= read -r -d '' f; do
+    echo "note: left out of the image, not tracked by git: profile/$f" >&2
+  done < <("${g[@]}" ls-files -z --others)
+  mkdir -p "$dest"
+  "${g[@]}" ls-files -z --cached \
+    | tar -C "$root/profile" --null --no-recursion --ignore-failed-read -T - -cf - \
+    | tar -C "$dest" --no-same-owner -xf -
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -100,9 +121,9 @@ done < <(pacman-conf CacheDir)
 echo "==> Preparing the work copy of profile/"
 rm -rf --one-file-system "${profile_build_dir:?}"
 mkdir -p "$work_dir"
-cp -r "$repo_root/profile" "$profile_build_dir"
-# junk never reaches the image: Python caches (they held compiled copies of removed programs) and editor leftovers. The
-# generated app icons are git-ignored too but belong on the image, so this prunes by kind rather than copying git ls-files.
+copy_profile "$repo_root" "$profile_build_dir"
+# junk never reaches the image: Python caches (they held compiled copies of removed programs) and editor leftovers, should
+# any be tracked or the checkout not be a git one.
 find "$profile_build_dir" \( -name __pycache__ -o -name '*.pyc' -o -name '*~' -o -name '*.orig' -o -name '*.rej' -o -name '.*.swp' \) \
   -prune -exec rm -rf {} +
 sed -i "s|@@LABYRINTH_REPO_DIR@@|$repo_root/repo/x86_64|g" "$profile_build_dir/pacman.conf"
