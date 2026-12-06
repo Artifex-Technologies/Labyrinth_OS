@@ -6,13 +6,24 @@
 #   2. Copies profile/ to a work directory, points [labyrinth] at the absolute repo path,
 #      and creates the service symlinks (they are not kept in git: Windows checkouts turn
 #      symlinks into text files).
-#   3. Runs mkarchiso.
+#   3. Runs mkarchiso, then writes each new ISO's checksum beside it.
 #
-# Output: out/labyrinth-VERSION-DATE-x86_64.iso (VERSION: the system version, docs/VERSIONING.md). Env: LABYRINTH_WORK_DIR, LABYRINTH_OUT_DIR override work/ and out/.
+# Output: out/labyrinth-VERSION-DATE-x86_64.iso (VERSION: the system version, docs/VERSIONING.md) and its SHA-256 checksum,
+# out/labyrinth-VERSION-DATE-x86_64.iso.sha256, in sha256sum's format with the bare file name, so `cd out && sha256sum -c
+# labyrinth-VERSION-DATE-x86_64.iso.sha256` checks it. Env: LABYRINTH_WORK_DIR, LABYRINTH_OUT_DIR override work/ and out/.
 # LABYRINTH_PRESET=minimal (or gaming, creative; see components.json) builds a lighter medium from the same profile: only that
-# preset's components are on it, and the ISO is named labyrinth-PRESET-VERSION-DATE.iso. The installer still offers the browsers and the AI
+# preset's components are on it, and the ISO is named labyrinth-PRESET-VERSION-DATE-x86_64.iso (its .sha256 likewise). The installer still offers the browsers and the AI
 # (Sarina, Heimdall); what is not on the medium is fetched during the install or at the first login.
 set -euo pipefail
+
+# NAME.sha256 beside the ISO $1: sha256sum's line for it with the bare file name, so `sha256sum -c NAME.sha256` checks it in
+# that folder. Written under another name first and renamed, so a stopped run never leaves a partial checksum file
+# (tests/test_build_checksum.sh runs this function on its own).
+iso_checksum() {
+  local dir name
+  dir=$(dirname -- "$1"); name=$(basename -- "$1")
+  (cd -- "$dir" && sha256sum -- "$name" >"$name.sha256.part" && mv -f -- "$name.sha256.part" "$name.sha256")
+}
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work_dir="${LABYRINTH_WORK_DIR:-$repo_root/work}"
@@ -192,7 +203,19 @@ rm -rf --one-file-system "${lists:?}"
 
 echo "==> Running mkarchiso"
 mkdir -p "$out_dir"
+# the ISOs this run makes are the ones in out/ newer than this mark (mkarchiso names them; an older one of the same name is
+# overwritten, so it is new again)
+started="$work_dir/mkarchiso-started"
+touch -- "$started"
 mkarchiso -v -w "$work_dir/iso" -o "$out_dir" "$profile_build_dir"
 echo "==> AppArmor's compiled profiles in the image"
 "$repo_root/scripts/image-apparmor-cache.sh" check "$work_dir/iso/x86_64/airootfs"
+echo "==> SHA-256 checksums beside the ISOs"
+made=0
+while IFS= read -r -d '' iso; do
+  iso_checksum "$iso"
+  echo "    $iso.sha256"
+  made=$((made + 1))
+done < <(find "$out_dir" -maxdepth 1 -type f -name '*.iso' -newer "$started" -print0)
+((made)) || { echo "error: mkarchiso made no ISO in $out_dir" >&2; exit 1; }
 echo "==> Done: $out_dir"

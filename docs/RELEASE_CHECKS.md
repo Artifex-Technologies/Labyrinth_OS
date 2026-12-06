@@ -51,7 +51,9 @@ These need a built ISO, a VM or real hardware:
   `scripts/build.sh` ends by saying how many AppArmor profiles the image has compiled for its kernel
   (`scripts/image-apparmor-cache.sh`: only when the computer that builds it runs that kernel with AppArmor on; otherwise it says
   why there are none), and stops with an error when the image has that kernel but no compiled profiles, or still has the
-  build's hook.
+  build's hook. Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
+  `sha256sum`'s format with the bare file name, so `cd out && sha256sum -c labyrinth-VERSION-DATE-x86_64.iso.sha256` checks
+  the ISO (`tests/test_build_checksum.sh` runs that step on a made-up file).
 - **Booting it in a VM** (`scripts/vm`), **installing** (`yggdrasil-installer` with `yggdrasil-install-system`), and after the
   reboot `labyrinth-selfcheck` and the checks in [FIRST_BOOT.md](FIRST_BOOT.md#6-what-to-check), among them AppArmor on
   (`aa-enabled`) with no profile in enforce mode (`labyrinth-selfcheck`) after each entry of the stick's menu and on the
