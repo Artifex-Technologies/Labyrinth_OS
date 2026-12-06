@@ -1,0 +1,179 @@
+# Apps in Agora
+
+Agora is the app store of Labyrinth OS ([Yggdrasil's MARKETPLACE.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/MARKETPLACE.md)).
+This page lists everything it offers on Labyrinth, grouped as Agora groups it, from its catalog
+(`profile/airootfs/usr/share/labyrinth/agora/catalog.json`) and the optional components (`components.json`,
+[COMPONENTS.md](COMPONENTS.md)). The apps that come with the desktop are on Yggdrasil's
+[built-in apps](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/APPS.md) page.
+
+<img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/marketplace.png" width="640" alt="Agora">
+
+**Install** is the name Agora installs: a package from Arch's or CachyOS's repositories (`sudo pacman -S NAME` does the
+same), a package from the AUR (`yay -S NAME`), or a Labyrinth component (`labyrinth-apps install ID`, which also sets the
+component up). Many apps also have a Flathub version, which Agora offers once the Flatpak component is installed. Every app
+is in exactly one place below; `tests/test_agora_apps_doc.py` fails when this page and the catalog disagree.
+
+## Artifex apps
+
+Made by Artifex, the makers of Labyrinth OS, and built from their own repositories.
+
+| App | What it is | Install | Picture |
+| --- | --- | --- | --- |
+| **Daedalus CAD** | SketchUp-style 3D modelling and CAD, with sheet metal; opens SketchUp files, saves STEP ([repository](https://github.com/Artifex-Technologies/Daedalus_CAD)) | `daedalus-cad` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Daedalus_CAD/main/docs/images/house.png" width="320" alt="A house drawn in Daedalus CAD"> |
+| **Icarus** | Vehicle diagnostics and tuning ([repository](https://github.com/Artifex-Technologies/Icarus)) | `icarus` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Icarus/main/docs/screenshots/vehicle.png" width="320" alt="Icarus, the vehicle page"> |
+| **Kairos frame generation** | More frames in your games: a Vulkan layer, chosen per game in Settings > Games (a preview; [repository](https://github.com/Artifex-Technologies/Kairos)) | `kairos` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-games.png" width="320" alt="Settings > Games: frame generation per game at the bottom"> |
+| **Sarina** | A local AI assistant that lives on your computer; nothing leaves it ([repository](https://github.com/Artifex-Technologies/Sarina)) | `sarina` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-assistant.png" width="320" alt="Settings > Sarina"> |
+| **Heimdall** | The security watcher, with or without Sarina ([repository](https://github.com/Artifex-Technologies/Heimdall)) | `heimdall` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-security.png" width="320" alt="Settings > Security: Heimdall's state at the top, Limbo under Sandboxes"> |
+| **Limbo** | Disposable virtual machines for untrusted apps and files ([repository](https://github.com/Artifex-Technologies/Limbo)) | `limbo` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-security.png" width="320" alt="Settings > Security: Heimdall's state at the top, Limbo under Sandboxes"> |
+| **Saga MD** | Reads Markdown and text files: formatted, or as the source | `saga-md` | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/saga-md.png" width="320" alt="Saga MD"> |
+| **2048** | Slide, merge, reach 2048 | `game-2048` (component) |  |
+| **Sudoku** | Classic puzzles and a survival challenge | `sudoku` (component) |  |
+
+## Create
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **Krita** | Digital painting and illustration | `krita` |
+| **GIMP** | Photo editing and image manipulation | `gimp` |
+| **Inkscape** | Vector graphics | `inkscape` |
+| **Blender** | 3D modelling, animation and rendering | `blender` |
+| **darktable** | RAW photo workflow | `darktable` |
+| **OBS Studio** | Recording and streaming | `obs-studio` |
+| **HandBrake** | Video converter | `handbrake` |
+| **Audacity** | Audio recording and editing | `audacity` |
+| **Ardour** | Digital audio workstation | `ardour` |
+| **LMMS** | Music production | `lmms` |
+| **FreeCAD** | Parametric 3D CAD | `freecad` |
+| **KiCad** | Electronics design | `kicad` |
+| **Godot Engine** | Game engine | `godot` |
+| **DesignCraft** | Page layout and publishing (ArtCraft) | `designcraft-bin` (AUR) |
+| **VectorCraft** | Vector illustration (ArtCraft) | `vectorcraft-bin` (AUR) |
+| **PhotoCraft** | Photo editing (ArtCraft) | `photocraft-bin` (AUR) |
+| **FilmCraft** | Video editing (ArtCraft) | `filmcraft-bin` (AUR) |
+| **SoundCraft** | Audio production (ArtCraft) | `soundcraft-bin` (AUR) |
+| **CADCraft** | CAD (ArtCraft) | `cadcraft-bin` (AUR) |
+| **FigCraft** | Interface design (ArtCraft) | `figcraft` (AUR) |
+
+## Work
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **LibreOffice** | Office suite | `libreoffice-fresh` |
+| **PdfCraft** | PDF editing (ArtCraft) | `pdfcraft-bin` (AUR) |
+| **WordCraft** | Word processing (ArtCraft) | `wordcraft-bin` (AUR) |
+| **GridCraft** | Spreadsheets (ArtCraft) | `gridcraft-bin` (AUR) |
+| **DeckCraft** | Presentations (ArtCraft) | `deckcraft-bin` (AUR) |
+| **Obsidian** | Notes that link together | `obsidian` (component) |
+| **Thunderbird** | Email, calendar and contacts | `thunderbird` |
+| **Proton Mail Bridge** | Proton Mail in Thunderbird and other mail programs | `proton-mail-bridge` (component) |
+| **Proton Pass command line** | Vaults and secrets from a terminal | `proton-pass-cli` (component) |
+| **Standard Notes** | Encrypted notes, a Proton company | `standard-notes` (component) |
+| **Proton Mail** | Encrypted email and calendar | `proton-mail` (component) |
+| **Proton Pass** | Password manager | `proton-pass` (component) |
+| **KeePassXC** | Offline password manager | `keepassxc` |
+| **Proton VPN** | VPN | `proton-vpn` (component) |
+| **Tor** | Anonymous network service | `tor` `torsocks` |
+| **Joplin** | Notes and to-dos | `joplin-desktop` (AUR) |
+
+## Develop
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **Lumo** | Proton's private AI assistant | `proton-lumo` (component) |
+| **Visual Studio Code** | Code editor | `vscode` (component) |
+| **Neovim** | Modal text editor | `neovim` |
+| **lazygit** | Git in the terminal | `lazygit` |
+| **GitHub CLI** | GitHub from the terminal | `github-cli` |
+| **Docker** | Containers | `docker` `docker-compose` |
+| **Podman** | Containers without a daemon | `podman` |
+| **Virtual Machine Manager** | Virtual machines | `virtualization` (component) |
+| **Local AI models** | Run AI on your computer | `local-ai` (component) |
+| **Claude** | Anthropic's assistant: Chat, Cowork and Code | `claude-desktop` (AUR) |
+
+## Internet
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **Proton Meet** | Encrypted video calls | `proton-meet` (component) |
+| **Vivaldi** | Web browser | `vivaldi` |
+| **Firefox** | Web browser | `firefox` |
+| **Brave** | Chromium with ads and trackers blocked | `brave-bin` |
+| **LibreWolf** | Firefox, hardened for privacy | `librewolf` |
+| **Mullvad Browser** | Tor Browser's privacy, without Tor | `mullvad-browser-bin` |
+| **Waterfox** | An independent Firefox-based browser | `waterfox-bin` |
+| **Tor Browser** | Private web browser | `torbrowser-launcher` |
+| **Discord** | Chat | `discord` |
+| **Element** | Matrix chat | `element-desktop` |
+| **qBittorrent** | Torrent client | `qbittorrent` |
+| **Deluge** | Torrent client | `deluge-gtk` |
+
+## Play
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **Steam and Proton** | Games from Steam | `steam` (component) |
+| **Lossless Scaling frame generation** | lsfg-vk: Lossless Scaling for Linux games | `frame-generation` (component) |
+| **Lutris** | Play any game | `lutris` |
+| **ProtonUp-Qt** | Other Proton versions for Steam and Lutris | `protonup-qt` |
+| **Protontricks** | Fixes inside a Steam game's Proton prefix | `protontricks` |
+| **Heroic Games Launcher** | Epic, GOG and Amazon games | `heroic-games-launcher-bin` (AUR) |
+| **RetroArch** | Retro game systems | `retroarch` |
+| **Prism Launcher** | Minecraft launcher | `prismlauncher` |
+| **SuperTuxKart** | Kart racing | `supertuxkart` |
+| **0 A.D.** | Ancient warfare strategy | `0ad` |
+| **Spotify** | Music streaming | `spotify` (component) |
+| **VLC** | Media player | `vlc` |
+| **mpv** | Minimal video player | `mpv` |
+| **CoolerControl** | Fan curves and AIO coolers | `coolercontrol` (component) |
+| **OpenRGB** | RGB lighting for every brand | `openrgb` (component) |
+| **Corsair keyboards and mice** | Lighting and macros (ckb-next) | `ckb-next` (component) |
+| **Gaming mice** | Piper: buttons, DPI and lights | `gaming-mice` (component) |
+| **Razer keyboards and mice** | Lighting, DPI and extra buttons | `razer` (component) |
+| **Xbox and 8BitDo controllers** | xpadneo: Xbox-mode controllers over Bluetooth | `xbox-controllers` (component) |
+
+## Security
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **ClamAV** | Malware scanner | `clamav` |
+
+## Utilities
+
+| App | What it is | Install |
+| --- | --- | --- |
+| **btop** | Resource monitor | `btop` |
+| **GParted** | Partition editor | `gparted` |
+| **Flatpak apps** | Apps from Flathub | `flatpak` (component) |
+| **Accessibility tools** | Screen reader and more | `accessibility` (component) |
+| **Logitech devices** | Solaar: receivers, batteries, settings | `logitech` (component) |
+| **Fingerprint reader** | Enrol fingers, sudo with a finger | `fingerprint` (component) |
+| **Firmware updates** | BIOS, docks and devices from LVFS | `firmware-updates` (component) |
+| **Thunderbolt docks** | Docks and devices over Thunderbolt and USB4 | `thunderbolt` (component) |
+| **Intel laptop cooling** | thermald: temperature limits from the firmware's tables | `thermald` (component) |
+| **On-screen keyboard** | wvkbd: a keyboard for tablet mode | `on-screen-keyboard` (component) |
+| **HP printers and scanners** | HP's own drivers (HPLIP) | `hp-printers` (component) |
+| **Waydroid** | Android apps on Labyrinth | `waydroid` (component) |
+
+## Plugins
+
+Add-ons for the desktop, most of them items in the top bar.
+
+| Add-on | What it does | Install | Picture |
+| --- | --- | --- | --- |
+| **Weather** | Forecast and rain alerts in the top bar | `weather` (component) |  |
+| **Agents** | AI agents and Claude's limits in the top bar | `agent-usage` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/agents.png" width="320" alt="The Agents card in the top bar, with made-up agents"> |
+| **Authenticator** | Your Proton 2FA codes, one keypress away | `proton-authenticator` (component) |  |
+| **Timer** | Countdowns in the top bar | `timer` (component) |  |
+| **Health Mode** | Breaks for your eyes and body | `health-mode` (component) |  |
+| **Browser warm start** | New browser windows at once | `browser-warm` (component) |  |
+| **Controller support** | Battery, lights and alerts for game controllers | `controllers` (component) |  |
+
+## Components without their own Agora entry
+
+Installed with `labyrinth-apps install ID`, or through the installer's presets ([COMPONENTS.md](COMPONENTS.md)).
+
+| Component | What it is | Install |
+| --- | --- | --- |
+| **Creative apps** | Darktable (photo) and OBS Studio (video recording and streaming) | `creative` (component) |
+| **Fedora / Debian containers (Distrobox)** | Podman and Distrobox: run a Fedora, Debian or Ubuntu userland inside your desktop, with its apps appearing in the app menu, sharing your home folder | `containers` (component) |
+| **Developer tools** | What Claude Code and most command-line development want on the PATH: Node.js and npm (MCP servers run with npx), jq, the GitHub CLI, pip, and bubblewrap and socat (Claude Code's sandbox) | `dev` (component) |
