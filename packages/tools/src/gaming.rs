@@ -12,8 +12,11 @@
 //!
 //! Not 1:1: a Proton folder name with two spaces in a row or a quote is shown as it is (xargs split names at blanks and
 //! stopped at quotes); nvidia-smi -L runs once for the check and its line (twice in the script); a limit that is not a number
-//! is said without bash's line number.
+//! is said without bash's line number. The "GPU / Vulkan" part is no longer the script's NVIDIA-only one (LAB-110): it checks
+//! every graphics chip found (gpu::chips) with its own kernel driver and Vulkan device, so AMD and Intel computers and
+//! laptops with two chips pass when their graphics work, and a computer with no graphics chip fails.
 
+use crate::gpu;
 use crate::sh::{self, Io};
 
 // the vendor's 32-bit Vulkan driver is added for this computer's chips (gpu::vulkan32): NVIDIA's only where NVIDIA is
@@ -29,8 +32,145 @@ fn pkg(p: &str) -> bool {
 
 /// What Steam's games need here: the fixed set and this computer's 32-bit Vulkan drivers.
 fn required() -> Vec<String> {
-    let chips = crate::gpu::chips(&crate::gpu::controllers("/sys"));
-    REQUIRED.iter().map(|s| s.to_string()).chain(crate::gpu::vulkan32(chips)).collect()
+    let chips = gpu::chips(&gpu::controllers("/sys"));
+    REQUIRED.iter().map(|s| s.to_string()).chain(gpu::vulkan32(chips)).collect()
+}
+
+/// A graphics vendor as the check names it: its PCI id, the kernel drivers that run its chips (NVIDIA's is asked through
+/// nvidia-smi instead), the words its Vulkan devices' names have, and the package with its Vulkan driver.
+struct Vendor {
+    id: &'static str,
+    name: &'static str,
+    drivers: &'static [&'static str],
+    words: &'static [&'static str],
+    vulkan: &'static str,
+}
+
+const VENDORS: [Vendor; 3] = [
+    Vendor { id: gpu::NVIDIA, name: "NVIDIA", drivers: &[], words: &["nvidia"], vulkan: "nvidia-utils" },
+    // Mesa's RADV names its devices "AMD Radeon ... (RADV ...)"
+    Vendor { id: gpu::AMD, name: "AMD", drivers: &["amdgpu"], words: &["amd", "radv"], vulkan: "vulkan-radeon" },
+    // i915, or xe (the kernel's default from Lunar Lake and Battlemage on)
+    Vendor { id: gpu::INTEL, name: "Intel", drivers: &["i915", "xe"], words: &["intel"], vulkan: "vulkan-intel" },
+];
+
+/// One GPU in `vulkaninfo --summary`'s list: its vendorID (lower case) and deviceName.
+#[derive(Debug, Default)]
+struct VkDevice {
+    vendor: String,
+    name: String,
+}
+
+impl VkDevice {
+    fn is(&self, v: &Vendor) -> bool {
+        let name = self.name.to_lowercase();
+        self.vendor == v.id || v.words.iter().any(|w| name.contains(w))
+    }
+}
+
+/// The devices `vulkaninfo --summary` lists: a "GPU0:" line starts each, and its "vendorID = ..." and "deviceName = ..."
+/// lines say what it is (a name or vendor seen twice also starts a new one, for output without the GPU lines).
+fn vulkan_devices(summary: &str) -> Vec<VkDevice> {
+    let mut out: Vec<VkDevice> = vec![];
+    for line in summary.lines() {
+        let t = line.trim();
+        if t.strip_prefix("GPU").and_then(|r| r.strip_suffix(':')).is_some_and(|n| !n.is_empty() && sh::digits(n)) {
+            out.push(VkDevice::default());
+            continue;
+        }
+        let Some((k, v)) = t.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        let vendor = k.eq_ignore_ascii_case("vendorID");
+        if !vendor && !k.eq_ignore_ascii_case("deviceName") {
+            continue;
+        }
+        if out.last().is_none_or(|d| if vendor { !d.vendor.is_empty() } else { !d.name.is_empty() }) {
+            out.push(VkDevice::default());
+        }
+        let d = out.last_mut().expect("pushed above");
+        if vendor {
+            d.vendor = v.to_lowercase();
+        } else {
+            d.name = v.to_string();
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Pass,
+    Warn,
+    Fail,
+}
+
+/// The "GPU / Vulkan" part of the check for the graphics chips under `sys` (/sys, or a made-up tree in tests): for each
+/// vendor's chips their kernel driver and their Vulkan device, and for NVIDIA's nvidia_drm.modeset. `nvidia_smi` is
+/// `nvidia-smi -L`'s exit code and output (None: not installed), asked only with an NVIDIA chip; `vulkan` is
+/// `vulkaninfo --summary`'s output (None: not installed), asked only when there is a chip to look for.
+fn gpu_lines(sys: &str, nvidia_smi: &dyn Fn() -> Option<(i32, Vec<u8>)>, vulkan: &dyn Fn() -> Option<Vec<u8>>) -> Vec<(Level, String)> {
+    let controllers = gpu::controllers(sys);
+    let chips = gpu::chips(&controllers);
+    let present: Vec<&Vendor> = VENDORS.iter().filter(|v| chips.has(v.id)).collect();
+    if present.is_empty() {
+        let found = if controllers.is_empty() {
+            "no display controller on the PCI bus".to_string()
+        } else {
+            format!("only display controllers of other makers: {}", controllers.join(" "))
+        };
+        return vec![(Level::Fail, format!("no NVIDIA, AMD or Intel graphics chip found ({found}); games need one"))];
+    }
+    let mut out = vec![];
+    let devices = vulkan().map(|o| vulkan_devices(&String::from_utf8_lossy(&o)));
+    let mut warned = false;
+    for v in present {
+        if v.id == gpu::NVIDIA {
+            match nvidia_smi() {
+                Some((0, o)) => {
+                    out.push((Level::Pass, format!("NVIDIA driver loaded: {}", sh::subst(o.split(|&b| b == b'\n').next().unwrap_or(&[])))))
+                }
+                Some(_) => out.push((Level::Fail, "nvidia-smi cannot talk to the driver".into())),
+                None => out.push((Level::Fail, "nvidia-smi not found (package nvidia-utils): no NVIDIA driver".into())),
+            }
+        } else {
+            let bound = gpu::drivers(sys, v.id);
+            let wants = v.drivers.join(" or ");
+            match bound.iter().find(|d| v.drivers.contains(&d.as_str())) {
+                Some(d) => out.push((Level::Pass, format!("{} driver loaded: {d}", v.name))),
+                None => {
+                    let other: Vec<&str> = bound.iter().map(String::as_str).filter(|d| !d.is_empty()).collect();
+                    let m = if other.is_empty() {
+                        format!("the {} GPU has no driver loaded (it needs {wants})", v.name)
+                    } else {
+                        format!("the {} GPU runs on {}, not {wants} (no Vulkan for games)", v.name, other.join(" "))
+                    };
+                    out.push((Level::Fail, m));
+                }
+            }
+        }
+        match &devices {
+            Some(devs) => match devs.iter().find(|d| d.is(v)) {
+                Some(d) => out.push((Level::Pass, format!("Vulkan sees the {} GPU: {}", v.name, d.name))),
+                None => out.push((Level::Fail, format!("Vulkan does not list an {} device (package {})", v.name, v.vulkan))),
+            },
+            None if !warned => {
+                out.push((Level::Warn, "vulkaninfo not installed (package vulkan-tools); cannot check Vulkan".into()));
+                warned = true;
+            }
+            None => {}
+        }
+        if v.id == gpu::NVIDIA {
+            let modeset = format!("{sys}/module/nvidia_drm/parameters/modeset");
+            if sh::is_file(&modeset) {
+                if sh::cat(&modeset).as_deref() == Some("Y") {
+                    out.push((Level::Pass, "nvidia_drm.modeset=1".into()));
+                } else {
+                    out.push((Level::Warn, "nvidia_drm.modeset is off (Wayland needs it)".into()));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn home() -> String {
@@ -133,31 +273,13 @@ fn check() -> i32 {
     }
 
     println!("GPU / Vulkan");
-    let gpu = if sh::have("nvidia-smi") { Some(sh::capture(&["nvidia-smi", "-L"], Io::Null)) } else { None };
-    match gpu {
-        Some((0, out)) => c.pass(&format!("NVIDIA driver loaded: {}", sh::subst(out.split(|&b| b == b'\n').next().unwrap_or(&[])))),
-        _ => c.fail("nvidia-smi cannot talk to the driver"),
-    }
-    if sh::have("vulkaninfo") {
-        let (_, out) = sh::capture(&["vulkaninfo", "--summary"], Io::Null);
-        let seen = String::from_utf8_lossy(&out).split('\n').any(|l| {
-            let l = l.to_lowercase();
-            l.find("devicename").map(|i| l[i..].contains("nvidia")).unwrap_or(false)
-        });
-        if seen {
-            c.pass("Vulkan sees the NVIDIA GPU");
-        } else {
-            c.fail("Vulkan does not list an NVIDIA device");
-        }
-    } else {
-        c.warn("vulkaninfo not installed (package vulkan-tools); cannot check Vulkan");
-    }
-    let modeset = "/sys/module/nvidia_drm/parameters/modeset";
-    if sh::is_file(modeset) {
-        if sh::cat(modeset).as_deref() == Some("Y") {
-            c.pass("nvidia_drm.modeset=1");
-        } else {
-            c.warn("nvidia_drm.modeset is off (Wayland needs it)");
+    let smi = || sh::have("nvidia-smi").then(|| sh::capture(&["nvidia-smi", "-L"], Io::Null));
+    let vk = || sh::have("vulkaninfo").then(|| sh::capture(&["vulkaninfo", "--summary"], Io::Null).1);
+    for (level, m) in gpu_lines("/sys", &smi, &vk) {
+        match level {
+            Level::Pass => c.pass(&m),
+            Level::Warn => c.warn(&m),
+            Level::Fail => c.fail(&m),
         }
     }
 
@@ -289,7 +411,215 @@ pub fn main(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::play_all_on;
+    use super::*;
+    use crate::testutil::TempDir;
+
+    // `vulkaninfo --summary` as it prints a computer's devices (the instance's extensions and layers come first); Mesa's
+    // software renderer is listed on every computer
+    const HEAD: &str = "==========\nVULKANINFO\n==========\n\nVulkan Instance Version: 1.4.321\n\n\nInstance Extensions: count = 24\n\
+        -------------------------------\nVK_KHR_surface                         : extension revision 25\n\nDevices:\n========\n";
+    const LLVMPIPE: &str = "\tapiVersion         = 1.4.318\n\tvendorID           = 0x10005\n\tdeviceID           = 0x0000\n\
+        \tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU\n\tdeviceName         = llvmpipe (LLVM 20.1.8, 256 bits)\n\
+        \tdriverID           = DRIVER_ID_MESA_LLVMPIPE\n\tdriverName         = llvmpipe\n";
+    const NV_VK: &str = "\tapiVersion         = 1.4.312\n\tvendorID           = 0x10de\n\tdeviceID           = 0x2786\n\
+        \tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n\tdeviceName         = NVIDIA GeForce RTX 4070\n\
+        \tdriverID           = DRIVER_ID_NVIDIA_PROPRIETARY\n\tdriverName         = NVIDIA\n";
+    const NV_LAPTOP_VK: &str = "\tapiVersion         = 1.4.312\n\tvendorID           = 0x10de\n\tdeviceID           = 0x28e0\n\
+        \tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n\tdeviceName         = NVIDIA GeForce RTX 4060 Laptop GPU\n\
+        \tdriverID           = DRIVER_ID_NVIDIA_PROPRIETARY\n\tdriverName         = NVIDIA\n";
+    const AMD_VK: &str = "\tapiVersion         = 1.4.318\n\tvendorID           = 0x1002\n\tdeviceID           = 0x747e\n\
+        \tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n\tdeviceName         = AMD Radeon RX 7800 XT (RADV NAVI32)\n\
+        \tdriverID           = DRIVER_ID_MESA_RADV\n\tdriverName         = radv\n";
+    const ARC_VK: &str = "\tapiVersion         = 1.4.318\n\tvendorID           = 0x8086\n\tdeviceID           = 0x56a0\n\
+        \tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n\tdeviceName         = Intel(R) Arc(tm) A770 Graphics (DG2)\n\
+        \tdriverID           = DRIVER_ID_INTEL_OPEN_SOURCE_MESA\n\tdriverName         = Intel open-source Mesa driver\n";
+    const IRIS_VK: &str = "\tapiVersion         = 1.4.318\n\tvendorID           = 0x8086\n\tdeviceID           = 0xa7a0\n\
+        \tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\n\tdeviceName         = Intel(R) Iris(R) Xe Graphics (RPL-P)\n\
+        \tdriverID           = DRIVER_ID_INTEL_OPEN_SOURCE_MESA\n\tdriverName         = Intel open-source Mesa driver\n";
+
+    /// The summary for these devices, GPU0 first.
+    fn summary(devs: &[&str]) -> Vec<u8> {
+        let mut s = HEAD.to_string();
+        for (i, d) in devs.iter().enumerate() {
+            s += &format!("GPU{i}:\n{d}");
+        }
+        s.into_bytes()
+    }
+
+    /// A made-up /sys: each display controller (vendor, device, kernel driver or "" for none) and, when given,
+    /// nvidia_drm's modeset parameter.
+    fn sys(devs: &[(&str, &str, &str)], modeset: Option<&str>) -> TempDir {
+        let d = TempDir::new();
+        for (i, (vendor, device, driver)) in devs.iter().enumerate() {
+            let p = d.p(&format!("bus/pci/devices/0000:0{i}:00.0"));
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(format!("{p}/class"), "0x030000\n").unwrap();
+            std::fs::write(format!("{p}/vendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(format!("{p}/device"), format!("{device}\n")).unwrap();
+            if !driver.is_empty() {
+                std::os::unix::fs::symlink(format!("../../../bus/pci/drivers/{driver}"), format!("{p}/driver")).unwrap();
+            }
+        }
+        if let Some(m) = modeset {
+            std::fs::create_dir_all(d.p("module/nvidia_drm/parameters")).unwrap();
+            std::fs::write(d.p("module/nvidia_drm/parameters/modeset"), format!("{m}\n")).unwrap();
+        }
+        d
+    }
+
+    const NV: (&str, &str, &str) = ("0x10de", "0x2786", "nvidia");
+    const SMI: &str = "GPU 0: NVIDIA GeForce RTX 4070 (UUID: GPU-00000000-0000-0000-0000-000000000000)\n";
+
+    fn smi_ok() -> Option<(i32, Vec<u8>)> {
+        Some((0, SMI.as_bytes().to_vec()))
+    }
+
+    fn no_nvidia_smi() -> Option<(i32, Vec<u8>)> {
+        panic!("nvidia-smi asked without an NVIDIA chip")
+    }
+
+    fn lines(d: &TempDir, smi: &dyn Fn() -> Option<(i32, Vec<u8>)>, vk: Option<Vec<u8>>) -> Vec<(Level, String)> {
+        gpu_lines(&d.0.to_string_lossy(), smi, &|| vk.clone())
+    }
+
+    fn pass(m: &str) -> (Level, String) {
+        (Level::Pass, m.to_string())
+    }
+
+    fn fail(m: &str) -> (Level, String) {
+        (Level::Fail, m.to_string())
+    }
+
+    #[test]
+    fn nvidia_only() {
+        let d = sys(&[NV], Some("Y"));
+        let vk = summary(&[NV_VK, LLVMPIPE]);
+        assert_eq!(
+            lines(&d, &smi_ok, Some(vk.clone())),
+            [
+                pass("NVIDIA driver loaded: GPU 0: NVIDIA GeForce RTX 4070 (UUID: GPU-00000000-0000-0000-0000-000000000000)"),
+                pass("Vulkan sees the NVIDIA GPU: NVIDIA GeForce RTX 4070"),
+                pass("nvidia_drm.modeset=1"),
+            ]
+        );
+        // the driver not answering, Vulkan with Mesa's software renderer only, and modeset off
+        let d = sys(&[NV], Some("N"));
+        assert_eq!(
+            lines(&d, &|| Some((9, b"NVIDIA-SMI has failed\n".to_vec())), Some(summary(&[LLVMPIPE]))),
+            [
+                fail("nvidia-smi cannot talk to the driver"),
+                fail("Vulkan does not list an NVIDIA device (package nvidia-utils)"),
+                (Level::Warn, "nvidia_drm.modeset is off (Wayland needs it)".into()),
+            ]
+        );
+        assert_eq!(lines(&d, &|| None, Some(vk))[0], fail("nvidia-smi not found (package nvidia-utils): no NVIDIA driver"));
+    }
+
+    #[test]
+    fn amd_only() {
+        // nvidia_drm's parameter left from a card taken out is not looked at: there is no NVIDIA chip
+        let d = sys(&[("0x1002", "0x747e", "amdgpu")], Some("N"));
+        let vk = summary(&[AMD_VK, LLVMPIPE]);
+        assert_eq!(
+            lines(&d, &no_nvidia_smi, Some(vk.clone())),
+            [pass("AMD driver loaded: amdgpu"), pass("Vulkan sees the AMD GPU: AMD Radeon RX 7800 XT (RADV NAVI32)")]
+        );
+        assert_eq!(
+            lines(&d, &no_nvidia_smi, Some(summary(&[LLVMPIPE])))[1],
+            fail("Vulkan does not list an AMD device (package vulkan-radeon)")
+        );
+        // an older card on the old radeon driver, and one with no driver
+        let d = sys(&[("0x1002", "0x6798", "radeon")], None);
+        assert_eq!(lines(&d, &no_nvidia_smi, Some(vk.clone()))[0], fail("the AMD GPU runs on radeon, not amdgpu (no Vulkan for games)"));
+        let d = sys(&[("0x1002", "0x747e", "")], None);
+        assert_eq!(lines(&d, &no_nvidia_smi, Some(vk))[0], fail("the AMD GPU has no driver loaded (it needs amdgpu)"));
+    }
+
+    #[test]
+    fn intel_only() {
+        let vk = summary(&[ARC_VK, LLVMPIPE]);
+        for driver in ["i915", "xe"] {
+            let d = sys(&[("0x8086", "0x56a0", driver)], None);
+            assert_eq!(
+                lines(&d, &no_nvidia_smi, Some(vk.clone())),
+                [pass(&format!("Intel driver loaded: {driver}")), pass("Vulkan sees the Intel GPU: Intel(R) Arc(tm) A770 Graphics (DG2)")]
+            );
+        }
+        let d = sys(&[("0x8086", "0x56a0", "")], None);
+        assert_eq!(
+            lines(&d, &no_nvidia_smi, Some(summary(&[LLVMPIPE]))),
+            [
+                fail("the Intel GPU has no driver loaded (it needs i915 or xe)"),
+                fail("Vulkan does not list an Intel device (package vulkan-intel)")
+            ]
+        );
+    }
+
+    #[test]
+    fn intel_beside_nvidia_checks_both() {
+        let d = sys(&[("0x8086", "0xa7a0", "i915"), ("0x10de", "0x28e0", "nvidia")], Some("Y"));
+        let smi = || Some((0, b"GPU 0: NVIDIA GeForce RTX 4060 Laptop GPU (UUID: GPU-00000000-0000-0000-0000-000000000000)\n".to_vec()));
+        assert_eq!(
+            lines(&d, &smi, Some(summary(&[NV_LAPTOP_VK, IRIS_VK, LLVMPIPE]))),
+            [
+                pass("NVIDIA driver loaded: GPU 0: NVIDIA GeForce RTX 4060 Laptop GPU (UUID: GPU-00000000-0000-0000-0000-000000000000)"),
+                pass("Vulkan sees the NVIDIA GPU: NVIDIA GeForce RTX 4060 Laptop GPU"),
+                pass("nvidia_drm.modeset=1"),
+                pass("Intel driver loaded: i915"),
+                pass("Vulkan sees the Intel GPU: Intel(R) Iris(R) Xe Graphics (RPL-P)"),
+            ]
+        );
+        // only the Intel chip in Vulkan's list: the NVIDIA one fails, the Intel one passes
+        let l = lines(&d, &smi, Some(summary(&[IRIS_VK, LLVMPIPE])));
+        assert_eq!(l[1], fail("Vulkan does not list an NVIDIA device (package nvidia-utils)"));
+        assert_eq!(l[4], pass("Vulkan sees the Intel GPU: Intel(R) Iris(R) Xe Graphics (RPL-P)"));
+        // without vulkaninfo: one warning, and the drivers are still checked
+        assert_eq!(lines(&d, &smi, None).iter().map(|(l, _)| *l).collect::<Vec<_>>(), [Level::Pass, Level::Warn, Level::Pass, Level::Pass]);
+    }
+
+    #[test]
+    fn no_graphics_chip_fails_without_asking_the_programs() {
+        let none = || -> Option<Vec<u8>> { panic!("vulkaninfo asked without a graphics chip") };
+        let d = sys(&[], None);
+        assert_eq!(
+            gpu_lines(&d.0.to_string_lossy(), &no_nvidia_smi, &none),
+            [fail("no NVIDIA, AMD or Intel graphics chip found (no display controller on the PCI bus); games need one")]
+        );
+        // a virtual machine's display
+        let d = sys(&[("0x1af4", "0x1050", "virtio-pci")], None);
+        assert_eq!(
+            gpu_lines(&d.0.to_string_lossy(), &no_nvidia_smi, &none),
+            [fail("no NVIDIA, AMD or Intel graphics chip found (only display controllers of other makers: 0x1af4:0x1050); games need one")]
+        );
+    }
+
+    #[test]
+    fn vulkan_devices_by_vendor_and_name() {
+        let devs = vulkan_devices(&String::from_utf8_lossy(&summary(&[NV_LAPTOP_VK, IRIS_VK, LLVMPIPE])));
+        assert_eq!(
+            devs.iter().map(|d| (d.vendor.as_str(), d.name.as_str())).collect::<Vec<_>>(),
+            [
+                ("0x10de", "NVIDIA GeForce RTX 4060 Laptop GPU"),
+                ("0x8086", "Intel(R) Iris(R) Xe Graphics (RPL-P)"),
+                ("0x10005", "llvmpipe (LLVM 20.1.8, 256 bits)")
+            ]
+        );
+        // without the GPU lines, and a device known by its name alone (AMD's own driver, AMDVLK)
+        let devs = vulkan_devices("deviceName = AMD Radeon RX 7800 XT\ndeviceName = llvmpipe (LLVM 20.1.8, 256 bits)\n");
+        assert_eq!(devs.len(), 2);
+        assert!(devs[0].is(&VENDORS[1]) && !devs[1].is(&VENDORS[1]) && !devs[0].is(&VENDORS[0]));
+        // Mesa's software renderer is no vendor's
+        assert!(!VENDORS.iter().any(|v| devs[1].is(v)));
+    }
+
+    #[test]
+    fn each_vendors_vulkan_package_is_one_the_gpu_module_installs() {
+        let every = gpu::every(&[]);
+        for v in &VENDORS {
+            assert!(every.contains(v.vulkan), "{}", v.vulkan);
+            assert!(gpu::Chips { nvidia: true, amd: true, intel: true }.has(v.id), "{}", v.id);
+        }
+    }
 
     #[test]
     fn steam_play() {
