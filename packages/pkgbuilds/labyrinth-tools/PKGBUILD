@@ -13,14 +13,16 @@ pkgdesc="Labyrinth OS's own programs in Rust: malware scan and quarantine, per-a
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')
-depends=('gcc-libs' 'glibc' 'nftables' 'systemd')
+# snapper and snap-pac, its pacman hook: the snapshot before every update that labyrinth-rollback last-update and Settings >
+# Restore points go back to, and the root configuration labyrinth-install-bootfinish makes. Both are in every install's base
+# list; as dependencies here they also reach systems installed before snap-pac joined that list, with an ordinary update
+depends=('gcc-libs' 'glibc' 'nftables' 'systemd' 'snapper' 'snap-pac')
 optdepends=('heimdall-git: the malware scanner (heimdalld scan-files) the scan uses'
             'clamav: the signatures behind that scanner'
             'bubblewrap: the per-app sandbox of labyrinth-launch'
             'libnotify: the notifications (notify-send)'
             'networkmanager: ipconfig and the first-login installs (nmcli)'
             'btrfs-progs: labyrinth-rollback and hibernation at install (btrfs)'
-            'snapper: the snapshots set up at install'
             'curl: Sarina'"'"'s helpers, labyrinth-claude-code, labyrinth-rea-setup'
             'sudo: labyrinth-agent-setup and labyrinth-agent-window (visudo)'
             'whisper-cpp: labyrinth-sarina-ask (speech to text)'
