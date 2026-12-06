@@ -48,6 +48,7 @@ These need a built ISO, a VM or real hardware:
 
 - **Building the ISO:** `labyrinth-publish-repo build && sudo scripts/build.sh` (the first as a normal user, since makepkg
   refuses root; needs archiso, the CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB).
+  Only the files git tracks in `profile/` go into the image; the build names each untracked one it leaves out.
   `scripts/build.sh` ends by saying how many AppArmor profiles the image has compiled for its kernel
   (`scripts/image-apparmor-cache.sh`: only when the computer that builds it runs that kernel with AppArmor on; otherwise it says
   why there are none), and stops with an error when the image has that kernel but no compiled profiles, or still has the
