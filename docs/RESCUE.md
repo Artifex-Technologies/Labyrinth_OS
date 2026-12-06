@@ -15,7 +15,7 @@ they cannot be reached.
 
 ## The stick
 
-The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md) §1 says. Start it through UEFI from the firmware's boot menu
+The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md#1-flash-the-usb-stick-on-windows) says. Start it through UEFI from the firmware's boot menu
 (F12 on Dell, F11 or F8 on many others), with Secure Boot off, and pick one of the stick's menu entries:
 
 - **Labyrinth OS rescue**: the live system without its desktop; the rescue starts by itself on the first text console.

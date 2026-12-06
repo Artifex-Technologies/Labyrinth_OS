@@ -1,37 +1,38 @@
 # Proton (Valve's game compatibility layer)
 
-Not related to Proton AG (Proton Drive, Proton Pass): see [PROTON_AG.md](PROTON_AG.md).
+Not related to Proton AG (Proton Drive, Proton Pass, Proton VPN): see [PROTON_AG.md](PROTON_AG.md).
 
 ## What it is
 
-- Valve's Proton ([ValveSoftware/proton](https://github.com/valvesoftware/proton),
-  BSD-3-Clause) is delivered **by the Steam client**; its own README says most
-  users should use that. Building it yourself needs Docker/Podman, so Labyrinth
-  does not build it.
-- Labyrinth ships `steam` plus: `proton-cachyos` (CachyOS's tuned build),
-  `umu-launcher` (run Proton outside Steam), `gamemode`, `mangohud`. ProtonUp-Qt
-  (install/switch Proton-GE and others) and Protontricks are in Agora (Play > Games);
-  `labyrinth-gaming setup` installs what of the set is missing.
-- 32-bit NVIDIA/Vulkan libs are in `packages.x86_64` (multilib), which Proton needs.
-- Anti-cheat: see ARCHITECTURE.md section 6; support is per game.
-- Not yet tested on the target machine: Vulkan on the 2080 Ti, Proton runs.
+- Valve's Proton ([ValveSoftware/proton](https://github.com/valvesoftware/proton), BSD-3-Clause) is delivered **by the Steam
+  client**; its own README says most users should use that. Building it yourself needs Docker or Podman, so Labyrinth does
+  not build it.
+- The `steam` component ([COMPONENTS.md](COMPONENTS.md)) brings Steam, `proton-cachyos` (CachyOS's tuned build, downloaded at
+  the first login), `umu-launcher` (Proton outside Steam), `gamemode`, `mangohud` and the 32-bit Vulkan loader. The ISO
+  carries every vendor's 32-bit Vulkan driver (multilib); `labyrinth-hardware-setup` keeps the ones for this computer's
+  graphics chips.
+- ProtonUp-Qt (Proton-GE and other versions) and Protontricks are separate apps in Agora (Play > Games).
+- Anti-cheat: support is per game; see [ARCHITECTURE.md](ARCHITECTURE.md) ("Replacing Windows: practical constraints").
 
-
-## Setup and verification (built)
+## Setup and checking
 
 `labyrinth-gaming` (`/usr/bin/labyrinth-gaming`, from the labyrinth-tools package):
 
-- `labyrinth-gaming check` is read-only. It reports PASS/WARN/FAIL for: Steam and
-  32-bit NVIDIA/Vulkan packages, the multilib repo, whether the NVIDIA driver is
-  loaded and Vulkan sees the 2080 Ti, `nvidia_drm.modeset`, the kernel limits
-  some games need (`vm.max_map_count`, open-file limit), Valve's Proton, extra
-  tools, and whether "Steam Play for all titles" is on.
-- `labyrinth-gaming setup` installs what is missing, then enables Steam Play for
-  all titles by adding a default tool to Steam's `config.vdf` (Proton-CachyOS if
-  present, else Proton Experimental). It never overrides a tool you already
-  chose, backs the file up first, and refuses if Steam is running or the file is
-  not shaped as expected. Steam must have been started once so that file exists.
+- `labyrinth-gaming check` is read-only. It reports PASS/WARN/FAIL for: Steam, GameMode, MangoHud and the 32-bit Vulkan
+  packages for this computer's chips (Proton-CachyOS and umu-launcher as optional), the multilib repository, whether the
+  NVIDIA driver is loaded and Vulkan sees an NVIDIA GPU, `nvidia_drm.modeset`, the kernel limits some games need
+  (`vm.max_map_count`, the open-file limit), Valve's Proton, extra compatibility tools, and whether "Steam Play for all
+  titles" is on. It ends with exit code 1 when anything failed.
+- `labyrinth-gaming setup` installs what of that set is missing (`sudo pacman -S --needed`), then turns on Steam Play for all
+  titles with `steam_playall`, which adds a default tool to Steam's `config.vdf` (Proton-CachyOS if present, else Proton
+  Experimental). It never overrides a tool you already chose, backs the file up first (`config.vdf.labyrinth-EPOCH.bak`),
+  and refuses if Steam is running or the file is not shaped as expected. Steam must have been started once so that file
+  exists. Then it runs the check.
 
-Tested: the `config.vdf` editor (7 unit tests, Windows). **Not tested:** the shell
-script itself beyond syntax. It has never run on Linux; run `check` first on the
-real machine.
+Tests: the `config.vdf` editor (`packages/tools/src/playall.rs`) and the Steam Play detection (`packages/tools/src/gaming.rs`)
+have unit tests, run with `cargo test` in `packages/tools`.
+
+## Known limitations
+
+- The graphics checks are NVIDIA's: on a computer with only AMD or Intel graphics, `check` reports the NVIDIA driver and the
+  NVIDIA Vulkan device as FAIL even when Vulkan works.

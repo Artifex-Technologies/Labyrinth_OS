@@ -31,10 +31,10 @@ tell the other side.
 
 - **What:** `packages/pkgbuilds/<name>` builds each project from its own repository's `main` (never a working tree):
   `sarina-git`, `heimdall-git` (and `-multilink-git`, `-private-mic-git`, `-yara-check-git`), `limbo-git`, `kairos-git`,
-  `argus-git`, `daedalus-cad-git`, `icarus-git`; the paths, binaries and run-time dependencies each recipe expects are that
+  `daedalus-cad-git`, `icarus-git`; the paths, binaries and run-time dependencies each recipe expects are that
   project's packaging contract (Sarina's is in its `docs/CONTRACTS.md`). The store's copies are in
   `profile/airootfs/usr/share/labyrinth/pkgbuilds`.
-- **Who uses it:** Sarina, Heimdall, Limbo, Kairos, Argus_App, Daedalus_CAD and Icarus (their layouts must keep building);
+- **Who uses it:** Sarina, Heimdall, Limbo, Kairos, Daedalus_CAD and Icarus (their layouts must keep building);
   LykanOS (installs the results).
 - **Where:** `packages/pkgbuilds/`; `docs/PACKAGE_REPO.md` "Publishing".
 
@@ -47,25 +47,24 @@ tell the other side.
 
 ## Integration files for the desktop
 
-- **What:** `/usr/share/yggdrasil/integrations/labyrinth-*.conf` (app rules, branding, installer, packages, report, security):
+- **What:** `/usr/share/yggdrasil/integrations/labyrinth-*.conf` (app rules, branding, installer, packages, recovery, report,
+  security):
   how Yggdrasil's panel, Settings, Agora and installer show and drive Labyrinth's parts, in the format Yggdrasil defines. The
   report file names where Settings > About > Report a problem sends a report (support@artifextech.sh, or a GitHub issue on
   this repository for someone with an account) and adds Labyrinth's self-check and package list to it.
 - **Who uses it:** Yggdrasil (Settings, Agora, the installer, the panel).
-- **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files` (since
-  2026-11-26), so updates bring a changed file. The installer's file stays on the live medium only. It names `memtest86+-efi`
-  in `boot_files_from_medium` (the package's .efi files copied from the medium's /boot into the installed system's, checked
-  against its record): Yggdrasil `803a087` and later; an older one ignores the key, and an installed system then has no
-  memory tester entry in GRUB until the package's next update.
+- **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files`, so updates
+  bring a changed file. The installer's file stays on the live medium only. It names `memtest86+-efi` in
+  `boot_files_from_medium` (the package's .efi files copied from the medium's /boot into the installed system's, checked
+  against its record), which needs Yggdrasil `803a087` or later.
 
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
 - **What:** `profile/packages.base` as it is in the repository (one package name a line, `#` comment lines), installed by
   `labyrinth-system-files` as `/usr/share/labyrinth/packages.base`; `labyrinth-installer.conf` names it in `base_packages`.
-  An optional part or component that is not chosen or is removed never takes one of these packages away (LAB-91).
-- **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts, YGG-256); Labyrinth's own
-  `labyrinth-apps remove`. An older installer ignores the key; a system whose `labyrinth-system-files` predates the list holds
-  back only what another component keeps.
+  An optional part or component that is not chosen or is removed never takes one of these packages away.
+- **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts); Labyrinth's own
+  `labyrinth-apps remove`.
 - **Where:** `profile/packages.base`; the recipe `packages/pkgbuilds/labyrinth-system-files`.
 
 ## Optional parts and component ids the desktop names
@@ -73,10 +72,10 @@ tell the other side.
 - **What:** `profile/airootfs/usr/share/labyrinth/installer-extras.json`, the installer's optional parts and the installed
   system's device list (Yggdrasil's installer and its device offers read it, through `labyrinth-installer.conf`'s `extras` and
   `labyrinth-packages.conf`'s `devices`), in the shape Yggdrasil's docs/INSTALLER.md defines. The `firmware-updates` entry
-  uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller): Yggdrasil `be69006` and
-  later; an older one ticks it only by its fingerprint readers. The `accessibility` entry (the screen reader) uses
-  `chosen_if_cmdline` with `accessibility=on`, the word the live medium's boot entry with speech puts on the kernel command
-  line: Yggdrasil `19a37bc` and later; an older one never ticks it by itself. And the component and Agora entry ids that Yggdrasil's
+  uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller; Yggdrasil `be69006` or
+  later). The `accessibility` entry (the screen reader) uses `chosen_if_cmdline` with `accessibility=on`, the word the live
+  medium's boot entry with speech puts on the kernel command line (Yggdrasil `19a37bc` or later). And the component and Agora
+  entry ids that Yggdrasil's
   Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
   when this computer's offers list it), `kairos` and `frame-generation` (Games).
 - **Who uses it:** Yggdrasil (the installer, `yggdrasil-device-offers`, Settings).
@@ -102,25 +101,24 @@ tell the other side.
   `/usr/local/bin` names (`labyrinth-ask-sarina`, `labyrinth-sarina-checkup`, `labyrinth-sarina-speak-voiced`) link to
   `/usr/bin/sarina-voice`; Settings > Assistant's switches are written to `~/.config/labyrinth/sarina.env`
   (`labyrinth-sarina-setting`).
-- **Who uses it:** Sarina (her programs read the unit's environment and `sarina.env`), Yggdrasil's talk key.
+- **Who uses it:** Sarina (Sarina's programs read the unit's environment and `sarina.env`), Yggdrasil's talk key.
 - **Where:** `profile/airootfs/usr/lib/systemd/user/labyrinth-voiced.service`, `profile/airootfs/usr/local/bin/`,
   `packages/tools/src/sarina_setting.rs`; `docs/SARINA_VOICE.md`.
 
 ## Heimdall's configuration template
 
 - **What:** the default `/etc/heimdall/config.json` Labyrinth installs, including the file-integrity list (`fim_paths`: the
-  Sarina (`/usr/bin/sarina`, her ML and voice helper `/usr/lib/sarina/sarina-helpers`), Limbo and Heimdall binaries and
+  Sarina (`/usr/bin/sarina`, Sarina's ML and voice helper `/usr/lib/sarina/sarina-helpers`), Limbo and Heimdall binaries and
   units) and the agent session folder (`/var/lib/sarina/sessions`). `labyrinth-ecosystem-setup` writes it only where there is
-  no `/etc/heimdall/config.json` yet, so an existing one keeps its own list: one written while Sarina still had a Go build
-  names `/usr/lib/sarina/sarina`, which is gone; replace it there by hand (as root) with `/usr/lib/sarina/sarina-helpers`.
-- **Who uses it:** Heimdall (reads it); Sarina (her session folder must match).
+  no `/etc/heimdall/config.json` yet, so an existing one keeps its own list.
+- **Who uses it:** Heimdall (reads it); Sarina (Sarina's session folder must match).
 - **Where:** `packages/tools/src/text/heimdall-config.json`.
 
 ## The engineering agent's account (`labyrinth-agent`)
 
 - **What:** `/usr/bin/labyrinth-agent`, the one program the agent's rules allow as root, with its fixed verbs
   (`pkg-install`, `pkg-add`, `service`, `logs`, `maintenance`, `limbo`, `rollback`, `firewall-status`, `deploy`), each logged
-  for Heimdall. Since 2026-11-19 the `claude-agent` account itself may run only the recorder,
+  for Heimdall. The `claude-agent` account itself may run only the recorder,
   `/usr/bin/labyrinth-agent-rec`, as root; its rules (the gate, the window's list) are written for `claude-agent-rules`, which
   nobody can become, and `claude-sudo CMD...` is `sudo -n -u claude-agent sudo -n /usr/bin/labyrinth-agent-rec -- CMD...`.
   The gate still sees the caller in `SUDO_USER`/`SUDO_UID` (the recorder passes sudo's environment on). Each session is

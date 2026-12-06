@@ -24,7 +24,7 @@ programs do get such bugs now and then (a `sort` buffer over-read in 2025, for o
 
 What the swap does not buy: the Rust versions have their own bugs, of behaviour rather than memory. Ubuntu, which made
 both its default in 25.10, found a `date` difference that broke its automatic updates. On Arch the coreutils run under
-pacman's hooks, mkinitcpio and makepkg, so the swap runs on my PC for a week before it reaches other machines.
+pacman's hooks, mkinitcpio and makepkg, which is what the checks below exercise.
 
 ## Why sudo-rs is built here
 
@@ -32,13 +32,12 @@ Arch's `sudo-rs` installs beside GNU sudo, as `sudo-rs` and `visudo-rs`, and rep
 and ships its own `/etc/sudoers` and `/etc/pam.d/sudo`, but it is CachyOS's, and LykanOS takes nothing from CachyOS; a
 package that relied on it made `pacman -Syu` fail outright on a system without CachyOS's repositories (I tried it). So
 `labyrinth-sudo-rs` builds sudo-rs itself, pinned like `yara-x`: the release tarball with its checksum, the release's own
-`Cargo.lock`. The `v0.2.15` tag is signed by an upstream maintainer (GitHub showed it verified on 2026-11-19). It replaces
-GNU sudo and either distribution's sudo-rs.
+`Cargo.lock`. The `v0.2.15` tag is signed by an upstream maintainer. It replaces GNU sudo and either distribution's
+sudo-rs.
 
 The cost: sudo-rs's security releases reach installed systems only when the recipe is moved to them, not through Arch or
 CachyOS. A new upstream release is noticed without my looking: the daily publish shows a notification once for each new
-release of a pinned recipe, and CI's weekly run of `labyrinth-publish-repo pins` fails while one is behind. It is published
-the same day it is noticed.
+release of a pinned recipe, and CI's weekly run of `labyrinth-publish-repo pins` fails while one is behind.
 
 ## The sudoers in the swap
 
@@ -49,14 +48,13 @@ sudo-rs cannot read it (an option it does not support), it writes `/etc/sudoers-
 wheel group keeps sudo, and says so; the rules in `/etc/sudoers` and `/etc/sudoers.d` then are not in use until the file
 is fixed.
 
-sudo-rs does not support every option. The ones Labyrinth used and dropped: the agent account's `requiretty` and its
-input/output recording (`log_input`, `log_output`, `iolog_dir`: sudo-rs has no recording), and `timestamp_type=global`
-(sudo-rs keeps one time stamp per terminal). The recordings are back through labyrinth-agent-rec (labyrinth-tools), our own
-recorder of the agent's root sessions, which the agent's one sudo rule names, together with a kernel audit rule for every
-program those sessions start; every command is also still in sudo's journal lines with the user, the command and the
-folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has what that means for the agent.
+sudo-rs does not support every option: it has no `requiretty`, no input/output recording (`log_input`, `log_output`,
+`iolog_dir`) and no `timestamp_type=global` (it keeps one time stamp per terminal). The engineering agent's root sessions are
+recorded by `labyrinth-agent-rec` (labyrinth-tools) instead, the one program the agent's sudo rule names, together with a
+kernel audit rule for every program those sessions start; every command is also in sudo's journal lines with the user, the
+command and the folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has the details.
 
-## How it was checked (2026-11-19)
+## How it was checked
 
 - **Every coreutils program is there.** All 102 names of GNU coreutils 9.12 (`pacman -Ql coreutils`), and nothing else,
   are in the package; uutils 0.12.0's program answered `--version` as uutils under each of them.
@@ -71,7 +69,7 @@ folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has what that means for the agent.
     `timeout`, `stat` and `test` give GNU's answers.
   - **A sudoers sudo-rs cannot read** (a `requiretty` line added): the install script says so and writes
     `/etc/sudoers-rs`; the wheel user's sudo with a password works, the no-password rule is (as it says) not in use.
-  - **CachyOS's sudo-rs installed before** (as on my PC): `pacman -Syu` replaces it with `labyrinth-sudo-rs`; the sudoers
+  - **CachyOS's sudo-rs installed before**: `pacman -Syu` replaces it with `labyrinth-sudo-rs`; the sudoers
     kept, sudo and the no-password rule work.
 - The first container run, before the install script put the sudoers back, showed why it must: the wheel user lost sudo.
 
@@ -85,15 +83,15 @@ sudo sh -c 'pacman -S sudo && if [ -e /etc/sudoers.pacsave ]; then mv -f /etc/su
 ```
 
 If sudo itself no longer works, `run0` (systemd's, through polkit, not sudo) runs the same command as root for a member
-of wheel, and pacman's snapshots (snap-pac) are in the boot menu.
+of wheel, and snapper's snapshots are in the boot menu (Settings > Restore points lists them).
 
 ## findutils and diffutils: swapped in by hand
 
 uutils also rewrote GNU findutils and diffutils, but Arch's repositories have neither, so both are built here from the
 release tag's source, pinned like sudo-rs: the tarball's SHA-256 in the recipe, the release's own `Cargo.lock`,
 `cargo build --release --locked`, a `check()` that runs the programs just built on a few files. A newer release shows
-up in the same daily notification and weekly `labyrinth-publish-repo pins` run as sudo-rs's. Neither tag is signed
-(GitHub showed both unsigned on 2026-12-02); the checksums pin the tarballs I checked.
+up in the same daily notification and weekly `labyrinth-publish-repo pins` run as sudo-rs's. Neither tag is signed; the
+checksums pin the tarballs I checked.
 
 | Package | Conflicts with | What it is |
 | --- | --- | --- |
@@ -112,7 +110,7 @@ sudo pacman -S findutils                   # back to GNU's (the same for diffuti
 
 Neither is on the ISO, and the ISO's local build leaves both out unless named.
 
-### How they were checked (2026-12-02)
+### How they were checked
 
 In a throwaway `archlinux:base` container (rootless podman) with GNU findutils 4.11.0 and diffutils 3.12, mkinitcpio, the
 `linux` kernel, makepkg's tools and pacman-contrib, and a test repository holding the two packages, listed last:
@@ -156,6 +154,7 @@ So swapping findutils gave GNU's answers wherever I looked; swapping diffutils l
 ## Known limitations
 
 - `su` stays util-linux's: it is part of that package, which is not swapped.
-- The ISOs still install GNU coreutils and sudo; an installed system swaps them at its first update.
+- The ISO carries GNU coreutils and sudo (pacman installs a package by its own name first); an installed system swaps
+  them at its first `pacman -Syu`.
 - `labyrinth-findutils-rs` and `labyrinth-diffutils-rs` have no manual pages or translations (uutils ships none):
   `man find` and `man diff` find nothing while they are installed.

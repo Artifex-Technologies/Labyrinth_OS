@@ -1,11 +1,13 @@
 # The privacy pack on Labyrinth OS
 
-Four protections, on by default for everyone who installs Labyrinth OS (2026-11-15). They are about what files and apps give
+Four protections, on by default for everyone who installs Labyrinth OS. They are about what files and apps give
 away without being asked: a document that phones home when it is opened, the hidden information in a photo, a viewer app
 that looks things up online, and a name that pretends to be another. The private microphone
 ([LOCATION_SOUNDS.md](LOCATION_SOUNDS.md)) is the fifth switch on the same page.
 
 The switches: **Settings > Security > Privacy**, one per part, all on by default. Turning one off is remembered per person.
+The downloads guard and Remove hidden info come with `heimdall-private-mic-git`, which is in the base system, so they work
+with or without the optional Heimdall component.
 Heimdall's side (how each check works, the formats, the tests) is in Heimdall's
 [docs/PRIVACY_PACK.md](https://github.com/Artifex-Technologies/Heimdall/blob/main/docs/PRIVACY_PACK.md).
 
@@ -30,9 +32,8 @@ says so in plain words ("This file tries to contact a server when opened.") with
 - **Show in Minos**: the folder the file is in;
 - **Dismiss**.
 
-There is no "open offline" action: Limbo has no way yet to open a document without network (its Wine sandbox is for Windows
-programs and its sample runs are root-only analysis), so the safe way is to open such a file with the app's network on
-"ask" or "block" (part 3), or not at all. The same check by hand: `heimdall-fileguard check FILE`.
+There is no "open offline" action: the safe way to open such a file is with the app's network on "ask" or "block"
+(part 3), or not at all. The same check by hand: `heimdall-fileguard check FILE`.
 
 Switch: Settings > Security > Privacy, the downloads guard (`downloads_guard` in `~/.config/heimdall/privacy.json`).
 
@@ -103,8 +104,7 @@ Switch: Settings > Security > Privacy, look-alike warnings (`lookalike_warnings`
 
 Without it, Bluetooth Low Energy announces and connects with the computer's fixed hardware address, which anything nearby can
 record to follow the computer from place to place. With BlueZ's `Privacy = device` the address changes every 15 minutes and
-only paired devices recognise it. Labyrinth turns it on (2026-11-18, R19 of my reference plan, in my private plans):
-`labyrinth-bluetooth-privacy` (labyrinth-tools, `packages/tools/src/bt_privacy.rs`) adds the line under `[General]` in
+only paired devices recognise it. Labyrinth turns it on: `labyrinth-bluetooth-privacy` (labyrinth-tools, `packages/tools/src/bt_privacy.rs`) adds the line under `[General]` in
 `/etc/bluetooth/main.conf`, with a comment above it, from the package's scriptlet at every install and update and from its
 pacman hook after bluez is installed or updated (on the image bluez can come after labyrinth-tools). The image has it, so a
 new install has it too.
@@ -118,10 +118,10 @@ new install has it too.
   pairing again. Classic Bluetooth keeps the fixed address while the computer is discoverable or connecting; BlueZ has no
   private mode for it.
 
-## Honest limits
+## Known limitations
 
 - The per-app rules cover apps started by Labyrinth's launcher: the dock, the start menu, Settings, and files opened in Minos
-  (since Yggdrasil 1717800 Minos starts a file's default app through labyrinth-launch). An app started another way (a
+  (Minos starts a file's default app through labyrinth-launch). An app started another way (a
   terminal, another program, a link opened through xdg-open or a portal) is not in its slice, so its rule does not apply
   there.
 - The downloads guard reads the file's own content; it does not follow what a file loads after it is opened, and it cannot see

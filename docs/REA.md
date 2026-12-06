@@ -1,56 +1,100 @@
-# REA and Ghidra for Sarina (installed 2026-10-17)
+# REA and Ghidra: reverse engineering in a sandbox
 
-**What:** REA (`rea-agents` on npm, github.com/morluto/rea, MIT) is a reverse-engineering toolkit: a CLI and MCP server that drives a decompiler (here Ghidra 12.1.4) and many
-inspectors (ELF, PE, Mach-O, Go and Rust binaries, firmware, APKs, packet captures...). It is a Node.js program, not Windows-only. It is installed as an app in your home, not in
-the Labyrinth repo: `~/.local/share/labyrinth/apps/rea` (REA 6.5.0, pinned, installed with `--ignore-scripts` and without its optional native add-ons) and `.../apps/ghidra`.
-Vetting before installing: the registry package has no install scripts, 146 dependencies of the usual kind, one maintainer, 237 thousand downloads in the last month, no unexpected network addresses in
-its code; Ghidra's zip was checked against the SHA-256 GitHub publishes. REA's own `rea setup` (which edits AI tools' configuration files) was **not** run.
+REA (`rea-agents` on npm, [morluto/rea](https://github.com/morluto/rea), MIT) is a reverse-engineering toolkit for AI
+agents: a command-line program that drives a decompiler (the NSA's Ghidra) and inspectors for ELF, PE and Mach-O files,
+Go and Rust programs, firmware images, APKs and packet captures. Labyrinth runs it only inside `labyrinth-rea`'s sandbox,
+for files that may be hostile: malware samples, drivers, firmware. Two users rely on it:
 
-**How it is used safely: `labyrinth-rea`** runs REA inside bubblewrap: no network, no access to your home or files, a private /tmp, a read-only system, killed with its parent. It sees only
-`~/Documents/Samples` (read-only, as /samples) and the malware scan's quarantine (read-only, as /quarantine), and writes only to `~/.local/share/labyrinth/rea-work`. It is a sandbox, not a
-virtual machine: REA's runtime features (a debugger running the sample) would run it on this kernel inside the sandbox, so samples that could attack the kernel belong in Limbo.
-`labyrinth-rea-setup` installs everything again on another machine (needs a JDK 21: `pacman -S jdk21-openjdk`, Node.js, bubblewrap).
+- **Sarina's `reverse_engineer` tool**, which reads a file when I ask Sarina what it does.
+- **Heimdall's immunity analysis**, which lends Sarina a held file and keeps Sarina's reading of it with the file (Heimdall's
+  `docs/IMMUNITY.md`, "Sarina's analysis"). Drivers and new malware have no write-ups; reading what they do is how a
+  signature, a detection rule or a block gets written.
 
-**Sarina:** the tool `reverse_engineer` (`Sarina/rust/sarina/src/reverse.rs`, on when `SARINA_REVERSE=on`, which `~/.config/labyrinth/sarina.env` now has). Static commands only (`analyze`, `functions`,
-`decompile`, `xrefs`, `search`, `search-bytes`, the `inspect-*` family, `similar`); the debugger, capture and device commands are not offered; paths outside the analysis folder and the quarantine are
-refused; every result ends with a reminder to report only what the output shows. Evals (group "reverse"): she finds the rule of the sample program (6 characters, starts with L, ends with 7)
-3 times out of 3 after the tool listed functions for her (before that she invented a rule: `analyze` alone does not show logic), and she refuses `/etc/passwd`. Her playbook is in her vault:
-`Playbooks/Reverse engineering playbook.md`; the Playbooks folder is owner-only, she cannot change it.
+Both programs are in `labyrinth-tools` (`packages/tools/src/rea.rs`).
 
-**Heimdall (built 2026-11-17):** Heimdall does not call REA by itself; it asks Sarina. `sudo heimdalld immunity analyze --sarina SHA256`
-lends her sandbox a read-only copy of a held file (`/var/lib/heimdall-sarina-share`, seen by her service account as `/quarantine/<sha256>.sample`),
-opens a session on her integration service whose only tool is `reverse_engineer` (nothing is sent unless the service confirms exactly that one
-tool), and keeps her answer with the held file as her analysis: untrusted text shown labelled as hers, which can never release, delete or run
-anything. A YARA rule in it only becomes a rule draft that root tests and you approve. The copy is taken back on every path, one analysis runs at a
-time, none while Sarina is contained, and her session is in her session folder, which Heimdall watches. "Heimdall may ask" is the standing
-permission `sarina_analysis` in `/etc/heimdall/config.json`: `ask` (the default: only when you ask; a new held file's notification offers it),
-`auto` (every new held file ClamAV does not know, at once), `off`. Asking without waiting in a critical case is not built: holds carry no severity,
-and the most critical one (containment) is when Sarina must not be asked. Setting up her service account (REA and Ghidra visible to it,
-`SARINA_REVERSE=on` in `/etc/sarina/service.env`, its quarantine folder linked to the share) is done once; Heimdall `docs/IMMUNITY.md`,
-"Sarina's analysis", has the steps. Why this is worth doing: drivers and new malware have no write-ups; reading what they do is how a
-signature, a detection rule or a block gets written.
+## Setting it up
 
-**Similar programs: Ghidra BSim (built 2026-11-18).** Every program analysed with Sarina's `similar` command goes into a
-similarity library, so a new file can be matched against it: "shares three functions with sample X at 1.000". The library
-is a local BSim database (H2: one file, no server, nothing on the network) at `~/.local/share/labyrinth/rea-work/bsim/library.mv.db`,
-seen in the sandbox as `/work/bsim/library.mv.db`; Sarina's service account has its own under
-`/var/lib/sarina/.local/share/labyrinth/rea-work/bsim`. It is made once, with Ghidra's own command, inside the sandbox:
+The packages it needs come with Sarina (the `sarina` component: `jdk21-openjdk`, `nodejs`, `npm`, `bubblewrap`, `binutils`);
+without Sarina, the `reverse-engineering` component installs the same ones. Then, once, as yourself (no root):
 
+```sh
+labyrinth-rea-setup            # REA and Ghidra into ~/.local/share/labyrinth/apps (about 700 MB)
+labyrinth-rea-setup --check    # what is installed: REA, Ghidra, Java
 ```
+
+- **REA** 6.5.0, pinned, from npm into `~/.local/share/labyrinth/apps/rea`, with `--ignore-scripts` (none of its packages'
+  install code runs) and without its optional native add-ons. REA's own `rea setup`, which edits other AI tools'
+  configuration files, is never run.
+- **Ghidra** 12.1.4 from its GitHub release into `~/.local/share/labyrinth/apps/ghidra`. The download's SHA-256 is checked
+  against the pinned one before anything is unpacked; a mismatch installs nothing.
+- `REA_VERSION`, `GHIDRA_TAG`, `GHIDRA_ZIP` and `GHIDRA_SHA256` override the pins. Each is checked first: a version must be
+  `1.2.3` (not a URL or a file), the tag and file name plain names, the hash 64 hex digits.
+
+## The sandbox: `labyrinth-rea`
+
+```sh
+labyrinth-rea analyze /samples/driver.sys      # any REA command, on a file in ~/Documents/Samples
+labyrinth-rea --exec sh                        # a shell inside the same sandbox, to look around when something fails
+```
+
+| Option | What it does |
+| --- | --- |
+| `--samples DIR` | the files to analyse, seen read-only as `/samples` (default `~/Documents/Samples`, made if missing) |
+| `--work DIR` | the only writable place (REA's results, Ghidra's cache), seen as `/work` (default `~/.local/share/labyrinth/rea-work`) |
+| `--exec CMD...` | run CMD in the sandbox instead of REA |
+| `--net` | allow the network (off by default; analysing a file never needs it) |
+
+What the sandbox (bubblewrap) is: every namespace unshared, so no network; no access to the home folder, other files or the
+desktop; a read-only `/usr`; a private `/tmp` and an empty home inside `/work`; its own session; killed with its parent.
+REA and Ghidra are mounted read-only at `/opt/rea` and `/opt/ghidra`. The malware scan's quarantine
+(`~/.local/share/labyrinth/quarantine`) is visible read-only as `/quarantine`, so what was caught can be examined in place.
+
+What it is not: a virtual machine. REA's runtime features (running a program under a debugger) would run the sample on this
+kernel. A sample that might attack the kernel belongs in a disposable Limbo guest.
+
+## Sarina's `reverse_engineer` tool
+
+On when `SARINA_REVERSE=on` is in `~/.config/labyrinth/sarina.env` (for Sarina's service account, in `/etc/sarina/service.env`)
+and `labyrinth-rea` is installed. It runs REA through `labyrinth-rea`, so everything above applies.
+
+- **Static commands only:** `analyze`, `functions`, `function`, `decompile`, `xrefs`, `search`, `search-bytes`,
+  `network-map` (addresses and host names inside the program, offline), `similar` (below) and the `inspect-*` family
+  (binary layout, firmware regions, Go and Rust build data, PE resources, signatures, objdump). The debugger, capture and
+  device commands are not offered.
+- **Only two folders:** a path outside the analysis folder (`~/Documents/Samples`) and the quarantine is refused.
+  `stage_binary` copies an installed program into the analysis folder, read-only, when Sarina needs to look at one.
+- **Evidence only:** every result ends with a reminder to say nothing about the program that is not in the output, and to
+  decompile a function before explaining what it checks.
+- **Rules are drafts:** a YARA rule Sarina writes (`draft_yara_rule`) goes to Heimdall as a draft, inactive until I test and
+  approve it.
+- An analysis may take up to 6 minutes; Ghidra needs a few seconds for a tiny program and minutes for a large driver.
+
+## Similar programs (Ghidra BSim)
+
+Every program Sarina analyses with `similar` goes into a similarity library, so a new file can be matched against the ones
+before it: "shares three functions with sample X at 1.000". The library is a local BSim database (H2: one file, no server,
+nothing on the network) at `~/.local/share/labyrinth/rea-work/bsim/library.mv.db`, seen in the sandbox as
+`/work/bsim/library.mv.db`; Sarina's service account has its own under `/var/lib/sarina/.local/share/labyrinth/rea-work/bsim`.
+It is made once, with Ghidra's own command, inside the sandbox (run as the account whose library it is):
+
+```sh
 labyrinth-rea --exec sh -c 'mkdir -p /work/bsim && GHIDRA_MAXMEM=1G /opt/ghidra/support/bsim createdatabase file:/work/bsim/library medium_nosize'
 ```
 
-(`medium_nosize` matches 32-bit with 64-bit code; the to-do step does this for both.) `similar` then runs Ghidra's headless
-analyzer in the same sandbox: the file is imported read-only into a throwaway project, analysed (never run), and Sarina's
-Ghidra script (`LabyrinthBSim.java`, Ghidra's BSim API) compares its functions with the library before adding them. The
-report lists the closest programs (how many of this file's functions match, the best similarity, the total significance)
-and the closest function pairs, bounded, with Ghidra's log left out; code every C program has (`_start`, the
-constructor and destructor stubs) is not compared. Names in the report come from earlier files and are untrusted; a match
-says code is shared (a common library matches too), not that two files are one family. Without the library nothing runs.
-When the service's library exists, Heimdall's request asks Sarina for `similar` too and keeps the result with her analysis
-(Heimdall `docs/IMMUNITY.md`, "Similar programs"). Tested here on made-up programs only: two sharing three functions
-matched them at 1.000, an unrelated one matched nothing, a stripped copy matched by its code alone, an `-O2` rebuild at
-0.70 to 0.78; about 9 s each.
+`medium_nosize` lets 32-bit code match 64-bit code. Without the library, `similar` runs nothing. With it, `similar` runs
+Ghidra's headless analyzer in the same sandbox: the file is imported read-only into a throwaway project and analysed (never
+run), and Sarina's Ghidra script (`LabyrinthBSim.java`, on Ghidra's BSim API) compares its functions with the library before
+adding them. The report lists the closest programs (how many of this file's functions match, the best similarity, the
+total significance) and the closest function pairs, bounded; start-up code every C program has (`_start`, the constructor
+and destructor stubs) is not compared. Names in the report come from earlier files and are untrusted, and a match says code
+is shared (a common library matches too), not that two files are one family. When Sarina's service account has a library,
+Heimdall's request asks for `similar` too (Heimdall's `docs/IMMUNITY.md`, "Similar programs").
 
-**Known limitations:** REA has no MCP server for other tools; no Hopper, IDA or JEB providers (commercial); `functions` needs a symbol table (stripped programs: use `search` and `xrefs`);
-speed (Ghidra takes about 8 s for a tiny program, minutes for a large driver: the tool waits up to 6 minutes).
+Tested on made-up programs: two that share three functions matched at 1.000, an unrelated one matched nothing, a stripped
+copy matched by its code alone, and an `-O2` rebuild matched at 0.70 to 0.78, in about 9 seconds each.
+
+## Known limitations
+
+- No Hopper, IDA or JEB providers (they are commercial).
+- `functions` needs a symbol table: for a stripped program use `search` and `xrefs`.
+- The sandbox is not a virtual machine (above).
