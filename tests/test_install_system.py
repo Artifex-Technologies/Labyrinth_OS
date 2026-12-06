@@ -559,5 +559,38 @@ class MemoryTester(unittest.TestCase):
             self.assertIn('conf.text("boot_files_from_medium")', f.read())
 
 
+class SnapshotsBeforeUpdates(unittest.TestCase):
+    """LAB-109: snap-pac, snapper's pacman hook, is in every image and stays on the installed system, so each update has a
+    snapshot from before it: snapper's kind "pre", which `labyrinth-rollback last-update` and Settings' "Before a change" go
+    back to. Its hook takes them for the configurations snapper lists, and the installer's last step makes the "root" one.
+    Reads the files only."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_it_is_in_every_image(self):
+        base = self.read("profile", "packages.base").split("\n")
+        self.assertIn("snap-pac", base, "in the base list, so every preset's image has it")
+        self.assertIn("snapper", base)
+        self.assertIn("snap-pac", self.read("profile", "packages.x86_64").split())
+
+    def test_nothing_the_install_runs_removes_it(self):
+        # the install's clean-up (the live medium's own packages), the drivers and ASUS tools labyrinth-hardware-setup takes
+        # away, and the optional parts (a part left off loses its packages) never name it
+        for parts in (("packages", "tools", "src", "install_cleanup.rs"), ("packages", "tools", "src", "hardware.rs"),
+                      ("packages", "tools", "src", "gpu.rs")):
+            self.assertNotIn("snap-pac", self.read(*parts), os.path.join(*parts))
+        with open(COMPONENTS, encoding="utf-8") as f:
+            for c in json.load(f)["components"]:
+                self.assertNotIn("snap-pac", json.dumps(c), c["id"])
+
+    def test_the_hook_has_the_config_it_snapshots_and_rollback_reads_its_kind(self):
+        # snap-pac's default configuration is "root" (and only "root"); bootfinish makes it for /
+        self.assertRegex(self.read("packages", "tools", "src", "bootfinish.rs"),
+                         r'"snapper",\s*"--no-dbus",\s*"-c",\s*"root",\s*"create-config",\s*"/"')
+        self.assertIn('kind == "pre"', self.read("packages", "tools", "src", "rollback.rs"))
+
+
 if __name__ == "__main__":
     unittest.main()

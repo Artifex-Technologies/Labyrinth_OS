@@ -42,10 +42,11 @@ through integration files in `/usr/share/yggdrasil/integrations` ([YGGDRASIL.md]
 ## 4. Disk and snapshots
 
 Btrfs with zstd compression and the subvolumes `@`, `@home`, `@cache` and `@log`, so a snapshot of the system leaves logs and
-caches out; snapper takes snapshots of `@` and grub-btrfs lists them in the boot menu, so a bad update rolls back from there
-(or with `labyrinth-rollback`, [RESCUE.md](RESCUE.md)). GRUB is the boot loader because it reads Btrfs: the kernels live
-inside the snapshotted root, so a rollback never leaves kernel and modules out of step. Swap is zram, plus a swap file on its
-own subvolume for hibernation. The system partition is encrypted with LUKS2 by default.
+caches out; snapper takes snapshots of `@`, hourly and, through its pacman hook snap-pac, before and after every update, and
+grub-btrfs lists them in the boot menu, so a bad update rolls back from there (or with `labyrinth-rollback last-update`,
+[RESCUE.md](RESCUE.md)). GRUB is the boot loader because it reads Btrfs: the kernels live inside the snapshotted root, so a
+rollback never leaves kernel and modules out of step. Swap is zram, plus a swap file on its own subvolume for hibernation. The
+system partition is encrypted with LUKS2 by default.
 
 ## 5. Artifex apps
 

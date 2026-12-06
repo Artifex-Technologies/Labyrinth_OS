@@ -120,8 +120,9 @@ locked), GRUB with Labyrinth's menu, snapper, zram and a swap file for hibernati
 - **AppArmor:** `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says "AppArmor: on: 0 profiles in enforce mode" with how many
   are loaded in complain mode (the apparmor package's profiles that would enforce load in complain mode,
   `/etc/apparmor.d/force-complain`); `journalctl -k -g 'apparmor="DENIED"'` finds nothing.
-- **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". A snapshots submenu appears in GRUB once a snapshot
-  exists; Settings > Restore points lists them.
+- **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". After the first update (or any package installed or
+  removed) it also shows a `pre` and `post` pair around it, and `sudo labyrinth-rollback --dry-run last-update` names the `pre`
+  one. A snapshots submenu appears in GRUB once a snapshot exists; Settings > Restore points lists them.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
   Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows.
 - Vivaldi (or the default you chose) opens web links, Minos previews files, sound and the network work, and wireless keyboards do

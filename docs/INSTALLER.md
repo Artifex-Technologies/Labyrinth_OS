@@ -45,7 +45,7 @@ a warning only.
 | Encryption | LUKS2 on the system partition, on by default ([Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "The encrypted disk's key slots") |
 | Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` and `resume_offset=` on the kernel line; a third of the free space at most, else no hibernation |
 | Boot loader | GRUB with grub-btrfs: it reads Btrfs, so the kernels live inside the snapshotted root and a rollback never leaves kernel and modules out of step |
-| Snapshots | snapper on `@`, listed in the boot menu by grub-btrfs ([RESCUE.md](RESCUE.md)) |
+| Snapshots | snapper on `@`: hourly, and before and after every update (snap-pac, snapper's pacman hook); listed in the boot menu by grub-btrfs ([RESCUE.md](RESCUE.md)); `labyrinth-rollback last-update` goes back to the one before the last update |
 | Kernels | `linux-cachyos` and `linux-cachyos-lts`, each with its preset, image and boot entry |
 | Root account | locked; the account made in the installer is in `wheel` and uses sudo |
 
