@@ -17,6 +17,17 @@ build and release scripts and the tests.
 *The desktop: the top bar, the dock, notification pop-ups at the bottom right, and Fylgja, the notch, at the top middle. Made
 with Yggdrasil's `scripts/screenshots.sh` on its headless compositor, with a made-up computer and account.*
 
+## Download
+
+Labyrinth OS 1.0.0 (the full image, 4.1 GB): [download from Proton Drive](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY).
+Check the file before writing it to a stick; in the folder you saved it to, run:
+
+```
+echo "751656e9c58db93d5242db630aeda2f2a08b5a682e069e97ee29e350f1361f0a  labyrinth-full-1.0.0-2026.12.06-x86_64.iso" | sha256sum -c
+```
+
+It prints `OK` when the file is whole.
+
 ## Installing
 
 Write the ISO to a USB stick of 8 GB or more, start the computer from it in UEFI mode with Secure Boot off, and try Labyrinth
