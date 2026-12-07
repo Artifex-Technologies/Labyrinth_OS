@@ -3,6 +3,7 @@
 # Labyrinth OS
 
 [![checks](https://github.com/Artifex-Technologies/Labyrinth_OS/actions/workflows/checks.yml/badge.svg)](https://github.com/Artifex-Technologies/Labyrinth_OS/actions/workflows/checks.yml)
+[![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 
 **Labyrinth OS** is a privacy- and security-first Linux distribution based on CachyOS, made for everyday use and for games. Its
 desktop is **[Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)**, written in Rust on its own compositor (on
@@ -101,9 +102,8 @@ The rest comes from the internet when it is wanted:
   [Daedalus_CAD](https://github.com/Artifex-Technologies/Daedalus_CAD) (3D modelling and CAD),
   [Icarus](https://github.com/Artifex-Technologies/Icarus) (vehicle diagnostics and tuning)
 
-## License
+## Notices
 
-Labyrinth OS's own files are under the [Mozilla Public License 2.0](LICENSE): use, change and share them, and changes to these
-files stay open. The packages it installs (from Arch, CachyOS, the AUR and Flathub) keep their own licences; Yggdrasil, Heimdall,
-Sarina and Limbo are MPL-2.0 too. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The licence covers the files, not the names
-and logos: "Labyrinth OS" and its emblem are not licensed for use by other projects.
+The packages Labyrinth OS installs (from Arch, CachyOS, the AUR and Flathub) keep their own licences. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The licence covers the files, not the names and logos: "Labyrinth OS" and its
+emblem are not licensed for use by other projects.
