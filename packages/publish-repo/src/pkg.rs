@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn other_names_stay() {
-        let f = "saga-md-0.1.0.r467-1-x86_64.pkg.tar.zst";
+        let f = "yggdrasil-notes-0.1.0.r467-1-x86_64.pkg.tar.zst";
         assert_eq!(online_name(f), f);
     }
 

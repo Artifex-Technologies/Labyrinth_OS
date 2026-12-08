@@ -64,8 +64,8 @@ that are not installed get the rule too; it does nothing until the app is instal
 The list (`packages/tools/src/appnet/viewers.rs`), by desktop id:
 
 - **on the ISO:** Yggdrasil's media player (`yggdrasil-player`); darktable (its map view downloads map tiles around the
-  places the photos were taken, which says where they were taken). Saga MD is not on the list: it never loads pictures from
-  the web.
+  places the photos were taken, which says where they were taken). Notes is not on the list: its Markdown view never loads
+  pictures from the web.
 - **PDF:** Evince, Papers, Okular, zathura, MuPDF, qpdfview, Atril, Xreader, Sioyek, PdfCraft.
 - **office:** LibreOffice (each app, and the Flathub build), ONLYOFFICE, WPS Office, Calligra, AbiWord, Gnumeric, WordCraft,
   GridCraft, DeckCraft.

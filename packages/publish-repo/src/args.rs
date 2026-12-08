@@ -167,8 +167,8 @@ mod tests {
     fn the_local_build() {
         assert_eq!(p(&["build"]), Parsed::Build { names: vec![], force: false });
         assert_eq!(
-            p(&["build", "yggdrasil-panel", "--force", "saga-md"]),
-            Parsed::Build { names: vec!["yggdrasil-panel".into(), "saga-md".into()], force: true }
+            p(&["build", "yggdrasil-panel", "--force", "yggdrasil-notes"]),
+            Parsed::Build { names: vec!["yggdrasil-panel".into(), "yggdrasil-notes".into()], force: true }
         );
         assert!(matches!(p(&["build", "-h"]), Parsed::Help(h) if h.contains("repo/x86_64")));
         assert!(matches!(p(&["build", "--dry-run"]), Parsed::Refused(m) if m.contains("unrecognized arguments: --dry-run")));

@@ -161,7 +161,8 @@ yggdrasil-polkit
 yggdrasil-portal
 yggdrasil-agora
 yggdrasil-calculator
-# Notes: plain text in tabs, every tab kept on disk as it is typed (Windows 11's Notepad's layout)
+# Notes: plain text and Markdown in tabs, every tab kept on disk as it is typed (Windows 11's Notepad's layout); Markdown files
+# open formatted, Ctrl+E shows the source
 yggdrasil-notes
 yggdrasil-taskmanager
 # Event Viewer: the journal, kernel, sign-in and sudo events and the package log, in Windows' Event Viewer's layout (Settings >
@@ -176,8 +177,6 @@ yggdrasil-crashwatch
 yggdrasil-appusage
 # game time: background updates and chores wait while a game runs and catch up afterwards; security keeps running
 yggdrasil-gametime
-# Saga MD, the Markdown reader: one page, formatted or as the source
-saga-md
 yggdrasil-panel
 yggdrasil-clipboard
 yggdrasil-colorpicker
