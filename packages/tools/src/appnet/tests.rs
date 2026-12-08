@@ -188,8 +188,8 @@ fn every_viewer_id_can_go_into_the_ruleset() {
     for a in ["yggdrasil-player", "vlc", "mpv", "libreoffice-writer", "org.gnome.Evince", "org.gnome.Loupe"] {
         assert!(viewers::VIEWERS.contains(&a), "{a}");
     }
-    // not browsers, mail, streaming or the Markdown reader (which never loads pictures from the web)
-    for a in ["vivaldi-stable", "firefox", "thunderbird", "spotify", "saga-md"] {
+    // not browsers, mail, streaming or Notes (whose Markdown view never loads pictures from the web)
+    for a in ["vivaldi-stable", "firefox", "thunderbird", "spotify", "yggdrasil-notes"] {
         assert!(!viewers::VIEWERS.contains(&a), "{a}");
     }
 }

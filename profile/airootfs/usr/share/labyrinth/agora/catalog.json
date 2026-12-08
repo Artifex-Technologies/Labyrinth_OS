@@ -834,20 +834,20 @@
    "publisher": "laurent22"
   },
   {
-   "id": "saga-md",
-   "name": "Saga MD",
+   "id": "yggdrasil-notes",
+   "name": "Notes",
    "publisher": "Artifex Technologies",
-   "subtitle": "Read Markdown and text files",
-   "description": "Yggdrasil's own Markdown reader: a Markdown or text file in one page, formatted (headings, lists, tables, pictures, code) or as its source, which you can also edit and save. Ctrl+E switches between the two; there is never a second pane. Links to other Markdown files open in it, pictures from the web are never fetched and HTML in a file is never run. Comes with Labyrinth, and opens .md and .txt files by default.",
+   "subtitle": "Plain text and Markdown in tabs",
+   "description": "Yggdrasil's notepad, laid out like Windows 11's Notepad: text in tabs, every tab kept on disk as you type, so closing never asks to save and the tabs come back after a restart or a crash. Paste is always plain text. Markdown files open formatted (headings, lists, tables, pictures, code), and Ctrl+E shows a tab's source, which you can edit and save. Links to other Markdown files open in a tab of their own, pictures from the web are never fetched and HTML in a file is never run. Comes with Labyrinth, and opens .md and .txt files by default.",
    "category": "Work",
    "subcategory": "Notes & Writing",
    "source": {
     "type": "pacman",
     "packages": [
-     "saga-md"
+     "yggdrasil-notes"
     ]
    },
-   "icon": "saga-md",
+   "icon": "accessories-text-editor",
    "reviewed": true,
    "tags": [
     "markdown",
@@ -855,7 +855,9 @@
     "readme",
     "notes",
     "text",
-    "reader"
+    "reader",
+    "notepad",
+    "editor"
    ],
    "repo": "https://github.com/Artifex-Technologies/Yggdrasil"
   },
@@ -2334,7 +2336,6 @@
   "yggdrasil-calculator",
   "yggdrasil-notes",
   "yggdrasil-taskmanager",
-  "saga-md",
   "yggdrasil-idle",
   "yggdrasil-lights",
   "yggdrasil-keyring-sync",
