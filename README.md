@@ -4,6 +4,7 @@
 
 [![checks](https://github.com/Artifex-Technologies/Labyrinth_OS/actions/workflows/checks.yml/badge.svg)](https://github.com/Artifex-Technologies/Labyrinth_OS/actions/workflows/checks.yml)
 [![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
+[![Download ISO 1.0.0](https://img.shields.io/badge/Download-ISO%201.0.0%20%C2%B7%204.1%20GB-6d4aff?logo=protondrive&logoColor=white)](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY)
 
 **Labyrinth OS** is a privacy- and security-first Linux distribution based on CachyOS, made for everyday use and for games. Its
 desktop is **[Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)**, written in Rust on its own compositor (on
