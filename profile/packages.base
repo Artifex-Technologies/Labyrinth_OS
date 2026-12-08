@@ -13,7 +13,7 @@ btrfs-progs
 snapper
 # snapper's pacman hook: a snapshot before and after every update (labyrinth-rollback last-update, Settings > Restore points)
 snap-pac
-# paccache: Settings > General > Storage > Disk Cleanup clears the package cache with it (keeps the latest version of each package, or clears all)
+# pacman-contrib provides paccache, for cleaning the package cache (paccache -r keeps the three newest versions of each package)
 pacman-contrib
 sbctl
 networkmanager
