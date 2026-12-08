@@ -20,7 +20,7 @@ with Yggdrasil's `scripts/screenshots.sh` on its headless compositor, with a mad
 
 ## Download
 
-Labyrinth OS 1.0.0 (the full image, 4.4 GB): [download from Proton Drive](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY).
+Labyrinth OS 1.0.0 (the full image, 4.1 GB): [download from Proton Drive](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY).
 Check the file before writing it to a stick; in the folder you saved it to, run:
 
 ```
@@ -44,7 +44,7 @@ page.
 
 ## Software and updates
 
-The ISO stays small (4.4 GB): the base system, the desktop, Vivaldi as the browser, and the drivers a computer needs to start.
+The ISO stays small (4.1 GB): the base system, the desktop, Vivaldi as the browser, and the drivers a computer needs to start.
 The rest comes from the internet when it is wanted:
 
 - the installer's **Browsers** and **Optional software** pages (Sarina, Heimdall, device software), installed at the first login;
