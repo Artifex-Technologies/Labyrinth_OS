@@ -23,7 +23,8 @@ crash watch (`yggdrasil-crashwatch`) its "Ask Sarina" button on crash notices.
 
 1. The panel records with `pw-record` (PipeWire): mono, 16 kHz, 16-bit, into `$XDG_RUNTIME_DIR/labyrinth-sarina/` (mode
    0700, in memory). When you start to talk it runs `labyrinth-sarina-warm`, which asks Ollama to load Sarina's model (kept
-   10 minutes) and the voice service to load the voice, so both are ready when the question ends.
+   10 minutes) and her embedding model (`SARINA_EMBED_MODEL`, else nomic-embed-text, kept 30 minutes, which the question's
+   routing needs first), and the voice service to load the voice, so all three are ready when the question ends.
 2. The panel hands the recording to `labyrinth-sarina-ask FILE.wav` and deletes it afterwards. It needs Sarina installed
    and Sarina's model server (Ollama) already running; it starts nothing and downloads nothing, and says so when either is
    missing.

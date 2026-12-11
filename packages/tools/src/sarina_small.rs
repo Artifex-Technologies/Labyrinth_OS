@@ -167,6 +167,33 @@ pub fn first_value(text: &[u8], key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The embedding model Sarina's core uses (its embed.rs): SARINA_EMBED_MODEL, else sarina.env's, else nomic-embed-text.
+pub fn embed_model(env: Option<String>, conf: &[u8]) -> String {
+    let m = env.unwrap_or_else(|| first_value(conf, "SARINA_EMBED_MODEL"));
+    if m.is_empty() {
+        "nomic-embed-text".into()
+    } else {
+        m
+    }
+}
+
+/// The chat model's warm request: an empty prompt loads it for 10 minutes.
+pub fn chat_warm_body(model: &str) -> String {
+    let mut body = String::from("{\"model\":");
+    crate::pycompat::json::string(&mut body, model);
+    body.push_str(",\"prompt\":\"\",\"keep_alive\":\"10m\"}");
+    body
+}
+
+/// The embedding model's warm request: one short word (an empty input may return before loading), kept 30 minutes
+/// like the core's own keep_alive.
+pub fn embed_warm_body(model: &str) -> String {
+    let mut body = String::from("{\"model\":");
+    crate::pycompat::json::string(&mut body, model);
+    body.push_str(",\"input\":\"warm\",\"keep_alive\":\"30m\"}");
+    body
+}
+
 pub fn warm() -> i32 {
     sh::set_prog("labyrinth-sarina-warm");
     let conf = std::fs::read(format!("{}/labyrinth/sarina.env", config_home())).unwrap_or_default();
@@ -177,6 +204,14 @@ pub fn warm() -> i32 {
     if model.is_empty() {
         model = "qwen3:8b".into();
     }
+    // the embedding model too: the spoken question's routing needs it first (SAR-210)
+    let embed = embed_model(env_nonempty("SARINA_EMBED_MODEL"), &conf);
+    let embedder = crate::ecosystem::model_ok(&embed).then(|| {
+        std::thread::spawn(move || {
+            let body = embed_warm_body(&embed);
+            sh::quiet(&["curl", "-fsS", "-m", "30", "http://127.0.0.1:11434/api/embed", "-d", &body]);
+        })
+    });
     // the voice too (labyrinth-voiced, if it runs): its models load while the question is being said
     let sock = format!("{}/labyrinth-sarina/voiced.sock", env_nonempty("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into()));
     let voiced = sh::is_socket(&sock).then(|| {
@@ -194,12 +229,9 @@ pub fn warm() -> i32 {
         })
     });
     if crate::ecosystem::model_ok(&model) {
-        let mut body = String::from("{\"model\":");
-        crate::pycompat::json::string(&mut body, &model);
-        body.push_str(",\"prompt\":\"\",\"keep_alive\":\"10m\"}");
-        sh::quiet(&["curl", "-fsS", "-m", "30", "http://127.0.0.1:11434/api/generate", "-d", &body]);
+        sh::quiet(&["curl", "-fsS", "-m", "30", "http://127.0.0.1:11434/api/generate", "-d", &chat_warm_body(&model)]);
     }
-    if let Some(t) = voiced {
+    for t in [voiced, embedder].into_iter().flatten() {
         let _ = t.join();
     }
     0
@@ -286,5 +318,16 @@ mod tests {
         );
         assert_eq!(first_value(b"X=1\nVOICE_MODEL=a\nVOICE_MODEL=b\n", "VOICE_MODEL"), "a");
         assert!(voice_name("en_US-amy-medium") && !voice_name("--download-dir") && !voice_name("a/b"));
+    }
+
+    #[test]
+    fn warm_requests_load_the_chat_and_the_embedding_model() {
+        assert_eq!(chat_warm_body("qwen3:8b"), r#"{"model":"qwen3:8b","prompt":"","keep_alive":"10m"}"#);
+        assert_eq!(embed_warm_body("nomic-embed-text"), r#"{"model":"nomic-embed-text","input":"warm","keep_alive":"30m"}"#);
+        assert_eq!(embed_warm_body("a\"b"), r#"{"model":"a\"b","input":"warm","keep_alive":"30m"}"#);
+        assert_eq!(embed_model(None, b""), "nomic-embed-text");
+        assert_eq!(embed_model(None, b"X=1\nSARINA_EMBED_MODEL=mxbai-embed-large\n"), "mxbai-embed-large");
+        assert_eq!(embed_model(Some("bge-m3".into()), b"SARINA_EMBED_MODEL=mxbai-embed-large\n"), "bge-m3");
+        assert_eq!(embed_model(None, b"SARINA_EMBED_MODEL=\n"), "nomic-embed-text");
     }
 }
