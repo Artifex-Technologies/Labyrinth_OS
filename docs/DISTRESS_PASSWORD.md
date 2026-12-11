@@ -5,9 +5,9 @@ Settings > Security > Distress password. Opening the page needs your account pas
 
 | | |
 | --- | --- |
-| ![Distress password, opening the page](../assets/screenshots/settings-distress-open.png) | ![Distress password, the settings](../assets/screenshots/settings-distress.png) |
+| ![Distress password, opening the page](https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-distress-open.png) | ![Distress password, the settings](https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-distress.png) |
 | *Opening the page asks for your account password.* | *Turn it on, set the password, and how many times it must be typed within how long.* |
-| ![Distress password, the two sections](../assets/screenshots/settings-distress-sections.png) | ![Distress password, saving the second section](../assets/screenshots/settings-distress-warning.png) |
+| ![Distress password, the two sections](https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-distress-sections.png) | ![Distress password, saving the second section](https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-distress-warning.png) |
 | *Section 1 (no extra password to save) and Section 2 (asks for your password again).* | *Saving Section 2 shows a warning and asks for your password once more.* |
 
 *(Sample settings, made with Yggdrasil's `scripts/screenshots.sh` on its headless compositor.)*
