@@ -1339,6 +1339,32 @@
    "repo": "https://github.com/Artifex-Technologies/Sarina"
   },
   {
+   "id": "yggdrasil-sarina",
+   "name": "Sarina window",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Talk to Sarina in a window",
+   "description": "Sarina's own window: the conversation as you type, the approval cards for what she asks to do, your past conversations, what she remembers about you to review, and her access tiers. Listed as an add-on of Sarina, and only while Sarina is installed.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "yggdrasil-sarina"
+    ]
+   },
+   "icon": "sarina",
+   "launch": "yggdrasil-sarina",
+   "addon_of": "sarina",
+   "reviewed": true,
+   "tags": [
+    "sarina",
+    "assistant",
+    "chat",
+    "ai"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Yggdrasil"
+  },
+  {
    "id": "local-ai",
    "name": "Local AI models",
    "subtitle": "Run AI on your computer",
