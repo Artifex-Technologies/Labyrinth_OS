@@ -31,6 +31,14 @@ SKIPPED = (".dpkg-new", ".dpkg-old", ".dpkg-dist", ".dpkg-bak", ".dpkg-remove", 
            ".orig", ".rej", "~")
 MODES = ("enforce", "complain", "kill", "unconfined", "prompt", "default_allow")
 ENFORCING = {"enforce", "kill", "prompt"}
+# the apparmor version the links were last made for. Arch moves first and CachyOS follows: against an older package (the
+# ISO's, until CachyOS catches up) a link to a profile only the newer one has is allowed, as apparmor_parser looks a link up
+# only for a profile file it loads, so such a link does nothing until that file arrives
+LINKS_FOR = "5.0.2"
+# against an older package, a link on a file that does not enforce there is allowed when that file is complain only (the
+# link changes nothing) or named here: ipa_verify (FreeIPA's checker, not installed by default) is unconfined in 4.1.8 and
+# enforcing in 5.0.2, and complain mode allows what it logs
+OLDER_UNCONFINED = {"ipa_verify"}
 # a profile or hat: `profile NAME ...`, `hat NAME ...`, `^NAME ...` or `/path ...` (`@{var}...`), its line ending in {
 HEADER = re.compile(r"^(?:(?:profile|hat)\s+(?P<a>\S+)|\^(?P<b>\S+)|(?P<c>/\S*|@\{\S*))(?P<rest>.*)\{$")
 
@@ -136,6 +144,9 @@ class ForcedToComplain(unittest.TestCase):
         out.mkdir()
         subprocess.run(["bsdtar", "-xf", str(pkg), "-C", str(out), "etc/apparmor.d"], check=True)
         d = out / "etc" / "apparmor.d"
+        info = run(["bsdtar", "-xOf", str(pkg), ".PKGINFO"])
+        cls.version = re.search(r"^pkgver = (\S+)", info, re.M).group(1).split("-")[0]
+        cls.older = int(run(["vercmp", cls.version, LINKS_FOR]).strip()) < 0
         cls.files = {}
         for p in sorted(d.iterdir()):
             if p.is_dir() or p.name.startswith(".") or p.name == "README" or p.name.endswith(SKIPPED):
@@ -151,7 +162,7 @@ class ForcedToComplain(unittest.TestCase):
     def test_the_package_s_profiles_were_read(self):
         self.assertGreater(len(self.files), 100, "the apparmor package brings about 145 profile files")
         self.assertEqual([n for n, ps in self.files.items() if not ps], [], "a profile file in which no profile was found")
-        self.assertTrue(self.enforcing, "4.1.8 has some 65 enforcing files (ping, avahi-daemon, unix-chkpwd, ...)")
+        self.assertTrue(self.enforcing, "4.1.8 has some 65 enforcing files and 5.0.2 some 121 (ping, avahi-daemon, unix-chkpwd, ...)")
 
     def test_every_enforcing_profile_is_forced_to_complain_or_on_labyrinth_s_list(self):
         names = allowed()
@@ -161,8 +172,11 @@ class ForcedToComplain(unittest.TestCase):
 
     def test_each_link_is_named_like_an_enforcing_profile_file_and_points_at_it(self):
         self.assertEqual({n: t for n, t in self.links.items() if t != f"../{n}"}, {}, "a link points at ../NAME")
-        self.assertEqual(sorted(set(self.links) - set(self.files)), [], "links to profiles the package no longer has")
-        self.assertEqual(sorted(set(self.links) - set(self.enforcing)), [],
+        links = {n for n in self.links if n in self.files or not self.older}
+        self.assertEqual(sorted(links - set(self.files)), [], "links to profiles the package no longer has")
+        harmless = {n for n in links if self.older and n in self.files
+                    and (all(m == "complain" for _, m in self.files[n]) or n in OLDER_UNCONFINED)}
+        self.assertEqual(sorted(links - set(self.enforcing) - harmless), [],
                          "links on files that do not enforce: their unconfined profiles would turn into complain mode")
 
     def test_no_enforcing_file_also_holds_unconfined_profiles(self):

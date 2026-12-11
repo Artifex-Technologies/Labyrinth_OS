@@ -78,8 +78,11 @@ def installers(all_recipes):
             names.add(c["pkgbuild"])
     for a in json.loads((SHARE / "agora" / "catalog.json").read_text(encoding="utf-8"))["apps"]:
         s = a.get("source", {})
-        if s.get("type") in ("pacman", "aur") and s.get("package"):
-            names.add(s["package"])
+        if s.get("type") in ("pacman", "aur"):
+            # the catalog's field is the list `packages`; `package` was read alone until 2026-12-11, so no entry counted
+            names |= set(s.get("packages", []))
+            if s.get("package"):
+                names.add(s["package"])
     for _, _, _, pulls, _ in all_recipes:
         names |= set(pulls)
     return names
