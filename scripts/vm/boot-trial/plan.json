@@ -1,0 +1,1 @@
+{"disk":"/dev/vdb","mode":"erase","encrypt":true,"encrypt_password":"zyzy2026yzyz","user":{"name":"Test","login":"test","password":"zyzy2026yzyz"},"hostname":"vm-test","timezone":"UTC","locale":"en_US.UTF-8","keymap":"de","keymap_variant":""}
