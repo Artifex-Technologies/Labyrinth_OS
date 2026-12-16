@@ -38,6 +38,7 @@
 //!   small            labyrinth-claude-code, labyrinth-install, labyrinth-notify-activate
 //!   os_release       labyrinth-os-release          the system version in /etc/os-release (from the package's scriptlet)
 //!   bt_privacy       labyrinth-bluetooth-privacy   Bluetooth address privacy on in BlueZ's main.conf (scriptlet and hook)
+//!   fwupd_secure_boot labyrinth-fwupd-secure-boot  fwupd's EFI program signed with the Secure Boot keys (pacman hooks)
 
 pub mod agent;
 pub mod agent_rec;
@@ -51,6 +52,7 @@ pub mod bootfinish;
 pub mod bt_privacy;
 pub mod ecosystem;
 pub mod first_components;
+pub mod fwupd_secure_boot;
 pub mod gaming;
 pub mod gpu;
 pub mod grub_theme;
@@ -72,6 +74,7 @@ pub mod sarina;
 pub mod sarina_setting;
 pub mod sarina_small;
 pub mod sarina_voice;
+pub mod sbctl;
 pub mod scan;
 pub mod security_setting;
 pub mod selfcheck;

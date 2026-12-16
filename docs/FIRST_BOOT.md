@@ -31,7 +31,7 @@ which.
 ## 2. Firmware (BIOS) settings
 
 - **Boot mode: UEFI** (not Legacy or CSM). The installer needs UEFI.
-- **Secure Boot: off.** Labyrinth does not set up Secure Boot; the installer says in its log whether it is on.
+- **Secure Boot: off for the stick** (it is not signed for it). The installer sets Secure Boot up when the firmware is in setup mode (clear its Secure Boot keys first), the computer has a TPM 2.0 and there is no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) (the full list: Yggdrasil's INSTALLER.md, "Secure Boot"). Systems on other disks are not checked: those Microsoft did not sign, and GRUB menu entries for other Linux kernels found by os-prober, stop starting once Secure Boot is on. It does this on encrypted and unencrypted installs alike. The installed system's `/var/log/installer.log` says whether it did: look for the line `Secure Boot: keys made and N boot files signed` (the earlier line `INFO Secure Boot is set up` alone is not enough, since signing can still fail after it). Switch Secure Boot on after the first start only when that line is there and the first start enrolled the keys (`journalctl -u yggdrasil-secure-boot-enroll` says so, and `sbctl status` shows Setup Mode disabled); otherwise leave it off, since the firmware's factory keys refuse this GRUB. If it was not set up after you cleared the keys (the install declined, or the enrollment failed), restore the firmware's factory keys ("restore factory keys" or "install default keys") and leave Secure Boot off. With Windows on the computer, save its BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it. On some firmware, clearing the keys also empties the revocation list (dbx), which the install does not restore ([INSTALLER.md](INSTALLER.md#secure-boot)).
 - **Storage: AHCI.** Some PCs (Dell's often) ship with "RAID On", under which Linux cannot see an M.2 drive. Changing it stops an
   existing Windows on that machine from booting, so only change it on a disk you will erase.
 
@@ -114,7 +114,7 @@ locked), GRUB with Labyrinth's menu, snapper, zram and a swap file for hibernati
 
 ## 6. What to check
 
-- `systemctl is-system-running` says `running`; `systemctl --failed` lists nothing.
+- `systemctl is-system-running` says `running`; `systemctl --failed` lists nothing. A failed `yggdrasil-secure-boot-enroll.service` means the Secure Boot keys were not enrolled: leave Secure Boot off, and restore the firmware's factory keys ("restore factory keys" or "install default keys") as section 2 says, so that the firmware is not left in setup mode.
 - No live leftovers: `ls /etc/sudoers.d` has no `00-live-nopasswd`, `/etc/greetd` has no `live.toml`, and there is no `live` user.
 - **Firewall:** `sudo ufw status` says active, incoming denied, outgoing allowed. Settings > Firewall shows the same.
 - **AppArmor:** `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says "AppArmor: on: 0 profiles in enforce mode" with how many

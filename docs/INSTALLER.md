@@ -14,6 +14,7 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 | `cleanup` | `labyrinth-install-cleanup`, run inside the new system first (below) |
 | `finish` | `labyrinth-install-bootfinish`, the last checks (below) |
 | `kernel_options` | `quiet splash nvidia_drm.modeset=1 nvidia_drm.fbdev=1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf`: the boot screen, what NVIDIA's Wayland support needs, and AppArmor on ([HARDENING.md](HARDENING.md)) |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it ([Secure Boot](#secure-boot), below) |
 | `groups` | the new account's groups, `kvm` among them, so virtual machines work |
 | `reserved_logins` | `heimdall` and `sarina`, which cannot be chosen as account names |
 | `browsers` | `installer-browsers.json`: the Browsers page |
@@ -76,18 +77,44 @@ without them.
 
 ## Secure Boot
 
-Labyrinth does not set up Secure Boot: turn it off in the firmware before installing.
+The install sets Secure Boot up where the computer allows it (`secure_boot = yes` in `labyrinth-installer.conf`; what the
+install program does is in Yggdrasil's INSTALLER.md, "Secure Boot"): its own keys made with sbctl, Microsoft's kept in the
+firmware, GRUB built for Secure Boot, and GRUB, every kernel and memtest signed with those keys. The keys are enrolled at the
+new system's first start, and Secure Boot checks from the start after that, once the firmware's Secure Boot option is on.
 
-- **NVIDIA modules.** With Secure Boot the kernel enforces module signing; the prebuilt `-nvidia-open` modules, and anything
-  built by DKMS, would have to be signed with a key the firmware trusts, or the graphics driver does not load.
-- **GRUB.** GRUB under Secure Boot needs shim or a self-signed GRUB with its modules built in, and the kernel is then not
-  verified by GRUB. The clean route (sbctl signing one unified kernel image) needs another boot loader and gives up the
-  snapshot entries.
-- **Games.** Linux anti-cheat (EAC and BattlEye through Proton) does not check Secure Boot.
+- **Only where the computer allows it.** The install sets it up when the firmware is in setup mode (no platform key enrolled;
+  the firmware's "clear the Secure Boot keys" or "reset to setup mode"), the computer has a TPM 2.0, and there is
+  no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it). A boot loader of another system is not signed with these keys and may stop starting. Systems on other disks are not checked: those Microsoft did not sign, and GRUB menu entries for other Linux kernels found by os-prober, stop starting once Secure Boot is on. Clearing
+  the firmware's keys can also empty its revocation list (dbx) on some computers, which the install does not restore.
+  Yggdrasil's INSTALLER.md, "Secure Boot", has the full list. Otherwise the log says why it was not set up and the system
+  installs and starts as before. The Labyrinth stick itself is not signed with these keys: it starts only with Secure Boot off,
+  so install with it off, or with the keys cleared.
+- **GRUB needs a TPM 2.0.** There is no shim here. Under Secure Boot GRUB 2.16 locks itself down and refuses every file unless a
+  verifier takes it; the `tpm` module (built in with `--disable-shim-lock --modules=tpm`) is the one that needs no signature
+  per file, so GRUB does not start under Secure Boot without a TPM 2.0 switched on. The firmware checks the kernel against the
+  enrolled keys; GRUB's configuration, the initramfs and the kernel's command line are not checked.
+- **Kernel and modules.** linux-cachyos does not lock the kernel down under Secure Boot, and module signing is not enforced, so
+  modules load as before. The prebuilt `-nvidia-open` modules are signed by the kernel build's own key; modules built by DKMS
+  load as before. Settings' GPU unlock refuses to arm under Secure Boot: its module is signed only with DKMS's key, which
+  nothing enrolled trusts ([GPU_UNLOCK.md](GPU_UNLOCK.md)).
+- **fwupd.** A UEFI capsule update (the computer's own firmware) starts fwupd's EFI program once, at the next start. When the
+  keys are there, that program is signed with them (`labyrinth-fwupd-secure-boot`, run by a pacman hook once
+  fwupd-efi's program is installed, so a plain `pacman -S fwupd` is covered too) and fwupd is told to start it without shim; sbctl's
+  own hook signs it again at an upgrade, and removing fwupd-efi takes it out of sbctl's list (a second hook).
+- **Rescue.** A repair of GRUB from the stick builds it for Secure Boot again and signs it ([RESCUE.md](RESCUE.md)); the stick
+  needs Secure Boot off, and the keys stay in the firmware. Switch Secure Boot back on after a repair only if the install set
+  it up (its keys are enrolled: `sbctl status` says so); otherwise leave it off.
+- **Games.** Whether Linux anti-cheat (EAC and BattlEye through Proton) accepts a game with Secure Boot on has not been tried.
 
-`sbctl` is on the ISO for anyone who sets it up by hand.
+Secure Boot is set up on encrypted and unencrypted installs alike. On an unencrypted disk, anyone who holds the disk can change
+what Secure Boot does not check (GRUB's configuration, the initramfs and the kernel's command line) and read the signing keys in
+`/var/lib/sbctl/keys`; encryption covers both.
+
+The image carries `sbctl` and no keys of its own: every install makes its own. `tests/test_install_system.py` checks that
+`profile/airootfs` holds none; the built image is checked in [RELEASE_CHECKS.md](RELEASE_CHECKS.md).
 
 ## Known limitations
 
-- No Secure Boot (above). The fingerprint reader can only be used with Secure Boot on ([COMPONENTS.md](COMPONENTS.md)), so
-  on a system as Labyrinth installs it, it cannot.
+- Secure Boot is set up only where the computer allows it: setup mode, a TPM 2.0, no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) (above). Elsewhere it stays off.
+- The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([COMPONENTS.md](COMPONENTS.md)):
+  without either, it cannot be used.

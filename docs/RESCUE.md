@@ -16,7 +16,8 @@ they cannot be reached.
 ## The stick
 
 The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md#1-flash-the-usb-stick-on-windows) says. Start it through UEFI from the firmware's boot menu
-(F12 on Dell, F11 or F8 on many others), with Secure Boot off, and pick one of the stick's menu entries:
+(F12 on Dell, F11 or F8 on many others), with Secure Boot off (the stick is not signed for it; the installed system's keys stay
+in the firmware; switch Secure Boot back on after a repair only if the install set it up, its keys enrolled (`sbctl status` says so), otherwise leave it off), and pick one of the stick's menu entries:
 
 - **Labyrinth OS rescue**: the live system without its desktop; the rescue starts by itself on the first text console.
 - **Labyrinth OS rescue with speech**: the same, read aloud: archiso's console speech asks which sound card to speak on when
@@ -55,9 +56,15 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
        grub-mkconfig -o /boot/grub/grub.cfg
 
    The second line, the firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), only when the EFI partition holds no other
-   system (Windows keeps its own there); the third only when the system has sbctl's Secure Boot keys (`/var/lib/sbctl/keys`),
-   and it signs what sbctl's own list names. Before "Run them?" the rescue lists the exact commands, with both of these
-   decided. The first grub-install also writes GRUB's firmware boot entry again. An encrypted disk needs nothing more: grub-install finds
+   system (Windows keeps its own there). When the system has sbctl (`/usr/bin/sbctl`) and its keys (`/var/lib/sbctl/keys`), which the
+   installer makes when it sets Secure Boot up, both grub-install lines end with
+   `--disable-shim-lock --modules=tpm` (under Secure Boot GRUB refuses its modules and the kernel unless its `tpm` module takes
+   them, so it needs the TPM switched on), the fallback copy is written only when sbctl's list (`/var/lib/sbctl/files.json`)
+   names it (the installer's own record of having written it), and the third line runs, signing what sbctl's list names, GRUB's
+   new files included. `sbctl sign-all` exits 1 when a file in its list is gone (a removed kernel or memtest): the rescue then
+   still writes the menu, says that not every file was signed, and does not end with "GRUB is repaired"; `sbctl remove-file FILE`
+   in the shell step takes a gone file out of the list. Without the keys, none of this is done. Before "Run them?" the rescue
+   lists the exact commands, with these decided. The first grub-install also writes GRUB's firmware boot entry again. An encrypted disk needs nothing more: grub-install finds
    the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
 5. **Roll back to a snapshot.** The list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
    shows what it will do, and after a yes `labyrinth-rollback --device DEV --yes N` does it: the current system is kept as
@@ -86,8 +93,9 @@ ends it with exit code 130. Ctrl+C inside the shell belongs to the shell.
   GRUB repair (the shell still works).
 - It looks for btrfs: a system installed by hand on ext4 or XFS has no snapshots, and the rescue does not find it by itself
   (`--device` neither, as it is not btrfs).
-- A Secure Boot set-up made by hand with other grub-install options (GRUB's modules built in, `--disable-shim-lock`) is not
-  reproduced: run that grub-install in the shell step, then `sbctl sign-all`.
+- A Secure Boot set-up made by hand with other grub-install options than the installer's is not reproduced: run that
+  grub-install in the shell step, then `sbctl sign-all`. The repair never enrolls keys or turns Secure Boot on; the keys the
+  installer enrolled stay in the firmware.
 - When the system has os-prober on (it does after an install beside Windows), `grub-mkconfig` looks at the other disks
   read-only for their systems, as it does at every update.
 - A rollback from the stick writes its log line into the stick's own log (gone at the next start); the system's

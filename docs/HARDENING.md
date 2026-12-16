@@ -75,4 +75,4 @@ in `/etc/apparmor.d` at every start. `aa-enabled` says `Yes`.
 
 - Nothing of Labyrinth's own is confined by an AppArmor profile; the profiles loaded are the package's, in complain mode where
   they would enforce.
-- Secure Boot is not set up ([INSTALLER.md](INSTALLER.md#secure-boot)).
+- Secure Boot is set up only where the computer allows it: setup mode, a TPM 2.0, no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) ([INSTALLER.md](INSTALLER.md#secure-boot)). It is set up on encrypted and unencrypted installs alike; on an unencrypted disk, anyone who holds the disk can change what Secure Boot does not check (GRUB's configuration, the initramfs, the kernel's command line) and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down under it, and module signing is not enforced.

@@ -169,6 +169,11 @@ path = "src/bin/labyrinth-os-release.rs"
 name = "labyrinth-bluetooth-privacy"
 path = "src/bin/labyrinth-bluetooth-privacy.rs"
 
+# run as root by the package's pacman hooks (hooks/labyrinth-fwupd-secure-boot.hook and -remove.hook): fwupd's EFI program signed for Secure Boot
+[[bin]]
+name = "labyrinth-fwupd-secure-boot"
+path = "src/bin/labyrinth-fwupd-secure-boot.rs"
+
 [dependencies]
 libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }

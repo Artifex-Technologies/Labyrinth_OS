@@ -80,8 +80,26 @@ These need a built ISO, a VM or real hardware:
   deleted from the EFI partition, it opens the disk, repairs GRUB and rolls back to a snapshot, and the VM then starts the
   snapshot's system; the installed system has no `labyrinth-rescue.service`.
 
+- **Secure Boot set-up**, in a VM, once with an encrypted disk and once without (their GRUB images differ). Not while a build
+  runs, and never with a real TPM. Every start of the VM, in this order, with `SECBOOT=1 TPM=1`:
+  1. `scripts/vm/run-iso.sh new` makes fresh variables (setup mode) and a fresh software TPM.
+  2. `scripts/vm/run-iso.sh iso` for the install. On the live system before the install, none of `/var/lib/sbctl/keys`,
+     `/etc/sbctl/sbctl.conf` and `/usr/share/secureboot` exists (the repository test checks `profile/airootfs`;
+     `/var/lib/sbctl` itself is there with sbctl's empty lists, from its pacman hook, and does not count). After the install, its
+     log says `Secure Boot: keys made and N boot files signed` and no `WARN Secure Boot is not set up` follows it.
+  3. `scripts/vm/run-iso.sh disk` for every start of the installed system, with the same `SECBOOT=1 TPM=1`: a start without a TPM
+     uses up the first start's one try at enrolling the keys. At that first start `yggdrasil-secure-boot-enroll.service`
+     enrolls the keys; `sbctl status` and `sbctl verify` then show the keys enrolled and every file signed. From the start after
+     it Secure Boot is on (OVMF turns it on once a platform key exists), and GRUB, the kernel and the desktop start.
+  4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
+     scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
+     setup, then Device Manager > Secure Boot Configuration), break GRUB and repair it with `labyrinth-rescue`. OVMF keeps that switch in `$OUT/OVMF_VARS.fd`, so a `disk` start now would also run with Secure
+     Boot off and pass whether or not the repaired GRUB is signed. Switch Secure Boot on again in the same menu, start with
+     `SECBOOT=1 TPM=1 scripts/vm/run-iso.sh disk`, and check that GRUB, the kernel and the desktop start and that `sbctl status`
+     shows Secure Boot enabled.
+
 The encrypted-disk install has been run on real hardware, beside Windows.
 
 ## Known limitations
 
-- Secure Boot enrolment has not been exercised.
+- Secure Boot set-up and enrolment have not been run on a built image.

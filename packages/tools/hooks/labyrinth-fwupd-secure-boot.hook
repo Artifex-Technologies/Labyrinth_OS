@@ -1,0 +1,17 @@
+# fwupd's EFI program and sbctl's list, in two hooks (labyrinth-fwupd-secure-boot, src/fwupd_secure_boot.rs).
+#
+# Once fwupd-efi's program or fwupdtool is installed, sign the program with the Secure Boot keys (when sbctl's keys are there)
+# and, with fwupd there, tell fwupd to start it without shim: the firmware-updates part and a plain `pacman -S fwupd` both end
+# here. Two targets because fwupd-efi can be installed without fwupd, and fwupd later touches neither the program nor its
+# folder; pacman runs the hook once per transaction, and running the program twice changes nothing. Nothing for an upgrade:
+# sbctl's own hook (zz-sbctl.hook, whose Target list has usr/lib/**/efi/*.efi*) signs a file in its list again.
+[Trigger]
+Operation = Install
+Type = Path
+Target = usr/lib/fwupd/efi/fwupdx64.efi
+Target = usr/bin/fwupdtool
+
+[Action]
+Description = Signing fwupd's EFI program for Secure Boot...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-fwupd-secure-boot

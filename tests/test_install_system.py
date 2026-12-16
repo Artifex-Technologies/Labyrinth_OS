@@ -19,7 +19,7 @@ CONF = os.path.join(AIROOTFS, "usr", "share", "yggdrasil", "integrations", "laby
 YGG = os.environ.get("YGGDRASIL_DIR") or os.path.join(os.path.dirname(ROOT), "Yggdrasil")
 # labyrinth-tools' Rust program (the image runs /usr/bin/labyrinth-first-components)
 FIRST = os.path.join(ROOT, "packages", "tools", "src", "first_components.rs")
-# the install program and its tests for an OS's own files (Yggdrasil dc05340; the base list since 1218f5a)
+# the install program and its tests for an OS's own files (Yggdrasil 972193f, the merge of the Secure Boot set-up)
 INSTALL_PROGRAM = os.path.join(YGG, "packages", "install-system")
 
 
@@ -52,6 +52,10 @@ class TheIntegrationFile(unittest.TestCase):
         for key in ("browsers", "extras", "components"):
             self.assertTrue(os.path.isfile(AIROOTFS + c[key]), f"{key}: {c[key]} is on the medium")
         self.assertIn("nvidia_drm.modeset=1", c["kernel_options"].split())
+        # Secure Boot is set up by the install (YGG-296): linux-cachyos does not lock the kernel down under it, so no lockdown=
+        # word (lsm=...,lockdown,... is the list of security modules, a different word)
+        self.assertEqual(c["secure_boot"], "yes")
+        self.assertEqual([w for w in c["kernel_options"].split() if w.startswith("lockdown=")], [], "no lockdown= word")
         self.assertEqual(set(c["reserved_logins"].split()), {"heimdall", "sarina"})
         # the window fetches the install's downloads beforehand while the choices are made (Yggdrasil's INSTALLER.md)
         self.assertEqual(c["prefetch"], "yes")
@@ -63,6 +67,16 @@ class TheIntegrationFile(unittest.TestCase):
             self.assertIn(match + ', ATTR{queue/scheduler}="bfq"', text)
         cleanup = open(os.path.join(ROOT, "packages", "tools", "src", "install_cleanup.rs")).read()
         self.assertIn('"/etc/udev/rules.d/65-labyrinth-live-bfq.rules"', cleanup)
+
+    def test_the_image_carries_no_secure_boot_keys_and_no_sbctl_setup(self):
+        # YGG-296: the install makes each computer's own keys and refuses an image that brings any (or configures sbctl itself).
+        # Not /var/lib/sbctl alone: sbctl's pacman hook creates that folder, empty, in every image. This is what profile/airootfs
+        # holds; the built image is checked in the VM run (docs/RELEASE_CHECKS.md: no /var/lib/sbctl/keys, no /etc/sbctl/sbctl.conf,
+        # no /usr/share/secureboot on the live system before the install)
+        for rel in ("var/lib/sbctl/keys", "etc/sbctl/sbctl.conf", "usr/share/secureboot"):
+            self.assertFalse(os.path.lexists(os.path.join(AIROOTFS, rel)), rel + " is not in the image")
+        packages = open(os.path.join(ROOT, "profile", "packages.base")).read().split()
+        self.assertIn("sbctl", packages)
 
     def test_the_first_login_list_is_where_labyrinth_first_components_reads_it(self):
         first = open(FIRST).read()
@@ -125,7 +139,7 @@ class TheInstallProgram(unittest.TestCase):
 
     def run_rust_test(self, name):
         with open(os.path.join(INSTALL_PROGRAM, "tests", "install.rs"), encoding="utf-8") as f:
-            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (dc05340 or later)")
+            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (972193f or later)")
         c = conf_values()
         with tempfile.TemporaryDirectory() as root:
             files = [(AIROOTFS + c[k], c[k]) for k in ("browsers", "extras", "components")]
@@ -279,6 +293,36 @@ class FirmwareUpdates(unittest.TestCase):
                          "Arch's own package: no AUR build, no recipe of ours")
         self.assertIn(["fwupdtool", "modify-config", "fwupd", "P2pPolicy", "nothing"], c["after_install"],
                       "passim, which fwupd pulls in, would offer downloaded firmware to the local network")
+        # with Secure Boot set up, fwupd's EFI program is signed with the computer's own keys by a pacman hook once it is
+        # installed (so a plain `pacman -S fwupd` is covered too): the part's after_install does not call it a second time
+        self.assertNotIn(["labyrinth-fwupd-secure-boot"], c["after_install"])
+        pkgbuild = open(os.path.join(ROOT, "packages", "pkgbuilds", "labyrinth-tools", "PKGBUILD")).read()
+        # installed by the package's `for b in ...; do install ... /usr/bin/$b` loop (not just named in its header comment)
+        loop = re.search(r"^\s*for b in (.*?); do\s*\n\s*install -Dm755 .*?/usr/bin/\$b", pkgbuild, re.M | re.S)
+        self.assertTrue(loop, "the program loop of labyrinth-tools' package()")
+        words = loop.group(1).replace("\\\n", " ").split()
+        cargo = open(os.path.join(ROOT, "packages", "tools", "Cargo.toml")).read()
+        bins = re.findall(r'^\[\[bin\]\]\nname = "([^"]+)"', cargo, re.M)
+        self.assertIn("labyrinth-fwupd-secure-boot", bins)
+        self.assertEqual([b for b in bins if b not in words], [], "every program of the crate is installed by the package")
+        hooks = os.path.join(ROOT, "packages", "tools", "hooks")
+        # installed: signed and configured once the program is there (an upgrade is sbctl's own hook's: it signs listed files)
+        # removed: taken out of sbctl's list first, or every later `sbctl sign-all` exits 1 for the missing file
+        for name, lines in (
+            ("labyrinth-fwupd-secure-boot", ("Operation = Install", "Type = Path", "Target = usr/lib/fwupd/efi/fwupdx64.efi",
+                                             "Target = usr/bin/fwupdtool", "When = PostTransaction", "Exec = /usr/bin/labyrinth-fwupd-secure-boot")),
+            ("labyrinth-fwupd-secure-boot-remove", ("Operation = Remove", "Type = Path", "Target = usr/lib/fwupd/efi/fwupdx64.efi",
+                                                    "When = PreTransaction", "Exec = /usr/bin/labyrinth-fwupd-secure-boot --remove")),
+        ):
+            hook = open(os.path.join(hooks, name + ".hook")).read()
+            for line in lines:
+                self.assertIn("\n" + line + "\n", hook, name + ": " + line)
+            self.assertNotIn("Operation = Upgrade", hook)
+            self.assertIn(f'install -Dm644 "$_src/hooks/{name}.hook" "$pkgdir/usr/share/libalpm/hooks/{name}.hook"', pkgbuild)
+        # sbctl's own hook signs a listed file again when fwupd-efi is upgraded: the target list covers the program's folder
+        sbctl_hook = "/usr/share/libalpm/hooks/zz-sbctl.hook"
+        if os.path.exists(sbctl_hook):
+            self.assertIn("Target = usr/lib/**/efi/*.efi*", open(sbctl_hook).read())
         self.assertFalse(c["proprietary"])
         self.assertFalse(any("firmware-updates" in p for p in self.comps["presets"].values()), "in no preset: never on an ISO")
         with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:
