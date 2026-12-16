@@ -1,0 +1,12 @@
+# fwupd's EFI program out of sbctl's list before fwupd-efi is removed (labyrinth-fwupd-secure-boot --remove, src/fwupd_secure_boot.rs):
+# otherwise sbctl's list keeps naming a file that is gone and every `sbctl sign-all` (the zz-sbctl hook, at each kernel update)
+# exits 1. Its signed copy is deleted too. A system without sbctl's list entry is left as it is.
+[Trigger]
+Operation = Remove
+Type = Path
+Target = usr/lib/fwupd/efi/fwupdx64.efi
+
+[Action]
+Description = Taking fwupd's EFI program out of sbctl's list...
+When = PreTransaction
+Exec = /usr/bin/labyrinth-fwupd-secure-boot --remove

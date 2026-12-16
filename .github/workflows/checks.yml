@@ -61,10 +61,10 @@ jobs:
           LABYRINTH_SARINA_SPEAK=$d/labyrinth-sarina-speak python3 tests/test_sarina_speak.py
       - name: Yggdrasil's install program on Labyrinth's lists and settings (LAB-92, LAB-97)
         run: |
-          # pinned: the install program's tests for an OS's own files (its settings, browsers and optional parts) are dc053406,
-          # the one for its base list 1218f5ac
+          # pinned: Yggdrasil's merge of the Secure Boot set-up (PR #58): the install program's tests for an OS's own files (its
+          # settings, browsers, optional parts and base list) and its reading of secure_boot = yes in labyrinth-installer.conf
           git init --quiet /tmp/Yggdrasil
-          git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git dc053406096f0d8460781e1ee6375db5ded2679d
+          git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git 972193f8a1580d1df5da2ddbc7c7c841192d383c
           git -C /tmp/Yggdrasil checkout --quiet FETCH_HEAD
           YGGDRASIL_DIR=/tmp/Yggdrasil LABYRINTH_INSTALL_PROGRAM_TEST=1 python3 tests/test_install_system.py -v TheInstallProgram
   # LAB-41: the recipes built from a pinned upstream release (labyrinth-sudo-rs, yara-x, ...) compared with each project's newest

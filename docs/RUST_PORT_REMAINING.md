@@ -18,7 +18,7 @@ scriptlets.
 | `.install` scriptlets: labyrinth-keyring, labyrinth-sudo-rs, labyrinth-tools, limbo-git and the fonts | sh | pacman runs scriptlets with bash; they call pacman-key, fc-cache, systemctl, visudo (sudo-rs: keeps a system's sudoers readable) and, in labyrinth-tools, `labyrinth-os-release` and `labyrinth-bluetooth-privacy` |
 | `profile/profiledef.sh` | bash | archiso's format |
 | `profile/airootfs/etc/profile.d/labyrinth-path.sh` | sh | read by every login shell |
-| Pacman hooks (`60-labyrinth-nosuid-*.hook`, `61-labyrinth-proton-perms.hook`, labyrinth-tools' `labyrinth-bluetooth-privacy.hook`) | pacman's format | each names one program by argv (`chmod`, `labyrinth-bluetooth-privacy`); no shell |
+| Pacman hooks (`60-labyrinth-nosuid-*.hook`, `61-labyrinth-proton-perms.hook`, labyrinth-tools' `labyrinth-bluetooth-privacy.hook` and `labyrinth-fwupd-secure-boot.hook` and `labyrinth-fwupd-secure-boot-remove.hook`) | pacman's format | each names one program by argv (`chmod`, `labyrinth-bluetooth-privacy`, `labyrinth-fwupd-secure-boot --remove`); no shell |
 | The mkinitcpio hooks (`profile/airootfs/usr/lib/initcpio/install/labyrinth-gpu-firmware`, `labyrinth-kms`) | bash | mkinitcpio sources its hooks |
 | Command lines a person writes: the distress password's "Run commands" | sh | the shell is the feature; everything the computer itself supplies goes by argv |
 | `scripts/windows/Reset-UsbDrive.ps1` and `.cmd` | PowerShell | runs on Windows, to reset a USB stick |

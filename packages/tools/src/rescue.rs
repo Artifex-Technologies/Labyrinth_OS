@@ -11,9 +11,16 @@
 //! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes. GRUB is installed as Yggdrasil's installer
 //! (yggdrasil-install-system) installs it, which is UEFI only: `grub-install --target=x86_64-efi --efi-directory=/boot/efi
 //! --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
-//! system, then `grub-mkconfig`; all of it inside the system (arch-chroot), so its own GRUB, settings and modules are used.
+//! system, then `grub-mkconfig`; all of it inside the system (arch-chroot), so its own GRUB, settings and modules are used. A
+//! system with sbctl (/usr/bin/sbctl) and its keys (/var/lib/sbctl/keys), which the installer makes when it sets Secure Boot
+//! up, gets the same grub-install lines with `--disable-shim-lock --modules=tpm` added
+//! as the installer wrote them (under Secure Boot GRUB refuses its modules and the kernel unless its `tpm` module takes them,
+//! so it needs the TPM switched on), and `sbctl sign-all` after them; its fallback copy is written only when sbctl's list
+//! (files.json) names it. sign-all exits 1 when a file in sbctl's list is gone (a removed kernel): the menu is then still
+//! written, and the session says the signing was not complete. The stick itself starts only with Secure Boot off.
 //! Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
+use crate::sbctl;
 use crate::sh::{self, Io};
 use serde_json::Value;
 use std::fs;
@@ -32,8 +39,8 @@ const BASE: &str = "/run/labyrinth-rescue";
 pub const ROOT: &str = "/run/labyrinth-rescue/root";
 /// GPT's type of an EFI system partition, as lsblk writes it
 const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
-/// Where sbctl keeps its Secure Boot keys (since 0.14, and before), inside the installed system: the sign that it uses them
-const SBCTL_KEYS: [&str; 2] = ["/var/lib/sbctl/keys", "/usr/share/secureboot/keys"];
+/// The fallback copy the installer records in sbctl's list (sbctl.rs) when it writes and signs one
+const FALLBACK_FILE: &str = "/boot/efi/EFI/BOOT/BOOTX64.EFI";
 pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"];
 
 fn v(a: &[&str]) -> Vec<String> {
@@ -237,7 +244,9 @@ fn rollback_args(dev: &str, rest: &[&str]) -> Vec<String> {
 }
 
 /// GRUB written again inside the system mounted at ROOT, as the installer wrote it: its own copy, the firmware's fallback copy
-/// (`fallback`), sbctl's signatures (`sbctl`: only for what its own list names), then the menu.
+/// (`fallback`), sbctl's signatures (`sbctl`: only for what its own list names), then the menu. With `sbctl` both copies are
+/// built for Secure Boot (`--disable-shim-lock --modules=tpm`, as yggdrasil-install-system does), so that GRUB starts with
+/// Secure Boot on; the signatures come after them, since grub-install writes new files.
 pub fn grub_commands(fallback: bool, sbctl: bool) -> Vec<Vec<String>> {
     let inside = |a: &[&str]| -> Vec<String> {
         let mut c = v(&["arch-chroot", ROOT]);
@@ -245,9 +254,16 @@ pub fn grub_commands(fallback: bool, sbctl: bool) -> Vec<Vec<String>> {
         c
     };
     let id = format!("--bootloader-id={LOADER_ID}");
-    let mut c = vec![inside(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck"])];
+    let secure: &[&str] = if sbctl { &["--disable-shim-lock", "--modules=tpm"] } else { &[] };
+    let install = |rest: &[&str]| {
+        let mut a = vec!["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi"];
+        a.extend(rest);
+        a.extend(secure);
+        inside(&a)
+    };
+    let mut c = vec![install(&[&id, "--recheck"])];
     if fallback {
-        c.push(inside(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]));
+        c.push(install(&["--removable"]));
     }
     if sbctl {
         c.push(inside(&["sbctl", "sign-all"]));
@@ -621,8 +637,12 @@ impl Session<'_> {
             .into_iter()
             .filter(|n| !n.eq_ignore_ascii_case("BOOT") && !n.eq_ignore_ascii_case(LOADER_ID))
             .collect();
-        let sbctl = self.sys.exists(&format!("{ROOT}/usr/bin/sbctl")) && SBCTL_KEYS.iter().any(|k| self.sys.is_dir(&format!("{ROOT}{k}")));
-        let cmds = grub_commands(others.is_empty(), sbctl);
+        let sbctl = self.sys.exists(&format!("{ROOT}/usr/bin/sbctl")) && self.sys.is_dir(&format!("{ROOT}{}", sbctl::KEYS));
+        // without sbctl's keys the folder decides (no other system's folder: the installer wrote the fallback copy); with them
+        // the installer's own record does: sbctl's list names the copy only when the installer wrote and signed it
+        let recorded = sbctl && sbctl::files_json_names(&self.sys.read_file(&format!("{ROOT}{}", sbctl::FILES_JSON)), FALLBACK_FILE);
+        let fallback = if sbctl { recorded && others.is_empty() } else { others.is_empty() };
+        let cmds = grub_commands(fallback, sbctl);
         self.say("These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:");
         for c in &cmds {
             self.show(c);
@@ -633,15 +653,32 @@ impl Session<'_> {
                 others.join(", ")
             ));
         }
+        if sbctl && !recorded && others.is_empty() {
+            self.say(&format!(
+                "The firmware's fallback copy (EFI/BOOT) is left alone: sbctl's list ({}) does not name it, and only a copy sbctl signed is written again.",
+                sbctl::FILES_JSON
+            ));
+        }
         if sbctl {
-            self.say("The system has sbctl's Secure Boot keys: sbctl signs the new GRUB again.");
+            self.say(
+                "The system has sbctl (/usr/bin/sbctl) and its keys, which the installer makes when it sets Secure Boot up: GRUB is built so that its tpm module takes its modules and the kernel under Secure Boot (it needs the TPM switched on), and sbctl signs it again.",
+            );
         }
         if !self.yes("Run them?")? {
             return Ok(());
         }
+        let mut unsigned = false;
         for c in &cmds {
             let code = self.exec(c)?;
             if code == 0 {
+                continue;
+            }
+            if c.iter().any(|a| a == "sbctl") {
+                // sbctl exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others
+                self.say(&format!(
+                    "  sbctl could not sign every file in its list (exit code {code}): a file it names may be gone (`sbctl remove-file FILE` in the shell step takes it out of the list); going on with the menu"
+                ));
+                unsigned = true;
                 continue;
             }
             if c.iter().any(|a| a == "--removable") {
@@ -651,7 +688,11 @@ impl Session<'_> {
             self.say(&format!("  that failed (exit code {code}), so what follows it was not run; the shell step can look into it"));
             return Ok(());
         }
-        self.say("GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
+        if unsigned {
+            self.say("GRUB's boot loader is on the EFI partition and its menu is written again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.");
+        } else {
+            self.say("GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
+        }
         Ok(())
     }
 
@@ -719,10 +760,15 @@ impl Session<'_> {
                 }
                 None => self.say("    (no EFI partition on this disk: GRUB would not be repaired)"),
             }
+            let mut noted = false;
             for c in grub_commands(true, true) {
                 self.show(&c);
                 if c.iter().any(|a| a == "--removable") {
-                    self.say("    (only when the EFI partition holds no other system)");
+                    self.say("    (only when the EFI partition holds no other system, and, with sbctl's keys, sbctl's list names it)");
+                }
+                if c.iter().any(|a| a == "--modules=tpm") && !noted {
+                    noted = true;
+                    self.say("    (--disable-shim-lock --modules=tpm on both grub-install lines only when the system has sbctl's Secure Boot keys)");
                 }
                 if c.iter().any(|a| a == "sbctl") {
                     self.say("    (only when the system has sbctl's Secure Boot keys)");
@@ -1091,6 +1137,7 @@ mod tests {
         "run: arch-chroot /run/labyrinth-rescue/root grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Labyrinth --recheck";
     const FALLBACK: &str =
         "run: arch-chroot /run/labyrinth-rescue/root grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable";
+    const SB: &str = " --disable-shim-lock --modules=tpm";
     const SIGN: &str = "run: arch-chroot /run/labyrinth-rescue/root sbctl sign-all";
     const MENU: &str = "run: arch-chroot /run/labyrinth-rescue/root grub-mkconfig -o /boot/grub/grub.cfg";
     const UMNT_ESP: &str = "run: umount -R /run/labyrinth-rescue/root/boot/efi";
@@ -1170,8 +1217,10 @@ mod tests {
         let lines = |f, s| grub_commands(f, s).iter().map(|c| format!("run: {}", shown(c))).collect::<Vec<_>>();
         assert_eq!(lines(true, false), [INSTALL, FALLBACK, MENU]);
         assert_eq!(lines(false, false), [INSTALL, MENU]);
-        assert_eq!(lines(true, true), [INSTALL, FALLBACK, SIGN, MENU]);
-        assert_eq!(lines(false, true), [INSTALL, SIGN, MENU]);
+        // set up for Secure Boot: both grub-install lines carry the options, the signatures come after them
+        let (install_sb, fallback_sb) = (format!("{INSTALL}{SB}"), format!("{FALLBACK}{SB}"));
+        assert_eq!(lines(true, true), [install_sb.as_str(), fallback_sb.as_str(), SIGN, MENU]);
+        assert_eq!(lines(false, true), [install_sb.as_str(), SIGN, MENU]);
         assert_eq!(shown(&v(&["a b", "it's", ""])), r#"'a b' 'it'\''s' ''"#);
     }
 
@@ -1181,6 +1230,7 @@ mod tests {
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"]);
         f.dirs.extend([format!("{ROOT}/var/lib/sbctl/keys")]);
         f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
+        f.files.push((format!("{ROOT}{}", sbctl::FILES_JSON), RECORDED.into()));
         f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Labyrinth", "BOOT"])));
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(
@@ -1189,13 +1239,62 @@ mod tests {
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LIST],
                 &DIRS,
-                &[MNT, ESP_MNT, INSTALL, FALLBACK, SIGN, MENU, UMNT_ESP, UMNT],
+                &[MNT, ESP_MNT, &format!("{INSTALL}{SB}"), &format!("{FALLBACK}{SB}"), SIGN, MENU, UMNT_ESP, UMNT],
                 &RMDIRS,
                 &[CLOSE],
             ])
         );
-        assert!(f.said("sbctl signs the new GRUB again") && f.said("GRUB is repaired"));
+        assert!(f.said("its tpm module takes its modules and the kernel") && f.said("sbctl signs it again") && f.said("GRUB is repaired"));
         assert!(f.said("    arch-chroot /run/labyrinth-rescue/root grub-mkconfig -o /boot/grub/grub.cfg"), "shown before the question");
+    }
+
+    /// What sbctl's list holds after an install that wrote the fallback copy (the shape sbctl 0.18 writes).
+    const RECORDED: &str = r#"{"/boot/efi/EFI/Labyrinth/grubx64.efi":{"file":"/boot/efi/EFI/Labyrinth/grubx64.efi","output_file":"/boot/efi/EFI/Labyrinth/grubx64.efi"},"/boot/efi/EFI/BOOT/BOOTX64.EFI":{"file":"/boot/efi/EFI/BOOT/BOOTX64.EFI","output_file":"/boot/efi/EFI/BOOT/BOOTX64.EFI"}}"#;
+
+    /// sbctl's list names a file that is gone (a removed kernel): sign-all exits 1, the menu is still written, and the session
+    /// does not end with a plain "GRUB is repaired".
+    #[test]
+    fn a_failed_sign_all_does_not_stop_the_menu() {
+        let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
+        f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
+        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
+        f.files.push((format!("{ROOT}{}", sbctl::FILES_JSON), RECORDED.into()));
+        f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Labyrinth", "BOOT"])));
+        f.fail.push((SIGN[5..].to_string(), 1));
+        assert_eq!(go(&mut f, &[]), 0);
+        let a = f.acts();
+        assert!(a.contains(&SIGN) && a.contains(&MENU), "{a:?}");
+        assert!(a.iter().position(|l| *l == SIGN) < a.iter().position(|l| *l == MENU));
+        assert!(f.said("sbctl could not sign every file in its list") && f.said("sbctl remove-file FILE"));
+        assert!(f.said("did not sign every file") && !f.said("GRUB is repaired"), "{:#?}", f.out);
+    }
+
+    /// With sbctl's keys the installer's record decides the fallback copy: the EFI partition holds only Labyrinth and BOOT, but
+    /// sbctl's list does not name BOOTX64.EFI, so none is written.
+    #[test]
+    fn no_fallback_copy_when_sbctls_list_does_not_name_it() {
+        let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
+        f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
+        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
+        f.files.push((format!("{ROOT}{}", sbctl::FILES_JSON), r#"{"/boot/efi/EFI/Labyrinth/grubx64.efi":{"file":"/boot/efi/EFI/Labyrinth/grubx64.efi","output_file":"/boot/efi/EFI/Labyrinth/grubx64.efi"}}"#.into()));
+        f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Labyrinth", "BOOT"])));
+        assert_eq!(go(&mut f, &[]), 0);
+        let mnt = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
+        let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
+        assert_eq!(f.acts(), seq(&[&[&list], &DIRS, &[&mnt, ESP_MNT, &format!("{INSTALL}{SB}"), SIGN, MENU, UMNT_ESP, UMNT], &RMDIRS]));
+        assert!(f.said("/var/lib/sbctl/files.json) does not name it, and only a copy sbctl signed is written again"));
+        assert!(sbctl::files_json_names(RECORDED, FALLBACK_FILE));
+    }
+
+    /// The older layout (keys in /usr/share/secureboot/keys, its list elsewhere) was not set up by the installer: not rebuilt.
+    #[test]
+    fn the_older_sbctl_layout_is_not_taken_for_a_set_up_system() {
+        let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
+        f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
+        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
+        assert_eq!(go(&mut f, &[]), 0);
+        let a = f.acts();
+        assert!(a.contains(&INSTALL) && !a.contains(&SIGN), "{a:?}");
     }
 
     /// btrfs without encryption, the EFI partition shared with Windows, no sbctl: no fallback copy, nothing signed, nothing opened.
@@ -1336,8 +1435,8 @@ mod tests {
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root list",
             "    mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root",
             "    mount /dev/vda1 /run/labyrinth-rescue/root/boot/efi",
-            &format!("    {}", &INSTALL[5..]),
-            &format!("    {}", &FALLBACK[5..]),
+            &format!("    {}{SB}", &INSTALL[5..]),
+            &format!("    {}{SB}", &FALLBACK[5..]),
             &format!("    {}", &SIGN[5..]),
             &format!("    {}", &MENU[5..]),
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run N",
@@ -1349,6 +1448,22 @@ mod tests {
             assert!(f.out.iter().any(|o| o == l), "{l} in {:#?}", f.out);
         }
         assert!(!f.out.iter().any(|l| l.contains("Type yes or no")), "asks nothing");
+        // the repair's lines from the first grub-install to grub-mkconfig, exactly: each note once
+        let from = f.out.iter().position(|l| l.contains("grub-install")).unwrap();
+        let to = f.out.iter().position(|l| l.contains("grub-mkconfig")).unwrap();
+        assert_eq!(
+            f.out[from..=to],
+            [
+                format!("    {}{SB}", &INSTALL[5..]),
+                "    (--disable-shim-lock --modules=tpm on both grub-install lines only when the system has sbctl's Secure Boot keys)"
+                    .to_string(),
+                format!("    {}{SB}", &FALLBACK[5..]),
+                "    (only when the EFI partition holds no other system, and, with sbctl's keys, sbctl's list names it)".to_string(),
+                format!("    {}", &SIGN[5..]),
+                "    (only when the system has sbctl's Secure Boot keys)".to_string(),
+                format!("    {}", &MENU[5..]),
+            ]
+        );
 
         // already open, given by hand: no open or close in the plan
         let mut f = Fake::new(&[luks(true)], &[]);

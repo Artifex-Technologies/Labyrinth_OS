@@ -3,30 +3,109 @@
 #   scripts/vm/run-iso.sh iso        boot the ISO (live session) with the blank disk attached
 #   scripts/vm/run-iso.sh disk       boot from the target disk only (after an install)
 #   scripts/vm/run-iso.sh new        delete and recreate the blank disk and UEFI variables
-# Headless. Screenshots and input: scripts/vm/qmp-shot.py (socket $OUT/qmp.sock).
-# Serial console (a root shell on the live ISO): socket $OUT/ser.sock, driven by scripts/vm/serial.py.
-# Env: ACCEL (default -enable-kvm; "-accel tcg" for pure emulation), CPU (QEMU cpu model, default host), VGA_ARGS (display adapter args, default virtio-vga; try "-vga std"), ISO (default /root/isoout/labyrinth-*.iso), OUT (/root/vmiso), DISK_GB (80), RAM (6G).
+# Headless. Screenshots and input: `QMP_SOCK="$OUT/qmp.sock" scripts/vm/qmp-shot.py` (its default socket is /root/vm/qmp.sock).
+# Serial console (a root shell on the live ISO): socket $OUT/ser.sock, driven by `scripts/vm/serial.py --sock "$OUT/ser.sock"`
+# (its default is /root/vmiso/ser.sock).
+# Env: ACCEL (default -enable-kvm; "-accel tcg" for pure emulation), CPU (QEMU cpu model, default host), VGA_ARGS (display adapter args, default virtio-vga; try "-vga std"), DISK_GB (80), RAM (6G).
+# Where things are, as root or as a normal user (the script needs no root; /dev/kvm is root:kvm 0660, so a user must be in the
+# kvm group, or set ACCEL="-accel tcg" CPU=max: QEMU refuses -cpu host without KVM):
+#   OUT      the VM's files (disk, UEFI variables, sockets, TPM state)   root: /root/vmiso      user: ~/.cache/labyrinth-vm
+#   ISO      the ISO to boot (iso mode); default is the newest labyrinth-*.iso in ISO_DIR
+#   ISO_DIR  where to look for it                                        root: /root/isoout     user: ~/.cache/labyrinth-vm/iso
+# SECBOOT=1: Secure Boot firmware (OVMF_CODE.secboot.4m.fd, SMM on, the flash locked to the firmware). The variables file
+# (OVMF_VARS.4m.fd) holds no keys, so the VM starts in setup mode: the installer can set Secure Boot up and its keys get enrolled
+# at the installed system's first start. From the start after that Secure Boot is on (OVMF turns it on by itself once a platform
+# key exists), so the stick (iso mode) then needs it switched off in OVMF's menu, or `new` for a fresh start. With SECBOOT=1 the
+# firmware waits 5 s at the start (-boot menu=on,splash-time=5000; without it the window for the key is almost nothing on a
+# headless VM): within those seconds `scripts/vm/qmp-shot.py shot.png --key esc` (with QMP_SOCK set as above) opens OVMF's boot
+# device menu; `--key ret` on its first entry, EFI Firmware Setup, opens the setup, and Device Manager > Secure Boot Configuration
+# (`--key down`, `--key ret`, each shot looked at) has the "Attempt Secure Boot" switch.
+# OVMF keeps that switch ("Attempt Secure Boot") in $OUT/OVMF_VARS.fd, so a disk start after switching it off also runs with
+# Secure Boot off: switch it on again in the same menu before a start that is meant to check Secure Boot.
+# TPM=1: a software TPM 2.0 (swtpm, its state in $OUT/tpm, kept between runs; `new` wipes it). Never the computer's own TPM:
+# nothing here passes a real device through. GRUB under Secure Boot needs one (docs/INSTALLER.md).
+# The first run with SECBOOT=1 on variables made without it is fine (the same file); `new` starts over, setup mode again.
+# Not while an ISO or package build runs (the VM takes 6 CPUs and RAM, and the build must have the machine): the script refuses.
+# Nor while a VM of this OUT is already running: a lock on $OUT/.vm.lock, held by qemu until it exits, refuses a second start.
 # PLAN=FILE (iso only): an unattended install for timing, with FILE a whole install plan (the installer window's JSON, the
 # disk "/dev/vda"; Yggdrasil's docs/INSTALLER.md, "An unattended install in a virtual machine"). The plan goes on a second
 # virtio drive (serial yggdrasil-plan, /dev/vdb) and the two boot words through systemd-boot's SMBIOS string. Its lines:
-#   scripts/vm/serial.py --timeout 1800 'until journalctl -b -u yggdrasil-install-unattended -o cat | grep -qE "^(DONE|ERROR)"; do sleep 5; done; journalctl -b -u yggdrasil-install-unattended -o cat'
+#   scripts/vm/serial.py --sock "$OUT/ser.sock" --timeout 1800 'until journalctl -b -u yggdrasil-install-unattended -o cat | grep -qE "^(DONE|ERROR)"; do sleep 5; done; journalctl -b -u yggdrasil-install-unattended -o cat'
 set -eu
-OUT=${OUT:-/root/vmiso}
+if [[ $EUID -eq 0 ]]; then
+  OUT=${OUT:-/root/vmiso}
+  ISO_DIR=${ISO_DIR:-/root/isoout}
+else
+  OUT=${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/labyrinth-vm}
+  ISO_DIR=${ISO_DIR:-$OUT/iso}
+fi
 MODE=${1:-iso}
+case $MODE in iso | disk | new) ;; *) echo "usage: $0 iso|disk|new" >&2; exit 2 ;; esac
+# mkarchiso and scripts/build.sh are bash scripts (their process name is bash): matched by the interpreter and the script at
+# the start of the command line; labyrinth-publish-repo runs between the package builds' makepkg runs
+# (bash options may sit between the interpreter and the script: bash -x scripts/build.sh)
+if pgrep -x makepkg >/dev/null || pgrep -f '^[^ ]*bash( -[^ ]+)* [^ ]*/mkarchiso( |$)' >/dev/null \
+  || pgrep -f '^[^ ]*bash( -[^ ]+)* ([^ ]*/)?scripts/build\.sh( |$)' >/dev/null || pgrep -f '^[^ ]*labyrinth-publish-repo( |$)' >/dev/null; then
+  echo "error: an ISO or package build is running: start the VM after it" >&2
+  exit 1
+fi
+# one VM, one swtpm and one disk per OUT: a lock held from here on (qemu keeps descriptor 9 through the final exec; swtpm is
+# started without it), so two quick starts cannot both pass. Nothing below deletes the lock file.
+mkdir -p "$OUT"
+exec 9>"$OUT/.vm.lock"
+flock -n 9 || { echo "error: a VM of $OUT is already running (its disk, UEFI variables and TPM are in use)" >&2; exit 1; }
+# a swtpm of an earlier run of this VM that is still there (qemu failed to start): stopped by its pid, only when it is ours
+stop_swtpm() {
+  local old
+  [[ -f $OUT/tpm/swtpm.pid ]] || return 0
+  old=$(cat "$OUT/tpm/swtpm.pid")
+  if [[ $old =~ ^[0-9]+$ ]] && tr '\0' ' ' 2>/dev/null <"/proc/$old/cmdline" | grep -qF -- "$OUT/tpm/swtpm.sock"; then
+    kill "$old" || true
+    sleep 0.5
+  fi
+}
+if [[ $MODE == iso ]]; then
+  ISO=${ISO:-$(ls -t "$ISO_DIR"/labyrinth-*.iso 2>/dev/null | head -n1)}
+  [[ -f ${ISO:-} ]] || { echo "error: no ISO: set ISO=FILE, or put labyrinth-*.iso in $ISO_DIR" >&2; exit 1; }
+  [[ -z ${PLAN:-} || -f $PLAN ]] || { echo "error: PLAN=$PLAN is not a file" >&2; exit 1; }
+fi
 DISK_GB=${DISK_GB:-80}
 RAM=${RAM:-6G}
 RES=${RES:-1720x720}
-mkdir -p "$OUT"
 FW=/usr/share/edk2/x64
 if [[ $MODE == new || ! -f $OUT/disk.qcow2 ]]; then
+  stop_swtpm
   rm -f "$OUT/disk.qcow2" "$OUT/OVMF_VARS.fd"
+  rm -rf "${OUT:?}/tpm"
   qemu-img create -q -f qcow2 "$OUT/disk.qcow2" "${DISK_GB}G"
   cp "$FW/OVMF_VARS.4m.fd" "$OUT/OVMF_VARS.fd"
-  [[ $MODE == new ]] && { echo "fresh disk and UEFI variables in $OUT"; exit 0; }
+  [[ $MODE == new ]] && { echo "fresh disk, UEFI variables (no keys: setup mode) and TPM state in $OUT"; exit 0; }
 fi
 rm -f "$OUT/qmp.sock" "$OUT/ser.sock"
-ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine q35
-  -drive "if=pflash,format=raw,readonly=on,file=$FW/OVMF_CODE.4m.fd"
+MACHINE=q35
+CODE=OVMF_CODE.4m.fd
+EXTRA=()
+if [[ ${SECBOOT:-0} == 1 ]]; then
+  # SMM, and the flash writable only by the firmware
+  MACHINE=q35,smm=on
+  CODE=OVMF_CODE.secboot.4m.fd
+  EXTRA+=(-global driver=cfi.pflash01,property=secure,value=on -boot menu=on,splash-time=5000)
+fi
+if [[ ${TPM:-0} == 1 ]]; then
+  command -v swtpm >/dev/null || { echo "error: TPM=1 needs swtpm (pacman -S swtpm)" >&2; exit 1; }
+  mkdir -p "$OUT/tpm"
+  stop_swtpm
+  rm -f "$OUT/tpm/swtpm.sock"
+  # a software TPM 2.0 for this VM only; it ends when qemu disconnects
+  swtpm socket --tpm2 --tpmstate "dir=$OUT/tpm" --ctrl "type=unixio,path=$OUT/tpm/swtpm.sock" \
+    --flags not-need-init,startup-clear --pid "file=$OUT/tpm/swtpm.pid" --log "file=$OUT/tpm/swtpm.log" --terminate --daemon 9>&- \
+    || { echo "error: swtpm failed to start (see $OUT/tpm/swtpm.log)" >&2; exit 1; }
+  for _ in $(seq 50); do [[ -S $OUT/tpm/swtpm.sock ]] && break; sleep 0.1; done
+  [[ -S $OUT/tpm/swtpm.sock ]] || { echo "error: swtpm did not start (see $OUT/tpm/swtpm.log)" >&2; exit 1; }
+  EXTRA+=(-chardev "socket,id=chrtpm,path=$OUT/tpm/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0)
+fi
+ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACHINE" "${EXTRA[@]}"
+  -drive "if=pflash,format=raw,readonly=on,file=$FW/$CODE"
   -drive "if=pflash,format=raw,file=$OUT/OVMF_VARS.fd"
   -drive "file=$OUT/disk.qcow2,if=virtio,format=qcow2,cache=unsafe"
   ${VGA_ARGS:--device virtio-vga,xres=${RES%x*},yres=${RES#*x}}
@@ -36,7 +115,6 @@ ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine q35
   -serial "unix:$OUT/ser.sock,server,nowait"
   -name labyrinth-iso)
 if [[ $MODE == iso ]]; then
-  ISO=${ISO:-$(ls -t /root/isoout/labyrinth-*.iso | head -n1)}
   ARGS+=(-drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=0)
   if [[ -n ${PLAN:-} ]]; then
     cp "$PLAN" "$OUT/plan.img" && truncate -s 1M "$OUT/plan.img"

@@ -5,7 +5,8 @@
 # rollback and the rescue, the installer's two steps, the agent's, the ecosystem's and the hardware set-up, the boot menu theme,
 # the gaming check, Sarina's launcher, settings, helpers and voice programs, REA, Claude Code's installer, the live installer's
 # launcher, the notification activation, labyrinth-os-release (the system version in /etc/os-release, run by the scriptlet) and
-# labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook). Their units come with them.
+# labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook) and labyrinth-fwupd-secure-boot (fwupd's
+# EFI program signed with the Secure Boot keys, run by two pacman hooks, once fwupd-efi's program is installed and before it is removed). Their units come with them.
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1
@@ -55,7 +56,7 @@ package() {
            labyrinth-ecosystem-setup labyrinth-hardware-setup labyrinth-grub-theme labyrinth-security-setting labyrinth-gaming \
            labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm \
            labyrinth-rea labyrinth-rea-setup labyrinth-claude-code labyrinth-install labyrinth-notify-activate \
-           labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy; do
+           labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy labyrinth-fwupd-secure-boot; do
     install -Dm755 "$srcdir/target/release/$b" "$pkgdir/usr/bin/$b"
   done
   for u in labyrinth-scan.service labyrinth-scan.timer labyrinth-scan-watch.service labyrinth-scan-full.service labyrinth-scan-full.timer \
@@ -74,4 +75,6 @@ package() {
   install -dm755 "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
   ln -s ../labyrinth-hardware-setup.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/labyrinth-hardware-setup.service"
   install -Dm644 "$_src/hooks/labyrinth-bluetooth-privacy.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-bluetooth-privacy.hook"
+  install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot.hook"
+  install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot-remove.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot-remove.hook"
 }

@@ -2,7 +2,7 @@
 
 One Rust crate that builds every program of Labyrinth OS's own: each is a small binary in `src/bin` (its name is the program's
 name) calling the module that does the work in `src`. The package `labyrinth-tools` (`packages/pkgbuilds/labyrinth-tools`)
-installs them in `/usr/bin` with their units, hook and scriptlet; it is in the base system.
+installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the base system.
 
 | Program | What it does | Module |
 | --- | --- | --- |
@@ -28,6 +28,7 @@ installs them in `/usr/bin` with their units, hook and scriptlet; it is in the b
 | `labyrinth-claude-code` | Claude Code installed, updated and checked ([CLAUDE_CODE.md](../../docs/CLAUDE_CODE.md)) | `small.rs` |
 | `labyrinth-gaming`, `steam_playall` | are Steam and Proton installed and working; Steam Play for all titles ([PROTON_GAMES.md](../../docs/PROTON_GAMES.md)) | `gaming.rs`, `playall.rs` |
 | `labyrinth-bluetooth-privacy` | `Privacy = device` in BlueZ's `main.conf`, from the scriptlet and `hooks/labyrinth-bluetooth-privacy.hook` | `bt_privacy.rs` |
+| `labyrinth-fwupd-secure-boot` | fwupd's EFI program signed with the Secure Boot keys, with fwupd told to start it without shim, when the keys are there; run by two pacman hooks: once fwupd-efi's program is installed (`hooks/labyrinth-fwupd-secure-boot.hook`) and, with `--remove`, before it is removed (`hooks/labyrinth-fwupd-secure-boot-remove.hook`) ([INSTALLER.md](../../docs/INSTALLER.md#secure-boot)) | `fwupd_secure_boot.rs` |
 | `labyrinth-notify-activate` | starts the panel when a notification arrives before it is up | `small.rs` |
 | `labyrinth-os-release` | the system version in `/etc/os-release`, from the scriptlet ([VERSIONING.md](../../docs/VERSIONING.md)) | `os_release.rs` |
 | `ipconfig` | Windows' `ipconfig`, from `ip` and NetworkManager | `ipconfig.rs` |
@@ -38,7 +39,7 @@ run other programs share: every program is started by argv, never through a shel
 stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pycompat` is a copy of Yggdrasil's
 `packages/pycompat`.
 
-`units/` holds the services and timers the package installs (user and system), `hooks/` the pacman hook.
+`units/` holds the services and timers the package installs (user and system), `hooks/` the pacman hooks.
 
 ## Building and testing
 

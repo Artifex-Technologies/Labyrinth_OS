@@ -111,7 +111,7 @@ tests (below).
    (never halved) within 15 % of the baseline's, and the FP32-accumulate rate at least 1.5x the baseline's. The baseline must
    be a full, correct run on this card and VBIOS, measured locked, idle and at the default watts. Anything else is a failed
    attempt.
-9. **Secure Boot.** With Secure Boot on, arming is refused: the module is not signed, and no signing hook is installed.
+9. **Secure Boot.** With Secure Boot on, arming is refused: the module is signed only with DKMS's own key, which the enrolled Secure Boot keys do not cover, and no signing hook is installed.
 10. **Every event is recorded.** Each step is a line in `/var/lib/yggdrasil/gpu-unlock/log` (with the start's boot id) and in
     the journal (tag `yggdrasil-gpu-unlock`).
 11. **Nobody but me.** Arming, cancelling, re-enabling and ending the hold go through polkit with `auth_admin`: a password
