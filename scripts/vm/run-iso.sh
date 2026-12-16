@@ -31,6 +31,14 @@
 # disk "/dev/vda"; Yggdrasil's docs/INSTALLER.md, "An unattended install in a virtual machine"). The plan goes on a second
 # virtio drive (serial yggdrasil-plan, /dev/vdb) and the two boot words through systemd-boot's SMBIOS string. Its lines:
 #   scripts/vm/serial.py --sock "$OUT/ser.sock" --timeout 1800 'until journalctl -b -u yggdrasil-install-unattended -o cat | grep -qE "^(DONE|ERROR)"; do sleep 5; done; journalctl -b -u yggdrasil-install-unattended -o cat'
+# DISK=FILE and VARS=FILE: another target disk (qcow2) and UEFI variables file instead of $OUT/disk.qcow2 and $OUT/OVMF_VARS.fd,
+# for a copy-on-write overlay per test; both must exist, and `new` refuses to run while either is set (it would delete them).
+# PAUSED=1: qemu starts stopped (-S): `scripts/vm/qmp-shot.py OUT.png --cont` (or QMP `cont`) lets it run, for timing from
+# power-on.
+# SERIAL_LOG=1: the serial console is also written to $OUT/serial.log (what the guest printed, kernel and boot messages included).
+# EXTRA_DRIVE=FILE: a raw image attached read-only as a third virtio drive with the serial boot-trial (/dev/disk/by-id/
+# virtio-boot-trial), for scripts to run in the guest. With EXTRA_DRIVE the target disk and the extra drive sit at fixed PCI
+# slots (the disk first).
 set -eu
 if [[ $EUID -eq 0 ]]; then
   OUT=${OUT:-/root/vmiso}
@@ -69,18 +77,26 @@ if [[ $MODE == iso ]]; then
   [[ -f ${ISO:-} ]] || { echo "error: no ISO: set ISO=FILE, or put labyrinth-*.iso in $ISO_DIR" >&2; exit 1; }
   [[ -z ${PLAN:-} || -f $PLAN ]] || { echo "error: PLAN=$PLAN is not a file" >&2; exit 1; }
 fi
+[[ -z ${EXTRA_DRIVE:-} || -f $EXTRA_DRIVE ]] || { echo "error: EXTRA_DRIVE=$EXTRA_DRIVE is not a file" >&2; exit 1; }
 DISK_GB=${DISK_GB:-80}
 RAM=${RAM:-6G}
 RES=${RES:-1720x720}
 FW=/usr/share/edk2/x64
-if [[ $MODE == new || ! -f $OUT/disk.qcow2 ]]; then
+if [[ -n ${DISK:-}${VARS:-} ]]; then
+  [[ $MODE != new ]] || { echo "error: new would delete the disk and variables, so it refuses while DISK or VARS is set" >&2; exit 1; }
+  [[ -f ${DISK:-$OUT/disk.qcow2} && -f ${VARS:-$OUT/OVMF_VARS.fd} ]] || { echo "error: DISK=${DISK:-$OUT/disk.qcow2} and VARS=${VARS:-$OUT/OVMF_VARS.fd} must both exist" >&2; exit 1; }
+fi
+DISK=${DISK:-$OUT/disk.qcow2}
+VARS=${VARS:-$OUT/OVMF_VARS.fd}
+if [[ $MODE == new || ! -f $DISK ]]; then
   stop_swtpm
-  rm -f "$OUT/disk.qcow2" "$OUT/OVMF_VARS.fd"
+  rm -f "$DISK" "$VARS"
   rm -rf "${OUT:?}/tpm"
-  qemu-img create -q -f qcow2 "$OUT/disk.qcow2" "${DISK_GB}G"
-  cp "$FW/OVMF_VARS.4m.fd" "$OUT/OVMF_VARS.fd"
+  qemu-img create -q -f qcow2 "$DISK" "${DISK_GB}G"
+  cp "$FW/OVMF_VARS.4m.fd" "$VARS"
   [[ $MODE == new ]] && { echo "fresh disk, UEFI variables (no keys: setup mode) and TPM state in $OUT"; exit 0; }
 fi
+[[ -f $VARS ]] || cp "$FW/OVMF_VARS.4m.fd" "$VARS"
 rm -f "$OUT/qmp.sock" "$OUT/ser.sock"
 MACHINE=q35
 CODE=OVMF_CODE.4m.fd
@@ -104,16 +120,31 @@ if [[ ${TPM:-0} == 1 ]]; then
   [[ -S $OUT/tpm/swtpm.sock ]] || { echo "error: swtpm did not start (see $OUT/tpm/swtpm.log)" >&2; exit 1; }
   EXTRA+=(-chardev "socket,id=chrtpm,path=$OUT/tpm/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0)
 fi
+if [[ -n ${EXTRA_DRIVE:-} ]]; then
+  # fixed PCI slots: the legacy if=virtio drive is created after every -device and would take the last slot
+  DISK_ARGS=(-drive "file=$DISK,if=none,id=tgt,format=qcow2,cache=unsafe" -device virtio-blk-pci,drive=tgt,addr=0x6)
+else
+  DISK_ARGS=(-drive "file=$DISK,if=virtio,format=qcow2,cache=unsafe")
+fi
+if [[ ${SERIAL_LOG:-} == 1 ]]; then
+  SERIAL_ARGS=(-chardev "socket,id=ser0,path=$OUT/ser.sock,server=on,wait=off,logfile=$OUT/serial.log" -serial chardev:ser0)
+else
+  SERIAL_ARGS=(-serial "unix:$OUT/ser.sock,server,nowait")
+fi
 ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACHINE" "${EXTRA[@]}"
   -drive "if=pflash,format=raw,readonly=on,file=$FW/$CODE"
-  -drive "if=pflash,format=raw,file=$OUT/OVMF_VARS.fd"
-  -drive "file=$OUT/disk.qcow2,if=virtio,format=qcow2,cache=unsafe"
+  -drive "if=pflash,format=raw,file=$VARS"
+  "${DISK_ARGS[@]}"
   ${VGA_ARGS:--device virtio-vga,xres=${RES%x*},yres=${RES#*x}}
   -device qemu-xhci -device usb-kbd -device usb-tablet
   -nic user,model=virtio-net-pci
   -display none -qmp "unix:$OUT/qmp.sock,server,nowait"
-  -serial "unix:$OUT/ser.sock,server,nowait"
+  "${SERIAL_ARGS[@]}"
   -name labyrinth-iso)
+[[ ${PAUSED:-} != 1 ]] || ARGS+=(-S)
+if [[ -n ${EXTRA_DRIVE:-} ]]; then
+  ARGS+=(-drive "file=$EXTRA_DRIVE,if=none,id=xdrv,format=raw,readonly=on" -device virtio-blk-pci,drive=xdrv,serial=boot-trial,addr=0x8)
+fi
 if [[ $MODE == iso ]]; then
   ARGS+=(-drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=0)
   if [[ -n ${PLAN:-} ]]; then
