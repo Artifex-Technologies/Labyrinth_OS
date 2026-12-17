@@ -1,0 +1,60 @@
+# Maintainer: Labyrinth OS
+#
+# Saga, Yggdrasil's notes app ("Notes" in the menus): notes in tabs, plain text and Markdown kept on disk as they are typed,
+# with drawing on pages. Built from its public repository; until 2026-12-16 it was Yggdrasil's packages/notes, the package
+# yggdrasil-notes. To build a local checkout instead: SAGA_SRC=file://$HOME/Documents/Github/Saga makepkg -si
+pkgname=saga-git
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Saga: notes in tabs, plain text and Markdown kept on disk as they are typed, with drawing on pages'
+arch=('x86_64')
+url='https://github.com/Artifex-Technologies/Saga'
+license=('MPL-2.0')
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig')
+optdepends=('xdg-desktop-portal: the Open and Save As dialogs (in Yggdrasil it is Minos)'
+            'xdg-utils: open web links and other files from a Markdown page in their own programs')
+makedepends=('cargo' 'git')
+# the package before the move, and the Markdown reader it took over before that: pacman -Syu swaps them for this one
+provides=('saga' 'yggdrasil-notes' 'saga-md' 'yggdrasil-reader')
+conflicts=('saga' 'yggdrasil-notes' 'saga-md' 'yggdrasil-reader')
+replaces=('yggdrasil-notes' 'saga-md' 'yggdrasil-reader')
+options=('!lto')
+source=("saga::git+${SAGA_SRC:-https://github.com/Artifex-Technologies/Saga.git}")
+sha256sums=('SKIP')
+
+# The version is Saga's own (the VERSION file in its repository); the build number counts its commits since that release
+# and this recipe's (Labyrinth_OS docs/VERSIONING.md). Both come from makepkg's clone: worked out here for the packaging step
+# (makepkg reads this file again for it), and in pkgver() and prepare() for the rest of the build, once the clone is up to date.
+. "$startdir/../../../scripts/package-version.sh"
+_version "$(_srcdir)/saga"
+
+pkgver() {
+  _version "$srcdir/saga"
+  echo "$pkgver"
+}
+
+prepare() {
+  _version "$srcdir/saga"
+}
+
+build() {
+  cd "$srcdir/saga"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$srcdir/saga"
+  cargo test --release --locked
+}
+
+package() {
+  cd "$srcdir/saga"
+  install -Dm755 target/release/saga "$pkgdir/usr/bin/saga"
+  # the command before the move: anything that starts yggdrasil-notes still starts Saga
+  ln -s saga "$pkgdir/usr/bin/yggdrasil-notes"
+  # the desktop file and the window keep the old id, so file associations and pins made before the move keep working
+  install -Dm644 yggdrasil-notes.desktop "$pkgdir/usr/share/applications/yggdrasil-notes.desktop"
+  # the type of a note's drawing (Name.mtzy, docs/MTZY.md): shared-mime-info's pacman hook updates the database
+  install -Dm644 yggdrasil-mtzy.xml "$pkgdir/usr/share/mime/packages/yggdrasil-mtzy.xml"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

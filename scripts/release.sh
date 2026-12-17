@@ -11,7 +11,7 @@
 #                                            Pushes nothing; every build number starts again at 1.
 #
 # PROJECT: system (Labyrinth OS: this repository and Yggdrasil), heimdall, limbo, sarina, kairos, argus (the app; the firmware
-# keeps its own ARG-... names), daedalus, icarus; and private projects named in scripts/release.local (git-ignored, one
+# keeps its own ARG-... names), daedalus, saga, icarus; and private projects named in scripts/release.local (git-ignored, one
 # `name=folder` per line, the folder beside this repository's or absolute), listed after these.
 set -euo pipefail
 
@@ -20,8 +20,8 @@ parent="$(dirname "$root")"
 ygg="${YGGDRASIL_DIR:-$parent/Yggdrasil}"
 declare -A dirs=([system]="$root" [heimdall]="$parent/Heimdall" [limbo]="$parent/Limbo" [sarina]="$parent/Sarina"
                  [kairos]="$parent/Kairos" [argus]="$parent/Argus_App" [daedalus]="$parent/Daedalus_CAD"
-                 [icarus]="$parent/Icarus")
-order=(system heimdall limbo sarina kairos argus daedalus icarus)
+                 [saga]="$parent/Saga" [icarus]="$parent/Icarus")
+order=(system heimdall limbo sarina kairos argus daedalus saga icarus)
 # private projects: from a local file that is never committed, so this script names no private repository
 if [[ -f "$root/scripts/release.local" ]]; then
   while IFS='=' read -r name folder; do

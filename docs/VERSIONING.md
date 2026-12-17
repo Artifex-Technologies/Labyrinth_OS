@@ -8,7 +8,7 @@ stand on their own have their own, like apps from the App Store.
 | Labyrinth OS, the system | the system version | `VERSION` in this repository |
 | Labyrinth's own packages (labyrinth-tools, labyrinth-distress, labyrinth-system-files, labyrinth-ollama-tuning, labyrinth-coreutils-rs) | the system version | the same file |
 | Yggdrasil, the desktop: every package in its `packages/pkgbuilds`, and its apps in the store (2048, Sudoku, Timer, ...) | the system version, like Apple's built-in apps | `VERSION` in Yggdrasil, always the same as this repository's |
-| Heimdall, Limbo, Sarina, Kairos, Daedalus CAD, Icarus | each its own | `VERSION` in each one's repository |
+| Heimdall, Limbo, Sarina, Kairos, Daedalus CAD, Saga, Icarus | each its own | `VERSION` in each one's repository |
 | labyrinth-keyring, yggdrasil-spell-packs | the date of the data they carry (the keys, the dictionaries' snapshot), as Arch's keyring does | their PKGBUILDs |
 | Someone else's program built from its release source (yara-x, labyrinth-sudo-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, the reading fonts) | the upstream release's version; `pkgrel` counts my rebuilds of that release | its PKGBUILD |
 
@@ -74,7 +74,7 @@ scripts/release.sh system 1.1.0         # Labyrinth OS 1.1: this repository, Ygg
 ```
 
 PROJECT is `system` or one of the apps `scripts/release.sh` lists (`heimdall`, `limbo`, `sarina`, `kairos`, `daedalus`,
-`icarus`, ...); the version is `patch`, `minor`, `major` or an exact `X.Y.Z`. The script checks the new version is newer and
+`saga`, `icarus`, ...); the version is `patch`, `minor`, `major` or an exact `X.Y.Z`. The script checks the new version is newer and
 that `VERSION` has no uncommitted change, writes `VERSION` (for the system also Yggdrasil's and `profile/airootfs/etc/os-release`;
 for Sarina also the version in `packaging/arch/PKGBUILD`, its recipe for a released tarball), commits only those files
 ("Release X.Y.Z"), tags the commit `vX.Y.Z` and prints the `git push` that publishes it. It pushes nothing and builds nothing:

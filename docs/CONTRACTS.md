@@ -31,10 +31,10 @@ tell the other side.
 
 - **What:** `packages/pkgbuilds/<name>` builds each project from its own repository's `main` (never a working tree):
   `sarina-git`, `heimdall-git` (and `-multilink-git`, `-private-mic-git`, `-yara-check-git`), `limbo-git`, `kairos-git`,
-  `daedalus-cad-git`, `icarus-git`; the paths, binaries and run-time dependencies each recipe expects are that
+  `daedalus-cad-git`, `saga-git`, `icarus-git`; the paths, binaries and run-time dependencies each recipe expects are that
   project's packaging contract (Sarina's is in its `docs/CONTRACTS.md`). The store's copies are in
   `profile/airootfs/usr/share/labyrinth/pkgbuilds`.
-- **Who uses it:** Sarina, Heimdall, Limbo, Kairos, Daedalus_CAD and Icarus (their layouts must keep building);
+- **Who uses it:** Sarina, Heimdall, Limbo, Kairos, Daedalus_CAD, Saga and Icarus (their layouts must keep building);
   LykanOS (installs the results).
 - **Where:** `packages/pkgbuilds/`; `docs/PACKAGE_REPO.md` "Publishing".
 
