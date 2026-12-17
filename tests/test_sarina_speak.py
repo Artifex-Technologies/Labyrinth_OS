@@ -1,5 +1,6 @@
 """labyrinth-sarina-speak with a stand-in for Piper and for the audio player (no sound is made). Run: python tests/test_sarina_speak.py"""
 import os
+import socket
 import stat
 import subprocess
 import tempfile
@@ -75,9 +76,6 @@ class Speak(unittest.TestCase):
         self.assertEqual(self.run_it("--stop").returncode, 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_lines_are_said_one_by_one_as_they_arrive(self):
         r = self.run_it("--lines", stdin="First **line**.\n\nSecond line.\n")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -90,3 +88,26 @@ if __name__ == "__main__":
         r = self.run_it("Hi Siobhan, FYLGJA is open.", env={"LABYRINTH_SAY_MAP": m})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(open(self.said).read().strip(), "Hi Shivawn, Filgya is open.")
+
+    def test_a_stopped_line_of_the_voice_service_is_not_said_again(self):
+        # LAB-125: sarina-voice exits 128 + the signal after cleaning up when it is stopped (Speak::stop, Ctrl+C, a closed
+        # terminal): a stop, so Piper does not start for the stopped line. Another code is a failure and Piper still speaks
+        sock = os.path.join(self.d, "voiced.sock")
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(sock)
+        self.addCleanup(server.close)
+        voice = os.path.join(self.d, "sarina-voice")
+        env = {"LABYRINTH_VOICED_SOCKET": sock, "LABYRINTH_SARINA_VOICE_PROGRAM": voice}
+        for code in (143, 130, 129, 0):
+            make(voice, "exit %d" % code)
+            for args, stdin in ((["Hello there."], ""), (["--lines"], "Hello there.\nAnd more.\n")):
+                r = self.run_it(*args, stdin=stdin, env=env)
+                self.assertEqual(r.returncode, code, (args, r.stderr))
+                self.assertFalse(os.path.exists(self.said), "Piper spoke after sarina-voice ended %d (%s)" % (code, args))
+        make(voice, "exit 1")
+        r = self.run_it("Hello there.", env=env)
+        self.assertEqual((r.returncode, open(self.said).read()), (0, "Hello there."), r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

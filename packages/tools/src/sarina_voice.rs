@@ -302,7 +302,8 @@ pub fn ask(args: &[String]) -> i32 {
     if !conversation.is_empty() {
         argv.extend(["--conversation".into(), conversation]);
     }
-    argv.extend(["--cwd".into(), home(), question]);
+    // "--": a question that starts with "-" ("-v what time is it") is words, not labyrinth-ask-sarina's options (LAB-125)
+    argv.extend(["--cwd".into(), home(), "--".into(), question]);
 
     // her answer comes a sentence per line as she writes it: each line is passed on at once, without markdown marks
     let _ = std::io::stdout().flush();
@@ -506,6 +507,26 @@ fn cleanup(paths: &[&str]) {
     unsafe { libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t) };
 }
 
+/// What the voice service did with a line.
+#[derive(Debug, PartialEq)]
+enum Voiced {
+    Said,
+    /// stopped (Speak::stop, Ctrl+C, a closed terminal) with this code: nothing more is said, by Piper either
+    Stopped(i32),
+    /// not up, not for this, or failed: Piper speaks
+    No,
+}
+
+/// sarina-voice's exit code read: a stop ends it with 128 + SIGHUP, SIGINT or SIGTERM, after it has cleaned up (Sarina SAR-125)
+/// or at once, and the stopped line is not said again by Piper (LAB-125).
+fn voiced_by(code: i32) -> Voiced {
+    match code {
+        0 => Voiced::Said,
+        129 | 130 | 143 => Voiced::Stopped(code),
+        _ => Voiced::No,
+    }
+}
+
 struct Speak {
     dir: String,
     run: String,
@@ -548,13 +569,15 @@ impl Speak {
     }
 
     /// The voice service's client, when the service is up (not for --to; LABYRINTH_SARINA_ENGINE=piper forces Piper).
-    fn voiced(&self, line: &[u8]) -> bool {
+    /// LABYRINTH_SARINA_VOICE_PROGRAM names another client (the tests' stand-in).
+    fn voiced(&self, line: &[u8]) -> Voiced {
         let sock = var_or("LABYRINTH_VOICED_SOCKET", &format!("{}/voiced.sock", self.run));
         if !self.to.is_empty() || var("LABYRINTH_SARINA_ENGINE").as_deref() == Some("piper") || !sh::is_socket(&sock) {
-            return false;
+            return Voiced::No;
         }
         let text = OsString::from_vec(line.to_vec());
-        sh::status(&[OsString::from("/usr/bin/sarina-voice"), OsString::from("speak-voiced"), text]) == 0
+        let program = var_or("LABYRINTH_SARINA_VOICE_PROGRAM", "/usr/bin/sarina-voice");
+        voiced_by(sh::status(&[OsString::from(program), OsString::from("speak-voiced"), text]))
     }
 
     /// The voice and Piper: (python, model), or why not.
@@ -670,8 +693,14 @@ pub fn speak(args: &[OsString]) -> i32 {
             buf.pop();
             buf.retain(|&b| b != 0);
             let line = plain(&buf, &map);
-            if line.is_empty() || s.voiced(&line) {
+            if line.is_empty() {
                 continue;
+            }
+            match s.voiced(&line) {
+                Voiced::Said => continue,
+                // the stopper took the pid file (Speak::stop) and may have written its own: left as it is
+                Voiced::Stopped(code) => return code,
+                Voiced::No => {}
             }
             let Ok((py, model)) = s.piper() else { continue };
             let wav = s.temp_wav();
@@ -709,11 +738,17 @@ pub fn speak(args: &[OsString]) -> i32 {
         s.make_run();
         s.stop();
         s.write_pid();
-        if s.voiced(&text) {
-            let _ = sh::rm_f(&s.pidfile);
-            return 0;
+        match s.voiced(&text) {
+            Voiced::Said => {
+                let _ = sh::rm_f(&s.pidfile);
+                return 0;
+            }
+            // the stopper took the pid file (Speak::stop) and may have written its own: left as it is
+            Voiced::Stopped(code) => return code,
+            Voiced::No => {
+                let _ = sh::rm_f(&s.pidfile);
+            }
         }
-        let _ = sh::rm_f(&s.pidfile);
     }
 
     let (py, model) = match s.piper() {
@@ -761,6 +796,17 @@ pub fn speak(args: &[OsString]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_voice_is_not_a_failed_one() {
+        assert_eq!(voiced_by(0), Voiced::Said);
+        for code in [129, 130, 143] {
+            assert_eq!(voiced_by(code), Voiced::Stopped(code));
+        }
+        for code in [1, 2, 127, 134, 137] {
+            assert_eq!(voiced_by(code), Voiced::No, "{code}: Piper speaks");
+        }
+    }
 
     #[test]
     fn whisper_output_is_one_clean_line() {

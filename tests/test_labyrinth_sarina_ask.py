@@ -95,6 +95,14 @@ class SarinaAsk(unittest.TestCase):
             self.assertEqual(r.returncode, 1, heard)
             self.assertIn("did not catch", r.stdout)
 
+    def test_a_question_that_starts_with_a_dash_is_asked_as_words(self):
+        # LAB-125: labyrinth-ask-sarina would read "-v ..." as its own option; after "--" every word is the question
+        out = os.path.join(tempfile.mkdtemp(), "args")
+        r = self.run_it(whisper="printf '%s\\n' '-v what time is it?'", ask='printf "%s\\n" "$@" > "$ARGS_OUT"; echo Noon.',
+                        env_extra={"ARGS_OUT": out, "LABYRINTH_TONE": "0"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(open(out).read().splitlines()[-2:], ["--", "-v what time is it?"])
+
     def test_answer_shows_what_was_heard_and_is_plain(self):
         r = self.run_it(whisper="echo ' What time is it? '")
         self.assertEqual(r.returncode, 0, r.stdout)
