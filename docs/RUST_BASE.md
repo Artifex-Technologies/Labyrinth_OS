@@ -1,10 +1,10 @@
 # Rust in the base system: coreutils and sudo, findutils and diffutils
 
-Labyrinth's own programs are Rust. Two base packages are swapped for Rust ones too, on Labyrinth and LykanOS alike:
+Labyrinth's own programs are Rust. Two base packages have Rust replacements too, packaged for Labyrinth and LykanOS alike:
 GNU coreutils (`ls`, `cp`, `mv`, `rm`, `sort`, `head`, `wc` and the rest) and sudo. Neither is my own rewrite: coreutils
 comes from uutils (Arch's `uutils-coreutils` package), sudo from sudo-rs (built here from its release). These are the only
 base packages the `[labyrinth]` repository replaces (CLAUDE.md, "The base system is not ours"). Nothing in either comes
-from CachyOS, so LykanOS, which takes no CachyOS packages, gets the same swap. Two more, findutils and diffutils, have
+from CachyOS, so LykanOS, which takes no CachyOS packages, can take the same ones. Two more, findutils and diffutils, have
 Rust packages too, which replace nothing: a machine takes them only when someone swaps them in by hand
 ([below](#findutils-and-diffutils-swapped-in-by-hand)).
 
@@ -13,8 +13,16 @@ Rust packages too, which replace nothing: a machine takes them only when someone
 | `labyrinth-coreutils-rs` | `coreutils` | links in `/usr/bin`, one for each of GNU coreutils 9.12's 102 programs, to uutils' single program (`uu-coreutils` from Arch's `uutils-coreutils`, which picks the tool by the name it was started as) |
 | `labyrinth-sudo-rs` | `sudo`, `sudo-rs` | sudo-rs 0.2.16 built from the release tag's source (`sudo`, setuid root, `sudoedit`, `visudo`), with `/etc/sudoers`, `/etc/pam.d/sudo`, `/etc/sudoers.d` and the time-stamp folder (`/run/sudo/ts`) |
 
-Both declare `replaces`, so `pacman -Syu` on any system that takes Labyrinth's packages offers the swap and makes it, also
-with `--noconfirm`.
+Both declare `replaces`, but an update does not make the swap by itself. `[labyrinth]` is the last repository, and
+`pacman -Syu` takes each installed package from the first repository that has a replacement for it or the package by name;
+Arch's and CachyOS's have `coreutils` and `sudo`, so `[labyrinth]`'s replacements are never reached. A new install has
+`labyrinth-sudo-rs` from the image's package list (`profile/packages.base`), so `sudo` works from its first start. Any
+other system takes a package by one explicit install, which asks to remove the one it replaces (`run0` in place of `sudo`
+on a system that has none):
+
+```bash
+sudo pacman -S labyrinth-sudo-rs labyrinth-coreutils-rs
+```
 
 ## Why
 
@@ -62,7 +70,9 @@ command and the folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has the details.
   the signed release tag, its checksum in the recipe.
 - **The swap, in throwaway Arch containers**, each with GNU coreutils and sudo installed, a user in wheel with a password,
   the wheel line enabled in `/etc/sudoers`, and a no-password rule in `/etc/sudoers.d`; `pacman -Syu --noconfirm` with a
-  test repository holding the two packages, and no CachyOS repository:
+  test repository holding the two packages, and no CachyOS repository. They check the swap itself; the update made it only
+  because the test repository came before Arch's (with `[labyrinth]` last, as shipped, `pacman -Syu` swaps nothing, as the
+  2026-12-17 runs below found):
   - **GNU sudo**: both replaced; `ls` and `sort` are uutils 0.12.0; the edited `/etc/sudoers` is byte for byte the one
     from before (the default as `.pacnew`); sudo with the user's password, `sudo -i` and the no-password rule work;
     `sort`, `date -d` and `-r`, `touch -d`, `stdbuf`, `wc`, `seq`, `tac`, `env -i`, `cp -a`, `mv`, `rm`, `mkdir -p`,
@@ -72,6 +82,14 @@ command and the folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has the details.
   - **CachyOS's sudo-rs installed before**: `pacman -Syu` replaces it with `labyrinth-sudo-rs`; the sudoers
     kept, sudo and the no-password rule work.
 - The first container run, before the install script put the sudoers back, showed why it must: the wheel user lost sudo.
+- **A new install** (2026-12-17, throwaway `archlinux:base` containers with `[labyrinth]` from the published repository,
+  listed last): one transaction (the image's build installs its whole list in one) naming `labyrinth-sudo-rs` and a
+  test package that depends on `sudo` installed `labyrinth-sudo-rs` 0.2.16 and not Arch's sudo, and `base-devel` (the
+  first build's tools) is met by it too. With the installer's rule (`%wheel ALL=(ALL:ALL) ALL` in
+  `/etc/sudoers.d`) `visudo -c` passed, a wheel user's sudo took the password and refused a wrong one, and a user outside
+  wheel was refused; with the live medium's rule (`NOPASSWD`) a wheel user's `sudo -n` worked. A system with Arch's sudo
+  kept it through `pacman -Syu`, and a package depending on `labyrinth-sudo-rs` by name made that update fail on the
+  conflict under `--noconfirm`: so the image's list names it, and nothing depends on it.
 
 ## Going back
 
@@ -154,7 +172,8 @@ So swapping findutils gave GNU's answers wherever I looked; swapping diffutils l
 ## Known limitations
 
 - `su` stays util-linux's: it is part of that package, which is not swapped.
-- The ISO carries GNU coreutils and sudo (pacman installs a package by its own name first); an installed system swaps
-  them at its first `pacman -Syu`.
+- The ISO's list names `labyrinth-sudo-rs` but not `labyrinth-coreutils-rs`, so a new install has GNU coreutils, and an
+  update never swaps either package in ([above](#rust-in-the-base-system-coreutils-and-sudo-findutils-and-diffutils)): a
+  system takes them by the explicit `pacman -S`.
 - `labyrinth-findutils-rs` and `labyrinth-diffutils-rs` have no manual pages or translations (uutils ships none):
   `man find` and `man diff` find nothing while they are installed.
