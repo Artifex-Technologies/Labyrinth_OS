@@ -11,7 +11,7 @@ Rust packages too, which replace nothing: a machine takes them only when someone
 | Package | Replaces | What it is |
 | --- | --- | --- |
 | `labyrinth-coreutils-rs` | `coreutils` | links in `/usr/bin`, one for each of GNU coreutils 9.12's 102 programs, to uutils' single program (`uu-coreutils` from Arch's `uutils-coreutils`, which picks the tool by the name it was started as) |
-| `labyrinth-sudo-rs` | `sudo`, `sudo-rs` | sudo-rs 0.2.15 built from the release tag's source (`sudo`, setuid root, `sudoedit`, `visudo`), with `/etc/sudoers`, `/etc/pam.d/sudo`, `/etc/sudoers.d` and the time-stamp folder (`/run/sudo/ts`) |
+| `labyrinth-sudo-rs` | `sudo`, `sudo-rs` | sudo-rs 0.2.16 built from the release tag's source (`sudo`, setuid root, `sudoedit`, `visudo`), with `/etc/sudoers`, `/etc/pam.d/sudo`, `/etc/sudoers.d` and the time-stamp folder (`/run/sudo/ts`) |
 
 Both declare `replaces`, so `pacman -Syu` on any system that takes Labyrinth's packages offers the swap and makes it, also
 with `--noconfirm`.
@@ -32,7 +32,7 @@ Arch's `sudo-rs` installs beside GNU sudo, as `sudo-rs` and `visudo-rs`, and rep
 and ships its own `/etc/sudoers` and `/etc/pam.d/sudo`, but it is CachyOS's, and LykanOS takes nothing from CachyOS; a
 package that relied on it made `pacman -Syu` fail outright on a system without CachyOS's repositories (I tried it). So
 `labyrinth-sudo-rs` builds sudo-rs itself, pinned like `yara-x`: the release tarball with its checksum, the release's own
-`Cargo.lock`. The `v0.2.15` tag is signed by an upstream maintainer. It replaces GNU sudo and either distribution's
+`Cargo.lock`. The `v0.2.16` tag is signed by an upstream maintainer. It replaces GNU sudo and either distribution's
 sudo-rs.
 
 The cost: sudo-rs's security releases reach installed systems only when the recipe is moved to them, not through Arch or
