@@ -58,7 +58,8 @@ token, the first sentence and the end.
 `labyrinth-sarina-speak [TEXT]` says it:
 
 - With the **voice service** running (its socket `$XDG_RUNTIME_DIR/labyrinth-sarina/voiced.sock` is there), through its
-  client, `sarina-voice speak-voiced`: Chatterbox Turbo, one sentence at a time (next section).
+  client, `sarina-voice speak-voiced`: Chatterbox Turbo, one sentence at a time (next section). If the client fails, Piper
+  says it instead; if it was stopped (it ends with 129, 130 or 143), nothing more is said.
 - Otherwise with **Piper**, a local neural voice: a wav in the private runtime folder, played with `pw-play` and deleted.
   The voice is the one chosen in Settings > Sarina > Voice (one line in `~/.config/labyrinth/sarina-voice`, or
   `LABYRINTH_SARINA_VOICE`; `en_US-amy-medium` by default). `LABYRINTH_SARINA_ENGINE=piper` uses Piper even when the service
@@ -148,7 +149,8 @@ the voice service frees the card after 10 idle minutes.
   plain and without thinking blocks; the tone hint and its switch; laughter, silence and whisper's stock phrases; a missing
   recording, whisper, model or model server; the voice model.
 - `tests/test_sarina_speak.py`: `labyrinth-sarina-speak` with a stand-in Piper and player: the text cleaned and played, the
-  chosen voice, bad and missing voices refused, empty and long text, `--to`, `--stop`, `--lines`, names as spelled.
+  chosen voice, bad and missing voices refused, empty and long text, `--to`, `--stop`, `--lines`, names as spelled, and
+  a stopped voice service's line not said again by Piper.
 - CI's `checks` workflow runs both against the debug build of `packages/tools`, after its `cargo test` (which has
   `sarina_voice.rs`'s own tests: whisper's output, the answer's lines, names, loudness, `--stop`).
 - In Yggdrasil, the panel's tests cover the tap (start and end a conversation), the 3-minute continuation, the end-of-speech
