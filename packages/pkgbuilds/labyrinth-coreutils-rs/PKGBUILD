@@ -1,24 +1,38 @@
-# GNU coreutils' programs from uutils (Rust, Arch's uutils-coreutils): each of GNU's 102 names in /usr/bin is a link to
-# uutils' one program, which picks the tool by the name it was started as. Replaces coreutils on every system that takes
-# Labyrinth's packages: one of the two base packages the [labyrinth] repository may replace (with sudo; CLAUDE.md,
-# docs/RUST_BASE.md). To go back: pacman -S coreutils (it conflicts with this package and takes its place).
+# Maintainer: Labyrinth OS
+#
+# GNU coreutils' programs from uutils (Rust), built here from the release's source: one program in /usr/bin under each of
+# GNU coreutils 9.12's 102 names. They are hard links, not symlinks: uutils picks the tool from the path it was started
+# from, and pkexec starts the file a symlink points to, so with symlinks `pkexec /usr/bin/true` ran no tool at all. Built
+# without uutils' openssl feature (Arch's uutils-coreutils links OpenSSL and depends on it without a version, so a partial
+# update could leave every coreutils name unable to start); the digests are uutils' pure-Rust ones. With Arch's other
+# feature, systemd-logind, for who, users and pinky. A manual page for each program (none for [, as GNU's), from uutils'
+# own uudoc.
+# It replaces coreutils: one of the two base packages the [labyrinth] repository may replace (with sudo; CLAUDE.md,
+# docs/RUST_BASE.md). [labyrinth] is the last repository, so pacman -Syu never makes the swap: a system takes it by an
+# explicit pacman -Syu labyrinth-coreutils-rs. To go back: pacman -S coreutils (it conflicts with this package).
+# Pinned like labyrinth-sudo-rs: a new uutils release is changed here by hand (pkgver and the checksum, pkgrel back to 1).
+# The epoch is there because the symlink package before it was 1.1.0.
 pkgname=labyrinth-coreutils-rs
-pkgver=1.0.0
+epoch=1
+pkgver=0.13.0
 pkgrel=1
 pkgdesc="The coreutils programs (ls, cp, mv, rm, sort...) from uutils, written in Rust"
-arch=('any')
-url="https://github.com/Artifex-Technologies/Labyrinth_OS"
-license=('MPL-2.0')
-depends=('uutils-coreutils>=0.12.0')
+arch=('x86_64')
+url='https://github.com/uutils/coreutils'
+license=('MIT')
+# libgcc, not the gcc-libs bundle: the program needs only libgcc_s (as Arch's uutils-coreutils)
+depends=('glibc' 'libgcc' 'systemd-libs')
+makedepends=('rust')
 provides=('coreutils')
 conflicts=('coreutils')
 replaces=('coreutils')
-# The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
-# which touch this recipe's folder (scripts/package-version.sh, docs/VERSIONING.md)
-. "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$startdir"
+# !lto: makepkg's -flto is for C and C++ only
+options=('!lto' '!debug')
+# the release tag's tarball (the 0.13.0 tag is not signed; the checksum pins the tarball checked on 2026-12-17)
+source=("coreutils-$pkgver.tar.gz::https://github.com/uutils/coreutils/archive/refs/tags/$pkgver.tar.gz")
+sha256sums=('5830c023555ea8e98505e8cfb09524d3097f427c5e58ef197a943e6cb73af9b0')
 
-# GNU coreutils 9.12's programs, all of which uutils 0.12 has (docs/RUST_BASE.md says how this was checked)
+# GNU coreutils 9.12's programs, all of which uutils 0.13 has (check() asks it)
 _tools=('[' b2sum base32 base64 basename basenc cat chgrp chmod chown chroot cksum comm cp csplit cut date dd df dir
   dircolors dirname du echo env expand expr factor false fmt fold groups head hostid id install join link ln logname ls
   md5sum mkdir mkfifo mknod mktemp mv nice nl nohup nproc numfmt od paste pathchk pinky pr printenv printf ptx pwd
@@ -26,10 +40,46 @@ _tools=('[' b2sum base32 base64 basename basenc cat chgrp chmod chown chroot cks
   stty sum sync tac tail tee test timeout touch tr true truncate tsort tty uname unexpand uniq unlink users vdir wc who
   whoami yes)
 
+# the cargo features: one per tool ('[' is test's), and logind for who, users and pinky
+_features() {
+  local t f=()
+  for t in "${_tools[@]}"; do [[ $t == '[' ]] || f+=("$t"); done
+  printf '%s ' "${f[@]}" feat_systemd_logind
+}
+
+prepare() {
+  cd "coreutils-$pkgver"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+# uucore embeds English and the builder's $LANG language, so LANG is unset: every build is English only
+build() {
+  cd "coreutils-$pkgver"
+  env -u LANG cargo build --release --locked --offline --no-default-features --features "$(_features)" --bin coreutils
+  env -u LANG cargo build --release --locked --offline --no-default-features --features "uudoc $(_features)" --bin uudoc
+}
+
+# the multicall program has every tool, answers as this release, sorts, and links no OpenSSL
+check() {
+  cd "coreutils-$pkgver"
+  local b=target/release/coreutils t
+  for t in "${_tools[@]}"; do
+    [[ $t == '[' ]] && continue
+    "$b" --list | grep -qx -- "$t" || { echo "uutils $pkgver has no $t" >&2; return 1; }
+  done
+  [[ $("$b" sort <<<$'b\na') == $'a\nb' ]]
+  "$b" ls --version | grep -q "$pkgver"
+  if readelf -d "$b" | grep -qE 'NEEDED.*(libssl|libcrypto)'; then echo "the program links OpenSSL" >&2; return 1; fi
+}
+
+# one file, its other 101 names hard links to it; the manual pages from uudoc
 package() {
-  install -dm755 "$pkgdir/usr/bin"
+  cd "coreutils-$pkgver"
+  install -Dm755 target/release/coreutils "$pkgdir/usr/bin/${_tools[1]}"
   local t
   for t in "${_tools[@]}"; do
-    ln -s uu-coreutils "$pkgdir/usr/bin/$t"
+    [[ $t == "${_tools[1]}" ]] || ln "$pkgdir/usr/bin/${_tools[1]}" "$pkgdir/usr/bin/$t"
+    [[ $t == '[' ]] || { install -dm755 "$pkgdir/usr/share/man/man1"; target/release/uudoc manpage "$t" >"$pkgdir/usr/share/man/man1/$t.1"; }
   done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

@@ -1,7 +1,8 @@
 //! Pinned upstream releases (LAB-41): the recipes built from a release on GitHub (a tag's source archive or a release's
-//! download: labyrinth-sudo-rs, yara-x, otf-opendyslexic) compared with that project's newest release, so a new one is
-//! noticed without anyone looking. `labyrinth-publish-repo pins` prints the comparison for this checkout (CI runs it weekly;
-//! exit code 1 when one is behind); the daily publish asks too and shows a notification once for each new release.
+//! download: labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x,
+//! otf-opendyslexic) compared with that project's newest release, so a new one is noticed without anyone looking.
+//! `labyrinth-publish-repo pins` prints the comparison for this checkout (CI runs it weekly; exit code 1 when one is
+//! behind); the daily publish asks too and shows a notification once for each new release.
 //!
 //! The newest release is the newest that is neither a draft nor a pre-release; for a project with only pre-releases (as
 //! OpenDyslexic on GitHub) the newest pre-release. GitHub is asked through curl, with GITHUB_TOKEN when it is set.

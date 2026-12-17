@@ -6,11 +6,11 @@ stand on their own have their own, like apps from the App Store.
 | What | Its version | Where the number lives |
 | --- | --- | --- |
 | Labyrinth OS, the system | the system version | `VERSION` in this repository |
-| Labyrinth's own packages (labyrinth-tools, labyrinth-distress, labyrinth-system-files, labyrinth-ollama-tuning, labyrinth-coreutils-rs) | the system version | the same file |
+| Labyrinth's own packages (labyrinth-tools, labyrinth-distress, labyrinth-system-files, labyrinth-ollama-tuning) | the system version | the same file |
 | Yggdrasil, the desktop: every package in its `packages/pkgbuilds`, and its apps in the store (2048, Sudoku, Timer, ...) | the system version, like Apple's built-in apps | `VERSION` in Yggdrasil, always the same as this repository's |
 | Heimdall, Limbo, Sarina, Kairos, Daedalus CAD, Saga, Icarus | each its own | `VERSION` in each one's repository |
 | labyrinth-keyring, yggdrasil-spell-packs | the date of the data they carry (the keys, the dictionaries' snapshot), as Arch's keyring does | their PKGBUILDs |
-| Someone else's program built from its release source (yara-x, labyrinth-sudo-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, the reading fonts) | the upstream release's version; `pkgrel` counts my rebuilds of that release | its PKGBUILD |
+| Someone else's program built from its release source (yara-x, labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, the reading fonts) | the upstream release's version; `pkgrel` counts my rebuilds of that release | its PKGBUILD |
 
 ## The numbers
 
@@ -23,6 +23,7 @@ stand on their own have their own, like apps from the App Store.
 Everything in between raises only the **build number**, which is pacman's `pkgrel`: `1.0.0-37` is the 37th build of 1.0.0. So the
 daily publish still reaches every installed system, and pacman always sees the newer build as an update. A release starts the
 build number again at 1 (`1.1.0-1`). The store's Yggdrasil apps carry `epoch=1`, so pacman shows them as `1:1.0.0-37`.
+`labyrinth-coreutils-rs` carries one too (`1:0.13.0-1`), since the package before it was 1.1.0.
 
 ## Where it shows
 
