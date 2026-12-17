@@ -45,8 +45,10 @@ Btrfs with zstd compression and the subvolumes `@`, `@home`, `@cache` and `@log`
 caches out; snapper takes snapshots of `@`, hourly and, through its pacman hook snap-pac, before and after every update, and
 grub-btrfs lists them in the boot menu, so a bad update rolls back from there (or with `labyrinth-rollback last-update`,
 [RESCUE.md](RESCUE.md)). GRUB is the boot loader because it reads Btrfs: the kernels live inside the snapshotted root, so a
-rollback never leaves kernel and modules out of step. Swap is zram, plus a swap file on its own subvolume for hibernation. The
-system partition is encrypted with LUKS2 by default.
+rollback never leaves kernel and modules out of step. Swap is zram, plus a swap file on its own subvolume (`/swap`) for
+hibernation. A snapshot leaves that subvolume out, so a rollback moves it into the system it puts back, as it does the snapshot
+collection. The swap file keeps its place on the disk, and so its resume offset. The system partition is encrypted with LUKS2
+by default.
 
 ## 5. Artifex apps
 

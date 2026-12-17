@@ -1,7 +1,11 @@
-//! labyrinth-rollback: puts the whole system back to a snapshot in one command, and undoes that. The bash script of the same name
-//! (profile/airootfs/usr/local/bin/labyrinth-rollback) with the same commands, options, output, log lines, calls and exit codes;
-//! its help is src/doc/labyrinth-rollback.txt. The layout it works on, and why it renames subvolumes by hand rather than through
-//! `snapper rollback`, is in the script's header.
+//! labyrinth-rollback: puts the whole system back to a snapshot in one command, and undoes that. It took over from a bash script
+//! of the same name with the same commands, options, output, log lines, calls and exit codes; its help is
+//! src/doc/labyrinth-rollback.txt.
+//!
+//! The layout is flat: the top of the btrfs partition holds @ (the system, mounted at /), @home, @cache and @log. @ holds two
+//! nested subvolumes that no snapshot of it covers: the snapshot collection (.snapshots) and the swap file's subvolume (swap, for
+//! hibernation). The boot loader and /etc/fstab name "@" directly, so `snapper rollback` (which changes the default subvolume)
+//! does not work here: the subvolumes are renamed by hand, and both nested ones move into the @ that is put back.
 //!
 //! mount, umount, btrfs, findmnt, lsblk, logger and cp are still those programs (each started with its arguments, never through a
 //! shell); the rest is done here: reading snapper's info.xml (the script's sed), the snapshot list's order (ls | grep | sort -n),
@@ -26,6 +30,9 @@ use std::fs;
 
 pub const DOC: &str = include_str!("doc/labyrinth-rollback.txt");
 const LOG: &str = "/var/log/labyrinth-rollback.log";
+/// The swap subvolume directly under @: labyrinth-install-bootfinish makes it for the hibernation swap file, which fstab names
+/// as /swap/swapfile and whose place on the disk the kernel line's resume_offset= gives.
+const SWAP: &str = "swap";
 
 #[derive(Default)]
 struct St {
@@ -360,22 +367,92 @@ fn mv(from: &str, to: &str) -> Res<()> {
     sh::rename_new(from, to).or_else(|e| die(&format!("could not move {from} to {to}: {e}")))
 }
 
-/// .snapshots from `from` into `to`. A snapshot of @ holds an empty folder where the nested .snapshots subvolume was.
-fn move_snapshots(from: &str, to: &str) -> Res<()> {
-    if !sh::is_dir(&format!("{from}/.snapshots")) {
+/// The nested subvolume `name` (directly under @) from `from` into `to`, by a rename: its files keep their place on the disk. A
+/// snapshot of @ holds an empty folder where a nested subvolume was; that folder is removed first. When `from` has no such
+/// subvolume (nothing there, or only such an empty folder), nothing moves. Err: why it did not move; it is still in `from`.
+fn move_nested(from: &str, to: &str, name: &str) -> Result<(), String> {
+    let src = format!("{from}/{name}");
+    if !is_subvol(&src) {
         return Ok(());
     }
-    let dst = format!("{to}/.snapshots");
+    let dst = format!("{to}/{name}");
     if sh::exists(&dst) {
+        // rmdir on an empty subvolume deletes it: only a plain empty folder is removed
         if is_subvol(&dst) {
-            return die(&format!("{dst} is already a subvolume; stopping before anything is mixed up"));
+            return Err(format!("{dst} is already a subvolume"));
         }
         if let Err(e) = fs::remove_dir(&dst) {
-            eprintln!("rmdir: failed to remove '{dst}': {}", crate::py::strerror(e.raw_os_error().unwrap_or(0)));
-            return die(&format!("{dst} is not empty; stopping"));
+            return Err(format!("{dst} could not be removed: {}", crate::py::strerror(e.raw_os_error().unwrap_or(0))));
         }
     }
-    mv(&format!("{from}/.snapshots"), &dst)
+    sh::rename_new(&src, &dst).map_err(|e| format!("could not move {src} to {dst}: {e}"))
+}
+
+/// The snapshot collection from `from` into `to`; when it cannot move, the command stops.
+fn move_snapshots(from: &str, to: &str) -> Res<()> {
+    move_nested(from, to, ".snapshots").or_else(|e| die(&format!("{e}; stopping before anything is mixed up")))
+}
+
+/// The swap subvolume from `from` (the system set aside as `kept` on `dev`) into `to`. The kernel renames a subvolume whose
+/// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on and
+/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits. The
+/// swap file is not needed to start, so when it cannot move the command goes on: it says where the file stays and how to move it.
+fn carry_swap(from: &str, to: &str, kept: &str, dev: &str) {
+    if let Err(e) = move_nested(from, to, SWAP) {
+        eprintln!("labyrinth-rollback: {e}");
+        eprint!("{}", swap_left(kept, dev));
+        note(&format!("the swap subvolume stays in {kept}: {e}"));
+    }
+}
+
+/// Where the swap file stays when its subvolume is in `kept` (on `dev`) and not in @, and how to move it by hand. The steps
+/// are commands alone on their lines, so they can be pasted as shown. `mv -T` renames onto @/swap itself: it replaces an empty
+/// folder and fails on one that is not empty, where a plain `mv` would move the subvolume into that folder.
+fn swap_left(kept: &str, dev: &str) -> String {
+    format!(
+        "The swap file stays in {kept}/{SWAP}/swapfile.\n\
+         The system starts without it and cannot hibernate until it is moved into @, and deleting {kept} would delete it too.\n\
+         To move it:\n\
+         \x20 mount -o subvolid=5 {dev} /mnt\n\
+         \x20 rmdir /mnt/@/{SWAP}\n\
+         \x20 mv -T /mnt/{kept}/{SWAP} /mnt/@/{SWAP}\n\
+         \x20 umount /mnt\n\
+         rmdir removes the empty folder a snapshot holds in place of /{SWAP}; when there is none, it says so, and that is fine.\n\
+         When rmdir or mv says the folder is not empty, /mnt/@/{SWAP} holds something else and nothing moves: look at it first.\n\
+         Move it; never copy it. A copy lies elsewhere on the disk, so the resume offset on the kernel line would not fit it.\n\
+         Once it is moved, the next start turns it on.\n"
+    )
+}
+
+/// When the system set aside as `kept` can be deleted, as the end of a rollback says it. `swap`: the swap file stayed in it,
+/// so it must move out first; deleting `kept` would delete it too.
+fn deletable(kept: &str, swap: bool) -> String {
+    let when = if swap { "everything works and the swap file is moved out of it as said above" } else { "everything works" };
+    format!("When {when}, {kept} can be deleted to free space (see the recovery guide); until then it is the way back.")
+}
+
+/// What moves into the system that boots next besides it, as the plan says it: the snapshot collection, and the swap
+/// subvolume when @ has one.
+fn carried(swap: bool) -> &'static str {
+    if swap {
+        "snapshot collection and the swap subvolume (/swap, for hibernation) move"
+    } else {
+        "snapshot collection moves"
+    }
+}
+
+/// The steps of a rollback to snapshot `n`, as they are shown before the question: `swap` when @ has the swap subvolume,
+/// `grub` when GRUB's modules must be carried over.
+fn plan(n: &str, kept: &str, swap: bool, grub: bool) -> Vec<String> {
+    let mut steps = vec![
+        format!("  1. the current system is kept as {kept}"),
+        format!("  2. a writable copy of snapshot {n} becomes the system"),
+        format!("  3. the {} into it", carried(swap)),
+    ];
+    if grub {
+        steps.push("  4. GRUB was reinstalled after this snapshot: the current GRUB files go into it".into());
+    }
+    steps
 }
 
 /// GRUB's boot loader on the EFI partition (in no snapshot) loads its modules from @/boot/grub: if grub-install ran after the
@@ -460,6 +537,12 @@ fn status(st: &mut St) -> Res<()> {
         say("No earlier systems are kept.");
     } else {
         say(&format!("Earlier systems kept (delete them when sure; see the recovery guide): {}", kept.join(" ")));
+        // a swap subvolume that could not move stays in a kept system until it is moved by hand
+        if !is_subvol(&format!("{}/@/{SWAP}", st.top)) {
+            for k in kept.iter().filter(|k| is_subvol(&format!("{}/{k}/{SWAP}", st.top))) {
+                print!("{}", swap_left(k, &st.device));
+            }
+        }
     }
     Ok(())
 }
@@ -480,6 +563,7 @@ fn rollback(st: &mut St) -> Res<()> {
         return die(&format!("{kept} already exists"));
     }
     let grub = grub_differs(&format!("{top}/@"), &snap);
+    let swap = is_subvol(&format!("{top}/@/{SWAP}"));
     let or = |s: &str, d: &str| if s.is_empty() { d.to_string() } else { s.to_string() };
     say(&format!(
         "Roll the system on {} back to snapshot {n} ({}, {}):",
@@ -487,11 +571,8 @@ fn rollback(st: &mut St) -> Res<()> {
         or(&date, "unknown date"),
         or(&desc, "no description")
     ));
-    say(&format!("  1. the current system is kept as {kept}"));
-    say(&format!("  2. a writable copy of snapshot {n} becomes the system"));
-    say("  3. the snapshot collection moves into it");
-    if grub {
-        say("  4. GRUB was reinstalled after this snapshot: the current GRUB files go into it");
+    for step in plan(&n, &kept, swap, grub) {
+        say(&step);
     }
     say("Your home folder, /var/cache and /var/log are not touched. 'labyrinth-rollback undo' reverses this.");
     if st.dry {
@@ -512,6 +593,7 @@ fn rollback(st: &mut St) -> Res<()> {
         return die(&format!("could not copy snapshot {n}; the system was put back as it was"));
     }
     move_snapshots(&format!("{top}/{kept}"), &format!("{top}/@"))?;
+    carry_swap(&format!("{top}/{kept}"), &format!("{top}/@"), &kept, &st.device);
     carry_grub(&format!("{top}/{kept}"), &format!("{top}/@"))?;
     let mark = format!("from snapshot {n} ({date}, {desc}) at {}; previous system: {kept}\n", sh::date("%Y-%m-%d %H:%M:%S"));
     if let Err(e) = sh::write(&format!("{top}/@/.labyrinth-rollback"), mark.as_bytes()) {
@@ -520,7 +602,7 @@ fn rollback(st: &mut St) -> Res<()> {
     unsafe { libc::sync() };
     note(&format!("rollback to snapshot {n} done"));
     say(&format!("Done. Restart to start the system as it was in snapshot {n}."));
-    say(&format!("When everything works, {kept} can be deleted to free space (see the recovery guide); until then it is the way back."));
+    say(&deletable(&kept, is_subvol(&format!("{top}/{kept}/{SWAP}"))));
     Ok(())
 }
 
@@ -532,7 +614,9 @@ fn undo(st: &mut St) -> Res<()> {
         None => return die("there is no earlier system to put back (no @broken-*)"),
     };
     let aside = format!("@rolled-back-{}", sh::date("%Y-%m-%d-%H%M%S"));
+    let swap = is_subvol(&format!("{top}/@/{SWAP}"));
     say(&format!("Put back {} as the system on {}; the current one is kept as {aside}.", sh::base(&last), st.device));
+    say(&format!("The {} back into {}.", carried(swap), sh::base(&last)));
     if st.dry {
         say("Dry run: nothing was changed.");
         return Ok(());
@@ -545,6 +629,7 @@ fn undo(st: &mut St) -> Res<()> {
     mv(&format!("{top}/@"), &format!("{top}/{aside}"))?;
     mv(&last, &format!("{top}/@"))?;
     move_snapshots(&format!("{top}/{aside}"), &format!("{top}/@"))?;
+    carry_swap(&format!("{top}/{aside}"), &format!("{top}/@"), &aside, &st.device);
     carry_grub(&format!("{top}/{aside}"), &format!("{top}/@"))?;
     if let Err(e) = sh::rm_f(&format!("{top}/@/.labyrinth-rollback")) {
         return die(&format!("could not remove {top}/@/.labyrinth-rollback: {e}"));
@@ -607,6 +692,67 @@ mod tests {
         for bad in ["2026-02-30 10:00:00", "2026-10-26 24:00:00", "2026-10-26 23:59:60", "yesterday", "", "2026-10-26 22"] {
             assert_eq!(local_time(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_plan_names_the_swap_subvolume_when_there_is_one() {
+        assert_eq!(
+            plan("7", "@broken-X", false, false),
+            [
+                "  1. the current system is kept as @broken-X",
+                "  2. a writable copy of snapshot 7 becomes the system",
+                "  3. the snapshot collection moves into it",
+            ]
+        );
+        let p = plan("7", "@broken-X", true, true);
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[2], "  3. the snapshot collection and the swap subvolume (/swap, for hibernation) move into it");
+        assert!(p[3].starts_with("  4. GRUB was reinstalled"), "{}", p[3]);
+    }
+
+    #[test]
+    fn a_swap_file_left_behind_is_said_with_the_way_to_move_it() {
+        let m = swap_left("@broken-2026-12-16-101500", "/dev/mapper/labyrinth-root");
+        assert!(m.starts_with("The swap file stays in @broken-2026-12-16-101500/swap/swapfile.\n"), "{m}");
+        assert!(m.contains("deleting @broken-2026-12-16-101500 would delete it too"), "{m}");
+        // the steps are the indented lines, each a command alone, so they paste as shown; mv -T never moves into a folder
+        let steps: Vec<&str> = m.lines().filter(|l| l.starts_with("  ")).collect();
+        assert_eq!(
+            steps,
+            [
+                "  mount -o subvolid=5 /dev/mapper/labyrinth-root /mnt",
+                "  rmdir /mnt/@/swap",
+                "  mv -T /mnt/@broken-2026-12-16-101500/swap /mnt/@/swap",
+                "  umount /mnt",
+            ]
+        );
+        assert!(m.contains("never copy it"), "{m}");
+        assert!(m.ends_with('\n'));
+    }
+
+    #[test]
+    fn a_kept_system_that_holds_the_swap_file_is_deletable_only_after_it_moves_out() {
+        assert_eq!(
+            deletable("@broken-X", false),
+            "When everything works, @broken-X can be deleted to free space (see the recovery guide); until then it is the way back."
+        );
+        assert_eq!(
+            deletable("@broken-X", true),
+            "When everything works and the swap file is moved out of it as said above, @broken-X can be deleted to free space \
+             (see the recovery guide); until then it is the way back."
+        );
+    }
+
+    #[test]
+    fn only_a_subvolume_moves() {
+        // plain folders, as a snapshot's empty folder in place of a subvolume is none: nothing moves and nothing is removed
+        let t = crate::testutil::TempDir::new();
+        fs::create_dir_all(t.p("old/swap")).unwrap();
+        fs::write(t.p("old/swap/swapfile"), "").unwrap();
+        fs::create_dir_all(t.p("new/swap")).unwrap();
+        assert_eq!(move_nested(&t.p("old"), &t.p("new"), "swap"), Ok(()));
+        assert!(sh::is_file(&t.p("old/swap/swapfile")));
+        assert!(sh::is_dir(&t.p("new/swap")));
     }
 
     #[test]
