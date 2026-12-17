@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # needs: root
-# Tests labyrinth-rollback on a throwaway btrfs image with Labyrinth's layout (@, @home, @/.snapshots/N/snapshot), never on a
-# real disk. The image is built without root (mkfs.btrfs --rootdir) and attached with udisksctl; only the tool itself runs as
-# root, through $SUDO (default sudo).
+# Tests labyrinth-rollback on a throwaway btrfs image with Labyrinth's layout (@, @home, @/.snapshots/N/snapshot, and @/swap
+# with a hibernation swap file), never on a real disk. The image is built without root (mkfs.btrfs --rootdir) and attached
+# with udisksctl; the tool, and btrfs, swapon and swapoff on the image's swap file, run as root through $SUDO (default sudo).
 #
 #   SUDO=sudo bash tests/test_labyrinth_rollback.sh [path/to/labyrinth-rollback]
 set -euo pipefail
@@ -12,9 +12,13 @@ TOOL=${1:-$(dirname "$0")/../packages/tools/target/release/labyrinth-rollback}
 SUDO=${SUDO:-sudo}
 W=$(mktemp -d)
 LOOP=""
+SWAPTOP=""   # the mounted top level while the image's swap file may be on
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok - $*"; }
 done_() {
+  if [[ -n $SWAPTOP ]]; then   # a check stopped while the swap file was on: off again, wherever it is now
+    for f in "$SWAPTOP"/@*/swap/swapfile; do $SUDO swapoff "$f" 2>/dev/null || true; done
+  fi
   if [[ -n $LOOP ]]; then
     udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null 2>&1 || true
     udisksctl loop-delete --no-user-interaction -b "$LOOP" >/dev/null 2>&1 || true
@@ -25,14 +29,15 @@ trap done_ EXIT
 
 info() { printf '<?xml version="1.0"?>\n<snapshot>\n  <type>single</type>\n  <num>%s</num>\n  <date>%s</date>\n  <description>%s</description>\n</snapshot>\n' "$1" "$2" "$3"; }
 
-# the layout: the system now, two snapshots of it, a home
+# the layout: the system now, two snapshots of it, a home; each snapshot has an empty folder where @'s nested subvolumes are
 R=$W/root
-mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@/.snapshots"
+mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@/.snapshots" "$R/@/swap"
 echo current >"$R/@/etc/marker"
 echo grub-now >"$R/@/boot/grub/x86_64-efi/normal.mod"
 echo "Sarina lives here" >"$R/@home/user/vault.md"
 for n in 1 2; do
-  mkdir -p "$R/@/.snapshots/$n/snapshot/etc" "$R/@/.snapshots/$n/snapshot/boot/grub/x86_64-efi" "$R/@/.snapshots/$n/snapshot/.snapshots"
+  s=$R/@/.snapshots/$n/snapshot
+  mkdir -p "$s/etc" "$s/boot/grub/x86_64-efi" "$s/.snapshots" "$s/swap"
   echo "snap$n" >"$R/@/.snapshots/$n/snapshot/etc/marker"
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
@@ -40,7 +45,8 @@ echo grub-old >"$R/@/.snapshots/2/snapshot/boot/grub/x86_64-efi/normal.mod"   # 
 info 1 "2026-10-26 22:00:01" "timeline" >"$R/@/.snapshots/1/info.xml"
 info 2 "2026-10-26 23:30:00" "before NVIDIA drivers" >"$R/@/.snapshots/2/info.xml"
 truncate -s 400M "$W/disk.img"
-mkfs.btrfs -q -L RBTEST --rootdir "$R" -u rw:@ -u rw:@home -u rw:@/.snapshots -u ro:@/.snapshots/1/snapshot -u ro:@/.snapshots/2/snapshot "$W/disk.img" >/dev/null
+mkfs.btrfs -q -L RBTEST --rootdir "$R" -u rw:@ -u rw:@home -u rw:@/.snapshots -u rw:@/swap -u ro:@/.snapshots/1/snapshot \
+  -u ro:@/.snapshots/2/snapshot "$W/disk.img" >/dev/null
 LOOP=$(udisksctl loop-setup --no-user-interaction -f "$W/disk.img" | grep -o '/dev/loop[0-9]*')
 [[ -b $LOOP ]] || fail "no loop device"
 udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null 2>&1 || true   # in case something mounted it
@@ -53,14 +59,32 @@ look() { # mount the top level as the user (udisks) to check the result, then un
   return $rc
 }
 
+# the swap file, made as labyrinth-install-bootfinish makes it (on the mounted btrfs), and its resume offset
+mkswap_() { $SUDO btrfs filesystem mkswapfile --size 16m "$1/@/swap/swapfile" >/dev/null; }
+offset() { $SUDO btrfs inspect-internal map-swapfile -r "$1/@/swap/swapfile"; }
+look mkswap_ || fail "could not make the swap file"
+OFF=$(look offset) && [[ $OFF =~ ^[0-9]+$ ]] || fail "no resume offset: ${OFF:-none}"
+# the swap subvolume is in @ (a subvolume's top folder is inode 256; a plain or a snapshot's empty folder is not), the kernel
+# takes the file as swap, and the file lies where it did, so the resume offset on the kernel line still fits
+check_swap() {
+  local m=$1
+  [[ $(stat -c %i "$m/@/swap") == 256 && -f $m/@/swap/swapfile ]] || { echo "the swap subvolume is not in @"; return 1; }
+  [[ $(offset "$m") == "$OFF" ]] || { echo "resume offset $(offset "$m"), was $OFF"; return 1; }
+  SWAPTOP=$m
+  $SUDO swapon "$m/@/swap/swapfile" || { echo "swapon refused the swap file"; return 1; }
+  $SUDO swapoff "$m/@/swap/swapfile" || { echo "swapoff failed"; return 1; }
+  SWAPTOP=""
+}
+
 out=$(T list)
 grep -q "before NVIDIA drivers" <<<"$out" && grep -qE '^1 .*timeline' <<<"$out" || fail "list: $out"
 pass "list shows both snapshots with their descriptions"
 
 out=$(T 2 --dry-run)
-grep -q "Dry run: nothing was changed" <<<"$out" && grep -q "GRUB was reinstalled" <<<"$out" || fail "dry run: $out"
+grep -q "Dry run: nothing was changed" <<<"$out" && grep -q "GRUB was reinstalled" <<<"$out" &&
+  grep -q "the swap subvolume" <<<"$out" || fail "dry run: $out"
 look bash -c '[[ $(cat "$0/@/etc/marker") == current ]] && ! compgen -G "$0/@broken-*" >/dev/null' || fail "dry run changed something"
-pass "dry run shows the plan (including the GRUB carry-over) and changes nothing"
+pass "dry run shows the plan (including the GRUB carry-over and the swap subvolume) and changes nothing"
 
 if T 2 </dev/null >/dev/null 2>&1; then fail "ran without --yes and without a terminal"; fi
 pass "refuses without --yes when there is no terminal"
@@ -74,12 +98,15 @@ check_rolled() {
   local b; b=$(compgen -G "$m/@broken-*" | head -1); [[ -n $b && $(cat "$b/etc/marker") == current ]] || { echo "broken copy missing"; return 1; }
   [[ -f $m/@/.snapshots/2/info.xml && -d $m/@/.snapshots/1/snapshot ]] || { echo "snapshots not moved"; return 1; }
   [[ ! -e $b/.snapshots ]] || { echo "snapshots left behind"; return 1; }
+  [[ ! -e $b/swap ]] || { echo "swap subvolume left behind"; return 1; }
+  check_swap "$m" || return 1
   [[ $(cat "$m/@/boot/grub/x86_64-efi/normal.mod") == grub-now ]] || { echo "grub not carried"; return 1; }
   [[ $(cat "$m/@home/user/vault.md") == "Sarina lives here" ]] || { echo "home touched"; return 1; }
   grep -q "from snapshot 2" "$m/@/.labyrinth-rollback" || { echo "no note"; return 1; }
 }
 look check_rolled || fail "after rollback"
 pass "rollback: snapshot 2 is the system, the old one kept, snapshots moved, GRUB carried over, home untouched"
+pass "rollback: the swap subvolume moved into @, swapon takes its file, and the resume offset is the same"
 
 out=$(T status)
 grep -q "from snapshot 2" <<<"$out" && grep -q "@broken-" <<<"$out" || fail "status: $out"
@@ -91,10 +118,13 @@ check_undone() {
   [[ $(cat "$m/@/etc/marker") == current ]] || return 1
   [[ -d $m/@/.snapshots/2/snapshot && ! -e $m/@/.labyrinth-rollback ]] || return 1
   compgen -G "$m/@rolled-back-*" >/dev/null || return 1
+  [[ ! -e $(compgen -G "$m/@rolled-back-*" | head -1)/swap ]] || return 1
+  check_swap "$m" || return 1
   ! compgen -G "$m/@broken-*" >/dev/null
 }
 look check_undone || fail "after undo"
 pass "undo puts the previous system back, keeps the rolled-back one aside"
+pass "undo: the swap subvolume moved back into @, swapon takes its file, and the resume offset is the same"
 
 # a rollback while @ is in use (mounted), as when it is run from the running system
 m2=$(udisksctl mount --no-user-interaction -b "$LOOP" -o subvol=@ 2>/dev/null | sed -n 's/.* at \(.*\)$/\1/p') || true
@@ -103,9 +133,70 @@ if [[ -n $m2 ]]; then
   T 1 --yes >/dev/null || fail "rollback while @ is mounted"
   [[ $(cat "$m2/etc/marker") == current ]] || fail "the running system changed under it"
   udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
-  look bash -c '[[ $(cat "$0/@/etc/marker") == snap1 ]]' || fail "after rollback while mounted"
+  look bash -c '[[ $(cat "$0/@/etc/marker") == snap1 && $(stat -c %i "$0/@/swap") == 256 ]]' ||
+    fail "after rollback while mounted"
   pass "rollback works while the system is running from @ (it keeps running; the change applies at the next start)"
 else
   echo "skip - could not mount @ through udisks to test a rollback while it is in use"
 fi
+
+# a snapshot, a rollback to it and the undo while the swap file is on, as on the running system. The snapshot is taken as
+# snapper takes one, so it holds empty folders (inode 2) where .snapshots and swap are. The kernel renames a subvolume whose
+# swap file is on (it refuses only to snapshot or delete one), so the file moves with the subvolume and stays on.
+sleep 1   # kept systems are named by the second
+SWAPTOP=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); SWAPTOP=${SWAPTOP%.}
+[[ -d $SWAPTOP/@ ]] || fail "could not mount the image's top level"
+m=$SWAPTOP
+$SUDO swapon "$m/@/swap/swapfile" || fail "swapon before the rollback"
+mkdir "$m/@/.snapshots/3"
+info 3 "2026-10-27 08:00:00" "with the swap file on" >"$m/@/.snapshots/3/info.xml"
+$SUDO btrfs subvolume snapshot -r "$m/@" "$m/@/.snapshots/3/snapshot" >/dev/null || fail "snapshot of @ with the swap file on"
+[[ $(stat -c %i "$m/@/.snapshots/3/snapshot/swap") == 2 ]] || fail "the snapshot has no empty folder in place of /swap"
+before=$(cat "$m/@/etc/marker")
+T 3 --yes >/dev/null || fail "rollback with the swap file on"
+grep -q "from snapshot 3" "$m/@/.labyrinth-rollback" || fail "rollback to 3 with the swap file on: no note"
+for d in .snapshots swap; do
+  [[ $(stat -c %i "$m/@/$d") == 256 ]] || fail "rollback with the swap file on: $d is not a subvolume in @"
+done
+[[ $(offset "$m") == "$OFF" ]] || fail "rollback with the swap file on: resume offset $(offset "$m"), was $OFF"
+T undo --yes >/dev/null || fail "undo with the swap file on"
+[[ $(cat "$m/@/etc/marker") == "$before" && ! -e $m/@/.labyrinth-rollback ]] || fail "undo with the swap file on"
+[[ $(stat -c %i "$m/@/swap") == 256 && $(offset "$m") == "$OFF" ]] ||
+  fail "undo with the swap file on: the swap subvolume is not in @ or its resume offset changed"
+# swapoff finds the swap area by the file: it works on @/swap/swapfile only if the file in use is that one
+$SUDO swapoff "$m/@/swap/swapfile" || fail "the swap file in use is not the one in @/swap"
+SWAPTOP=""
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+pass "rollback and undo with the swap file on: it moves in use, stays on, and its resume offset is unchanged"
+
+# a swap subvolume that cannot move: snapshot 4 holds a folder with a file in it where /swap is, so the rollback cannot remove
+# that folder. The rollback still finishes, and it and status say where the swap file stays and that deleting the kept system
+# would delete it too. The steps it prints run as written, with the image's top level for /mnt: mv -T refuses the folder while
+# it holds the file, rather than moving the subvolume into it, and moves the subvolume once the folder is empty.
+m=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); m=${m%.}
+[[ -d $m/@ ]] || fail "could not mount the image's top level"
+s=$m/@/.snapshots/4/snapshot
+mkdir "$m/@/.snapshots/4"
+info 4 "2026-10-27 09:00:00" "a file in /swap" >"$m/@/.snapshots/4/info.xml"
+$SUDO btrfs subvolume snapshot "$m/@" "$s" >/dev/null && $SUDO rmdir "$s/swap" && $SUDO mkdir "$s/swap" &&
+  $SUDO touch "$s/swap/leftover" || fail "snapshot 4 with a file in /swap"
+out=$(T 4 --yes 2>"$W/err") || fail "rollback when the swap subvolume cannot move: $(cat "$W/err")"
+b=$(compgen -G "$m/@broken-*" | tail -1); k=${b##*/}
+[[ $(stat -c %i "$b/swap") == 256 && -f $b/swap/swapfile && -f $m/@/swap/leftover ]] || fail "the swap subvolume left $k"
+grep -qF "The swap file stays in $k/swap/swapfile." "$W/err" && grep -qF "mv -T /mnt/$k/swap /mnt/@/swap" "$W/err" &&
+  grep -qF "the swap file is moved out of it" <<<"$out" || fail "the rollback did not say where the swap file stays: $out"
+out=$(T status)
+grep -qF "The swap file stays in $k/swap/swapfile." <<<"$out" && grep -qF "deleting $k would delete it too" <<<"$out" ||
+  fail "status does not say that $k holds the swap file: $out"
+steps=$(grep -E '^  (rmdir|mv) ' "$W/err" | sed "s|/mnt/|$m/|g")
+[[ $(wc -l <<<"$steps") == 2 ]] || fail "the printed steps: $steps"
+if $SUDO bash -c "$steps" 2>/dev/null; then fail "the printed steps moved the swap subvolume into a folder that is not empty"; fi
+[[ $(stat -c %i "$b/swap") == 256 && ! -e $m/@/swap/swap ]] || fail "the printed steps moved something while /swap held a file"
+$SUDO rm "$m/@/swap/leftover"
+$SUDO bash -c "$steps" || fail "the printed steps did not move the swap subvolume"
+[[ $(stat -c %i "$m/@/swap") == 256 && ! -e $b/swap && $(offset "$m") == "$OFF" ]] || fail "after the printed steps"
+out=$(T status)
+if grep -qF "The swap file stays" <<<"$out"; then fail "status still says the swap file stays: $out"; fi
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+pass "a swap subvolume that cannot move: the rollback finishes, it and status say so, and the printed steps move it safely"
 echo "all passed"

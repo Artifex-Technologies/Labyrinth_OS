@@ -70,6 +70,11 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    shows what it will do, and after a yes `labyrinth-rollback --device DEV --yes N` does it: the current system is kept as
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
    `--device` from the stick) puts the previous one back. Home folders, `/var/cache` and `/var/log` are not touched.
+   A snapshot leaves out the subvolumes nested in the system: the snapshot collection and `/swap`, which holds the swap file
+   for hibernation. So both move into the new system, and back again on undo. A move keeps the swap file in its place on the
+   disk, so the resume offset on the kernel line still fits. When `/swap` cannot move, the rollback still finishes: it says
+   where the swap file stays and how to move it by hand, and `labyrinth-rollback status` says it again. Until it is moved,
+   the system starts without it and cannot hibernate. Deleting the kept system before that would delete the swap file too.
 6. **A shell inside the installed system**: the system and all of its file systems on the same disk mounted as its
    `/etc/fstab` says (home, cache, log, EFI partition), then `arch-chroot`, as its root user. `exit` comes back to the rescue.
 7. **Restart.** Everything the rescue mounted is unmounted (`umount -R`; lazily when something still uses it) and the
