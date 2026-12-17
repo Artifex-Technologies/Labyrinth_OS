@@ -3,9 +3,10 @@
 # sudo from sudo-rs (Rust), built here from the Trifecta Tech Foundation's source and installed under the usual names
 # (sudo, sudoedit, visudo), with its own /etc/sudoers, /etc/pam.d/sudo and time-stamp folder. One package for Labyrinth
 # and LykanOS alike, from no distribution's build: Arch's sudo-rs installs only beside GNU sudo (as sudo-rs), and
-# CachyOS's, which replaces it, is not for LykanOS. It replaces sudo (and either sudo-rs), so pacman -Syu makes the swap
-# on every system that takes Labyrinth's packages: one of the two base packages the [labyrinth] repository may replace
-# (with coreutils; CLAUDE.md, docs/RUST_BASE.md). The install script keeps the system's own sudoers.
+# CachyOS's, which replaces it, is not for LykanOS. It replaces sudo (and either sudo-rs): one of the two base packages
+# the [labyrinth] repository may replace (with coreutils; CLAUDE.md, docs/RUST_BASE.md). [labyrinth] is the last
+# repository, so pacman -Syu never makes the swap: the image's package list names this package, and another system takes
+# it by an explicit pacman -S. The install script keeps the system's own sudoers.
 # Pinned like yara-x: a new sudo-rs release is changed here by hand (pkgver and the checksum, pkgrel back to 1); its
 # security fixes reach installed systems only then, so a newer upstream release is a reason to publish the same day.
 

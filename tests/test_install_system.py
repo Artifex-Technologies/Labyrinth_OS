@@ -648,5 +648,48 @@ class SnapshotsBeforeUpdates(unittest.TestCase):
         self.assertIn("snapper", depends, "labyrinth-tools' depends")
 
 
+
+class SudoOnEveryInstall(unittest.TestCase):
+    """LAB-135: every install has `sudo`, from labyrinth-sudo-rs (docs/RUST_BASE.md), not only run0. [labyrinth] is the last
+    repository (decided 2026-12-02), so its replaces never reach a package an earlier repository has by name: the image's
+    list must name it. Reads the files only."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_image_lists_it_and_not_arch_s_sudo(self):
+        for name in ("packages.base", "packages.x86_64"):
+            listed = [l for l in self.read("profile", name).split("\n") if l and not l.startswith("#")]
+            self.assertIn("labyrinth-sudo-rs", listed, name)
+            self.assertNotIn("sudo", listed, f"{name}: Arch's sudo conflicts with it")
+
+    def test_the_iso_build_makes_it(self):
+        # the ISO's local repository leaves out what NOT_ON_THE_ISO names; a package the list names must not be there
+        build = self.read("packages", "publish-repo", "src", "build.rs")
+        skipped = re.search(r'pub const NOT_ON_THE_ISO: &str = "([^"]*)";', build).group(1).split()
+        self.assertNotIn("labyrinth-sudo-rs", skipped)
+
+    def test_it_stands_in_for_sudo(self):
+        # what depends on sudo (base-devel, the agent tools' visudo) is met by it, and it takes Arch's sudo's place
+        recipe = self.read("packages", "pkgbuilds", "labyrinth-sudo-rs", "PKGBUILD")
+        for key in ("provides", "conflicts", "replaces"):
+            m = re.search(rf"(?m)^{key}=\(([^)]*)\)", recipe)
+            self.assertIsNotNone(m, key)
+            self.assertIn("sudo", shlex.split(m.group(1)), key)
+
+    def test_nothing_the_install_runs_removes_it(self):
+        # the install's clean-up takes only the live medium's own rule (sudoers.d/00-live-nopasswd): no other sudo file (the
+        # sudoers, its folder, /etc/pam.d/sudo) and never the package; the drivers' clean-up names none of them
+        expected = {"install_cleanup.rs": {"/etc/sudoers.d/00-live-nopasswd"}, "hardware.rs": set(), "gpu.rs": set()}
+        for name, named in expected.items():
+            source = self.read("packages", "tools", "src", name)
+            self.assertEqual(set(re.findall(r'"([^"\n]*sudo[^"\n]*)"', source)), named, name)
+        with open(COMPONENTS, encoding="utf-8") as f:
+            for c in json.load(f)["components"]:
+                self.assertNotIn("labyrinth-sudo-rs", json.dumps(c), c["id"])
+                self.assertNotIn('"sudo"', json.dumps(c), c["id"])
+
+
 if __name__ == "__main__":
     unittest.main()
