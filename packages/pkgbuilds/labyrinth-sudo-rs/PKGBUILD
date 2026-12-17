@@ -10,7 +10,7 @@
 # security fixes reach installed systems only then, so a newer upstream release is a reason to publish the same day.
 
 pkgname=labyrinth-sudo-rs
-pkgver=0.2.15
+pkgver=0.2.16
 pkgrel=1
 pkgdesc="sudo from sudo-rs, written in Rust, under the usual names"
 arch=('x86_64')
@@ -25,10 +25,10 @@ backup=('etc/sudoers' 'etc/pam.d/sudo')
 install=labyrinth-sudo-rs.install
 # !lto: makepkg's -flto is for C and C++ only
 options=('!lto' '!debug')
-# the release tag's tarball (the v0.2.15 tag is signed by an upstream maintainer; GitHub showed it verified on 2026-11-19)
+# the release tag's tarball (the v0.2.16 tag is signed by an upstream maintainer; GitHub showed it verified on 2026-12-16)
 source=("sudo-rs-$pkgver.tar.gz::https://github.com/trifectatechfoundation/sudo-rs/archive/refs/tags/v$pkgver.tar.gz"
         'sudoers' 'sudo.pam' 'sudo.tmpfiles')
-sha256sums=('ae857c3cde962a1ade2b981f7e01cf95e9fa05d5c5f95f94cf5f35394c1bf899'
+sha256sums=('e83946d99e36bfa08e3dadd011686b680b2b2be8c820c67b799c9b52f53e3e4d'
             'afaae60836f65e9c145e243b4a757e97922500befef7e31c121a9c9be9292553'
             'd1738818070684a5d2c9b26224906aad69a4fea77aabd960fc2675aee2df1fa2'
             '3e85ae9aeabd6f74d6e0d36ee39fa30d08741118540010bc52c95dbc85f2d76a')
