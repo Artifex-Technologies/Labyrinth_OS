@@ -1,7 +1,7 @@
 //! labyrinth-selfcheck: is the desktop in a sane state (the session against its packages' upgrades, the kernel, AppArmor, the screens
 //! and the panel, the login screen, who serves notifications, Labyrinth's services, Heimdall and its file-integrity list)? Read-only.
 //! The Python script of the same name with the same option (--quiet), checks, order, output and exit codes (1 on a FAIL, 2 on a
-//! warning); its help text is src/doc/labyrinth-selfcheck.txt.
+//! warning); its help text is src/doc/labyrinth-selfcheck.txt, printed by -h and --help.
 //!
 //! The desktop it checks is Yggdrasil on its own compositor: the session's age is the compositor's, its packages are
 //! yggdrasil-compositor and yggdrasil-session-base, and the screens are the compositor's own list
@@ -450,6 +450,10 @@ pub fn worst(results: &[(Status, String, String)]) -> i32 {
 }
 
 pub fn main(argv: &[String]) -> i32 {
+    if argv.iter().skip(1).any(|a| a == "-h" || a == "--help") {
+        print!("{DOC}");
+        return 0;
+    }
     if argv.iter().skip(1).any(|a| a == "--fix-apparmor") {
         return apparmor::fix_main();
     }
