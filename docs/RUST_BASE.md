@@ -18,10 +18,12 @@ Both declare `replaces`, but an update does not make the swap by itself. `[labyr
 Arch's and CachyOS's have `coreutils` and `sudo`, so `[labyrinth]`'s replacements are never reached. A new install has
 `labyrinth-sudo-rs` from the image's package list (`profile/packages.base`), so `sudo` works from its first start. Any
 other system takes a package by one explicit install, which asks to remove the one it replaces (`run0` in place of `sudo`
-on a system that has none):
+on a system that has none). It goes with a full update (`-Syu`): Arch's `uutils-coreutils` depends on `openssl` without a
+version, so taken alone after a refresh it can arrive built against a newer OpenSSL than the system has, and then no
+coreutils program starts:
 
 ```bash
-sudo pacman -S labyrinth-sudo-rs labyrinth-coreutils-rs
+sudo pacman -Syu labyrinth-sudo-rs labyrinth-coreutils-rs
 ```
 
 ## Why
