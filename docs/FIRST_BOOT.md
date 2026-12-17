@@ -117,6 +117,7 @@ locked), GRUB with Labyrinth's menu, snapper, zram and a swap file for hibernati
 - `systemctl is-system-running` says `running`; `systemctl --failed` lists nothing. A failed `yggdrasil-secure-boot-enroll.service` means the Secure Boot keys were not enrolled: leave Secure Boot off, and restore the firmware's factory keys ("restore factory keys" or "install default keys") as section 2 says, so that the firmware is not left in setup mode.
 - No live leftovers: `ls /etc/sudoers.d` has no `00-live-nopasswd`, `/etc/greetd` has no `live.toml`, and there is no `live` user.
 - **sudo:** `sudo --version` says sudo-rs, `sudo -v` takes your password, and `pacman -Q sudo` names labyrinth-sudo-rs.
+- **coreutils:** `ls --version` says uutils coreutils, `pacman -Q coreutils` names labyrinth-coreutils-rs, and `pkexec /usr/bin/true` takes your password and ends without an error (Settings asks for passwords that way).
 - **Firewall:** `sudo ufw status` says active, incoming denied, outgoing allowed. Settings > Firewall shows the same.
 - **AppArmor:** `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says "AppArmor: on: 0 profiles in enforce mode" with how many
   are loaded in complain mode (the apparmor package's profiles that would enforce load in complain mode,

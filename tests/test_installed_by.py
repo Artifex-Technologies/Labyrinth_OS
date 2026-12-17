@@ -21,9 +21,6 @@ ELSEWHERE = {
     # coreutils and sudo), so they are swapped in on purpose with pacman -S (docs/RUST_BASE.md)
     "labyrinth-findutils-rs": "swapped in by hand (pacman -S)",
     "labyrinth-diffutils-rs": "swapped in by hand (pacman -S)",
-    # replaces coreutils, but [labyrinth] is the last repository, so an update never makes that swap (docs/RUST_BASE.md):
-    # a system takes it with pacman -Syu labyrinth-coreutils-rs until the ISO's list names it
-    "labyrinth-coreutils-rs": "swapped in by hand (pacman -Syu)",
 }
 
 

@@ -45,8 +45,8 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
   publish.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.
 - The ISO's build (`build`) leaves out what is not on the ISO unless named (`LABYRINTH_SKIP`, default
-  `daedalus-cad-git icarus-git yara-x labyrinth-coreutils-rs labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs
-  every package and the database (`LABYRINTH_UNSIGNED=1` without the key).
+  `daedalus-cad-git icarus-git yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
+  database (`LABYRINTH_UNSIGNED=1` without the key).
 
 ## Installing and running it
 
