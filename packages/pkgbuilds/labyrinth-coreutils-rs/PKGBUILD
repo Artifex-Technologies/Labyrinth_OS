@@ -8,8 +8,9 @@
 # feature, systemd-logind, for who, users and pinky. A manual page for each program (none for [, as GNU's), from uutils'
 # own uudoc.
 # It replaces coreutils: one of the two base packages the [labyrinth] repository may replace (with sudo; CLAUDE.md,
-# docs/RUST_BASE.md). [labyrinth] is the last repository, so pacman -Syu never makes the swap: a system takes it by an
-# explicit pacman -Syu labyrinth-coreutils-rs. To go back: pacman -S coreutils (it conflicts with this package).
+# docs/RUST_BASE.md). [labyrinth] is the last repository, so pacman -Syu never makes the swap: the image's package list
+# names this package, and another system takes it by an explicit pacman -Syu labyrinth-coreutils-rs. To go back:
+# pacman -S coreutils (it conflicts with this package).
 # Pinned like labyrinth-sudo-rs: a new uutils release is changed here by hand (pkgver and the checksum, pkgrel back to 1).
 # The epoch is there because the symlink package before it was 1.1.0.
 pkgname=labyrinth-coreutils-rs

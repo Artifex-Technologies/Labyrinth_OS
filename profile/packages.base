@@ -118,10 +118,12 @@ liki-icon-theme
 labyrinth-keyring
 # the ISO's own system files, so updates refresh them (packages/pkgbuilds/labyrinth-system-files)
 labyrinth-system-files
-# sudo from sudo-rs (Rust), built here (docs/RUST_BASE.md), so every install has `sudo`, not only run0. Named here because
-# [labyrinth] is the last repository: its replaces never reach a package an earlier one has by name, so a system that
-# lacks it takes it by an explicit pacman -S. Arch's sudo is not listed (they conflict)
+# sudo from sudo-rs and coreutils from uutils (Rust), both built here (docs/RUST_BASE.md), so every install has `sudo`, not
+# only run0, and the Rust coreutils. Named here because [labyrinth] is the last repository: its replaces never reach a
+# package an earlier one has by name, so a system that lacks them takes them by an explicit pacman -Syu. Arch's sudo and GNU
+# coreutils are not listed (they conflict); what depends on coreutils (base) is met by labyrinth-coreutils-rs's provides
 labyrinth-sudo-rs
+labyrinth-coreutils-rs
 # the AUR helper: Agora installs AUR apps (Proton Pass, Proton Mail, VS Code...) and takes their updates with it
 yay
 # what the desktop's own programs use: screenshots, the clipboard, media keys, the browser

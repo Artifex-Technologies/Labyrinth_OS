@@ -16,9 +16,9 @@ Rust packages too, which replace nothing: a machine takes them only when someone
 Both declare `replaces`, but an update does not make the swap by itself. `[labyrinth]` is the last repository, and
 `pacman -Syu` takes each installed package from the first repository that has a replacement for it or the package by name;
 Arch's and CachyOS's have `coreutils` and `sudo`, so `[labyrinth]`'s replacements are never reached. A new install has
-`labyrinth-sudo-rs` from the image's package list (`profile/packages.base`), so `sudo` works from its first start. Any
-other system takes a package by one explicit install, which asks to remove the one it replaces (`run0` in place of `sudo`
-on a system that has none). It goes with a full update (`-Syu`), as any install on Arch should: a package taken alone
+both from the image's package list (`profile/packages.base`), so `sudo` works from its first start and its coreutils are
+the Rust ones, as I decided on 2026-12-02. Any other system takes a package by one explicit install, which asks to remove
+the one it replaces (`run0` in place of `sudo` on a system that has none). It goes with a full update (`-Syu`), as any install on Arch should: a package taken alone
 after a refresh can arrive built against newer libraries than the system has:
 
 ```bash
@@ -227,9 +227,8 @@ So swapping findutils gave GNU's answers wherever I looked; swapping diffutils l
 ## Known limitations
 
 - `su` stays util-linux's: it is part of that package, which is not swapped.
-- The ISO's list names `labyrinth-sudo-rs` but not `labyrinth-coreutils-rs`, so a new install has GNU coreutils, and an
-  update never swaps either package in ([above](#rust-in-the-base-system-coreutils-and-sudo-findutils-and-diffutils)): a
-  system takes them by the explicit `pacman -Syu` above.
+- An update never swaps either package in ([above](#rust-in-the-base-system-coreutils-and-sudo-findutils-and-diffutils)):
+  a system installed from an image that did not list them takes them by the explicit `pacman -Syu` above.
 - A coreutils program starts in about twice GNU's time, which adds one to three seconds to each boot image mkinitcpio
   makes ([above](#how-it-was-checked)).
 - Where uutils 0.13.0 still behaves differently from GNU (none of it breaks a Labyrinth step): `mv` to another filesystem

@@ -11,8 +11,8 @@ tell the other side.
   `SigLevel = Required`; every package and the database are signed with the Labyrinth key (`labyrinth-keyring`). A package of
   the same name in Arch's or CachyOS's repositories always wins. It holds replacements for two base packages, for LykanOS
   too: `coreutils` (`labyrinth-coreutils-rs`) and `sudo` (`labyrinth-sudo-rs`), their packaged Rust versions; no others.
-  Because those names win, an update never makes the swap: an image's package list names a replacement, or a system takes
-  it by an explicit `pacman -S` ([RUST_BASE.md](RUST_BASE.md)).
+  Because those names win, an update never makes the swap: an image's package list names a replacement (Labyrinth's names
+  both), or a system takes it by an explicit `pacman -Syu` ([RUST_BASE.md](RUST_BASE.md)).
 - **Who uses it:** every installed Labyrinth system and Agora's updates; LykanOS (its ISO and installs take Sarina, Heimdall,
   Limbo and the desktop from it); Limbo's analysis image (`yara-x`, fetched on the host).
 - **Where:** `docs/PACKAGE_REPO.md`; `packages/publish-repo` (`labyrinth-publish-repo`); `packages/pkgbuilds/labyrinth-keyring`;

@@ -6,7 +6,7 @@
 # CachyOS's, which replaces it, is not for LykanOS. It replaces sudo (and either sudo-rs): one of the two base packages
 # the [labyrinth] repository may replace (with coreutils; CLAUDE.md, docs/RUST_BASE.md). [labyrinth] is the last
 # repository, so pacman -Syu never makes the swap: the image's package list names this package, and another system takes
-# it by an explicit pacman -S. The install script keeps the system's own sudoers.
+# it by an explicit pacman -Syu labyrinth-sudo-rs. The install script keeps the system's own sudoers.
 # Pinned like yara-x: a new sudo-rs release is changed here by hand (pkgver and the checksum, pkgrel back to 1); its
 # security fixes reach installed systems only then, so a newer upstream release is a reason to publish the same day.
 
