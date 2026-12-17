@@ -2,7 +2,7 @@
 
 Labyrinth's own programs are Rust. Two base packages have Rust replacements too, packaged for Labyrinth and LykanOS alike:
 GNU coreutils (`ls`, `cp`, `mv`, `rm`, `sort`, `head`, `wc` and the rest) and sudo. Neither is my own rewrite: coreutils
-comes from uutils (Arch's `uutils-coreutils` package), sudo from sudo-rs (built here from its release). These are the only
+comes from uutils, sudo from sudo-rs, each built here from its release. These are the only
 base packages the `[labyrinth]` repository replaces (CLAUDE.md, "The base system is not ours"). Nothing in either comes
 from CachyOS, so LykanOS, which takes no CachyOS packages, can take the same ones. Two more, findutils and diffutils, have
 Rust packages too, which replace nothing: a machine takes them only when someone swaps them in by hand
@@ -10,7 +10,7 @@ Rust packages too, which replace nothing: a machine takes them only when someone
 
 | Package | Replaces | What it is |
 | --- | --- | --- |
-| `labyrinth-coreutils-rs` | `coreutils` | links in `/usr/bin`, one for each of GNU coreutils 9.12's 102 programs, to uutils' single program (`uu-coreutils` from Arch's `uutils-coreutils`, which picks the tool by the name it was started as) |
+| `labyrinth-coreutils-rs` | `coreutils` | uutils 0.13.0 built from the release's source: one program in `/usr/bin` under each of GNU coreutils 9.12's 102 names (hard links, so each name started by its path runs its own tool), with GNU's set of manual pages |
 | `labyrinth-sudo-rs` | `sudo`, `sudo-rs` | sudo-rs 0.2.16 built from the release tag's source (`sudo`, setuid root, `sudoedit`, `visudo`), with `/etc/sudoers`, `/etc/pam.d/sudo`, `/etc/sudoers.d` and the time-stamp folder (`/run/sudo/ts`) |
 
 Both declare `replaces`, but an update does not make the swap by itself. `[labyrinth]` is the last repository, and
@@ -18,9 +18,8 @@ Both declare `replaces`, but an update does not make the swap by itself. `[labyr
 Arch's and CachyOS's have `coreutils` and `sudo`, so `[labyrinth]`'s replacements are never reached. A new install has
 `labyrinth-sudo-rs` from the image's package list (`profile/packages.base`), so `sudo` works from its first start. Any
 other system takes a package by one explicit install, which asks to remove the one it replaces (`run0` in place of `sudo`
-on a system that has none). It goes with a full update (`-Syu`): Arch's `uutils-coreutils` depends on `openssl` without a
-version, so taken alone after a refresh it can arrive built against a newer OpenSSL than the system has, and then no
-coreutils program starts:
+on a system that has none). It goes with a full update (`-Syu`), as any install on Arch should: a package taken alone
+after a refresh can arrive built against newer libraries than the system has:
 
 ```bash
 sudo pacman -Syu labyrinth-sudo-rs labyrinth-coreutils-rs
@@ -64,17 +63,50 @@ recorded by `labyrinth-agent-rec` (labyrinth-tools) instead, the one program the
 kernel audit rule for every program those sessions start; every command is also in sudo's journal lines with the user, the
 command and the folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has the details.
 
+## Why coreutils is built here
+
+The first `labyrinth-coreutils-rs` was 102 symlinks to Arch's `uutils-coreutils` (`/usr/bin/uu-coreutils`). Two things
+were wrong with that, both found on 2026-12-17 by comparing it with GNU's (every coreutils call in the image's build and
+the install, traced, and the installed system's uses through test scripts):
+
+- **pkexec ran the wrong tool.** uutils picks the tool from the path it was started from, and pkexec starts the file a
+  symlink points to, so `pkexec /usr/bin/true` ran `uu-coreutils` with no tool named and failed ("coreutils: missing
+  argument"), as did every other coreutils name through pkexec (Settings > Apps > Clear data among them). sudo, run0 and
+  systemd keep the path they were given, so only pkexec showed it. Hard links have no target to resolve: each name is the
+  program itself.
+- **Every coreutils program depended on OpenSSL.** Arch builds uutils with its `openssl` feature (OpenSSL's digests for
+  the `*sum` tools) and declares `openssl` without a version, so a partial update could leave `ls`, `cp` and the rest
+  unable to start, and with them every pacman hook and boot-image build. This build leaves that feature off: the digests
+  are the pure-Rust ones. They give the same sums and are a little slower: `sha256sum` takes about 1.5 times as long as
+  OpenSSL's on a processor without SHA instructions (`sha1sum`, `sha224sum` and `sha256sum` use them where it has them).
+  It keeps Arch's other feature, systemd-logind, for `who`, `users` and `pinky`.
+
+It is pinned like sudo-rs: the release tarball with its checksum, the release's own `Cargo.lock`. The `0.13.0` tag is not
+signed; the checksum pins the tarball I checked. Its version carries an epoch (`1:0.13.0`), since the symlink package
+was 1.1.0, so an update takes it. A system that had the symlink package finishes the swap by removing Arch's
+`uutils-coreutils`, which nothing needs any more:
+
+```bash
+sudo pacman -Rns uutils-coreutils
+```
+
+Until then the new program reads that package's translations in `/usr/share/locales` (uutils looks there before its own
+English): under French, Spanish, Brazilian Portuguese and some other languages, a few messages come out in 0.12.0's
+wording, with `{$error}` where a value belongs. `pacman -Qdt` lists the package only where it came in for the symlink
+package; where it was installed by name, it stays until removed.
+
 ## How it was checked
 
 - **Every coreutils program is there.** All 102 names of GNU coreutils 9.12 (`pacman -Ql coreutils`), and nothing else,
-  are in the package; uutils 0.12.0's program answered `--version` as uutils under each of them.
-- **The packages are the real ones.** Arch's `uutils-coreutils` checked against pacman's keyring; sudo-rs's source from
-  the signed release tag, its checksum in the recipe.
-- **The swap, in throwaway Arch containers**, each with GNU coreutils and sudo installed, a user in wheel with a password,
-  the wheel line enabled in `/etc/sudoers`, and a no-password rule in `/etc/sudoers.d`; `pacman -Syu --noconfirm` with a
-  test repository holding the two packages, and no CachyOS repository. They check the swap itself; the update made it only
-  because the test repository came before Arch's (with `[labyrinth]` last, as shipped, `pacman -Syu` swaps nothing, as the
-  2026-12-17 runs below found):
+  are in the package, one file with 102 links; 101 answer `--version` as uutils 0.13.0 (`test --version` prints nothing,
+  as GNU's does).
+- **The packages are the real ones.** uutils' source from the 0.13.0 release tarball and sudo-rs's from the signed
+  release tag, each with its checksum in the recipe.
+- **The swap, in throwaway Arch containers** (with the first, symlink package: uutils 0.12.0), each with GNU coreutils
+  and sudo installed, a user in wheel with a password, the wheel line enabled in `/etc/sudoers`, and a no-password rule in
+  `/etc/sudoers.d`; `pacman -Syu --noconfirm` with a test repository holding the two packages, and no CachyOS repository.
+  They check the swap itself; the update made it only because the test repository came before Arch's (with `[labyrinth]`
+  last, as shipped, `pacman -Syu` swaps nothing, as the 2026-12-17 runs below found):
   - **GNU sudo**: both replaced; `ls` and `sort` are uutils 0.12.0; the edited `/etc/sudoers` is byte for byte the one
     from before (the default as `.pacnew`); sudo with the user's password, `sudo -i` and the no-password rule work;
     `sort`, `date -d` and `-r`, `touch -d`, `stdbuf`, `wc`, `seq`, `tac`, `env -i`, `cp -a`, `mv`, `rm`, `mkdir -p`,
@@ -92,6 +124,27 @@ command and the folder. [AGENT_ACCOUNT.md](AGENT_ACCOUNT.md) has the details.
   wheel was refused; with the live medium's rule (`NOPASSWD`) a wheel user's `sudo -n` worked. A system with Arch's sudo
   kept it through `pacman -Syu`, and a package depending on `labyrinth-sudo-rs` by name made that update fail on the
   conflict under `--noconfirm`: so the image's list names it, and nothing depends on it.
+- **The coreutils built here** (uutils 0.13.0, 2026-12-17, throwaway containers, each result against GNU coreutils 9.12):
+  - **pkexec**: as root, each of the 102 names through pkexec gave the same exit code and first line as started directly,
+    and as a user a polkit rule allows (the way Settings uses it), `tee`, `true`, `id` and `ls` worked; with the symlink
+    package, no name ran through pkexec. sudo, sudo-rs, run0 and systemd-run work too.
+  - **The image's build**: a traced build of the image's root (its package list, then the live medium's steps) made
+    12,690 coreutils calls, each with the same arguments, folder and exit code as GNU's. The boot images, both kernels'
+    and the microcode, are GNU's byte for byte; the symlink package's were not (its `cp -l --parents` failed, and the copy
+    mkinitcpio fell back to gave folders other modes). mkarchiso, run on a small root, made the same ISO with the build
+    machine's own coreutils swapped.
+  - **The install**: the installer's steps (the live medium's clean-up, the users, `chown -R LOGIN:`, three boot images,
+    grub-mkconfig with grub-btrfs and os-prober, sbctl's signing) gave the same 34 exit codes, and the same files apart
+    from random keys, names and times. `mktemp` with an empty `TMPDIR` and `chown LOGIN:`, both different at 0.12.0, give
+    GNU's results.
+  - **Updating and going back**: in a container running systemd and polkit, `pacman -Syu --noconfirm` took 1:0.13.0-1
+    over the published 1.1.0-1 in one transaction (the test repository listed before `[labyrinth]`).
+    `pacman -Rns uutils-coreutils` then removed Arch's package and nothing else, and `pacman -S coreutils` went back to
+    GNU's.
+  - **Digests**: `md5sum` to `sha512sum`, `b2sum` and every `cksum -a` gave GNU's sums, and each reads the others' check
+    files.
+  - **Speed**: `mkinitcpio -P` for both kernels took 66 s, GNU's 60 s, the symlink package's 77 s. A short coreutils
+    call such as `ln -sfn` takes about 0.85 ms, GNU's about 0.45 ms: one 13 MB program serves every name.
 
 ## Going back
 
@@ -176,6 +229,16 @@ So swapping findutils gave GNU's answers wherever I looked; swapping diffutils l
 - `su` stays util-linux's: it is part of that package, which is not swapped.
 - The ISO's list names `labyrinth-sudo-rs` but not `labyrinth-coreutils-rs`, so a new install has GNU coreutils, and an
   update never swaps either package in ([above](#rust-in-the-base-system-coreutils-and-sudo-findutils-and-diffutils)): a
-  system takes them by the explicit `pacman -S`.
+  system takes them by the explicit `pacman -Syu` above.
+- A coreutils program starts in about twice GNU's time, which adds one to three seconds to each boot image mkinitcpio
+  makes ([above](#how-it-was-checked)).
+- Where uutils 0.13.0 still behaves differently from GNU (none of it breaks a Labyrinth step): `mv` to another filesystem
+  sets each file's modification time to now and drops the setuid bit of files inside a moved folder; `df` shows a btrfs
+  filesystem once, not once for each subvolume mounted; `stdbuf` needs a `TMPDIR` it can write and run programs from, and
+  stays the parent of the program it starts, so killing it leaves that program running; `sort -f` orders differently
+  under `en_US.UTF-8`; `date` takes short month names from ICU (French `janv` and `avr`, GNU's `janv.` and `avril`);
+  `wc -w` counts some bytes that are not UTF-8 differently; and some messages are worded differently.
 - `labyrinth-findutils-rs` and `labyrinth-diffutils-rs` have no manual pages or translations (uutils ships none):
-  `man find` and `man diff` find nothing while they are installed.
+  `man find` and `man diff` find nothing while they are installed. `labyrinth-coreutils-rs` has manual pages (made by
+  uutils' own `uudoc`, shorter than GNU's) but no translations: its messages are in English (once `uutils-coreutils` is
+  gone, [above](#why-coreutils-is-built-here)).

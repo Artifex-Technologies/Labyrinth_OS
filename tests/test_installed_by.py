@@ -21,6 +21,9 @@ ELSEWHERE = {
     # coreutils and sudo), so they are swapped in on purpose with pacman -S (docs/RUST_BASE.md)
     "labyrinth-findutils-rs": "swapped in by hand (pacman -S)",
     "labyrinth-diffutils-rs": "swapped in by hand (pacman -S)",
+    # replaces coreutils, but [labyrinth] is the last repository, so an update never makes that swap (docs/RUST_BASE.md):
+    # a system takes it with pacman -Syu labyrinth-coreutils-rs until the ISO's list names it
+    "labyrinth-coreutils-rs": "swapped in by hand (pacman -Syu)",
 }
 
 
@@ -57,13 +60,13 @@ def array(text, name):
 
 
 def recipes():
-    """(folder, names it builds, names it provides, what it pulls in: depends and optdepends, what it replaces)."""
+    """(folder, names it builds, names it provides, what it pulls in: depends and optdepends)."""
     out = []
     for f in sorted((ROOT / "packages" / "pkgbuilds").glob("*/PKGBUILD")) + sorted((YGG / "packages" / "pkgbuilds").glob("*/PKGBUILD")):
         t = f.read_text(encoding="utf-8")
         m = re.search(r"(?m)^pkgname=(\(.*?\)|\S+)", t, re.S)
         names = [n.strip("'\"") for n in re.findall(r"[^\s()]+", m.group(1))] if m else []
-        out.append((f.parent, names, array(t, "provides"), array(t, "depends") + array(t, "optdepends"), array(t, "replaces")))
+        out.append((f.parent, names, array(t, "provides"), array(t, "depends") + array(t, "optdepends")))
     return out
 
 
@@ -83,7 +86,7 @@ def installers(all_recipes):
             names |= set(s.get("packages", []))
             if s.get("package"):
                 names.add(s["package"])
-    for _, _, _, pulls, _ in all_recipes:
+    for _, _, _, pulls in all_recipes:
         names |= set(pulls)
     return names
 
@@ -93,17 +96,18 @@ class InstalledBy(unittest.TestCase):
         all_recipes = recipes()
         wanted = installers(all_recipes)
         lonely = []
-        for folder, names, provides, _, replaces in all_recipes:
+        for folder, names, provides, _ in all_recipes:
             for n in names:
-                # a recipe that replaces a package is installed by pacman -Syu wherever that package is (coreutils, sudo)
-                if n in ELSEWHERE or n in wanted or any(p in wanted for p in provides) or replaces:
+                # replaces installs nothing: [labyrinth] is the last repository, so pacman -Syu takes a package of the same
+                # name from an earlier one first (docs/RUST_BASE.md)
+                if n in ELSEWHERE or n in wanted or any(p in wanted for p in provides):
                     continue
                 lonely.append(f"{n} ({folder.relative_to(folder.parent.parent.parent.parent)})")
         self.assertEqual(lonely, [], "published but nothing installs it: put it on the ISO, in a component, in Agora or in a "
                                      "recipe's depends or optdepends, or delete the recipe")
 
     def test_the_exceptions_are_still_recipes(self):
-        built = {n for _, names, _, _, _ in recipes() for n in names}
+        built = {n for _, names, _, _ in recipes() for n in names}
         if YGG.is_dir():
             self.assertEqual(sorted(set(ELSEWHERE) - built), [], "an exception for a recipe that is gone")
 

@@ -21,10 +21,11 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
 ```
 
 - Pinned upstream releases (`src/pins.rs`): every recipe whose source is a GitHub tag archive or release download
-  (labyrinth-sudo-rs, yara-x, otf-opendyslexic) is compared with that project's newest release (no draft or pre-release;
-  only pre-releases: the newest of them), asked of GitHub's API through curl (`GITHUB_TOKEN` on curl's standard input when
-  set). `pins` prints one line each and ends with 1 when one is behind, 2 when GitHub could not be asked; CI runs it weekly.
-  The publish asks too and shows a notification once for each newer release (`pins-told.json` in its working folder).
+  (labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x, otf-opendyslexic)
+  is compared with that project's newest release (no draft or pre-release; only pre-releases: the newest of them), asked
+  of GitHub's API through curl (`GITHUB_TOKEN` on curl's standard input when set). `pins` prints one line each and ends
+  with 1 when one is behind, 2 when GitHub could not be asked; CI runs it weekly. The publish asks too and shows a
+  notification once for each newer release (`pins-told.json` in its working folder).
 
 - Only what changed: each recipe's key (the files makepkg says it makes, the recipe as committed, the commits its git
   sources point at, `scripts/makepkg.conf`, the checkout's uncommitted changes) is compared with its last good build's in
@@ -44,8 +45,8 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
   publish.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.
 - The ISO's build (`build`) leaves out what is not on the ISO unless named (`LABYRINTH_SKIP`, default
-  `daedalus-cad-git icarus-git yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
-  database (`LABYRINTH_UNSIGNED=1` without the key).
+  `daedalus-cad-git icarus-git yara-x labyrinth-coreutils-rs labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs
+  every package and the database (`LABYRINTH_UNSIGNED=1` without the key).
 
 ## Installing and running it
 
