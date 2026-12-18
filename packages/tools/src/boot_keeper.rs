@@ -18,10 +18,13 @@
 //! a new snapshot the number after the highest there is, so a deleted snapshot's number can come back with another system in
 //! it. Files under /boot/snapshots that no entry names (by any of its file lines) go too. A file is built only when /boot
 //! keeps room afterwards for one more of the system's own UKIs, so that the next kernel update still fits. A folder
-//! /boot/rollback/<name> (a rollback keeps the files it replaced there) goes once the subvolume of that name is gone. A path
-//! unit runs `sync` when /.snapshots changes; it waits for a snapshot snapper is still making, and goes over the snapshots
-//! again while they changed during its run (made, deleted, or made again under a number), because the path unit does not see
-//! what happens while the program runs.
+//! /boot/rollback/<name> (a rollback keeps the files it replaced there) goes once the subvolume of that name is gone, before
+//! that room is reckoned; when it is too little, the keeper says how much such folders still hold. A path unit runs `sync`
+//! when /.snapshots changes; it waits for a snapshot snapper is still making, and goes over the snapshots again while they
+//! changed during its run (made, deleted, or made again under a number), because the path unit does not see what happens
+//! while the program runs. Without /.snapshots it leaves the entries as they are: a rollback (or its undo) moves the
+//! collection out of the running system into the one that starts next and runs the keeper in that one, and the path unit
+//! starts the running system's keeper too.
 //!
 //! `preset` writes the UKI preset (boot::uki_preset) for each installed kernel that has none: a pacman hook runs it after a
 //! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset (no UKI).
@@ -36,12 +39,17 @@
 //! start alone at the system's own unified kernel images (`bootctl set-oneshot '<id>-*.efi'`), so it does not restart into
 //! the older version again and again.
 //!
+//! `hold` runs from a pacman hook before every package transaction: while a rollback or its undo on systemd-boot waits for the
+//! restart (labyrinth-rollback's mark, `rollback::PENDING`, in /run), it says so and exits 1, which stops the transaction. The
+//! running system and the one that starts next share /boot until then, and an update here would write the running system's
+//! kernel and start-up images over those of the system that starts next. The mark is written on systemd-boot only.
+//!
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
 //! (`generator_main`) mounts /boot and /efi read-only there. `sync` and `guard` exit 0 also when they could not do their work
 //! (they say why), so that their callers go on; `preset` exits 1 when a preset could not be written, which pacman shows.
 
-use crate::boot::{self, at, Loader};
+use crate::boot::{self, at, fstab_fields, Loader};
 use crate::rollback::{local_time, xml};
 use crate::sh::{self, Io};
 use std::collections::HashSet;
@@ -58,8 +66,6 @@ const SNAPSHOTS: &str = "/.snapshots";
 const ENTRIES: &str = "/boot/loader/entries";
 /// The snapshots' UKIs, one folder per snapshot (an entry names a file as /snapshots/N/<kernel>.efi on its partition)
 const FILES: &str = "/boot/snapshots";
-/// A rollback's replaced boot files, one folder per kept subvolume
-const ROLLBACK: &str = "/boot/rollback";
 /// How many snapshots from before an update get an entry
 const KEEP: usize = 2;
 /// A snapshot folder younger than this without its info.xml or subvolume is one snapper is still making
@@ -284,16 +290,6 @@ impl Keeper<'_> {
         want
     }
 
-    /// The bytes /boot must keep free after a new file: room for one more of the system's own UKIs (the largest, or this one).
-    fn reserve(&self, id: &str, size: u64) -> u64 {
-        let dir = self.p("/boot/EFI/Linux");
-        let own = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with(&format!("{id}-")) && n.ends_with(".efi")
-        });
-        own.filter_map(|e| e.metadata().ok().map(|m| m.len())).fold(size, u64::max)
-    }
-
     /// Whether the UKI of W on /boot is the one its snapshot gives now: not one of a deleted snapshot whose number snapper gave
     /// to a new one, nor one an earlier keeper built differently.
     fn current(&self, w: &Want) -> bool {
@@ -345,7 +341,7 @@ impl Keeper<'_> {
                         }
                     }
                     // one made before sbctl's keys were there is built again, signed, over it
-                    let signed = || head(&self.p(&format!("{}{file}", boot::BOOT))).is_some_and(|h| boot::pe::signed(&h));
+                    let signed = || boot::pe::signed_file(&self.p(&format!("{}{file}", boot::BOOT)));
                     if self.sign.is_none() || signed() {
                         have.insert((w.n, w.base.clone()));
                     }
@@ -402,13 +398,10 @@ impl Keeper<'_> {
             Err(e) => return self.say(format!("{what}: no entry: {e}")),
         };
         let boot_dir = self.p(boot::BOOT);
-        let need = size * if self.sign.is_some() { 2 } else { 1 } + self.reserve(id, size);
+        let need = size * if self.sign.is_some() { 2 } else { 1 } + boot::reserve(&self.root, id, size);
         match (self.free)(&boot_dir) {
             Some(free) if free >= need => {}
-            free => {
-                let free = free.map_or("unknown".to_string(), |f| format!("{} MB", f / 1_000_000));
-                return self.say(format!("{what}: no entry: /boot has {free} free, {} MB are needed", need.div_ceil(1_000_000)));
-            }
+            free => return self.say(format!("{what}: no entry: {}", boot::no_room(free, need, boot::tree_bytes(&self.p(boot::ROLLBACK))))),
         }
         let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
         if let Err(e) = sh::mkdir_p(&self.p(&format!("{FILES}/{}", w.n))) {
@@ -434,7 +427,7 @@ impl Keeper<'_> {
 
     /// /boot/rollback/<name> goes once the subvolume <name> (a system a rollback kept aside) is gone.
     fn rollback_folders(&mut self) {
-        let dir = self.p(ROLLBACK);
+        let dir = self.p(boot::ROLLBACK);
         let mut kept: Vec<String> = fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -477,6 +470,15 @@ impl Keeper<'_> {
             Err(e) => return self.say(format!("/boot: {e}")),
         };
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        // a rollback (or its undo) moves the collection out of the running system into the one that starts next, and runs the
+        // keeper in that one; the path unit then starts this one too, which must not take the entries for gone. A system
+        // without snapper's configuration has none either
+        if !sh::is_dir(&self.p(SNAPSHOTS)) {
+            return self.say(format!(
+                "there is no {SNAPSHOTS} (no snapper configuration, or a rollback moved it into the system that starts next): the \
+                 entries are left as they are"
+            ));
+        }
         // a snapshot made, completed, deleted, or deleted and made again under its number (its date tells)
         let state =
             |k: &Self| snapshots(&k.p(SNAPSHOTS), SystemTime::now()).into_iter().map(|s| (s.n, s.complete, s.date)).collect::<Vec<_>>();
@@ -520,33 +522,6 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
 }
 
 // ---- the session from a snapshot entry: /boot read-only, and the hibernated system's guard
-
-/// fstab's octal escapes (\040 for a space).
-fn unoctal(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        let octal = |k: usize, top: u8| b.get(k).is_some_and(|c| (b'0'..=top).contains(c));
-        if b[i] == b'\\' && octal(i + 1, b'3') && octal(i + 2, b'7') && octal(i + 3, b'7') {
-            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
-            i += 4;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// fstab's lines as fields, comments and blank lines left out.
-fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
-    fstab
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .map(|l| l.split_whitespace().map(unoctal).collect::<Vec<_>>())
-        .filter(|f| f.len() >= 2)
-}
 
 /// The mount units of /boot and /efi in fstab, each with its options made read-only.
 pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
@@ -779,6 +754,30 @@ fn preset() -> i32 {
     code
 }
 
+/// `hold` with the mark at MARK (`rollback::PENDING`): while it is there, what to say and exit code 1, so that pacman's hook
+/// stops the transaction (AbortOnFail); else nothing and 0.
+pub fn held(mark: &str) -> (Option<String>, i32) {
+    match fs::read_to_string(mark) {
+        Ok(what) => (
+            Some(format!(
+                "restart first: {} waits for the restart. Until then this system and the one that starts next share /boot, and an \
+                 update here would write this system's kernel and start-up images over those of the system that starts next",
+                what.trim()
+            )),
+            1,
+        ),
+        Err(_) => (None, 0),
+    }
+}
+
+fn hold() -> i32 {
+    let (said, code) = held(crate::rollback::PENDING);
+    if let Some(l) = said {
+        say(&l);
+    }
+    code
+}
+
 /// ARGS as the program got them (its own name first).
 pub fn main(args: &[String]) -> i32 {
     sh::set_prog(PROG);
@@ -786,6 +785,7 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "sync" => sync(),
         [c] if c == "preset" => preset(),
         [c] if c == "guard" => guard(),
+        [c] if c == "hold" => hold(),
         [h] if h == "-h" || h == "--help" => {
             print!("{DOC}");
             0

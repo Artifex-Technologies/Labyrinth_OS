@@ -5,6 +5,8 @@ labyrinth-boot-keeper: the boot menu's older versions on a system that starts th
   labyrinth-boot-keeper preset   a unified kernel image preset for each installed kernel that has none (the pacman hook)
   labyrinth-boot-keeper guard    in an older version started from the boot menu: when the system was hibernated, start it
                                  again instead (labyrinth-boot-guard.service)
+  labyrinth-boot-keeper hold     exit code 1 while a rollback or its undo waits for the restart, so the pacman hook stops
+                                 every package transaction until then (the running system and the next share /boot)
 
 On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
 menu, sync and preset change nothing. Run as root.

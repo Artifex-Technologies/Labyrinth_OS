@@ -156,7 +156,8 @@ sudo sh -c 'pacman -S sudo && if [ -e /etc/sudoers.pacsave ]; then mv -f /etc/su
 ```
 
 If sudo itself no longer works, `run0` (systemd's, through polkit, not sudo) runs the same command as root for a member
-of wheel, and snapper's snapshots are in the boot menu (Settings > Restore points lists them).
+of wheel, and the boot menu's older versions (hold the space bar while the computer starts) are the system as it was before
+the last updates (Settings > Restore points lists every snapshot).
 
 ## findutils and diffutils: swapped in by hand
 

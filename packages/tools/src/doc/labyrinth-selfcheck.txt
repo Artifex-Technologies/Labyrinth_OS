@@ -4,12 +4,15 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
   labyrinth-selfcheck --quiet    print only warnings and failures; exit status 1 on any FAIL, 2 on a warning
   sudo labyrinth-selfcheck --fix-apparmor
                                  the one option that changes something: AppArmor off on an install made before the
-                                 installer put its kernel word on GRUB's line. Adds lsm=landlock,lockdown,yama,integrity,
-                                 apparmor,bpf (one word) at the end of GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub,
-                                 leaving every other word and line as it is, writes /boot/grub/grub.cfg with grub-mkconfig
-                                 and says to restart. Changes nothing (exit status 1, and says why) when that line already
-                                 has another lsm= list or apparmor=0, or is not one it can read for certain; puts the file
-                                 back when grub-mkconfig fails.
+                                 installer put its kernel word on the kernel's command line. Adds lsm=landlock,lockdown,
+                                 yama,integrity,apparmor,bpf (one word) and says to restart. On systemd-boot the word goes
+                                 into its own file, /etc/cmdline.d/labyrinth-apparmor.conf, and mkinitcpio -P builds the
+                                 start-up images again with it. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
+                                 /etc/default/grub, leaving every other word and line as it is, and grub-mkconfig writes
+                                 /boot/grub/grub.cfg. Changes nothing (exit status 1, and says why) when the command line
+                                 already has another lsm= list or apparmor=0, or GRUB's line is not one it can read for
+                                 certain; on GRUB it puts the file back when grub-mkconfig fails. When mkinitcpio fails, it
+                                 says so (exit status 1) and keeps the file, so its next build puts the word in.
 
 What it looks at (read-only, nothing is changed):
   * the session needs a log out: the compositor started before it or Yggdrasil's session, lock screen or panel were last

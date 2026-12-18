@@ -2,13 +2,15 @@
 # of new files and its quarantine, the per-app network rules with the ask service and its notifications, the app launcher, the
 # optional-software installer and the first-login installs, the self-check, ipconfig, Steam Play for all, the engineering
 # agent's gate and session recorder (the programs sudo lets the agent's account run as root; docs/AGENT_ACCOUNT.md), the
-# rollback and the rescue, the installer's two steps, the agent's, the ecosystem's and the hardware set-up, the boot menu theme,
-# the gaming check, Sarina's launcher, settings, helpers and voice programs, REA, Claude Code's installer, the live installer's
-# launcher, the notification activation, labyrinth-os-release (the system version in /etc/os-release, run by the scriptlet) and
+# rollback and the rescue, the installer's two steps, the agent's, the ecosystem's and the hardware set-up, the gaming check,
+# Sarina's launcher, settings, helpers and voice programs, REA, Claude Code's installer, the live installer's launcher, the
+# notification activation, labyrinth-os-release (the system version in /etc/os-release, run by the scriptlet) and
 # labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook), labyrinth-fwupd-secure-boot (fwupd's
 # EFI program signed with the Secure Boot keys, run by two pacman hooks, once fwupd-efi's program is installed and before it is removed)
 # and labyrinth-boot-keeper with labyrinth-boot-generator (the boot menu's older versions on systemd-boot, the kernels' unified
-# kernel image presets, run by a path unit and a pacman hook). Their units come with them.
+# kernel image presets, and no package transaction while a rollback waits for the restart; run by a path unit and two pacman
+# hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's menu hidden again by each start that
+# reaches the login screen; labyrinth-install-bootfinish enables it).
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1
@@ -26,6 +28,7 @@ optdepends=('heimdall-git: the malware scanner (heimdalld scan-files) the scan u
             'libnotify: the notifications (notify-send)'
             'networkmanager: ipconfig and the first-login installs (nmcli)'
             'btrfs-progs: labyrinth-rollback, hibernation at install and labyrinth-boot-keeper'"'"'s clean-up after a rollback (btrfs)'
+            'arch-install-scripts: labyrinth-rollback and labyrinth-rescue on systemd-boot (arch-chroot)'
             'sbctl: labyrinth-boot-keeper signs the older versions'"'"' unified kernel images with the Secure Boot keys'
             'curl: Sarina'"'"'s helpers, labyrinth-claude-code, labyrinth-rea-setup'
             'sudo: labyrinth-agent-setup and labyrinth-agent-window (visudo)'
@@ -56,7 +59,7 @@ package() {
   for b in labyrinth-scan-downloads labyrinth-quarantine labyrinth-appnet labyrinth-appnet-ask labyrinth-appnet-ask-agent labyrinth-launch labyrinth-apps \
            labyrinth-selfcheck ipconfig steam_playall labyrinth-first-components labyrinth-agent labyrinth-agent-rec \
            labyrinth-rollback labyrinth-rescue labyrinth-install-bootfinish labyrinth-install-cleanup labyrinth-agent-setup labyrinth-agent-window \
-           labyrinth-ecosystem-setup labyrinth-hardware-setup labyrinth-grub-theme labyrinth-security-setting labyrinth-gaming \
+           labyrinth-ecosystem-setup labyrinth-hardware-setup labyrinth-security-setting labyrinth-gaming \
            labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm \
            labyrinth-rea labyrinth-rea-setup labyrinth-claude-code labyrinth-install labyrinth-notify-activate \
            labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy labyrinth-fwupd-secure-boot \
@@ -75,7 +78,7 @@ package() {
   # systemd runs a generator at every start and reload: in an older version started from the boot menu, /boot and /efi read-only
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
-           labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service; do
+           labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service labyrinth-boot-menu.service; do
     install -Dm644 "$_src/units/system/$u" "$pkgdir/usr/lib/systemd/system/$u"
   done
   # the drivers follow the chips: at each start, doing nothing while they match the last run (labyrinth-hardware-setup)
@@ -90,4 +93,5 @@ package() {
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot.hook"
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot-remove.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot-remove.hook"
   install -Dm644 "$_src/hooks/80-labyrinth-uki-preset.hook" "$pkgdir/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook"
+  install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
 }

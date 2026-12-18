@@ -1,0 +1,676 @@
+//! The boot files a rollback and its undo change on a system that starts through systemd-boot (src/boot.rs). They are on
+//! /boot, outside the subvolumes, so putting another @ in place does not bring back the kernel its modules belong to. The
+//! system that starts next gets, for each kernel it holds, its unified kernel image (UKI) /boot/EFI/Linux/<id>-<kernel>.efi and
+//! the kernel's copy /boot/vmlinuz-<kernel>, which its presets read the kernel's version from (`ALL_kver`: a copy of another
+//! kernel over these modules makes every later `mkinitcpio -P` fail). The UKIs of its ID and the kernel copies that were there,
+//! also those of kernels it does not hold, go into /boot/rollback/<the subvolume set aside>/, so that an undo puts them back;
+//! the keeper removes that folder once the subvolume is gone.
+//!
+//! In three steps: `plan` says what goes where; `stage` checks that /boot has room and makes every new file beside its place,
+//! a UKI signed when a signer is given (and then never unsigned), while nothing a start reads changes; `Staged::commit` does
+//! the renames, and when one fails it undoes those done, last first. Until a commit has gone through, /boot is as it was,
+//! apart from the temporary files of an earlier run that was cut short, which `stage` removes first.
+
+use crate::boot::{self, at};
+use crate::sh;
+use std::fs;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+
+/// Where a kernel's UKI comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// built from the system's own files: its stub, kernel, start-up image, os-release and command line
+    Build,
+    /// the one it had, put back from its folder in /boot/rollback (an undo): only one built for the kernel it holds now, and
+    /// never an unsigned one where the system signs them
+    Back,
+}
+
+/// What a rollback or an undo does with the boot files.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The kernels of the system that starts next, (package base, version), each with where its UKI comes from; each also
+    /// gets its copy, written from its /usr/lib/modules/<version>/vmlinuz.
+    pub kernels: Vec<(String, String, Source)>,
+    /// What goes into the folder of the system set aside, as paths under /boot: every UKI of the system's ID in
+    /// /boot/EFI/Linux and every kernel copy in /boot, the replaced ones and those of kernels it does not hold.
+    pub aside: Vec<String>,
+}
+
+/// The folder in /boot/rollback of the subvolume NAME, on the system at ROOT.
+pub fn folder(root: &str, name: &str) -> String {
+    at(root, &format!("{}/{name}", boot::ROLLBACK))
+}
+
+/// The plain files in DIR whose names pass TEST, by name.
+fn files_named(dir: &str, test: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| test(n))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The same without temporary ones (starting with a dot).
+fn files(dir: &str, test: impl Fn(&str) -> bool) -> Vec<String> {
+    files_named(dir, |n| !n.starts_with('.') && test(n))
+}
+
+/// The plan for the system at ROOT that starts next (its ID, its KERNELS as `boot::kernels` gives them), with its boot
+/// partition at ROOT/boot. BACK: the name of its own folder in /boot/rollback, when an undo puts it back; a UKI there comes
+/// back when it was built for the kernel the system holds now (its .uname section; an update while it was set aside changed
+/// the kernel), and, where the system's UKIs are SIGNED, when it is signed (an earlier failed signing can leave it unsigned,
+/// and the partition is not encrypted, so it may have been changed there). Any other is built, and signed, instead.
+pub fn plan(root: &str, id: &str, kernels: &[(String, String)], back: Option<&str>, signed: bool) -> Plan {
+    let ukis = files(&at(root, "/boot/EFI/Linux"), |n| n.starts_with(&format!("{id}-")) && n.ends_with(".efi"));
+    let mut aside: Vec<String> = ukis.into_iter().map(|n| format!("EFI/Linux/{n}")).collect();
+    aside.extend(files(&at(root, boot::BOOT), |n| n.strip_prefix("vmlinuz-").is_some_and(crate::install_cleanup::pkgbase_ok)));
+    let kept = back.map(|b| (folder(root, b), files(&folder(root, b), |_| true)));
+    let kernels = kernels
+        .iter()
+        .map(|(base, ver)| {
+            let uki = sh::base(&boot::main_uki(id, base)).to_string();
+            let back = kept.as_ref().is_some_and(|(dir, names)| {
+                let file = format!("{dir}/{uki}");
+                names.contains(&uki)
+                    && boot::pe::section(&file, ".uname").is_ok_and(|u| String::from_utf8_lossy(&u).trim_end_matches(['\0', '\n']) == ver)
+                    && (!signed || boot::pe::signed_file(&file))
+            });
+            (base.clone(), ver.clone(), if back { Source::Back } else { Source::Build })
+        })
+        .collect();
+    Plan { kernels, aside }
+}
+
+/// The plan in words, kernel by kernel: where its UKI came from (built and SIGNED or not, or put back).
+pub fn described(plan: &Plan, signed: bool) -> String {
+    let how = |s: Source| match s {
+        Source::Back => "put back",
+        Source::Build if signed => "built and signed",
+        Source::Build => "built",
+    };
+    plan.kernels.iter().map(|(base, ver, s)| format!("{base} {ver} ({})", how(*s))).collect::<Vec<_>>().join(", ")
+}
+
+/// The temporary files `boot::stage` makes for the boot files of a system with the ID that a run cut short (a power cut, a
+/// kill) left in /boot/EFI/Linux and /boot (at ROOT) removed: never in the menu, they would only take room.
+fn sweep(root: &str, id: &str) {
+    let ours = |file: &str| {
+        let uki = file.strip_prefix(&format!("{id}-")).and_then(|f| f.strip_suffix(".efi"));
+        uki.or_else(|| file.strip_prefix("vmlinuz-")).is_some_and(crate::install_cleanup::pkgbase_ok)
+    };
+    for dir in [at(root, "/boot/EFI/Linux"), at(root, boot::BOOT)] {
+        for name in files_named(&dir, |n| boot::staged_for(n).is_some_and(ours)) {
+            let _ = fs::remove_file(format!("{dir}/{name}"));
+        }
+    }
+}
+
+/// SRC copied to OUT (a new file), flushed to the disk.
+fn copy_synced(src: &str, out: &str) -> Result<(), String> {
+    let mut from = fs::File::open(src).map_err(|e| format!("{src}: {e}"))?;
+    let mut to = fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(out).map_err(|e| format!("{out}: {e}"))?;
+    io::copy(&mut from, &mut to).and_then(|_| to.sync_all()).map_err(|e| format!("{out}: {e}"))
+}
+
+/// The new boot files made beside their places, and the renames that put everything where it goes.
+#[derive(Debug)]
+pub struct Staged {
+    /// /boot as mounted
+    boot: String,
+    /// (from, to), in order: what goes aside, what comes back, what was made
+    moves: Vec<(String, String)>,
+    /// the files made
+    made: Vec<String>,
+    /// the folder of the system set aside
+    aside: String,
+    /// the folder of the system that starts next, removed once its files are back
+    back: Option<String>,
+}
+
+/// The new boot files of PLAN made for the system at ROOT (with its boot partition at ROOT/boot), its UKIs signed by SIGN when
+/// given. ASIDE names the subvolume set aside, BACK the folder `plan` was given. First the temporary files an earlier run left
+/// go (`sweep`), then it checks that /boot (FREE: the bytes free there) has room for all of them at once and, after them, for
+/// one more of the system's UKIs, as the keeper keeps it (`boot::reserve`), so that the next kernel update still fits; the
+/// unsigned UKI made while one is signed fits in that room. STOP is asked before each file is made: when it says yes (a Ctrl+C,
+/// a closed terminal), no more are made. Err: why not; nothing is left behind, and nothing a start reads has changed either
+/// way.
+pub fn stage(
+    root: &str,
+    plan: &Plan,
+    aside: &str,
+    back: Option<&str>,
+    sign: Option<boot::Signer>,
+    free: &dyn Fn(&str) -> Option<u64>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Staged, String> {
+    let line = boot::cmdline(root).map_err(|e| format!("{}: {e}", at(root, boot::CMDLINE)))?;
+    let id = boot::os_id(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
+    let mut built = vec![];
+    for (base, _, source) in &plan.kernels {
+        if *source == Source::Build {
+            let uki = boot::Uki::of(root, base, &line)?;
+            built.push((base.as_str(), uki.size()?, uki));
+        }
+    }
+    let kernel = |ver: &str| at(root, &format!("/usr/lib/modules/{ver}/vmlinuz"));
+    sweep(root, &id);
+    let mut need: u64 = built.iter().map(|b| b.1).sum::<u64>() + boot::reserve(root, &id, built.iter().map(|b| b.1).max().unwrap_or(0));
+    for (_, ver, _) in &plan.kernels {
+        need += fs::metadata(kernel(ver)).map_err(|e| format!("{}: {e}", kernel(ver)))?.len();
+    }
+    let boot_dir = at(root, boot::BOOT);
+    match free(&boot_dir) {
+        Some(f) if f >= need => {}
+        f => return Err(boot::no_room(f, need, boot::tree_bytes(&at(root, boot::ROLLBACK)))),
+    }
+    let mut st = Staged { boot: boot_dir, moves: vec![], made: vec![], aside: folder(root, aside), back: back.map(|b| folder(root, b)) };
+    let go_on = || if stop() { Err(STOPPED.to_string()) } else { Ok(()) };
+    let made = (|| {
+        // a folder of that name is one whose subvolume is gone (the rollback names a kept system by a name no subvolume has):
+        // the keeper would remove it
+        sh::rm_rf(&st.aside).and_then(|()| sh::mkdir_p(&st.aside)).map_err(|e| format!("{}: {e}", st.aside))?;
+        sh::mkdir_p(&at(root, "/boot/EFI/Linux")).map_err(|e| format!("{}: {e}", at(root, "/boot/EFI/Linux")))?;
+        for p in &plan.aside {
+            st.moves.push((format!("{}/{p}", st.boot), format!("{}/{}", st.aside, sh::base(p))));
+        }
+        for (base, _, source) in &plan.kernels {
+            let dest = at(root, &boot::main_uki(&id, base));
+            if let (Source::Back, Some(back)) = (source, &st.back) {
+                st.moves.push((format!("{back}/{}", sh::base(&dest)), dest));
+            }
+        }
+        for (base, _, uki) in &built {
+            go_on()?;
+            let dest = at(root, &boot::main_uki(&id, base));
+            let made = boot::stage(&dest, &|out| uki.write(out), sign)?;
+            st.made.push(made.clone());
+            st.moves.push((made, dest));
+        }
+        for (base, ver, _) in &plan.kernels {
+            go_on()?;
+            let dest = at(root, &boot::kernel_copy(base));
+            let made = boot::stage(&dest, &|out| copy_synced(&kernel(ver), out), None)?;
+            st.made.push(made.clone());
+            st.moves.push((made, dest));
+        }
+        Ok::<(), String>(())
+    })();
+    match made {
+        Ok(()) => Ok(st),
+        Err(e) => {
+            st.discard();
+            Err(e)
+        }
+    }
+}
+
+/// What `stage` says when STOP said yes.
+pub const STOPPED: &str = "stopped before its boot files were all made";
+
+/// What renames a file that is not there yet (`sh::rename_new`; a stand-in in the tests).
+pub type Rename<'a> = &'a dyn Fn(&str, &str) -> io::Result<()>;
+
+impl Staged {
+    /// The renames (by RENAME), in order, then the folders flushed to the disk and the folder of the system that starts next
+    /// removed (what is left in it are its old kernel copies, written anew). When a rename fails, those done are undone, last
+    /// first, what was made is removed and the folders are flushed: Err with why, and whether /boot is as it was again.
+    pub fn commit(self, rename: Rename) -> Result<(), (String, bool)> {
+        for (k, (from, to)) in self.moves.iter().enumerate() {
+            if let Err(e) = rename(from, to) {
+                let mut why = format!("could not move {from} to {to}: {e}");
+                let mut undone = true;
+                for (from, to) in self.moves[..k].iter().rev() {
+                    if let Err(e) = rename(to, from) {
+                        why += &format!("; and {to} could not go back to {from}: {e}");
+                        undone = false;
+                    }
+                }
+                self.discard();
+                self.sync();
+                return Err((why, undone));
+            }
+        }
+        self.sync();
+        if let Some(back) = &self.back {
+            let _ = sh::rm_rf(back);
+        }
+        Ok(())
+    }
+
+    /// The folders the renames change flushed to the disk.
+    fn sync(&self) {
+        let dirs = [Some(self.boot.clone()), Some(format!("{}/EFI/Linux", self.boot)), Some(self.aside.clone()), self.back.clone()];
+        for dir in dirs.into_iter().flatten().filter(|d| sh::is_dir(d)) {
+            let _ = boot::sync_dir(&dir);
+        }
+    }
+
+    /// What was made removed, and the folder of the system set aside when nothing is in it, and /boot/rollback then too.
+    pub fn discard(&self) {
+        for f in &self.made {
+            let _ = fs::remove_file(f);
+        }
+        if let (Ok(()), Some(rollback)) = (fs::remove_dir(&self.aside), std::path::Path::new(&self.aside).parent()) {
+            let _ = fs::remove_dir(rollback);
+        }
+    }
+}
+
+/// The boot partition in an fstab (its /boot line, the last), as `mount` takes it to mount it under another root: [device as
+/// fstab names it, type, options], the options writable. Only /boot: everything a rollback writes is there (the EFI partition
+/// at /efi beside it holds systemd-boot's own files, which no rollback changes).
+pub fn boot_mount(fstab: &str) -> Option<[String; 3]> {
+    boot::fstab_fields(fstab).filter(|f| f.len() >= 3 && f[1].trim_end_matches('/') == boot::BOOT).last().map(|f| {
+        let mut options: Vec<&str> =
+            f.get(3).map_or("defaults", |o| o.as_str()).split(',').filter(|o| !o.is_empty() && *o != "ro" && *o != "rw").collect();
+        options.push("rw");
+        [f[0].clone(), f[2].clone(), options.join(",")]
+    })
+}
+
+/// The mount command for `boot_mount`'s line at DIR. `--` before the device, so a device that starts with "-" is never taken
+/// for an option.
+pub fn mount_argv(m: &[String; 3], dir: &str) -> Vec<String> {
+    let mut argv = vec!["mount".to_string()];
+    if m[1] != "auto" {
+        argv.extend(["-t".to_string(), m[1].clone()]);
+    }
+    argv.extend(["-o".to_string(), m[2].clone(), "--".to_string(), m[0].clone(), dir.to_string()]);
+    argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+    use std::path::Path;
+
+    fn put(root: &str, rel: &str, text: &[u8]) {
+        let p = at(root, rel);
+        fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    fn read(root: &str, rel: &str) -> Vec<u8> {
+        fs::read(at(root, rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// Every file under DIR, as paths from it.
+    fn tree(dir: &str) -> Vec<String> {
+        fn walk(base: &Path, p: &Path, out: &mut Vec<String>) {
+            for e in fs::read_dir(p).into_iter().flatten().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    walk(base, &e.path(), out);
+                } else {
+                    out.push(e.path().strip_prefix(base).unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(Path::new(dir), Path::new(dir), &mut out);
+        out.sort();
+        out
+    }
+
+    const LINE: &str = "quiet root=UUID=1 rootflags=subvol=@ rw\n";
+
+    /// The system that starts next, a copy of a snapshot with the main kernel only, and /boot as the system before it left it:
+    /// two kernels, their UKIs and copies, another system's UKI and the menu's files.
+    fn rolled(t: &TempDir) -> String {
+        let root = t.p("root");
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+        put(&root, boot::CMDLINE, LINE.as_bytes());
+        put(&root, "/etc/cmdline.d/labyrinth-usb.conf", b"usbcore.autosuspend=-1\n");
+        for (f, text) in [
+            ("EFI/Linux/labyrinth-linux-cachyos.efi", "uki 6.19"),
+            ("EFI/Linux/labyrinth-linux-cachyos-lts.efi", "uki lts 6.12"),
+            ("EFI/Linux/arch-linux.efi", "another system's"),
+            ("vmlinuz-linux-cachyos", "kernel 6.19"),
+            ("vmlinuz-linux-cachyos-lts", "kernel lts 6.12"),
+            ("loader/loader.conf", "timeout 2\n"),
+            ("snapshots/3/linux-cachyos.efi", "snapshot 3"),
+            ("memtest86+/memtest86x64.efi", "memtest"),
+        ] {
+            put(&root, &format!("/boot/{f}"), text.as_bytes());
+        }
+        root
+    }
+
+    fn plenty(_: &str) -> Option<u64> {
+        Some(u64::MAX)
+    }
+
+    fn never() -> bool {
+        false
+    }
+
+    const RENAME: Rename = &sh::rename_new;
+
+    /// The UKI the system at ROOT has for kernel BASE, as `Uki` builds it, written at REL (under ROOT).
+    fn uki_at(root: &str, base: &str, rel: &str) -> Vec<u8> {
+        let p = at(root, rel);
+        fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&p);
+        boot::Uki::of(root, base, LINE.trim_end()).unwrap().write(&p).unwrap();
+        fs::read(p).unwrap()
+    }
+
+    #[test]
+    fn a_rollback_s_plan_replaces_the_ukis_and_kernel_copies_and_sets_aside_those_of_kernels_it_lacks() {
+        let t = TempDir::new();
+        let root = rolled(&t);
+        let kernels = boot::kernels(&root);
+        let p = plan(&root, "labyrinth", &kernels, None, true);
+        assert_eq!(p.kernels, [("linux-cachyos".to_string(), "6.18.1-2-cachyos".to_string(), Source::Build)]);
+        assert_eq!(
+            p.aside,
+            [
+                "EFI/Linux/labyrinth-linux-cachyos-lts.efi",
+                "EFI/Linux/labyrinth-linux-cachyos.efi",
+                "vmlinuz-linux-cachyos",
+                "vmlinuz-linux-cachyos-lts"
+            ],
+            "another system's UKI, the menu's files and the snapshots' stay"
+        );
+        assert_eq!(described(&p, true), "linux-cachyos 6.18.1-2-cachyos (built and signed)");
+        // an undo: the UKIs in its folder come back, the others are built; every kernel copy is written anew
+        uki_at(&root, "linux-cachyos", "/boot/rollback/@broken-1/labyrinth-linux-cachyos.efi");
+        put(&root, "/boot/rollback/@broken-1/vmlinuz-linux-cachyos", b"its copy");
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos-lts", "6.12.9-1-lts")]);
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), Some("@broken-1"), false);
+        assert_eq!(
+            p.kernels,
+            [
+                ("linux-cachyos".to_string(), "6.18.1-2-cachyos".to_string(), Source::Back),
+                ("linux-cachyos-lts".to_string(), "6.12.9-1-lts".to_string(), Source::Build)
+            ]
+        );
+        assert_eq!(described(&p, false), "linux-cachyos 6.18.1-2-cachyos (put back), linux-cachyos-lts 6.12.9-1-lts (built)");
+        // a temporary file of an earlier run is nobody's
+        put(&root, "/boot/.vmlinuz-linux-cachyos.1a2b", b"half");
+        put(&root, "/boot/EFI/Linux/.labyrinth-linux-cachyos.efi.3c4d", b"half");
+        assert_eq!(plan(&root, "labyrinth", &[], None, false).aside.len(), 4);
+    }
+
+    #[test]
+    fn a_rollback_puts_the_new_system_s_boot_files_in_place_and_keeps_the_old_ones() {
+        let t = TempDir::new();
+        let root = rolled(&t);
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, true);
+        let sign = |i: &str, o: &str| -> Result<(), String> {
+            let mut b = fs::read(i).map_err(|e| e.to_string())?;
+            boot::pe::tests::sign(&mut b);
+            fs::write(o, b).map_err(|e| e.to_string())
+        };
+        let before = tree(&at(&root, "/boot"));
+        // a folder of that name left from a system deleted since (its subvolume is gone): it goes first
+        put(&root, "/boot/rollback/@broken-2026-12-17-101500/labyrinth-linux-cachyos.efi", b"a deleted system's");
+        put(&root, "/boot/rollback/@broken-2026-12-17-101500/vmlinuz-linux-zen", b"a deleted system's");
+        let staged = stage(&root, &p, "@broken-2026-12-17-101500", None, Some(&sign), &plenty, &never).unwrap();
+        // nothing a start reads has changed yet
+        assert_eq!(read(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi"), b"uki 6.19");
+        assert_eq!(
+            tree(&at(&root, "/boot")).iter().filter(|f| !sh::base(f).starts_with('.')).collect::<Vec<_>>(),
+            before.iter().collect::<Vec<_>>()
+        );
+        staged.commit(RENAME).unwrap();
+        let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
+        assert_eq!(
+            boot::uki_cmdline(&uki).unwrap(),
+            boot::cmdline(&root).unwrap(),
+            "the system's own merged line, as mkinitcpio writes it"
+        );
+        let b = fs::read(&uki).unwrap();
+        assert!(boot::pe::signed(&b));
+        assert_eq!(boot::pe::tests::section(&b, ".linux"), b"kernel 6.18.1-2-cachyos");
+        assert_eq!(boot::pe::tests::section(&b, ".initrd"), b"image of linux-cachyos 6.18.1-2-cachyos");
+        // the kernel copy is the new system's kernel, whose modules are there
+        assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), read(&root, "/usr/lib/modules/6.18.1-2-cachyos/vmlinuz"));
+        let kept = "/boot/rollback/@broken-2026-12-17-101500";
+        assert_eq!(read(&root, &format!("{kept}/labyrinth-linux-cachyos.efi")), b"uki 6.19");
+        assert_eq!(read(&root, &format!("{kept}/vmlinuz-linux-cachyos")), b"kernel 6.19");
+        assert_eq!(read(&root, &format!("{kept}/labyrinth-linux-cachyos-lts.efi")), b"uki lts 6.12");
+        assert_eq!(read(&root, &format!("{kept}/vmlinuz-linux-cachyos-lts")), b"kernel lts 6.12");
+        assert_eq!(
+            tree(&at(&root, "/boot")),
+            [
+                "EFI/Linux/arch-linux.efi",
+                "EFI/Linux/labyrinth-linux-cachyos.efi",
+                "loader/loader.conf",
+                "memtest86+/memtest86x64.efi",
+                "rollback/@broken-2026-12-17-101500/labyrinth-linux-cachyos-lts.efi",
+                "rollback/@broken-2026-12-17-101500/labyrinth-linux-cachyos.efi",
+                "rollback/@broken-2026-12-17-101500/vmlinuz-linux-cachyos",
+                "rollback/@broken-2026-12-17-101500/vmlinuz-linux-cachyos-lts",
+                "snapshots/3/linux-cachyos.efi",
+                "vmlinuz-linux-cachyos",
+            ],
+            "the kernel the new system lacks has neither a UKI nor a copy, and no temporary file is left"
+        );
+        // its undo: the old system's UKIs back from its folder, its kernel copies written from it, the rolled-back ones aside
+        // (the old system has no keys: its images were never signed)
+        let old = t.p("old");
+        boot::test_system(&old, "labyrinth", &[("linux-cachyos", "6.19.0-1-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")]);
+        put(&old, boot::CMDLINE, LINE.as_bytes());
+        fs::rename(at(&root, "/boot"), at(&old, "/boot")).unwrap();
+        // the images the folder kept, as mkinitcpio built them for the old system's kernels
+        let kept = "/boot/rollback/@broken-2026-12-17-101500";
+        let main = uki_at(&old, "linux-cachyos", &format!("{kept}/labyrinth-linux-cachyos.efi"));
+        let lts = uki_at(&old, "linux-cachyos-lts", &format!("{kept}/labyrinth-linux-cachyos-lts.efi"));
+        let p = plan(&old, "labyrinth", &boot::kernels(&old), Some("@broken-2026-12-17-101500"), false);
+        assert!(p.kernels.iter().all(|k| k.2 == Source::Back));
+        stage(&old, &p, "@rolled-back-2026-12-17-110000", Some("@broken-2026-12-17-101500"), None, &plenty, &never)
+            .unwrap()
+            .commit(RENAME)
+            .unwrap();
+        assert_eq!(read(&old, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi"), main);
+        assert_eq!(read(&old, "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi"), lts);
+        assert_eq!(read(&old, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.19.0-1-cachyos", "from the system, not the folder");
+        assert_eq!(read(&old, "/boot/vmlinuz-linux-cachyos-lts"), b"kernel 6.12.9-1-lts");
+        assert_eq!(
+            tree(&at(&old, boot::ROLLBACK)),
+            ["@rolled-back-2026-12-17-110000/labyrinth-linux-cachyos.efi", "@rolled-back-2026-12-17-110000/vmlinuz-linux-cachyos"],
+            "its own folder is gone; the rolled-back system's files are kept"
+        );
+        assert!(boot::pe::signed(&read(&old, "/boot/rollback/@rolled-back-2026-12-17-110000/labyrinth-linux-cachyos.efi")));
+    }
+
+    #[test]
+    fn a_failed_signing_or_too_little_room_leaves_boot_as_it_was() {
+        let t = TempDir::new();
+        let root = rolled(&t);
+        let before: Vec<(String, Vec<u8>)> =
+            tree(&at(&root, "/boot")).into_iter().map(|f| (f.clone(), read(&root, &format!("/boot/{f}")))).collect();
+        let same =
+            || tree(&at(&root, "/boot")).into_iter().map(|f| (f.clone(), read(&root, &format!("/boot/{f}")))).collect::<Vec<_>>() == before;
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, true);
+        let refuse = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1): no keys".into()) };
+        assert_eq!(
+            stage(&root, &p, "@broken-1", None, Some(&refuse), &plenty, &never).unwrap_err(),
+            "sbctl sign failed (exit code 1): no keys"
+        );
+        assert!(same(), "never an unsigned UKI, and nothing left behind");
+        assert!(!Path::new(&at(&root, boot::ROLLBACK)).exists(), "not even an empty folder");
+        // the room: every new file at once, and after them one more of the system's UKIs (the largest), as the keeper keeps it;
+        // the unsigned UKI made while one is signed fits in that
+        let uki = boot::Uki::of(&root, "linux-cachyos", &boot::cmdline(&root).unwrap()).unwrap().size().unwrap();
+        let kernel = "kernel 6.18.1-2-cachyos".len() as u64;
+        let sign = |i: &str, o: &str| fs::copy(i, o).map(|_| ()).map_err(|e| e.to_string());
+        let short = move |_: &str| Some(2 * uki + kernel - 1);
+        for signer in [Some(&sign as boot::Signer), None] {
+            let e = stage(&root, &p, "@broken-1", None, signer, &short, &never).unwrap_err();
+            assert!(e.starts_with("/boot has 0 MB free, 1 MB are needed"), "{e}");
+            assert!(same());
+        }
+        put(&root, "/boot/rollback/@broken-0/labyrinth-linux-cachyos.efi", &[0; 1_200_000]);
+        let e = stage(&root, &p, "@broken-1", None, Some(&sign), &short, &never).unwrap_err();
+        assert!(e.ends_with("; 2 MB of it are in /boot/rollback, the boot files of earlier systems a rollback kept, which go once those systems are deleted"), "{e}");
+        fs::remove_dir_all(at(&root, boot::ROLLBACK)).unwrap();
+        let exact = move |_: &str| Some(2 * uki + kernel);
+        for signer in [Some(&sign as boot::Signer), None] {
+            stage(&root, &p, "@broken-1", None, signer, &exact, &never).unwrap().discard();
+            assert!(same(), "discarded: nothing left behind");
+        }
+        // an image of the system's larger than the new one is the room kept
+        put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi", &vec![0; uki as usize + 10]);
+        assert!(stage(&root, &p, "@broken-1", None, None, &exact, &never).is_err());
+        stage(&root, &p, "@broken-1", None, None, &move |_: &str| Some(2 * uki + kernel + 10), &never).unwrap().discard();
+        put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi", b"uki lts 6.12");
+        // a rename that fails in the commit (something in the way in the folder): those done are undone, last first
+        let staged = stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap();
+        put(&root, "/boot/rollback/@broken-1/vmlinuz-linux-cachyos-lts", b"in the way");
+        let (why, undone) = staged.commit(RENAME).unwrap_err();
+        assert!(
+            why.starts_with("could not move ")
+                && why.ends_with("/boot/rollback/@broken-1/vmlinuz-linux-cachyos-lts: File exists (os error 17)"),
+            "{why}"
+        );
+        assert!(undone);
+        assert_eq!(tree(&at(&root, boot::ROLLBACK)), ["@broken-1/vmlinuz-linux-cachyos-lts"]);
+        fs::remove_dir_all(at(&root, boot::ROLLBACK)).unwrap();
+        assert!(same(), "{:?}", tree(&at(&root, "/boot")));
+    }
+
+    #[test]
+    fn an_undo_builds_again_an_image_its_folder_holds_unsigned_where_the_system_signs_them() {
+        let t = TempDir::new();
+        let root = t.p("root");
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.19.0-1-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")]);
+        put(&root, boot::CMDLINE, LINE.as_bytes());
+        let mut signed = uki_at(&root, "linux-cachyos", "/boot/rollback/@broken-1/labyrinth-linux-cachyos.efi");
+        boot::pe::tests::sign(&mut signed);
+        put(&root, "/boot/rollback/@broken-1/labyrinth-linux-cachyos.efi", &signed);
+        // left unsigned by a signing that failed, or changed on the partition, which is not encrypted
+        uki_at(&root, "linux-cachyos-lts", "/boot/rollback/@broken-1/labyrinth-linux-cachyos-lts.efi");
+        let sources = |signs: bool| -> Vec<Source> {
+            plan(&root, "labyrinth", &boot::kernels(&root), Some("@broken-1"), signs).kernels.into_iter().map(|k| k.2).collect()
+        };
+        assert_eq!(sources(true), [Source::Back, Source::Build]);
+        assert_eq!(sources(false), [Source::Back, Source::Back], "a system without keys never signs");
+        put(&root, "/boot/rollback/@broken-1/labyrinth-linux-cachyos.efi", b"not an EFI program");
+        assert_eq!(sources(true), [Source::Build, Source::Build]);
+    }
+
+    #[test]
+    fn an_undo_builds_again_an_image_of_a_kernel_the_system_no_longer_holds() {
+        // the system set aside was updated before its undo (a newer kernel), so the image its folder holds is for the old one,
+        // and its kernel copy is written from the new one: the image is built again, for the kernel it holds
+        let t = TempDir::new();
+        let root = t.p("root");
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.19.0-1-cachyos")]);
+        put(&root, boot::CMDLINE, LINE.as_bytes());
+        uki_at(&root, "linux-cachyos", "/boot/rollback/@broken-1/labyrinth-linux-cachyos.efi");
+        let source = |root: &str| plan(root, "labyrinth", &boot::kernels(root), Some("@broken-1"), false).kernels[0].2;
+        assert_eq!(source(&root), Source::Back);
+        fs::remove_dir_all(at(&root, "/usr/lib/modules/6.19.0-1-cachyos")).unwrap();
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.20.0-1-cachyos")]);
+        assert_eq!(source(&root), Source::Build);
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), Some("@broken-1"), false);
+        stage(&root, &p, "@rolled-back-1", Some("@broken-1"), None, &plenty, &never).unwrap().commit(RENAME).unwrap();
+        let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
+        assert_eq!(boot::pe::section(&uki, ".uname").unwrap(), b"6.20.0-1-cachyos");
+        assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.20.0-1-cachyos");
+    }
+
+    #[test]
+    fn stopped_while_its_files_are_made_nothing_is_left() {
+        let t = TempDir::new();
+        let root = rolled(&t);
+        let before = tree(&at(&root, "/boot"));
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        // a Ctrl+C after the image is made, before its kernel copy
+        let asked = std::cell::Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert_eq!(stage(&root, &p, "@broken-1", None, None, &plenty, &stop).unwrap_err(), STOPPED);
+        assert_eq!(asked.get(), 2, "asked before each file");
+        assert_eq!(tree(&at(&root, "/boot")), before, "what was made is gone again");
+    }
+
+    #[test]
+    fn a_commit_that_cannot_undo_its_renames_says_so_and_leaves_them() {
+        let t = TempDir::new();
+        let root = rolled(&t);
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        let staged = stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap();
+        // the third move (the main kernel's copy aside) fails, and so does the way back of the second (its image aside)
+        let rename = |from: &str, to: &str| -> io::Result<()> {
+            let blocked = (from.ends_with("/boot/vmlinuz-linux-cachyos") && to.contains("/rollback/"))
+                || (from.ends_with("/rollback/@broken-1/labyrinth-linux-cachyos.efi")
+                    && to.ends_with("/EFI/Linux/labyrinth-linux-cachyos.efi"));
+            if blocked {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            sh::rename_new(from, to)
+        };
+        let (why, undone) = staged.commit(&rename).unwrap_err();
+        assert!(!undone, "{why}");
+        assert!(why.contains("/boot/vmlinuz-linux-cachyos to ") && why.contains("; and ") && why.contains("could not go back"), "{why}");
+        // the image that could not go back stays in the folder, the one whose way back was open is in its place again, and
+        // nothing made is left
+        assert_eq!(read(&root, "/boot/rollback/@broken-1/labyrinth-linux-cachyos.efi"), b"uki 6.19");
+        assert_eq!(read(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi"), b"uki lts 6.12");
+        assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.19");
+        assert!(tree(&at(&root, "/boot")).iter().all(|f| !sh::base(f).starts_with('.')), "{:?}", tree(&at(&root, "/boot")));
+    }
+
+    #[test]
+    fn what_an_earlier_run_cut_short_left_is_removed_first_and_takes_no_room() {
+        let t = TempDir::new();
+        let root = rolled(&t);
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        // another system's and another program's temporary files stay
+        let theirs = [
+            "/boot/EFI/Linux/.arch-linux.efi.0123abcd",
+            "/boot/EFI/Linux/.labyrinth-linux-cachyos.efi.Xy12Zq",
+            "/boot/.vmlinuz-linux-cachyos.0123abc",
+        ];
+        for f in theirs {
+            put(&root, f, b"theirs");
+        }
+        let uki = boot::Uki::of(&root, "linux-cachyos", &boot::cmdline(&root).unwrap()).unwrap().size().unwrap();
+        let kernel = "kernel 6.18.1-2-cachyos".len() as u64;
+        let room = boot::tree_bytes(&at(&root, "/boot")) + 2 * uki + kernel;
+        let left = [
+            "/boot/EFI/Linux/.labyrinth-linux-cachyos.efi.0123abcd",
+            "/boot/EFI/Linux/.labyrinth-linux-cachyos-lts.efi.89abcdef",
+            "/boot/.vmlinuz-linux-cachyos.fedcba98",
+        ];
+        for f in left {
+            put(&root, f, &[0; 100_000]);
+        }
+        let free = move |d: &str| Some(room.saturating_sub(boot::tree_bytes(d)));
+        stage(&root, &p, "@broken-1", None, None, &free, &never).unwrap().commit(RENAME).unwrap();
+        for f in left {
+            assert!(!Path::new(&at(&root, f)).exists(), "{f}");
+        }
+        for f in theirs {
+            assert_eq!(read(&root, f), b"theirs", "{f}");
+        }
+    }
+
+    #[test]
+    fn the_boot_partition_as_fstab_names_it() {
+        let fstab = "UUID=1 / btrfs subvol=@,compress=zstd 0 0\nUUID=2 /home btrfs subvol=@home 0 0\n\
+                     UUID=AB12-CD34 /boot/ vfat umask=0077,ro 0 2\n# UUID=9 /boot vfat umask=0077 0 2\n\
+                     PARTUUID=5 /efi vfat umask=0077,noauto 0 2\n/swap/swapfile none swap defaults 0 0\nUUID=3 /boot/x auto\n";
+        let m = boot_mount(fstab).unwrap();
+        assert_eq!(m, ["UUID=AB12-CD34", "vfat", "umask=0077,rw"].map(str::to_string), "the EFI partition at /efi is not needed");
+        assert_eq!(mount_argv(&m, "/run/r/boot"), ["mount", "-t", "vfat", "-o", "umask=0077,rw", "--", "UUID=AB12-CD34", "/run/r/boot"]);
+        let auto = boot_mount("LABEL=BOOT /boot auto\n").unwrap();
+        assert_eq!(mount_argv(&auto, "/b"), ["mount", "-o", "defaults,rw", "--", "LABEL=BOOT", "/b"]);
+        // a device that looks like an option stays a device
+        let odd = boot_mount("-V /boot vfat umask=0077 0 2\n").unwrap();
+        assert_eq!(mount_argv(&odd, "/b"), ["mount", "-t", "vfat", "-o", "umask=0077,rw", "--", "-V", "/b"]);
+        assert_eq!(boot_mount("UUID=1 / btrfs subvol=@ 0 0\nPARTUUID=5 /efi vfat umask=0077 0 2\n"), None);
+    }
+}

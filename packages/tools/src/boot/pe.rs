@@ -8,7 +8,8 @@
 //! the kernel may use the memory past its section. As in ukify: the characteristics are "read" with "initialized data", or
 //! "read" with "code" for .linux; NumberOfSections, SizeOfInitializedData (each section's size added) and SizeOfImage follow,
 //! and the checksum is 0. A stub that carries a symbol table or a signature, or lacks the room for the new headers, is refused
-//! rather than rewritten. `matches` tells whether a file is what `write` would write now, signed since or not.
+//! rather than rewritten. `matches` tells whether a file is what `write` would write now, signed since or not; `section` reads
+//! one section of a file (mkinitcpio's UKIs too).
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -47,7 +48,7 @@ pub struct Layout {
 }
 
 fn get<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], String> {
-    b.get(at..at + N).and_then(|s| s.try_into().ok()).ok_or_else(|| "the stub is cut short".to_string())
+    b.get(at..at + N).and_then(|s| s.try_into().ok()).ok_or_else(|| "the EFI program is cut short".to_string())
 }
 
 fn u16_at(b: &[u8], at: usize) -> Result<u16, String> {
@@ -91,6 +92,53 @@ pub fn signed(head: &[u8]) -> bool {
     head.get(..2) == Some(b"MZ")
         && u32_at(head, 0x3c).is_ok_and(|pe| head.get(pe as usize..pe as usize + 4) == Some(b"PE\0\0"))
         && certificates(head).is_ok_and(|n| n != 0)
+}
+
+/// A section's header: (name, virtual size, address, raw size, raw start, characteristics).
+pub type Header = (String, u32, u32, u32, u32, u32);
+
+/// The section headers of the PE program whose first bytes are HEAD (its headers among them), in the order of its table.
+pub fn headers(head: &[u8]) -> Result<Vec<Header>, String> {
+    if head.get(..2) != Some(b"MZ") {
+        return Err("not an EFI program (no MZ header)".into());
+    }
+    let pe = u32_at(head, 0x3c)? as usize;
+    if head.get(pe..pe + 4) != Some(b"PE\0\0") {
+        return Err("not an EFI program (no PE header)".into());
+    }
+    let table = pe + 24 + u16_at(head, pe + 20)? as usize;
+    (0..u16_at(head, pe + 6)? as usize)
+        .map(|i| {
+            let h = table + SECTION_HEADER * i;
+            let name = String::from_utf8_lossy(&get::<8>(head, h)?).trim_end_matches('\0').to_string();
+            Ok((name, u32_at(head, h + 8)?, u32_at(head, h + 12)?, u32_at(head, h + 16)?, u32_at(head, h + 20)?, u32_at(head, h + 36)?))
+        })
+        .collect()
+}
+
+/// The most a PE program's headers take that `section` and `signed_file` read (systemd's stub has 0x400).
+const HEADERS_MAX: u64 = 65536;
+
+/// Whether the PE program at PATH is signed (`signed` on its headers); false when it cannot be read.
+pub fn signed_file(path: &str) -> bool {
+    let mut head = vec![];
+    fs::File::open(path).and_then(|f| f.take(HEADERS_MAX).read_to_end(&mut head)).is_ok() && signed(&head)
+}
+
+/// Section NAME of the PE program at PATH as the firmware loads it: its virtual size, at most its raw size (a virtual size of
+/// 0 is the raw size).
+pub fn section(path: &str, name: &str) -> Result<Vec<u8>, String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut head = vec![];
+    (&mut f).take(HEADERS_MAX).read_to_end(&mut head).map_err(|e| format!("{path}: {e}"))?;
+    let (_, size, _, raw_size, raw, _) = headers(&head)
+        .map_err(|e| format!("{path}: {e}"))?
+        .into_iter()
+        .find(|h| h.0 == name)
+        .ok_or_else(|| format!("{path} has no {name} section"))?;
+    let mut b = vec![0u8; if size == 0 { raw_size } else { size.min(raw_size) } as usize];
+    f.seek(SeekFrom::Start(raw.into())).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("{path}: its {name} section: {e}"))?;
+    Ok(b)
 }
 
 /// The stub with SECTIONS (name, size in bytes) added, in that order.
@@ -305,23 +353,8 @@ pub mod tests {
     }
 
     /// The sections of a PE file: (name, virtual size, address, raw size, raw start, characteristics).
-    pub fn sections(b: &[u8]) -> Vec<(String, u32, u32, u32, u32, u32)> {
-        let pe = u32_at(b, 0x3c).unwrap() as usize;
-        let table = pe + 24 + u16_at(b, pe + 20).unwrap() as usize;
-        (0..u16_at(b, pe + 6).unwrap() as usize)
-            .map(|i| {
-                let h = table + SECTION_HEADER * i;
-                let name = String::from_utf8_lossy(&b[h..h + 8]).trim_end_matches('\0').to_string();
-                (
-                    name,
-                    u32_at(b, h + 8).unwrap(),
-                    u32_at(b, h + 12).unwrap(),
-                    u32_at(b, h + 16).unwrap(),
-                    u32_at(b, h + 20).unwrap(),
-                    u32_at(b, h + 36).unwrap(),
-                )
-            })
-            .collect()
+    pub fn sections(b: &[u8]) -> Vec<Header> {
+        headers(b).unwrap()
     }
 
     /// A section's bytes as the firmware loads them (its virtual size).
@@ -470,6 +503,31 @@ pub mod tests {
         let mut pe32 = stub();
         put_u16(&mut pe32, 0x58, 0x10b);
         assert!(layout(&pe32, &add).unwrap_err().contains("PE32+"));
+    }
+
+    #[test]
+    fn a_section_is_read_from_the_file_signed_or_not() {
+        let t = crate::testutil::TempDir::new();
+        let cmdline = b"quiet rw \n\0".to_vec();
+        let mut b = uki(&[(".cmdline", Source::Bytes(cmdline.clone())), (".linux", Source::Bytes(vec![9; 0x10]))]);
+        sign(&mut b);
+        let p = t.p("x.efi");
+        fs::write(&p, &b).unwrap();
+        assert_eq!(super::section(&p, ".cmdline").unwrap(), cmdline, "its virtual size, not the raw size padded to 0x200");
+        assert_eq!(super::section(&p, ".linux").unwrap(), vec![9; 0x10]);
+        assert!(super::section(&p, ".initrd").unwrap_err().contains("has no .initrd section"));
+        // a section whose virtual size is 0 is its raw size; one past the end of the file is an error
+        let at = sections(&b).iter().position(|s| s.0 == ".cmdline").unwrap();
+        let h = 0x58 + 240 + SECTION_HEADER * at;
+        let mut zero = b.clone();
+        put_u32(&mut zero, h + 8, 0);
+        fs::write(&p, &zero).unwrap();
+        assert_eq!(super::section(&p, ".cmdline").unwrap().len(), 0x200);
+        fs::write(&p, &b[..0x800 + 4]).unwrap();
+        assert!(super::section(&p, ".cmdline").unwrap_err().contains("its .cmdline section"), "cut short");
+        fs::write(&p, b"not a program").unwrap();
+        assert!(super::section(&p, ".cmdline").unwrap_err().contains("no MZ"));
+        assert!(super::section(&t.p("missing.efi"), ".cmdline").is_err());
     }
 
     #[test]

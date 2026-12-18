@@ -335,7 +335,7 @@ fn deploy(dest: &[u8], mode: u32, m: &mut Mock) -> Result<(), String> {
     if guarded.iter().any(|g| t == format!("/etc/yggdrasil/{g}")) {
         return Err(format!("deploy to {t}, which Settings guards with polkit"));
     }
-    for never in ["/usr/share/yggdrasil/gpu-unlock", "/usr/share/labyrinth/pkgbuilds", "/usr/share/labyrinth/grub-evodevo"] {
+    for never in ["/usr/share/yggdrasil/gpu-unlock", "/usr/share/labyrinth/pkgbuilds"] {
         if t == never || t.starts_with(&format!("{never}/")) {
             return Err(format!("deploy to {t}"));
         }

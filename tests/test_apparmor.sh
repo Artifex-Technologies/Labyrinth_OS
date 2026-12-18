@@ -16,7 +16,7 @@ bad=; for f in $linux; do [[ $(grep '^options ' "$f" | grep -o " $word\( \|\$\)"
 check "each carries the word once" "[[ -z '$bad' ]]"
 check "no entry names another list of security modules" "[[ -z \$(grep -h '^options ' '$e'/*.conf | grep -o ' lsm=[^ ]*' | grep -vx ' $word') ]]"
 conf=$here/profile/airootfs/usr/share/yggdrasil/integrations/labyrinth-installer.conf
-check "the installed system's GRUB line carries it (the installer's kernel_options)" \
+check "the installed system's command line carries it (the installer's kernel_options)" \
   "grep '^kernel_options = ' '$conf' | grep -q ' $word\( \|\$\)'"
 check "labyrinth-selfcheck names the same word" "grep -qF 'APPARMOR_WORD: &str = \"$word\";' '$here/packages/tools/src/selfcheck/apparmor.rs'"
 

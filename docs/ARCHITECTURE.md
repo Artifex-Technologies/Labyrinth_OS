@@ -39,16 +39,36 @@ Smithay). The login screen is Yggdrasil's greeter in greetd. Labyrinth installs 
 and plugs its own parts (Heimdall, Sarina, the installer's steps, the distress password, the report a problem form) in
 through integration files in `/usr/share/yggdrasil/integrations` ([YGGDRASIL.md](YGGDRASIL.md)).
 
-## 4. Disk and snapshots
+## 4. Disk, boot and snapshots
 
 Btrfs with zstd compression and the subvolumes `@`, `@home`, `@cache` and `@log`, so a snapshot of the system leaves logs and
-caches out; snapper takes snapshots of `@`, hourly and, through its pacman hook snap-pac, before and after every update, and
-grub-btrfs lists them in the boot menu, so a bad update rolls back from there (or with `labyrinth-rollback last-update`,
-[RESCUE.md](RESCUE.md)). GRUB is the boot loader because it reads Btrfs: the kernels live inside the snapshotted root, so a
-rollback never leaves kernel and modules out of step. Swap is zram, plus a swap file on its own subvolume (`/swap`) for
-hibernation. A snapshot leaves that subvolume out, so a rollback moves it into the system it puts back, as it does the snapshot
-collection. The swap file keeps its place on the disk, and so its resume offset. The system partition is encrypted with LUKS2
-by default.
+caches out; snapper takes snapshots of `@`, hourly and, through its pacman hook snap-pac, before and after every update. The
+system partition is encrypted with LUKS2 by default. Swap is zram, plus a swap file on its own subvolume (`/swap`) for
+hibernation.
+
+The boot loader is systemd-boot, with unified kernel images: each kernel, its start-up image and the kernel's command line in
+one EFI program, which mkinitcpio builds from Labyrinth's presets and which is signed when Secure Boot is set up. They live on
+`/boot`, outside the encryption: the EFI partition (2 GiB on a whole disk), or beside Windows a 1 GiB boot partition next to
+Windows' EFI partition. The start-up image opens the encrypted disk with the password, typed once at its prompt. I chose
+systemd-boot after trying it in virtual machines against GRUB and Limine: under Secure Boot the firmware checks each image
+whole, kernel, start-up image and command line together, where GRUB checked the kernel only, and it needs no TPM; the menu
+has no editor; the start times were within a second of each other. The menu is hidden (hold the space bar while the computer
+starts), and shows for 2 seconds after a start that did not reach the login screen
+([INSTALLER.md](INSTALLER.md#the-installed-system)).
+
+With the kernels outside the snapshotted root, a snapshot needs its own kernel beside it: started with the newer kernel, its
+modules would not match. `labyrinth-boot-keeper` gives the two newest snapshots from before an update an entry each in the
+menu, with a unified kernel image per kernel built from the snapshot's own kernel, start-up image and command line, signed
+with the system's keys. Such an older version starts read-only, with what it changes in memory only, so trying one changes
+nothing in the system (home folders, `/var/log` and `/var/cache` are the real ones). `labyrinth-rollback` makes a snapshot
+the system: it gives the system that starts next its own boot files while that system still has a name of its own, then
+renames the subvolumes and puts the files in place, and keeps the replaced ones in `/boot/rollback` until the system they
+belong to is deleted ([RESCUE.md](RESCUE.md)); package installs and updates wait for the restart. A snapshot leaves the `/swap`
+subvolume out, so a rollback moves it into the system it puts back, as it does the snapshot collection; the swap file keeps
+its place on the disk, and so its resume offset.
+
+Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the
+snapshotted root; the rescue, the rollback and `labyrinth-selfcheck --fix-apparmor` still handle them the GRUB way.
 
 ## 5. Artifex apps
 

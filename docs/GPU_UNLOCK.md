@@ -44,8 +44,9 @@ What it needs, once:
 2. **The CUDA toolkit** (`pacman -S cuda`): `gpuunlock` compiles its benchmark with `nvcc` on first use.
 3. **A locked baseline**, measured on the idle card at its default watts:
    `sudo /usr/lib/yggdrasil/gpuunlock bench --baseline`. The unlock is judged against it.
-4. **A visible boot menu.** Labyrinth's shows for 2 seconds; with `GRUB_TIMEOUT=0` or `GRUB_TIMEOUT_STYLE=hidden` arming is
-   refused, as the one-try entry could not be picked.
+4. **GRUB's boot menu, shown.** The one-try entry is an entry of GRUB's menu: on a system installed with GRUB (Labyrinth OS
+   1.0 and 1.1) the menu shows for 2 seconds; with `GRUB_TIMEOUT=0` or `GRUB_TIMEOUT_STYLE=hidden` arming is refused, as the
+   entry could not be picked. A system that starts through systemd-boot has no GRUB menu (Known limitations).
 
 Then:
 
@@ -147,5 +148,7 @@ accumulation (the 1:2 rate the unlock removes), with all 4,096 outputs correct.
 - Only Turing cards (TU102, TU104, TU106) can be unlocked this way; the table names one board.
 - The unlock lasts one start: a restart or sleep locks the card again, and each attempt goes through the boot menu by hand.
 - turing-unlock is not a Labyrinth package: it is built on the computer, and its recipe downloads pinned NVIDIA files.
+- Arming needs GRUB's menu: on a system that starts through systemd-boot it is refused ("not armed: the boot menu's first
+  entry is not one plain Linux entry to copy").
 - Heimdall does not watch the helper, the support table or `/etc/grub.d/41_gpu_unlock` (they are not in its default
   `fim_paths`), and its Monitor page does not list the unlock's events; those are in the journal and the log.

@@ -27,7 +27,6 @@
 //!   agent_window     labyrinth-agent-window        the owner opens the agent's broad root commands for some hours
 //!   ecosystem        labyrinth-ecosystem-setup     Ollama, Sarina, Heimdall and Limbo wired up together
 //!   hardware         labyrinth-hardware-setup      only the drivers and device tools this computer needs
-//!   grub_theme       labyrinth-grub-theme          the boot menu theme
 //!   security_setting labyrinth-security-setting    the security settings Settings asks for
 //!   gaming           labyrinth-gaming              are Steam and Proton installed and working
 //!   sarina           labyrinth-sarina              Sarina with a model server behind her
@@ -61,7 +60,6 @@ pub mod first_components;
 pub mod fwupd_secure_boot;
 pub mod gaming;
 pub mod gpu;
-pub mod grub_theme;
 pub mod hardware;
 pub mod install_cleanup;
 pub mod ipconfig;

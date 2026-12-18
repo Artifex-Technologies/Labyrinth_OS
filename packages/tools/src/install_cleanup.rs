@@ -2,19 +2,20 @@
 //! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules; the units, helper
 //! and packages of its boot entry with speech, and the screen reader the live desktop starts after it; archiso's start-up
 //! image hooks; the AppArmor profiles compiled for the stick's kernel), seeds /etc/skel,
-//! puts the kernels back in /boot and writes a stock initramfs preset for each, adds the resume and snapshot-overlay hooks, and
-//! then runs labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the
-//! images' pacman hook meanwhile, so a computer that loses drivers no longer builds its images twice).
-//! The bash script of the same name with the same steps, output, files, calls and exit codes; LABYRINTH_ROOT (tests only)
-//! puts a folder in front of every path, as it did.
+//! puts the kernels back in /boot and writes for each a preset that makes its unified kernel image for systemd-boot
+//! (`boot::uki_preset`, which makes the start-up images' folder first), and then runs labyrinth-hardware-setup, before the
+//! installer builds the start-up images (LAB-66: the installer masks the images' pacman hook meanwhile, so a computer that
+//! loses drivers no longer builds its images twice).
+//! Ported from the bash script of the same name, with its output, calls and exit codes; LABYRINTH_ROOT (tests only) puts a
+//! folder in front of every path, as it did.
 //!
-//! cp -a (the live user's settings), getent, userdel and chattr are still those programs; the removals, the kernels' copies, the
-//! presets (the script's sed), the owner and modes of /etc/skel (chown -R, chmod -R) and the drop-ins are done here.
+//! cp -a (the live user's settings), getent and userdel are still those programs; the removals, the kernels' copies, the
+//! presets and the owner and modes of /etc/skel (chown -R, chmod -R) are done here.
 //!
 //! Not 1:1: an error (a file that cannot be removed or written) is said in this program's words on standard error, where the
 //! script let rm, install or bash say it; the exit code is 1 in both.
 
-use crate::sh;
+use crate::{boot, sh};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -55,9 +56,6 @@ const LIVE_ONLY: [&str; 23] = [
 /// installed system's images never use (its presets are mkinitcpio's own, written below, and archiso.conf goes with the
 /// live-only files).
 pub const LIVE_PACKAGES: [&str; 4] = ["espeakup", "livecd-sounds", "alsa-utils", "mkinitcpio-archiso"];
-
-const RESUME: &str = include_str!("text/labyrinth-resume.conf");
-const OVERLAY: &str = include_str!("text/labyrinth-snapshot-overlay.conf");
 
 fn say(m: &str) {
     println!("labyrinth-install-cleanup: {m}");
@@ -220,25 +218,10 @@ fn run(r: &str) -> Res {
         }
     }
 
-    // 3a. GRUB cannot read zstd-compressed btrfs files whose size is not a multiple of 4096 (a kernel loads 512 bytes short):
-    // /boot is NOCOW (never compressed), before any kernel or initramfs is written there
-    if r.is_empty() && sh::output(&["findmnt", "-no", "FSTYPE", "/"]) == "btrfs" {
-        if sh::run(&["chattr", "+C", "/boot"], sh::Io::Inherit, sh::Io::Null) == 0 {
-            say("marked /boot NOCOW so GRUB can read the kernels");
-        } else {
-            say("WARNING: could not mark /boot NOCOW; GRUB may fail to read some kernels");
-        }
-    }
-
-    // 3. a stock initramfs preset for every installed kernel, from mkinitcpio's own template
-    let template = format!("{r}/usr/share/mkinitcpio/hook.preset");
-    if !sh::non_empty(&template) {
-        say(&format!("error: {template} missing or empty, cannot restore presets"));
-        return Err(1);
-    }
-    let tpl = fs::read(&template).map_err(|e| fail(&format!("cannot read {template}"), e))?;
-    let presets = format!("{r}/etc/mkinitcpio.d");
-    sh::install_dir(&presets, 0o755, None).map_err(|e| fail(&format!("cannot make {presets}"), e))?;
+    // 3. a preset for every installed kernel that makes its unified kernel image where systemd-boot's menu finds it
+    // (/boot/EFI/Linux/<ID>-<kernel>.efi), its start-up image inside the root subvolume (/var/lib/labyrinth/boot, made first:
+    // mkinitcpio refuses an image whose folder is missing), so that every snapshot keeps the image of its own kernel
+    let presets = boot::at(r, boot::PRESETS);
     // archiso's presets go first, so a kernel no longer installed leaves nothing behind
     // (as rm with all of them: each one it can, then the first error)
     let removed: Vec<Res> = sh::glob(&presets, |n| n.ends_with(".preset")).iter().map(|p| rm(p)).collect();
@@ -257,14 +240,7 @@ fn run(r: &str) -> Res {
         // 4. the kernel back in /boot (mkarchiso emptied it; the package's own copy in /usr/lib/modules survives)
         let dst = format!("{r}/boot/vmlinuz-{base}");
         install_644(&format!("{dir}vmlinuz"), &dst).map_err(|e| fail(&format!("cannot install {dst}"), e))?;
-        let preset = replace_all(&tpl, b"%PKGBASE%", base.as_bytes());
-        let file = format!("{presets}/{base}.preset");
-        sh::write(&file, &preset).map_err(|e| fail(&format!("cannot write {file}"), e))?;
-        // an empty or wrong preset builds an initramfs that cannot boot, and nothing would notice until the first boot
-        if !sh::lines(&preset).iter().any(|l| l.starts_with(b"PRESETS=")) {
-            say(&format!("error: generated {base}.preset has no PRESETS line"));
-            return Err(1);
-        }
+        boot::uki_preset(r, &base).map_err(|e| fail(&format!("cannot write {presets}/{base}.preset"), e))?;
         installed.push(base);
     }
     if installed.is_empty() {
@@ -277,18 +253,7 @@ fn run(r: &str) -> Res {
         say("WARNING: linux-cachyos-lts is not installed; there is no fallback kernel");
     }
 
-    // 6. the resume hook (does nothing until the kernel command line has resume=) and grub-btrfs' overlay for snapshots, before
-    // the installer builds the initramfs; drop-ins, because the installer rewrites HOOKS in mkinitcpio.conf
-    let conf_d = format!("{r}/etc/mkinitcpio.conf.d");
-    sh::install_dir(&conf_d, 0o755, None).map_err(|e| fail(&format!("cannot make {conf_d}"), e))?;
-    let f = format!("{conf_d}/labyrinth-resume.conf");
-    sh::write(&f, RESUME.as_bytes()).map_err(|e| fail(&format!("cannot write {f}"), e))?;
-    say("added the resume hook drop-in");
-    let f = format!("{conf_d}/labyrinth-snapshot-overlay.conf");
-    sh::write(&f, OVERLAY.as_bytes()).map_err(|e| fail(&format!("cannot write {f}"), e))?;
-    say("added the snapshot overlay hook drop-in");
-
-    // 7. the drivers and device tools this computer needs, and no others, now that the presets are written and before the
+    // 5. the drivers and device tools this computer needs, and no others, now that the presets are written and before the
     // installer builds the start-up images: its folder of masked pacman hooks (/run/yggdrasil-install/hooks) is there while
     // this runs, and labyrinth-hardware-setup gives it to pacman, so the images are built once, for the drivers that stay
     // (NVIDIA's power setting is in modprobe.d by then too). Never against a mock root.
@@ -331,22 +296,6 @@ pub fn removal<'a>(names: &[&'a str], hooks: bool) -> Vec<&'a str> {
     argv
 }
 
-/// sed's s|WHAT|WITH|g (WITH holds none of sed's special characters: pkgbase_ok).
-fn replace_all(text: &[u8], what: &[u8], with: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        if text[i..].starts_with(what) {
-            out.extend_from_slice(with);
-            i += what.len();
-        } else {
-            out.push(text[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,7 +309,6 @@ mod tests {
         assert_eq!(readable_by_all(0o2770, true), 0o2755);
         assert!(pkgbase_ok("linux-cachyos-lts") && pkgbase_ok("linux6.12+x_y"));
         assert!(!pkgbase_ok("") && !pkgbase_ok("a b") && !pkgbase_ok("a/b") && !pkgbase_ok("a|b"));
-        assert_eq!(replace_all(b"x%PKGBASE%y%PKGBASE%", b"%PKGBASE%", b"k"), b"xkyk");
     }
 
     #[test]

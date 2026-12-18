@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
 path unit on /.snapshots and its service, the hibernation guard, the generator, the pacman hook that writes a kernel's unified
-kernel image preset before mkinitcpio's own hook, and the tmpfiles.d line of the image folder. All of them act only on a
-system that starts through systemd-boot (/etc/kernel/cmdline), so a system on GRUB gets nothing new. Reads the files; the
-units are checked with systemd-analyze when it is there. Run: python tests/test_boot_keeper.py"""
+kernel image preset before mkinitcpio's own hook, the one that holds every package transaction while a rollback waits for the
+restart, and the tmpfiles.d line of the image folder; and the unit that hides systemd-boot's menu again after each start that
+reaches the login screen (LAB-132), which labyrinth-install-bootfinish enables.
+All of them act only on a system that starts through systemd-boot (/etc/kernel/cmdline), so a system on GRUB gets nothing
+new. Reads the files; the units are checked with systemd-analyze when it is there. Run: python tests/test_boot_keeper.py"""
 
 import os
 import re
@@ -17,9 +19,12 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "packages" / "tools"
 UNITS = TOOLS / "units" / "system"
 HOOK = "80-labyrinth-uki-preset.hook"
+# no package transaction while a rollback waits for the restart (labyrinth-boot-keeper hold)
+HOLD = "00-labyrinth-rollback-hold.hook"
 RECIPE = ROOT / "packages" / "pkgbuilds" / "labyrinth-tools" / "PKGBUILD"
 KEEPER = ("labyrinth-boot-keeper.path", "labyrinth-boot-keeper.service")
 GUARD = "labyrinth-boot-guard.service"
+MENU = "labyrinth-boot-menu.service"
 # a snapshot entry's command line (boot::snapshot_line) and the system's own
 SNAPSHOT_LINE = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume"
 SYSTEM_LINE = "root=UUID=1 rootflags=subvol=@ rw quiet resume=UUID=1 resume_offset=533760"
@@ -54,12 +59,23 @@ class TheUnits(unittest.TestCase):
                      "WantedBy=sysinit.target"):
             self.assertIn(line, guard)
 
+    def test_the_boot_menu_is_hidden_again_by_a_start_that_reaches_the_login_screen(self):
+        """loader.conf shows the menu for 2 s; this hides it for the next start only, so a start that never gets to the
+        login screen (graphical.target) leaves the menu for the one after it (and so does an older version started from the
+        menu)."""
+        menu = unit(MENU)
+        for line in ("After=graphical.target", "WantedBy=graphical.target", "Type=oneshot",
+                     "ExecStart=/usr/bin/bootctl set-timeout-oneshot menu-hidden", "ConditionPathExists=/etc/kernel/cmdline",
+                     "ConditionKernelCommandLine=!systemd.volatile=overlay"):
+            self.assertIn(line, menu)
+        self.assertEqual([l for l in menu if l.startswith("ExecStart")], ["ExecStart=/usr/bin/bootctl set-timeout-oneshot menu-hidden"])
+
     @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
     def test_the_command_line_decides_which_of_them_runs(self):
         """Each unit's kernel command line conditions, evaluated by systemd with a snapshot entry's line and the system's own
         as the kernel's (SYSTEMD_PROC_CMDLINE). The path condition is left out: it is this computer's /etc."""
         for line, keeper, guard in ((SNAPSHOT_LINE, False, True), (SYSTEM_LINE, True, False)):
-            for name, want in ((KEEPER[0], keeper), (KEEPER[1], keeper), (GUARD, guard)):
+            for name, want in ((KEEPER[0], keeper), (KEEPER[1], keeper), (GUARD, guard), (MENU, keeper)):
                 conditions = [l for l in unit(name) if l.startswith("ConditionKernelCommandLine=")]
                 self.assertTrue(conditions, name)
                 r = subprocess.run(["systemd-analyze", "condition", *conditions], env=dict(os.environ, SYSTEMD_PROC_CMDLINE=line),
@@ -76,7 +92,7 @@ class TheUnits(unittest.TestCase):
                            r"manager.*not|Transport|Failed to connect|is not executable|Command .* (is not|not found)|"
                            r"Failed to prepare|Failed to lookup|Failed to initialize")
         with tempfile.TemporaryDirectory() as runtime:
-            for name in (*KEEPER, GUARD):
+            for name in (*KEEPER, GUARD, MENU):
                 r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(UNITS / name)], capture_output=True, text=True,
                                    timeout=60, env=dict(os.environ, XDG_RUNTIME_DIR=runtime))
                 said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not noise.search(l)]
@@ -98,6 +114,17 @@ class TheHook(unittest.TestCase):
             self.assertIn("Target = usr/lib/modules/*/vmlinuz", text, "the same kernels start mkinitcpio's hook")
             self.assertIn("When = PostTransaction", text)
 
+    def test_no_package_transaction_runs_while_a_rollback_waits_for_the_restart(self):
+        """Every transaction, before snap-pac's snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
+        hook = (TOOLS / "hooks" / HOLD).read_text(encoding="utf-8")
+        for line in ("Type = Package", "Operation = Install", "Operation = Upgrade", "Operation = Remove", "Target = *",
+                     "When = PreTransaction", "Exec = /usr/bin/labyrinth-boot-keeper hold", "AbortOnFail"):
+            self.assertIn("\n" + line + "\n", hook, line)
+        self.assertLess(HOLD, "05-snap-pac-pre.hook")
+        stock = Path("/usr/share/libalpm/hooks/05-snap-pac-pre.hook")
+        if stock.exists():
+            self.assertIn("When = PreTransaction", stock.read_text(encoding="utf-8"))
+
 
 class ThePackage(unittest.TestCase):
     def setUp(self):
@@ -114,12 +141,20 @@ class ThePackage(unittest.TestCase):
         units = re.search(r"^\s*for u in (labyrinth-appnet\.service .*?); do\s*\n\s*install -Dm644 \"\$_src/units/system/\$u\"",
                           self.recipe, re.M | re.S)
         self.assertTrue(units, "the system units' loop")
-        for name in (*KEEPER, GUARD):
+        for name in (*KEEPER, GUARD, MENU):
             self.assertIn(name, units.group(1).replace("\\\n", " ").split())
         for target, name in (("paths.target", KEEPER[0]), ("sysinit.target", GUARD)):
             self.assertIn(f'ln -s ../{name} "$pkgdir/usr/lib/systemd/system/{target}.wants/{name}"', self.recipe)
         self.assertNotIn(".wants/labyrinth-boot-keeper.service", self.recipe, "the path unit starts the service")
-        self.assertIn(f'install -Dm644 "$_src/hooks/{HOOK}" "$pkgdir/usr/share/libalpm/hooks/{HOOK}"', self.recipe)
+        self.assertNotIn(f".wants/{MENU}", self.recipe, "an install enables it, not the package")
+        for hook in (HOOK, HOLD):
+            self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
+
+    def test_the_install_enables_the_boot_menu_s_unit(self):
+        finish = (TOOLS / "src" / "bootfinish.rs").read_text(encoding="utf-8")
+        services = re.search(r"pub const SERVICES: \[&str; \d+\] = \[(.*?)\];", finish, re.S)
+        self.assertTrue(services, "bootfinish.rs' SERVICES")
+        self.assertIn(f'"{MENU}"', services.group(1))
 
     def test_the_image_folder_comes_back_at_a_start(self):
         files = subprocess.run([str(ROOT / "scripts" / "system-files.sh")], check=True, capture_output=True,

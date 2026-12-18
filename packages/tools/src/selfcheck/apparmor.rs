@@ -8,20 +8,32 @@
 //! on that list.
 //!
 //! The fix (LAB-96): an install made before the kernel word was in the installer's kernel options never gets it, since
-//! updates do not touch /etc/default/grub. As root, `--fix-apparmor` puts [`APPARMOR_WORD`] at the end of
-//! GRUB_CMDLINE_LINUX_DEFAULT there (every other word and line as it was), writes GRUB's menu with grub-mkconfig, and says to
-//! restart. It refuses, and changes nothing, when that line is not one it can read for certain or already names another
-//! list of security modules.
+//! updates do not touch the kernel's command line. As root, `--fix-apparmor` puts [`APPARMOR_WORD`] on it and says to
+//! restart. On systemd-boot (a system with the installer's /etc/kernel/cmdline, `boot::Loader`) the word goes into a
+//! drop-in of its own, [`DROP_IN`] in /etc/cmdline.d (/etc/kernel/cmdline is the installer's alone), and `mkinitcpio -P`
+//! builds the unified kernel images again with it (mkinitcpio's sbctl hook signs them when the Secure Boot keys are there);
+//! each must then carry the system's whole line. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
+//! /etc/default/grub (every other word and line as it was), and grub-mkconfig writes GRUB's menu. It refuses, and changes
+//! nothing, when the line is not one it can read for certain or already names another list of security modules.
 
 use super::Status;
+use crate::boot::{self, Loader};
 use crate::sh;
+
+/// A line of grub.cfg that starts a menu entry (`^[[:space:]]*menuentry `).
+fn menuentry(line: &[u8]) -> bool {
+    sh::lstrip(line).starts_with(b"menuentry ")
+}
 
 /// The kernel word that switches AppArmor on (linux-cachyos builds it in but leaves it out of its list); it is on the medium's
 /// boot entries and in the installer's kernel options (labyrinth-installer.conf).
 pub const APPARMOR_WORD: &str = "lsm=landlock,lockdown,yama,integrity,apparmor,bpf";
 
-/// The command that puts it on an installed system's GRUB line.
+/// The command that puts it on an installed system's kernel command line.
 pub const FIX: &str = "sudo labyrinth-selfcheck --fix-apparmor";
+
+/// The fix's drop-in on systemd-boot, in /etc/cmdline.d.
+pub const DROP_IN: &str = "labyrinth-apparmor.conf";
 
 /// Labyrinth's list of profiles allowed to enforce: a profile's full name, which also covers its child profiles and hats
 /// (`name//child`). Empty: every profile still starts in complain mode.
@@ -50,7 +62,7 @@ pub fn apparmor(sys: &str) -> (Status, String) {
         return (Status::Warn, "this kernel has no AppArmor".into());
     }
     if !on {
-        return (Status::Warn, format!("off: {FIX} puts {APPARMOR_WORD} on GRUB's kernel line; then restart"));
+        return (Status::Warn, format!("off: {FIX} puts {APPARMOR_WORD} on the kernel's command line; then restart"));
     }
     let Some(loaded) = profiles(&format!("{sys}/kernel/security/apparmor/policy/profiles")) else {
         return (Status::Ok, "on (its profiles could not be read)".into());
@@ -190,11 +202,14 @@ fn replace(p: &str, data: &[u8]) -> std::io::Result<()> {
     r
 }
 
-/// The fix on the system under `root` ("" for this one: its /etc/default/grub, /boot/grub/grub.cfg, /sys, /proc/cmdline, the
-/// apparmor package and its service's link), with `mkconfig` as grub-mkconfig. Ok: what was done (or that nothing was needed);
-/// Err: why nothing was changed. GRUB's menu is written to grub.cfg.new and put in place only when it has menu entries; when
-/// grub-mkconfig fails, /etc/default/grub goes back to what it was.
-pub fn fix(root: &str, mkconfig: &str) -> Result<String, String> {
+/// The programs the fix runs (grub-mkconfig, mkinitcpio), with their arguments: the exit code.
+pub type Run<'a> = &'a mut dyn FnMut(&[&str]) -> i32;
+
+/// The fix on the system under `root` ("" for this one: its /sys, /proc/cmdline, the apparmor package and its service's link;
+/// on systemd-boot its /etc/kernel/cmdline, /etc/cmdline.d and presets, on GRUB its /etc/default/grub and
+/// /boot/grub/grub.cfg), with `run` starting grub-mkconfig or mkinitcpio. Ok: what was done (or that nothing was needed);
+/// Err: why nothing was changed, or what is left to do.
+pub fn fix(root: &str, run: Run) -> Result<String, String> {
     let sys = format!("{root}/sys");
     match state(&sys) {
         (false, _) => return Err("this kernel has no AppArmor built in; nothing changed".into()),
@@ -211,6 +226,75 @@ pub fn fix(root: &str, mkconfig: &str) -> Result<String, String> {
             dropped.join(", ")
         ));
     }
+    let mut done = match Loader::of(root) {
+        Loader::SystemdBoot => fix_drop_in(root, run)?,
+        Loader::Grub => fix_grub(root, run)?,
+    };
+    done.push_str(". Restart to switch AppArmor on.");
+    if std::fs::symlink_metadata(format!("{root}/etc/systemd/system/multi-user.target.wants/apparmor.service")).is_err() {
+        done.push_str("\napparmor.service is not enabled, so no profile would load: sudo systemctl enable apparmor.service");
+    }
+    Ok(done)
+}
+
+/// The word already on this start's kernel line while AppArmor is off: writing it again would not help.
+fn still_off(root: &str) -> Result<(), String> {
+    let cmdline = std::fs::read_to_string(format!("{root}/proc/cmdline")).unwrap_or_default();
+    if cmdline.split_whitespace().any(|w| w == APPARMOR_WORD) {
+        return Err(format!(
+            "this start's kernel line has {APPARMOR_WORD} and AppArmor is still off: see journalctl -k -g apparmor; nothing changed"
+        ));
+    }
+    Ok(())
+}
+
+/// The fix on systemd-boot: [`APPARMOR_WORD`] in /etc/cmdline.d/[`DROP_IN`] unless the line mkinitcpio merges
+/// (`boot::cmdline`) has it already, then `mkinitcpio -P`, after which every preset's UKI must carry the whole line. The same
+/// refusals as GRUB's for apparmor=0 and another lsm= list. Once the drop-in is written it stays, also when the build fails:
+/// the word is what the system is to have, and the next build that succeeds puts it into the images.
+fn fix_drop_in(root: &str, run: Run) -> Result<String, String> {
+    let line = boot::cmdline(root).map_err(|e| format!("the kernel's command line cannot be read ({e}); nothing changed"))?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.contains(&"apparmor=0") {
+        return Err(format!(
+            "the kernel's command line has apparmor=0, which switches AppArmor off: take that out of {} or {} by hand; nothing changed",
+            boot::CMDLINE,
+            boot::CMDLINE_D
+        ));
+    }
+    let added = if words.contains(&APPARMOR_WORD) {
+        still_off(root)?;
+        false
+    } else if let Some(other) = words.iter().find(|w| w.starts_with("lsm=")) {
+        return Err(format!(
+            "the kernel's command line already has {other}: put apparmor in that list by hand (as in {APPARMOR_WORD}); nothing changed"
+        ));
+    } else {
+        let text = format!("# labyrinth-selfcheck --fix-apparmor: the kernel's security modules, AppArmor among them\n{APPARMOR_WORD}\n");
+        boot::cmdline_drop_in(root, DROP_IN, &text)
+            .map_err(|e| format!("cannot write {}/{DROP_IN} ({e}); nothing changed", boot::CMDLINE_D))?;
+        true
+    };
+    let file = format!("{}/{DROP_IN}", boot::CMDLINE_D);
+    let kept = if added { format!("; {file} has {APPARMOR_WORD} now") } else { String::new() };
+    let code = run(&["mkinitcpio", "-P"]);
+    if code != 0 {
+        return Err(format!(
+            "mkinitcpio -P failed (exit code {code}), so the start-up images may not carry the word{kept}: put right what it said, \
+             then run sudo mkinitcpio -P and restart"
+        ));
+    }
+    boot::ukis_carry_cmdline(root).map_err(|e| format!("after mkinitcpio -P, {e}{kept}"))?;
+    Ok(if added {
+        format!("added {APPARMOR_WORD} to the kernel's command line in {file} and built the start-up images again (mkinitcpio -P)")
+    } else {
+        format!("the kernel's command line has {APPARMOR_WORD} already; built the start-up images again (mkinitcpio -P)")
+    })
+}
+
+/// The fix on GRUB: the word on GRUB_CMDLINE_LINUX_DEFAULT (`add_word`), then GRUB's menu written to grub.cfg.new and put in
+/// place only when it has menu entries; when grub-mkconfig fails, /etc/default/grub goes back to what it was.
+fn fix_grub(root: &str, run: Run) -> Result<String, String> {
     let (grub, cfg) = (format!("{root}/etc/default/grub"), format!("{root}/boot/grub/grub.cfg"));
     if !sh::is_file(&cfg) {
         return Err(format!("there is no {cfg}: this system's boot menu is not GRUB's at the usual place; nothing changed"));
@@ -222,20 +306,15 @@ pub fn fix(root: &str, mkconfig: &str) -> Result<String, String> {
             true
         }
         GrubEdit::Present => {
-            let cmdline = std::fs::read_to_string(format!("{root}/proc/cmdline")).unwrap_or_default();
-            if cmdline.split_whitespace().any(|w| w == APPARMOR_WORD) {
-                return Err(format!(
-                    "this start's kernel line has {APPARMOR_WORD} and AppArmor is still off: see journalctl -k -g apparmor; nothing changed"
-                ));
-            }
+            still_off(root)?;
             false
         }
         GrubEdit::Refused(why) => return Err(format!("{grub}: {why}; nothing changed")),
     };
     let new = format!("{cfg}.new");
-    let placed = if sh::status(&[mkconfig, "-o", new.as_str()]) != 0 {
+    let placed = if run(&["grub-mkconfig", "-o", new.as_str()]) != 0 {
         Err("grub-mkconfig failed".to_string())
-    } else if !sh::grep(&new, crate::bootfinish::menuentry) {
+    } else if !sh::grep(&new, menuentry) {
         Err("grub-mkconfig wrote no menu entries".to_string())
     } else {
         std::fs::rename(&new, &cfg).map_err(|e| e.to_string())
@@ -249,25 +328,20 @@ pub fn fix(root: &str, mkconfig: &str) -> Result<String, String> {
         };
         return Err(format!("{cfg} was not written ({e}){back}"));
     }
-    let mut done = if added {
+    Ok(if added {
         format!("added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {grub} and wrote {cfg}")
     } else {
         format!("{grub} has {APPARMOR_WORD} already; wrote {cfg} again")
-    };
-    done.push_str(". Restart to switch AppArmor on.");
-    if std::fs::symlink_metadata(format!("{root}/etc/systemd/system/multi-user.target.wants/apparmor.service")).is_err() {
-        done.push_str("\napparmor.service is not enabled, so no profile would load: sudo systemctl enable apparmor.service");
-    }
-    Ok(done)
+    })
 }
 
 /// `labyrinth-selfcheck --fix-apparmor`: the fix on this system, as root only.
 pub fn fix_main() -> i32 {
     if crate::py::geteuid() != 0 {
-        eprintln!("labyrinth-selfcheck: --fix-apparmor changes /etc/default/grub and GRUB's menu: {FIX}");
+        eprintln!("labyrinth-selfcheck: --fix-apparmor changes the kernel's command line and the boot files: {FIX}");
         return 1;
     }
-    match fix("", "grub-mkconfig") {
+    match fix("", &mut |argv: &[&str]| sh::status(argv)) {
         Ok(done) => {
             println!("{done}");
             0
@@ -306,6 +380,12 @@ mod tests {
 
     const ON: &str = "capability,landlock,lockdown,yama,apparmor,bpf";
     const OFF: &str = "capability,landlock,lockdown,yama,bpf";
+
+    #[test]
+    fn a_menu_entry_line() {
+        assert!(menuentry(b"menuentry 'Labyrinth OS' {") && menuentry(b" \tmenuentry 'x'"));
+        assert!(!menuentry(b"submenu 'x'") && !menuentry(b"#menuentry 'x'") && !menuentry(b"menuentry_id_option=x"));
+    }
 
     #[test]
     fn apparmor_on_counts_its_profiles_by_mode() {
@@ -366,8 +446,8 @@ mod tests {
             apparmor(&d.p("")),
             (
                 Status::Warn,
-                "off: sudo labyrinth-selfcheck --fix-apparmor puts lsm=landlock,lockdown,yama,integrity,apparmor,bpf on GRUB's \
-                 kernel line; then restart"
+                "off: sudo labyrinth-selfcheck --fix-apparmor puts lsm=landlock,lockdown,yama,integrity,apparmor,bpf on the \
+                 kernel's command line; then restart"
                     .into()
             )
         );
@@ -478,12 +558,20 @@ mod tests {
     }
 
     const MENU: &str = "printf 'menuentry \"Labyrinth OS\" {\\n}\\n' > \"$2\"";
+
+    /// The stand-in grub-mkconfig at MK as the fix's programs: on GRUB nothing else runs.
+    fn grub_mkconfig(mk: &str) -> impl FnMut(&[&str]) -> i32 + '_ {
+        move |argv: &[&str]| {
+            assert_eq!(argv[0], "grub-mkconfig", "{argv:?}");
+            sh::status(&[&[mk], &argv[1..]].concat())
+        }
+    }
     const GRUB: &str = "GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\nGRUB_CMDLINE_LINUX=\"\"\n";
 
     #[test]
     fn the_fix_adds_the_word_writes_the_menu_and_says_to_restart() {
         let (d, mk) = system(GRUB, MENU);
-        let done = fix(&root(&d), &mk).unwrap();
+        let done = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap();
         assert!(done.starts_with(&format!("added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {}", d.p("etc/default/grub"))), "{done}");
         assert!(done.ends_with("Restart to switch AppArmor on."), "{done}");
         assert_eq!(
@@ -494,7 +582,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.p("mkconfig-ran")).unwrap(), format!("-o {}\n", d.p("boot/grub/grub.cfg.new")));
         assert!(!sh::exists(&d.p("boot/grub/grub.cfg.new")) && !sh::exists(&d.p("etc/default/grub.labyrinth-new")));
         // run again before the restart: the word is there, the menu is written again, the file stays as it is
-        let again = fix(&root(&d), &mk).unwrap();
+        let again = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap();
         assert!(again.contains("has lsm=landlock,lockdown,yama,integrity,apparmor,bpf already; wrote"), "{again}");
         assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap().matches(APPARMOR_WORD).count(), 1);
     }
@@ -504,7 +592,7 @@ mod tests {
         // grub-mkconfig fails; then one that writes a menu without entries
         for body in ["exit 1", "printf '' > \"$2\""] {
             let (d, mk) = system(GRUB, body);
-            let why = fix(&root(&d), &mk).unwrap_err();
+            let why = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err();
             assert!(why.ends_with(&format!("{} is as it was", d.p("etc/default/grub"))), "{why}");
             assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), GRUB);
             assert_eq!(std::fs::read_to_string(d.p("boot/grub/grub.cfg")).unwrap(), "the installer's menu\n");
@@ -521,40 +609,40 @@ mod tests {
         // another list of security modules on the line
         let other = "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet lsm=landlock,yama\"\n";
         let (d, mk) = system(other, MENU);
-        let why = fix(&root(&d), &mk).unwrap_err();
+        let why = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err();
         assert!(why.contains("already has lsm=landlock,yama") && why.ends_with("nothing changed"), "{why}");
         unchanged(&d, other);
         // the kernel runs a module the word would leave out
         let (d, mk) = system(GRUB, MENU);
         std::fs::write(d.p("sys/kernel/security/lsm"), "capability,landlock,lockdown,yama,selinux,bpf").unwrap();
-        assert!(fix(&root(&d), &mk).unwrap_err().starts_with("the kernel runs selinux too"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().starts_with("the kernel runs selinux too"));
         unchanged(&d, GRUB);
         // no apparmor package
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("usr/bin/apparmor_parser")).unwrap();
-        assert!(fix(&root(&d), &mk).unwrap_err().contains("sudo pacman -S --needed apparmor"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().contains("sudo pacman -S --needed apparmor"));
         unchanged(&d, GRUB);
         // the word on this start's kernel line already, and AppArmor still off: writing the menu again would not help
         let (d, mk) = system(&GRUB.replace("splash\"", &format!("splash {APPARMOR_WORD}\"")), MENU);
         std::fs::write(d.p("proc/cmdline"), format!("BOOT_IMAGE=/vmlinuz quiet {APPARMOR_WORD}\n")).unwrap();
-        assert!(fix(&root(&d), &mk).unwrap_err().contains("journalctl -k -g apparmor"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().contains("journalctl -k -g apparmor"));
         // on already, or not in this kernel at all
         let (d, mk) = system(GRUB, MENU);
         std::fs::write(d.p("sys/module/apparmor/parameters/enabled"), "Y\n").unwrap();
         std::fs::write(d.p("sys/kernel/security/lsm"), ON).unwrap();
-        assert_eq!(fix(&root(&d), &mk).unwrap(), "AppArmor is on already; nothing changed");
+        assert_eq!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap(), "AppArmor is on already; nothing changed");
         unchanged(&d, GRUB);
         std::fs::remove_dir_all(d.p("sys/module/apparmor")).unwrap();
-        assert!(fix(&root(&d), &mk).unwrap_err().starts_with("this kernel has no AppArmor"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().starts_with("this kernel has no AppArmor"));
         unchanged(&d, GRUB);
         // GRUB's menu is not at the usual place; no /etc/default/grub
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("boot/grub/grub.cfg")).unwrap();
-        assert!(fix(&root(&d), &mk).unwrap_err().contains("not GRUB's at the usual place"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().contains("not GRUB's at the usual place"));
         unchanged(&d, GRUB);
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("etc/default/grub")).unwrap();
-        assert!(fix(&root(&d), &mk).unwrap_err().starts_with(&format!("cannot read {}", d.p("etc/default/grub"))));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().starts_with(&format!("cannot read {}", d.p("etc/default/grub"))));
         assert!(!sh::exists(&d.p("mkconfig-ran")));
     }
 
@@ -562,8 +650,131 @@ mod tests {
     fn the_fix_says_when_the_service_is_not_enabled() {
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("etc/systemd/system/multi-user.target.wants/apparmor.service")).unwrap();
-        assert!(fix(&root(&d), &mk)
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk))
             .unwrap()
             .ends_with("\napparmor.service is not enabled, so no profile would load: sudo systemctl enable apparmor.service"));
+    }
+
+    const KERNELS: [(&str, &str); 2] = [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-cachyos-lts")];
+
+    /// A system on systemd-boot for the fix: /sys with AppArmor built in but off, the apparmor package and its service's link
+    /// (`system`'s, without GRUB's files), the installer's /etc/kernel/cmdline (LINE), and two kernels with their UKI presets
+    /// and UKIs built from it.
+    fn sd_system(line: &str) -> TempDir {
+        let (d, _) = system(GRUB, MENU);
+        std::fs::remove_dir_all(d.p("boot/grub")).unwrap();
+        std::fs::remove_file(d.p("etc/default/grub")).unwrap();
+        let r = root(&d);
+        boot::test_system(&r, "labyrinth", &KERNELS);
+        std::fs::create_dir_all(d.p("etc/kernel")).unwrap();
+        std::fs::write(d.p("etc/kernel/cmdline"), line).unwrap();
+        for (base, _) in KERNELS {
+            boot::uki_preset(&r, base).unwrap();
+        }
+        boot::test_build(&r);
+        d
+    }
+
+    /// mkinitcpio as the fix's programs: each call recorded in RAN; with exit code 0 it builds the UKIs at ROOT, unless STALE.
+    fn mkinitcpio<'a>(root: &'a str, code: i32, stale: bool, ran: &'a mut Vec<String>) -> impl FnMut(&[&str]) -> i32 + 'a {
+        move |argv: &[&str]| {
+            ran.push(argv.join(" "));
+            assert_eq!(argv, ["mkinitcpio", "-P"], "only mkinitcpio runs on systemd-boot");
+            if code == 0 && !stale {
+                boot::test_build(root);
+            }
+            code
+        }
+    }
+
+    const SD_LINE: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw\n";
+
+    /// On systemd-boot the word goes into its own drop-in, never into the installer's /etc/kernel/cmdline, and every UKI is
+    /// built again with it; a second run before the restart builds them again and adds nothing.
+    #[test]
+    fn the_fix_on_systemd_boot_writes_a_drop_in_and_builds_the_images() {
+        let d = sd_system(SD_LINE);
+        let r = root(&d);
+        let mut ran = vec![];
+        let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap();
+        assert_eq!(
+            done,
+            format!(
+                "added {APPARMOR_WORD} to the kernel's command line in /etc/cmdline.d/labyrinth-apparmor.conf and built the start-up \
+                 images again (mkinitcpio -P). Restart to switch AppArmor on."
+            )
+        );
+        assert_eq!(ran, ["mkinitcpio -P"]);
+        assert_eq!(
+            std::fs::read_to_string(d.p("etc/cmdline.d/labyrinth-apparmor.conf")).unwrap(),
+            format!("# labyrinth-selfcheck --fix-apparmor: the kernel's security modules, AppArmor among them\n{APPARMOR_WORD}\n")
+        );
+        assert_eq!(std::fs::read_to_string(d.p("etc/kernel/cmdline")).unwrap(), SD_LINE, "the installer's file is never written");
+        for (base, _) in KERNELS {
+            assert_eq!(
+                boot::uki_cmdline(&d.p(&format!("boot/EFI/Linux/labyrinth-{base}.efi"))).unwrap(),
+                format!("quiet splash root=UUID=1 rootflags=subvol=@ rw {APPARMOR_WORD} ")
+            );
+        }
+        assert!(!sh::exists(&d.p("etc/default/grub")) && !sh::exists(&d.p("boot/grub")), "nothing of GRUB's");
+        let again = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap();
+        assert!(again.starts_with(&format!("the kernel's command line has {APPARMOR_WORD} already; built the start-up images again")));
+        assert_eq!(ran.len(), 2);
+        assert_eq!(std::fs::read_to_string(d.p("etc/cmdline.d/labyrinth-apparmor.conf")).unwrap().matches(APPARMOR_WORD).count(), 1);
+        // the service's link missing: said, as on GRUB
+        std::fs::remove_file(d.p("etc/systemd/system/multi-user.target.wants/apparmor.service")).unwrap();
+        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap().ends_with("sudo systemctl enable apparmor.service"));
+    }
+
+    #[test]
+    fn the_fix_on_systemd_boot_refuses_and_changes_nothing() {
+        for (line, why) in [
+            (
+                "quiet apparmor=0 rw\n",
+                "has apparmor=0, which switches AppArmor off: take that out of /etc/kernel/cmdline or /etc/cmdline.d",
+            ),
+            ("quiet lsm=landlock,yama rw\n", "already has lsm=landlock,yama: put apparmor in that list by hand"),
+        ] {
+            let d = sd_system(line);
+            let r = root(&d);
+            let mut ran = vec![];
+            let err = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err();
+            assert!(err.contains(why) && err.ends_with("nothing changed"), "{err}");
+            assert!(ran.is_empty() && !sh::exists(&d.p("etc/cmdline.d")), "{line}");
+        }
+        // the word on this start's line already (the installer's own options), and AppArmor still off
+        let d = sd_system(&format!("quiet {APPARMOR_WORD} rw\n"));
+        let r = root(&d);
+        std::fs::write(d.p("proc/cmdline"), format!("quiet {APPARMOR_WORD} rw\n")).unwrap();
+        let mut ran = vec![];
+        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err().contains("journalctl -k -g apparmor"));
+        assert!(ran.is_empty());
+    }
+
+    /// A build that fails, or exits 0 and leaves the UKIs as they were: an error that says what is left to do; the drop-in
+    /// stays, so the next build that succeeds puts the word in.
+    #[test]
+    fn the_fix_on_systemd_boot_when_the_build_fails() {
+        let d = sd_system(SD_LINE);
+        let r = root(&d);
+        let mut ran = vec![];
+        let err = fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran)).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "mkinitcpio -P failed (exit code 1), so the start-up images may not carry the word; \
+                 /etc/cmdline.d/labyrinth-apparmor.conf has {APPARMOR_WORD} now: put right what it said, then run sudo \
+                 mkinitcpio -P and restart"
+            )
+        );
+        assert!(sh::exists(&d.p("etc/cmdline.d/labyrinth-apparmor.conf")));
+        let err = fix(&r, &mut mkinitcpio(&r, 0, true, &mut ran)).unwrap_err();
+        assert_eq!(
+            err,
+            "after mkinitcpio -P, /boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi was not built with the system's command line: it \
+             carries 'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
+        );
+        assert_eq!(ran, ["mkinitcpio -P", "mkinitcpio -P"]);
+        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap().contains("already; built the start-up images again"));
     }
 }

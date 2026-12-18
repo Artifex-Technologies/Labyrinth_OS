@@ -63,7 +63,7 @@ check "the drop-in leaves the live medium's image alone" \
   "(HOOKS=(base udev archiso kms); . '$conf'; [[ \"\${HOOKS[*]}\" == 'base udev archiso kms' ]])"
 check "the drop-in leaves a list without kms alone" "(HOOKS=(base systemd block); . '$conf'; [[ \"\${HOOKS[*]}\" == 'base systemd block' ]])"
 check "the drop-in is read after the boot screen's and before the GPU unlock's" \
-  "[[ \$(printf '%s\n' yggdrasil-plymouth.conf zz-labyrinth-kms.conf zz-turing-unlock.conf labyrinth-resume.conf | LC_ALL=C sort | tr '\n' ' ') == 'labyrinth-resume.conf yggdrasil-plymouth.conf zz-labyrinth-kms.conf zz-turing-unlock.conf ' ]]"
+  "[[ \$(printf '%s\n' yggdrasil-plymouth.conf zz-labyrinth-kms.conf zz-turing-unlock.conf labyrinth-snapshot-volatile.conf | LC_ALL=C sort | tr '\n' ' ') == 'labyrinth-snapshot-volatile.conf yggdrasil-plymouth.conf zz-labyrinth-kms.conf zz-turing-unlock.conf ' ]]"
 
 # labyrinth-kms repeats kms's calls: flag a mkinitcpio whose kms changed (only where mkinitcpio is installed)
 kms=/usr/lib/initcpio/install/kms

@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Boot-loader trial: GRUB (with its own per-snapshot keeper), Limine and systemd-boot against today's GRUB-in-LUKS install, in KVM
-# virtual machines, as the normal user. Everything that touches a disk, a boot entry or a key (cryptsetup, efibootmgr, bootctl,
-# sbctl, mount) runs inside the guest, from scripts that reach it on a read-only drive; the host only starts qemu, types, takes
-# screenshots and reads output.
+# Boot-loader trial: GRUB (with its own per-snapshot keeper), Limine and systemd-boot against the GRUB-in-LUKS install of
+# Labyrinth OS 1.0 and 1.1, in KVM virtual machines, as the normal user: the trial that chose systemd-boot. Everything that
+# touches a disk, a boot entry or a key (cryptsetup, efibootmgr, bootctl, sbctl, mount) runs inside the guest, from scripts that
+# reach it on a read-only drive; the host only starts qemu, types, takes screenshots and reads output.
 #
 #   ISO=/path/to/labyrinth-full-*.iso scripts/vm/boot-trial.sh SUBCOMMAND [ARGS]
 #
+# ISO= must name a Labyrinth OS 1.0 or 1.1 image, which installs GRUB inside LUKS: base, baseline and prepare need that layout
+# (/boot/efi in fstab, /etc/default/grub, the key file), and a later image installs systemd-boot.
+#
 #   base                  install the ISO's system once (encrypted, German layout, unattended) into a read-only base image
-#   baseline              B0: today's GRUB inside LUKS, started and checked, with a snapshot entry started (the overlay question)
+#   baseline              B0: 1.0/1.1's GRUB inside LUKS, started and checked, with a snapshot entry started (the overlay question)
 #   prepare G|L|S         a variant's disk: base, slot 0 killed, the EFI partition as /boot, linux-lts A, then its loader
 #   snapshots VAR         an older snapshot (S1) made, then kernel B installed as an update (the snapshot keeps kernel A)
 #   own-kernel VAR        T1: S1's entry starts with its own kernel and modules; a control entry (S1 with kernel B) must not

@@ -110,9 +110,8 @@ const LOG_BARE: [&[u8]; 15] = [
 const LOG_FIELDS: [&[u8]; 8] =
     [b"_COMM", b"_PID", b"_UID", b"_TRANSPORT", b"_SYSTEMD_UNIT", b"_SYSTEMD_USER_UNIT", b"SYSLOG_IDENTIFIER", b"PRIORITY"];
 pub const LIMBO_DIRS: [&[u8]; 2] = [b"/var/lib/limbo/build-agent/", b"/etc/limbo/validation/"];
-/// places among the deploy targets that root uses (docs/GPU_UNLOCK.md; the optional apps' recipes; the boot menu theme)
-pub const DEPLOY_NEVER: [&[u8]; 3] =
-    [b"/usr/share/yggdrasil/gpu-unlock", b"/usr/share/labyrinth/pkgbuilds", b"/usr/share/labyrinth/grub-evodevo"];
+/// places among the deploy targets that root uses (docs/GPU_UNLOCK.md; the optional apps' recipes)
+pub const DEPLOY_NEVER: [&[u8]; 2] = [b"/usr/share/yggdrasil/gpu-unlock", b"/usr/share/labyrinth/pkgbuilds"];
 /// the settings Settings changes only with the owner's password (polkit, auth_admin_keep: casefan's fans and pumps, gpufan,
 /// powerlimit, tune), and the protections the account helper and Agora's pkg-root read
 pub const DEPLOY_GUARDED: [&[u8]; 6] = [

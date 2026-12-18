@@ -55,10 +55,9 @@ others), and writes every action to the journal (tag `labyrinth-agent`), where H
 
 `deploy` never writes a program root is told to run (one named in a system unit or its drop-ins, a pacman hook, a udev rule,
 a polkit action or `sudoers.d`), the graphics card unlock's support table (`/usr/share/yggdrasil/gpu-unlock`,
-[GPU_UNLOCK.md](GPU_UNLOCK.md)), the optional apps' build recipes (`/usr/share/labyrinth/pkgbuilds`) or the boot menu
-theme (`/usr/share/labyrinth/grub-evodevo`), and never a setting Settings changes only with my password: the fans and
-pumps, the graphics card fan, the power limits, the tuning (`/etc/yggdrasil/case-fans.json`, `gpu-fan.json`,
-`power-limits.json`, `tuning.json`) and the protected accounts and packages.
+[GPU_UNLOCK.md](GPU_UNLOCK.md)) or the optional apps' build recipes (`/usr/share/labyrinth/pkgbuilds`), and never a setting
+Settings changes only with my password: the fans and pumps, the graphics card fan, the power limits, the tuning
+(`/etc/yggdrasil/case-fans.json`, `gpu-fan.json`, `power-limits.json`, `tuning.json`) and the protected accounts and packages.
 
 ## The recorder
 
