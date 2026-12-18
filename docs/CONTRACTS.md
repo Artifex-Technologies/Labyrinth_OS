@@ -178,8 +178,8 @@ tell the other side.
     installer copied memtest86+'s program from the medium.
   - **The hidden menu.** `loader.conf`'s `timeout menu-hidden` hides it, and systemd-boot's one-shot timeout
     (`LoaderConfigTimeoutOneShot`, which the loader removes when it reads it, then counts its menu down from it) shows it for 2
-    seconds at the start after one that did not reach the login screen: two firmware variable writes per start that reaches
-    the login screen, one per start that does not. `labyrinth-boot-menu-initrd.service` runs in the start-up image
+    seconds at the start after one that did not reach the login screen: two firmware variable writes of Labyrinth's per start
+    that reaches the login screen, one per start that does not (systemd-boot's removal of a pending one-shot is its own). `labyrinth-boot-menu-initrd.service` runs in the start-up image
     only: the mkinitcpio hook `labyrinth-boot-menu` (appended by `/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf` to `HOOKS`
     that have `systemd`, where `/etc/kernel/cmdline` exists; like sd-volatile's below, that drop-in never sets `HOOKS` anew)
     copies it from `/usr/lib/initcpio/labyrinth/` to the image's `/usr/lib/systemd/system/`, links it into the image's

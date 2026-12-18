@@ -104,8 +104,10 @@ start reaches the login screen. systemd-boot reads the one-shot when it starts, 
 countdown from it: in systemd 262.2's `src/boot/boot.c`, `config_load_defaults` sets `force_menu` for it, and `menu_run`
 counts a timeout above 0 down a second at a time, then starts the default entry. So:
 
-- a start that reaches the login screen makes two firmware variable writes, and the next start hides the menu;
-- a start that fails or is switched off after the early unit makes one, and the next start shows the menu for 2 seconds;
+- a start that reaches the login screen makes two firmware variable writes of Labyrinth's (systemd-boot adds a third when it
+  removes a pending one-shot at the start), and the next start hides the menu;
+- a start that fails or is switched off after the early unit makes one of Labyrinth's, and the next start shows the menu for
+  2 seconds;
 - a start that stops before the early unit (in the firmware, in the boot menu, or a crash in the first moments of the
   start-up image) writes nothing, and the next start hides the menu: hold the space bar. On an encrypted disk without
   hibernation the early unit runs before the password prompt, so a start stopped at the password shows the menu at the next
