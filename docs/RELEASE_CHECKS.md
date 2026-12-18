@@ -126,7 +126,7 @@ These need a built ISO, a VM or real hardware:
      `/var/lib/sbctl` itself is there with sbctl's empty lists, from its pacman hook, and does not count). After the install, its
      log says `Secure Boot: keys made and N boot files signed` and no `WARN Secure Boot is not set up` follows it.
   3. `scripts/vm/run-iso.sh disk` for every start of the installed system. At the first start
-     `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sbctl verify`
+     `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sudo sbctl verify`
      shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
      signed, and each `/boot/vmlinuz-*` unsigned. From the start after it Secure Boot is on (OVMF turns it on once a platform
      key exists; `bootctl status` says so), and systemd-boot, the image and the desktop start. A main image with one byte
@@ -134,7 +134,7 @@ These need a built ISO, a VM or real hardware:
      still starts. With a boot partition (the systemd-boot check's item 7: the EFI partition at `/efi`, the boot partition at
      `/boot`) the check, here and in steps 4 and 5, is `sudo env ESP_PATH=/boot sbctl verify`, and its first line must read
      `Verifying file database and EFI images in /boot...`: sudo drops a variable set in front of it, and
-     `ESP_PATH=/boot sudo sbctl verify` then walks `/efi` without a warning (sbctl exits 0 whatever it finds). sbctl
+     `ESP_PATH=/boot sudo sbctl verify` then walks `/efi` without a warning (sbctl exits 0 when files are unsigned, too). sbctl
      0.18's `verify` checks the files in its own list (`/var/lib/sbctl/files.json`) and every program on the EFI partition it
      is given (`ESP_PATH`) or finds, and the images, signed without `-s`, are not in that list: there a plain `sbctl verify`
      shows the list and `/efi` (Windows' programs unsigned: sbctl checks against its own keys only) and no image, and naming
