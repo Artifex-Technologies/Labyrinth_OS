@@ -86,10 +86,19 @@ These need a built ISO, a VM or real hardware:
      `/boot/EFI/Linux`, whose command line (its `.cmdline` section) is `/etc/kernel/cmdline` with the drop-ins of
      `/etc/cmdline.d`, with no `archiso` word. `efibootmgr` lists one entry for `\EFI\systemd\systemd-bootx64.efi`, on this
      EFI partition. `pacman -Q grub grub-btrfs os-prober` finds none of them, and there is no `/etc/default/grub`.
-  2. The first start shows the menu for 2 seconds; `bootctl list` marks `labyrinth-linux-cachyos.efi` as the default, lists the
-     older versions after both kernels, and memtest86+. The next start goes straight to the system; holding the space bar
-     shows the menu. A start stopped before the login screen (the VM switched off at the boot screen) shows it again at the
-     next start, and a start that reaches the login screen hides it for the one after.
+  2. The first start shows the menu for 2 seconds, also when the VM's variables come from an earlier install whose last start
+     reached the login screen; `bootctl list` marks `labyrinth-linux-cachyos.efi` as the default, lists the older versions
+     after both kernels, and memtest86+. The next start goes straight to the system, and so does a restart with nothing
+     pressed; holding the space bar shows the menu. A start stopped before the login screen shows it again at the next
+     start, and a start that reaches the login screen hides it for the one after: switch the VM off at the boot screen, once
+     the start-up image has handed over, and with encryption after the password (switched off at the password prompt, the
+     start-up image has not removed the setting yet, so the next start stays hidden, as FIRST_BOOT.md says). A resume from
+     hibernation leaves it hidden, at the start that resumes and at the one after; after an older version the next start
+     shows it. `lsinitcpio -l /var/lib/labyrinth/boot/initramfs-linux-cachyos.img` lists
+     `usr/lib/systemd/system/labyrinth-boot-menu-initrd.service`, its link in `initrd.target.wants` and `usr/bin/bootctl`;
+     on a system installed with GRUB, updated to these packages, its image lists none of them. With the installed system's
+     menu hidden, the stick started on the VM shows no menu and no beep and starts its first entry; with the space bar held
+     its menu comes up, with the beep.
   3. On an encrypted disk the start-up image asks for the password once, in the keyboard layout chosen in the installer;
      `cryptsetup luksDump` lists one key slot, and `lsinitcpio -l /var/lib/labyrinth/boot/initramfs-linux-cachyos.img`
      (the start-up image inside the unified one) lists `etc/crypttab` and no key file.

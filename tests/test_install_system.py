@@ -694,7 +694,8 @@ class SystemdBoot(unittest.TestCase):
         packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
                                   text=True).stdout.split()
         for path in ("/etc/mkinitcpio.conf.d/" + VOLATILE, "/etc/mkinitcpio.conf.d/" + BOOT_MENU,
-                     "/usr/lib/initcpio/install/labyrinth-boot-menu"):
+                     "/usr/lib/initcpio/install/labyrinth-boot-menu",
+                     "/usr/lib/initcpio/labyrinth/labyrinth-boot-menu-initrd.service"):
             self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
 
     def resolve(self, drop_ins, main=MKINITCPIO_CONF):
@@ -753,7 +754,7 @@ echo "$? ${HOOKS[*]}"
                 status, hooks = self.resolve(sd_boot)
                 self.assertEqual(status, 0)
                 self.assertEqual(hooks.count("labyrinth-boot-menu"), 1)
-                # the systemd hook defines add_systemd_unit, which the boot menu's hook calls: it must run first
+                # appended, after the systemd hook, which makes the image one that runs units
                 self.assertLess(hooks.index("systemd"), hooks.index("labyrinth-boot-menu"))
                 without = {n: t for n, t in grub.items() if n != BOOT_MENU}
                 self.assertEqual([h for h in hooks if h != "labyrinth-boot-menu"], self.resolve(without)[1], "nothing else changed")

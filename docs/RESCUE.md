@@ -26,7 +26,10 @@ from the firmware's boot menu (F12 on Dell, F11 or F8 on many others), with Secu
 The installed system's keys stay in the firmware. On systemd-boot a repair or a rollback from the stick signs inside the
 installed system with its own keys, so it starts under Secure Boot again: switch Secure Boot back on afterwards only if the
 install set it up, its keys enrolled (`sbctl status` says so); otherwise leave it off. A repair of GRUB signs nothing (step 4).
-Then pick one of the stick's menu entries:
+Hold the space bar while the stick starts: an installed Labyrinth on systemd-boot hides the boot menu with a setting in the
+firmware that every systemd-boot on the computer reads, the stick's too, and when the system no longer starts it stays set.
+The stick then shows no menu and gives no beep, and starts its first entry, the live desktop without speech. With the space
+bar held, its menu comes up. Then pick one of the stick's menu entries:
 
 - **Labyrinth OS rescue**: the live system without its desktop; the rescue starts by itself on the first text console.
 - **Labyrinth OS rescue with speech**: the same, read aloud: archiso's console speech asks which sound card to speak on when

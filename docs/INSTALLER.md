@@ -43,8 +43,10 @@ image carries those words, a check that each image's command line is the system'
 there, the fresh-install snapshot, and `labyrinth-boot-keeper sync`, which gives that snapshot its entry in the menu. It
 enables `labyrinth-boot-menu.service`, which hides the menu for the next start once a start reaches the login screen; the
 start-up image, built with the `labyrinth-boot-menu` hook ([below](#the-start-up-image)), shows it again early in every
-start, so the menu shows for 2 seconds after a start that did not reach the login screen. The first check, `loader.conf`,
-the rebuild and its check stop the install when they fail; every other step may fail with a warning only.
+start, so the menu shows for 2 seconds after a start that did not reach the login screen. It also removes the firmware
+variable that hides the menu when an earlier install on this computer left it (`bootctl set-timeout ""`, only when it is
+there), so the first start shows the menu too. The first check, `loader.conf`, the rebuild and its check stop the install
+when they fail; every other step may fail with a warning only.
 
 ## The installed system
 
@@ -55,7 +57,7 @@ the rebuild and its check stop the install when they fail; every other step may 
 | File system | Btrfs, `compress=zstd:1,noatime`, subvolumes `@`, `@home`, `@cache` (`/var/cache`) and `@log` (`/var/log`), so a snapshot of the system leaves caches and logs out |
 | Encryption | LUKS2 on the system partition, on by default. The start-up image opens it (`sd-encrypt`, from `/etc/crypttab`) with the password, typed once at its prompt in the keyboard layout chosen in the installer; that password's key slot (Argon2id) is the disk's only one, and there is no key file ([Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "The encrypted disk's key slots") |
 | Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` and `resume_offset=` on the kernel's command line; a third of the free space at most, else no hibernation |
-| Boot loader | systemd-boot, with one unified kernel image per kernel, `/boot/EFI/Linux/labyrinth-<kernel>.efi`: the kernel, its start-up image and its command line in one EFI program, signed when Secure Boot is set up. `loader.conf` (on the EFI partition) starts `labyrinth-linux-cachyos.efi` by default and has no editor (`editor no`). The menu is hidden: hold the space bar while the computer starts to see it; after a start that did not reach the login screen it shows for 2 seconds. It lists both kernels, the older versions, memtest86+, and Windows when its boot manager is on the same EFI partition |
+| Boot loader | systemd-boot, with one unified kernel image per kernel, `/boot/EFI/Linux/labyrinth-<kernel>.efi`: the kernel, its start-up image and its command line in one EFI program, signed when Secure Boot is set up. `loader.conf` (on the EFI partition) starts `labyrinth-linux-cachyos.efi` by default and has no editor (`editor no`). The menu is hidden: hold the space bar while the computer starts to see it; after a start that did not reach the login screen it shows for 2 seconds. The USB stick's menu is hidden on this computer too, as long as the system's is ([below](#the-start-up-image)). It lists both kernels, the older versions, memtest86+, and Windows when its boot manager is on the same EFI partition |
 | Kernel command line | `/etc/kernel/cmdline`, the installer's (`kernel_options`, the root, `rw`), and the drop-ins in `/etc/cmdline.d` (Labyrinth's own: `labyrinth-usb.conf`, `labyrinth-resume.conf`); mkinitcpio puts them together into each image |
 | Snapshots | snapper on `@`: hourly, and before and after every update (snap-pac, snapper's pacman hook). The two newest from before an update are the boot menu's older versions (the fresh-install snapshot fills in until there are two), each with its own kernel and start-up image (`labyrinth-boot-keeper`); one starts with the system as the snapshot holds it, read-only, and what it changes there is gone at the next start ([RESCUE.md](RESCUE.md)). `labyrinth-rollback last-update` makes the one before the last update the system |
 | Kernels | `linux-cachyos` (the default) and `linux-cachyos-lts`, each with its preset and unified kernel image |
@@ -90,21 +92,30 @@ included.
 A fourth, `/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf`, appends the hook **`labyrinth-boot-menu`** (after `systemd`) to
 every image built with the `systemd` hook on a system that starts through systemd-boot (where `/etc/kernel/cmdline` exists);
 a system on GRUB, the live medium's image and a busybox one stay as they are. The hook puts `bootctl` and
-`labyrinth-boot-menu-initrd.service` (from `labyrinth-tools`) in the image, wanted by its `initrd.target`. Early in every
+`labyrinth-boot-menu-initrd.service` in the image, wanted by its `initrd.target`. The unit is the hook's own: both come from
+`labyrinth-system-files`, the unit kept in `/usr/lib/initcpio/labyrinth` and nowhere among the system's units, so that a new
+version of it makes mkinitcpio's pacman hook (which watches `/usr/lib/initcpio`) build every image again. Early in every
 start, once a resume from hibernation has been tried (a resumed system passed the login screen before), that unit removes
 systemd-boot's `LoaderConfigTimeout` variable when it is there (`bootctl set-timeout ""`); `labyrinth-boot-menu.service` sets
 it to `menu-hidden` again (`bootctl set-timeout menu-hidden`) once the start reaches the login screen. So the menu is hidden
 after a start that got there, shows for 2 seconds (`loader.conf`'s `timeout 2`) after one that did not, after a firmware
-reset and at the first start, and costs at most two firmware variable writes per start: the removal, only when the variable
-is there, and the setting, only when the start reaches the login screen. An older version from the menu runs the early unit
-too, but not the late one, so the start after it shows the menu. Nothing requires the early unit: it waits for no device of
-its own (systemd mounts the firmware's variables before any unit; the resume attempt it follows waits for the swap file's
-disk, which on an encrypted disk is opened by the password), its failure is ignored, its time is capped at 10 seconds, and
-without the unit file the hook only warns, so an image is never held up by it. systemd-boot 262 shows the menu with no
-countdown, and waits for a key, whenever the one-start variable (`LoaderConfigTimeoutOneShot`) is set, so neither unit uses
-it. A timeout set in the menu itself (its `+` and `-` keys) is not kept: it is the same variable, and the same start's
-start-up image removes it. `tests/test_boot_menu_hook.sh` (the hook and the drop-in), `tests/test_boot_keeper.py` (both units
-and the package) and `tests/test_install_system.py` (the drop-in with mkinitcpio's own settings).
+reset and at the first start (the install removes a variable an earlier install left), and costs at most two firmware
+variable writes per start: the removal, only when the variable is there, and the setting, only when the start reaches the
+login screen. A timeout set in the menu itself (its `+` and `-` keys) is a third that start: systemd-boot writes it to the
+same variable, and the same start's start-up image removes it, so it is not kept. An older version from the menu runs the
+early unit too, but not the late one, so the start after it shows the menu. Nothing requires the early unit: it waits for no
+device of its own (systemd mounts the firmware's variables before any unit), its failure is ignored and its time is capped at
+10 seconds. The resume attempt it follows waits for the swap file's disk, which on an encrypted disk is opened by the
+password, so a start stopped at the password leaves the menu hidden. systemd-boot 262 shows the menu with no countdown, and
+waits for a key, whenever the one-start variable (`LoaderConfigTimeoutOneShot`) is set, so neither unit uses it.
+
+The variable belongs to systemd-boot, not to this system: every systemd-boot started on the computer reads it, the USB
+stick's included. It is set nearly always on a computer whose Labyrinth works (its last start reached the login screen), and
+it stays set when the system no longer starts far enough to remove it (the rescue's main case, [RESCUE.md](RESCUE.md)).
+While it is, the stick's menu is hidden as well: the stick starts its first entry, the live system without speech, with no
+menu and no beep. Holding the space bar while the stick starts shows its menu, with the entries with speech and the rescue.
+`tests/test_boot_menu_hook.sh` (the hook and the drop-in), `tests/test_boot_keeper.py` (both units, their packages and
+mkinitcpio's pacman hook) and `tests/test_install_system.py` (the drop-in with mkinitcpio's own settings).
 
 ## How it is tested
 

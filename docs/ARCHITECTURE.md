@@ -54,7 +54,8 @@ systemd-boot after trying it in virtual machines against GRUB and Limine: under 
 whole, kernel, start-up image and command line together, where GRUB checked the kernel only, and it needs no TPM; the menu
 has no editor; the start times were within a second of each other. The menu is hidden (hold the space bar while the computer
 starts), and shows for 2 seconds after a start that did not reach the login screen: each start that gets there hides it for
-the next one, and the start-up image shows it again early in every start
+the next one, and the start-up image shows it again early in every start. The firmware keeps that setting for every
+systemd-boot, so on the same computer the USB stick's menu is hidden too, and the space bar shows it there as well
 ([INSTALLER.md](INSTALLER.md#the-start-up-image)).
 
 With the kernels outside the snapshotted root, a snapshot needs its own kernel beside it: started with the newer kernel, its

@@ -4,10 +4,12 @@ path unit on /.snapshots and its service, the hibernation guard, the generator, 
 kernel image preset before mkinitcpio's own hook, the one that holds every package transaction while a rollback waits for the
 restart, and the tmpfiles.d line of the image folder; and the boot menu's two units (LAB-132, LAB-154): the one that hides
 systemd-boot's menu for the next start once a start reaches the login screen, which labyrinth-install-bootfinish enables, and
-the one in the start-up image that shows it again early in every start (tests/test_boot_menu_hook.sh puts it there).
-All of them act only on a system that starts through systemd-boot (/etc/kernel/cmdline), so a system on GRUB gets nothing
-new. Reads the files; the units are checked with systemd-analyze when it is there. Run: python tests/test_boot_keeper.py"""
+the one in the start-up image that shows it again early in every start (labyrinth-system-files ships it beside the mkinitcpio
+hook that puts it there, tests/test_boot_menu_hook.sh). All of them act only on a system that starts through systemd-boot
+(/etc/kernel/cmdline), so a system on GRUB gets nothing new. Reads the files; the units are checked with systemd-analyze when
+it is there. Run: python tests/test_boot_keeper.py"""
 
+import fnmatch
 import os
 import re
 import shutil
@@ -27,8 +29,10 @@ KEEPER = ("labyrinth-boot-keeper.path", "labyrinth-boot-keeper.service")
 GUARD = "labyrinth-boot-guard.service"
 MENU = "labyrinth-boot-menu.service"
 # the boot menu's early half, in the start-up image (the hook labyrinth-boot-menu adds it), and the variable it removes:
-# systemd-boot's LoaderConfigTimeout, under the boot loader's vendor GUID
+# systemd-boot's LoaderConfigTimeout, under the boot loader's vendor GUID. labyrinth-system-files ships it, beside the hook, in
+# a folder of mkinitcpio's (SHIPPED), so that a new version of it builds the images again
 EARLY = "labyrinth-boot-menu-initrd.service"
+SHIPPED = "/usr/lib/initcpio/labyrinth/" + EARLY
 TIMEOUT_VARIABLE = "/sys/firmware/efi/efivars/LoaderConfigTimeout-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 # a snapshot entry's command line (boot::snapshot_line) and the system's own
 SNAPSHOT_LINE = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume"
@@ -39,8 +43,12 @@ def lines(text):
     return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
 
 
+def unit_file(name):
+    return ROOT / "profile" / "airootfs" / SHIPPED.lstrip("/") if name == EARLY else UNITS / name
+
+
 def unit(name):
-    return lines((UNITS / name).read_text(encoding="utf-8"))
+    return lines(unit_file(name).read_text(encoding="utf-8"))
 
 
 class TheUnits(unittest.TestCase):
@@ -128,7 +136,7 @@ class TheUnits(unittest.TestCase):
                            r"Failed to prepare|Failed to lookup|Failed to initialize")
         with tempfile.TemporaryDirectory() as runtime:
             for name in (*KEEPER, GUARD, MENU, EARLY):
-                r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(UNITS / name)], capture_output=True, text=True,
+                r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(unit_file(name))], capture_output=True, text=True,
                                    timeout=60, env=dict(os.environ, XDG_RUNTIME_DIR=runtime))
                 said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not noise.search(l)]
                 self.assertEqual(said, [], name)
@@ -176,8 +184,10 @@ class ThePackage(unittest.TestCase):
         units = re.search(r"^\s*for u in (labyrinth-appnet\.service .*?); do\s*\n\s*install -Dm644 \"\$_src/units/system/\$u\"",
                           self.recipe, re.M | re.S)
         self.assertTrue(units, "the system units' loop")
-        for name in (*KEEPER, GUARD, MENU, EARLY):
+        for name in (*KEEPER, GUARD, MENU):
             self.assertIn(name, units.group(1).replace("\\\n", " ").split())
+        self.assertNotIn(EARLY, units.group(1), "labyrinth-system-files ships it, beside the hook")
+        self.assertFalse((UNITS / EARLY).exists(), "one copy only")
         for target, name in (("paths.target", KEEPER[0]), ("sysinit.target", GUARD)):
             self.assertIn(f'ln -s ../{name} "$pkgdir/usr/lib/systemd/system/{target}.wants/{name}"', self.recipe)
         self.assertNotIn(".wants/labyrinth-boot-keeper.service", self.recipe, "the path unit starts the service")
@@ -185,6 +195,22 @@ class ThePackage(unittest.TestCase):
         self.assertNotIn(f".wants/{EARLY}", self.recipe, "only the start-up image wants it (the hook labyrinth-boot-menu)")
         for hook in (HOOK, HOLD):
             self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
+
+    def test_a_change_to_the_early_unit_builds_every_start_up_image_again(self):
+        """Each start-up image carries a copy of the early unit, so a new version of it must make mkinitcpio build them again:
+        labyrinth-system-files ships it with the hook that puts it there, under usr/lib/initcpio, which mkinitcpio's pacman hook
+        watches. A unit in /usr/lib/systemd/system (labyrinth-tools) reached no image until a kernel or systemd update."""
+        files = subprocess.run([str(ROOT / "scripts" / "system-files.sh")], check=True, capture_output=True,
+                               text=True).stdout.split()
+        for path in (SHIPPED, "/usr/lib/initcpio/install/labyrinth-boot-menu"):
+            self.assertIn(path, files, "labyrinth-system-files ships it")
+        targets = ["usr/lib/initcpio/*"]
+        stock = Path("/usr/share/libalpm/hooks/90-mkinitcpio-install.hook")
+        if stock.exists():
+            targets = [l.partition("=")[2].strip() for l in stock.read_text(encoding="utf-8").splitlines()
+                       if l.replace(" ", "").startswith("Target=")]
+        # pacman matches a path target as fnmatch does without FNM_PATHNAME: '*' takes '/' too, as fnmatchcase's does
+        self.assertTrue([t for t in targets if fnmatch.fnmatchcase(SHIPPED.lstrip("/"), t)], targets)
 
     def test_the_install_enables_the_boot_menu_s_unit(self):
         finish = (TOOLS / "src" / "bootfinish.rs").read_text(encoding="utf-8")

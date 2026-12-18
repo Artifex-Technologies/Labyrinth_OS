@@ -429,7 +429,8 @@ pub fn esp_in(fstab: &str) -> &'static str {
 /// whenever systemd-boot's LoaderConfigTimeout variable is not set: a start that reaches the login screen sets it to hide the
 /// menu for the next one (labyrinth-boot-menu.service), and the start-up image removes it early in every start
 /// (labyrinth-boot-menu-initrd.service), so the menu shows after a start that did not get there, a firmware reset and the
-/// first start.
+/// first start (labyrinth-install-bootfinish removes a variable an earlier install left). The variable is the firmware's, read
+/// by every systemd-boot on the computer: while it is set, the USB stick's menu is hidden too.
 pub fn loader_conf(id: &str) -> String {
     format!("timeout 2\neditor no\ndefault {id}-{MAIN_KERNEL}.efi\n")
 }
