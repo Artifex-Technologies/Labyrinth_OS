@@ -19,7 +19,7 @@ CONF = os.path.join(AIROOTFS, "usr", "share", "yggdrasil", "integrations", "laby
 YGG = os.environ.get("YGGDRASIL_DIR") or os.path.join(os.path.dirname(ROOT), "Yggdrasil")
 # labyrinth-tools' Rust program (the image runs /usr/bin/labyrinth-first-components)
 FIRST = os.path.join(ROOT, "packages", "tools", "src", "first_components.rs")
-# the install program and its tests for an OS's own files (Yggdrasil 972193f, the merge of the Secure Boot set-up)
+# the install program and its tests for an OS's own files (Yggdrasil d4486b6, the merge of the systemd-boot install)
 INSTALL_PROGRAM = os.path.join(YGG, "packages", "install-system")
 
 
@@ -136,7 +136,7 @@ class TheInstallProgram(unittest.TestCase):
 
     def run_rust_test(self, name):
         with open(os.path.join(INSTALL_PROGRAM, "tests", "install.rs"), encoding="utf-8") as f:
-            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (972193f or later)")
+            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (d4486b6 or later)")
         c = conf_values()
         with tempfile.TemporaryDirectory() as root:
             files = [(AIROOTFS + c[k], c[k]) for k in ("browsers", "extras", "components")]
