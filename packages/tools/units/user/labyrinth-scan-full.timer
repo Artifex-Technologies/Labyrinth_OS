@@ -1,5 +1,8 @@
 [Unit]
 Description=Look for malware in the whole home folder once a week (Sunday afternoon; caught up after a missed week)
+# enabled for every account; in a system account such as the login screen's greeter the home folder is / and its state
+# folder cannot be made (LAB-159). People's accounts only
+ConditionUser=!@system
 
 [Timer]
 OnCalendar=Sun 13:00

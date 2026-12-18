@@ -1,5 +1,8 @@
 [Unit]
 Description=Start the slices of apps with a network rule, then load the rules
+# enabled for every account; a system account such as the login screen's greeter has no app rules, and its run only had
+# root load the same rules again (LAB-159). People's accounts only
+ConditionUser=!@system
 
 [Service]
 Type=oneshot
