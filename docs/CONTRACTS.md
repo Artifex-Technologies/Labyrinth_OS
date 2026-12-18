@@ -57,7 +57,10 @@ tell the other side.
 - **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files`, so updates
   bring a changed file. The installer's file stays on the live medium only. It names `memtest86+-efi` in
   `boot_files_from_medium` (the package's .efi files copied from the medium's /boot into the installed system's, checked
-  against its record), which needs Yggdrasil `803a087` or later.
+  against its record), which needs Yggdrasil `803a087` or later. It says `boot_loader = systemd-boot` and `secure_boot = yes`:
+  the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
+  installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
+  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot.
 
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
@@ -149,6 +152,52 @@ tell the other side.
   and `default_options="--no-ukify"`. On a system that starts through GRUB the keeper writes nothing.
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
   by their `sort-key` and the files their `uki` lines name, and checks the presets.
-- **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`, `packages/tools/units/system/` (the path unit
-  on `/.snapshots`, the service, the hibernation guard), `packages/tools/hooks/80-labyrinth-uki-preset.hook`;
-  `tests/test_boot_keeper.py`. Yggdrasil's side: its docs/CONTRACTS.md, "systemd-boot installs".
+- **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`; on a system, from `labyrinth-tools`:
+  `/usr/bin/labyrinth-boot-keeper`, `/usr/lib/systemd/system/labyrinth-boot-keeper.path` (`PathChanged=/.snapshots`, in
+  `paths.target.wants`) with `labyrinth-boot-keeper.service` (`sync`), `labyrinth-boot-guard.service` (`guard`, in
+  `sysinit.target.wants`, only with `systemd.volatile=overlay`), `/usr/lib/systemd/system-generators/labyrinth-boot-generator`,
+  `/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook` (`preset`) and
+  `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction); their sources in
+  `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its
+  docs/CONTRACTS.md, "systemd-boot installs".
+
+## Labyrinth's boot files on systemd-boot (`labyrinth-install-bootfinish`, `labyrinth-rollback`, `labyrinth-rescue`)
+
+- **What:** on a system that starts through systemd-boot, besides the keeper's files above:
+  - **The menu's default.** `labyrinth-install-bootfinish` narrows the installer's `default <id>-*.efi` in `loader/loader.conf`
+    (on the EFI partition: `/boot/loader/loader.conf`, or `/efi/loader/loader.conf` beside a boot partition) to
+    `default labyrinth-linux-cachyos.efi`, keeping `timeout 2` and `editor no`; `labyrinth-rescue` writes the same three lines
+    when the file is missing (`boot::write_loader_conf`, one function for both).
+  - **The command line's drop-ins** in `/etc/cmdline.d`, each read by mkinitcpio after `/etc/kernel/cmdline`:
+    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=UUID=...` and `resume_offset=`,
+    when hibernation was set up), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P` once and checks
+    that every image's `.cmdline` is the merged line; `labyrinth-apparmor.conf` from `labyrinth-selfcheck --fix-apparmor`.
+    Another program that adds words writes a drop-in of its own name, then runs `mkinitcpio -P`.
+  - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
+    installer copied memtest86+'s program from the medium.
+  - **The hidden menu.** `/usr/lib/systemd/system/labyrinth-boot-menu.service` (from `labyrinth-tools`, enabled by
+    `labyrinth-install-bootfinish`, wanted by `graphical.target` and ordered after it) runs `bootctl set-timeout-oneshot
+    menu-hidden` once a start reaches the login screen, so the next start alone hides the menu; after a start that did not get
+    there, `loader.conf`'s `timeout 2` shows it. It runs only where `/etc/kernel/cmdline` exists and never in an older version
+    (`systemd.volatile=overlay` on the line).
+  - **sd-volatile.** `/etc/mkinitcpio.conf.d/labyrinth-snapshot-volatile.conf` (from `labyrinth-system-files`) adds the
+    `sd-volatile` hook, after the others, to an image whose `HOOKS` has `systemd`, and leaves every other image as it is; it
+    never sets `HOOKS` anew, so `systemd` and `sd-encrypt` stay, as Yggdrasil's contract asks of the OS's drop-ins.
+  - **A rollback's boot files.** `labyrinth-rollback` (and its `undo`) writes, for each kernel of the system that starts next,
+    `/boot/EFI/Linux/<id>-<pkgbase>.efi`, built from that system's own files and signed inside it with `sbctl sign -o` when it
+    has sbctl's keys, and `/boot/vmlinuz-<pkgbase>` from its `/usr/lib/modules/<version>/vmlinuz`. Every `<id>-*.efi` in
+    `/boot/EFI/Linux` and every `/boot/vmlinuz-*` that was there moves to `/boot/rollback/<subvolume>/`, named after the
+    subvolume set aside (`@broken-DATE`, or `@rolled-back-DATE` after an undo); an undo puts that folder's images back (one
+    that is not signed, on a system with sbctl's keys, or whose `.uname` is not the kernel version the system holds, is built
+    again). They are all made while the system that starts next still has a name of its own (`@labyrinth-rollback-next`, the
+    copy of the snapshot; on an undo its `@broken-DATE`), with `/boot` locked as the keeper locks it, and put in place only
+    after the subvolumes are renamed and the btrfs written out. The keeper removes such a folder once its subvolume is gone.
+  - **The wait for the restart.** After a rollback or an undo on the running system, `/run/labyrinth-rollback-pending` says
+    which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper hold`) refuses every package
+    transaction, since the running system and the one that starts next share `/boot` until the restart.
+- **Who uses it:** Yggdrasil's installer (its `loader.conf`, which the finishing step narrows; the presets and hooks it
+  checks before the first build) and Settings > Restore (which tells how to start an older version and how to keep it).
+- **Where:** `packages/tools/src/bootfinish.rs`, `src/boot.rs`, `src/rollback.rs` with `src/rollback/boot_files.rs`,
+  `src/rescue.rs`, `src/selfcheck/apparmor.rs`, `packages/tools/units/system/labyrinth-boot-menu.service`,
+  `profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-snapshot-volatile.conf`; `tests/test_boot_keeper.py`,
+  `tests/test_install_system.py`. Yggdrasil's side: its docs/CONTRACTS.md, "systemd-boot installs".

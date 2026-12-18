@@ -14,8 +14,9 @@ Both programs are in `labyrinth-tools` (`packages/tools/src/rea.rs`).
 
 ## Setting it up
 
-The packages it needs come with Sarina (the `sarina` component: `jdk21-openjdk`, `nodejs`, `npm`, `bubblewrap`, `binutils`);
-without Sarina, the `reverse-engineering` component installs the same ones. Then, once, as yourself (no root):
+The packages it needs come with Sarina (the `sarina` component: `jdk21-openjdk`, `nodejs`, `npm`, `bubblewrap`; `objdump`
+comes with every install, in `binutils`); without Sarina, the `reverse-engineering` component installs the same ones. Then,
+once, as yourself (no root):
 
 ```sh
 labyrinth-rea-setup            # REA and Ghidra into ~/.local/share/labyrinth/apps (about 700 MB)

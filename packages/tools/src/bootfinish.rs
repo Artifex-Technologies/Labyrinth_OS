@@ -1,37 +1,57 @@
-//! labyrinth-install-bootfinish: the installer's last step, run inside the installed system after GRUB is in place. The bash
-//! script of the same name with the same steps, output, calls and exit code: the boot menu must be usable (the one fatal check),
-//! then services, the firewall's defaults, zram, the boot menu's settings, hibernation (a swap file on its own subvolume),
-//! snapshots, and one new grub.cfg, written by the boot menu theme (a plain one only when the theme cannot be installed),
-//! each of which may fail with a warning only. (The drivers for this
-//! hardware come earlier, from labyrinth-install-cleanup, before the start-up images are built.)
+//! labyrinth-install-bootfinish: the installer's last step, run inside the installed system as Yggdrasil's installer's
+//! `finish` program, once the start-up images, systemd-boot and Secure Boot's signatures are in place. Its exit code 1 stops
+//! the install; a `WARNING:` line in its output becomes a note on the Done page. It runs at install only, and the system
+//! starts through systemd-boot and unified kernel images (UKIs; src/boot.rs, and Yggdrasil's docs/CONTRACTS.md, "systemd-boot
+//! installs"), so it knows no other boot loader. The steps:
 //!
-//! The programs (systemctl, pacman, findmnt, btrfs, snapper, grub-mkconfig, the theme) are started
-//! with their arguments; the edits of /etc/default/grub, ufw's files and /etc/fstab (the script's sed -i, grep and >>), the
-//! swap size (awk on /proc/meminfo, df) and the file writes are done here.
+//! 1. the boot files must be usable (`check`, the first fatal check): systemd-boot's program and loader.conf on the EFI
+//!    partition, and the UKI of every preset;
+//! 2. services (labyrinth-boot-menu.service among them), the firewall's defaults, zram;
+//! 3. the boot menu (`menu`): loader.conf's default narrowed to the main kernel's UKI (boot::write_loader_conf; the installer's
+//!    `<id>-*.efi` would leave the choice to the files' names), USB power saving off in /etc/cmdline.d/labyrinth-usb.conf, and
+//!    memtest86+'s entry when the installer copied it from the medium;
+//! 4. hibernation: a swap file on its own subvolume, nested in the root's (/swap), and its resume words in
+//!    /etc/cmdline.d/labyrinth-resume.conf;
+//! 5. one `mkinitcpio -P` (`last_steps`), whatever hibernation did, so that every UKI carries the words of the drop-ins above
+//!    (mkinitcpio's sbctl hook signs each UKI when the Secure Boot keys are there); a failed build, a UKI whose command line is
+//!    not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal;
+//! 6. snapshots: snapper's configuration for /, the fresh-install snapshot and the timers, then `labyrinth-boot-keeper sync`,
+//!    which gives the fresh-install snapshot its entry in the boot menu (nothing in the install starts the keeper's path unit).
 //!
-//! Fixed in both (script and port):
-//!   - a setting added to the end of /etc/default/grub or /etc/fstab was glued to the last line when the file did not end with
-//!     a newline (`echo X >> file`); it starts a line of its own now;
-//!   - the file system's UUID went into the sed expression that edits the kernel command line unchecked (a `|` or `\` in it would
-//!     have broken the edit); it must be a UUID now, else no hibernation;
-//!   - "configured zram swap" was said even when its file could not be written.
-//!
-//! Not 1:1:
-//!   - [[:space:]] before "menuentry" is the ASCII blanks (grep also took other Unicode spaces);
-//!   - a line of ufw's or GRUB's settings with bytes that are not UTF-8 is replaced whole (sed's `.*` stopped at the first such
-//!     byte and kept the rest);
-//!   - an edit that fails is a WARNING line on standard output (sed wrote its own message on standard error);
-//!   - LABYRINTH_SWAP_GIB (for tests) is read as a decimal number also with leading zeros (bash read 010 as octal 8 in its
-//!     comparisons); the size given to btrfs is the text as written, as before;
-//!   - when the new grub.cfg cannot be put in place, that is a WARNING (the script said "regenerated grub.cfg" after mv failed);
-//!   - when grub-mkconfig wrote no file, grep's "No such file or directory" is not printed (the warning that follows is).
+//! Steps 2, 4 and 6 and the drop-in and memtest's entry of step 3 may fail with a warning only. The programs (systemctl,
+//! pacman, findmnt, btrfs, snapper, mkinitcpio, labyrinth-boot-keeper) are started with their arguments; the edits of ufw's
+//! files and /etc/fstab, the swap size (/proc/meminfo, statvfs) and the file writes are done here. LABYRINTH_SWAP_GIB (tests)
+//! gives the swap file's size in GiB, read as a decimal number also with leading zeros. A setting added to /etc/fstab starts a
+//! line of its own also when the file does not end with a newline, and a line of ufw's settings with bytes that are not UTF-8
+//! is replaced whole.
 
-use crate::sh::{self, Io};
+use crate::boot::{self, at, Loader};
+use crate::sh;
+use std::fs;
+use std::io;
 
-/// The boot menu theme's installer (labyrinth-grub-theme).
-pub const GRUB_THEME: &str = "/usr/bin/labyrinth-grub-theme";
-const CFG: &str = "/boot/grub/grub.cfg";
-const DEFAULT_GRUB: &str = "/etc/default/grub";
+/// The system services enabled at install; ratbagd only with libratbag (gaming mice, on the full image only; D-Bus starts it
+/// when Piper asks).
+pub const SERVICES: [&str; 7] = [
+    "NetworkManager.service",
+    "fstrim.timer",
+    "ratbagd.service",
+    "labyrinth-appnet.service",
+    "labyrinth-appnet-ask.service",
+    "yggdrasil-powerlimit.service",
+    // the boot menu hidden again by each start that reaches the login screen (after one that did not it shows for 2 s)
+    "labyrinth-boot-menu.service",
+];
+/// USB power saving off, for wireless keyboards and mice (they dropped or repeated keys): a drop-in in /etc/cmdline.d.
+pub const USB: &str = "labyrinth-usb.conf";
+const USB_TEXT: &str = "# labyrinth-install-bootfinish: USB power saving off, for wireless keyboards and mice\n\
+                        usbcore.autosuspend=-1\n";
+/// The resume words of the swap file that holds a hibernated system's memory: a drop-in in /etc/cmdline.d.
+pub const RESUME: &str = "labyrinth-resume.conf";
+/// memtest86+'s program, where the installer copies it from the medium (`boot_files_from_medium`), signed with the Secure
+/// Boot keys when they are there; and its entry in the boot menu, on the same partition.
+pub const MEMTEST: &str = "/boot/memtest86+/memtest86x64.efi";
+pub const MEMTEST_ENTRY: &str = "/boot/loader/entries/memtest86+.conf";
 
 fn say(m: &str) {
     println!("labyrinth-install-bootfinish: {m}");
@@ -39,64 +59,6 @@ fn say(m: &str) {
 
 fn warn(m: &str) {
     println!("labyrinth-install-bootfinish: WARNING: {m}");
-}
-
-/// ^[[:space:]]*menuentry
-pub fn menuentry(line: &[u8]) -> bool {
-    sh::lstrip(line).starts_with(b"menuentry ")
-}
-
-/// grep 'usbcore.autosuspend': the `.` is any one character.
-pub fn usbcore_any(line: &[u8]) -> bool {
-    let (a, b) = (b"usbcore", b"autosuspend");
-    (0..line.len()).any(|i| {
-        if !line[i..].starts_with(a) {
-            return false;
-        }
-        let j = i + a.len();
-        match char_len(&line[j..]) {
-            Some(n) => line[j + n..].starts_with(b),
-            None => false,
-        }
-    })
-}
-
-/// The length of the UTF-8 character at the start of `b` (None: not a whole, valid one).
-fn char_len(b: &[u8]) -> Option<usize> {
-    let n = match *b.first()? {
-        c if c < 0x80 => 1,
-        c if c & 0xE0 == 0xC0 => 2,
-        c if c & 0xF0 == 0xE0 => 3,
-        c if c & 0xF8 == 0xF0 => 4,
-        _ => return None,
-    };
-    (b.len() >= n && std::str::from_utf8(&b[..n]).is_ok()).then_some(n)
-}
-
-/// `s|^(GRUB_CMDLINE_LINUX_DEFAULT=['"])([^'"]*)(['"])|\1\2INSERT\3|`: INSERT before the first quote after the opening one.
-pub fn cmdline_insert(line: &[u8], insert: &str) -> Option<Vec<u8>> {
-    let p = b"GRUB_CMDLINE_LINUX_DEFAULT=".len();
-    if !line.starts_with(b"GRUB_CMDLINE_LINUX_DEFAULT=") || !matches!(line.get(p), Some(b'\'' | b'"')) {
-        return None;
-    }
-    let k = p + 1 + line[p + 1..].iter().position(|&c| c == b'\'' || c == b'"')?;
-    std::str::from_utf8(&line[p + 1..k]).ok()?;
-    let mut out = line[..k].to_vec();
-    out.extend_from_slice(insert.as_bytes());
-    out.extend_from_slice(&line[k..]);
-    Some(out)
-}
-
-/// `s|^(GRUB_CMDLINE_LINUX_DEFAULT=['"])|\1usbcore.autosuspend=-1 |`
-pub fn cmdline_prepend(line: &[u8], insert: &str) -> Option<Vec<u8>> {
-    let p = b"GRUB_CMDLINE_LINUX_DEFAULT=".len();
-    if !line.starts_with(b"GRUB_CMDLINE_LINUX_DEFAULT=") || !matches!(line.get(p), Some(b'\'' | b'"')) {
-        return None;
-    }
-    let mut out = line[..p + 1].to_vec();
-    out.extend_from_slice(insert.as_bytes());
-    out.extend_from_slice(&line[p + 1..]);
-    Some(out)
 }
 
 /// `sed -i` that replaces whole lines starting with one of `prefixes` by `new`; a failure is a warning.
@@ -178,8 +140,17 @@ fn root_fstype() -> String {
     sh::output(&["findmnt", "-no", "FSTYPE", "/"])
 }
 
-/// Hibernate: a swap file on btrfs the size of RAM, plus the resume plumbing. Any step failing removes what was made, and the
-/// power menu simply does not offer Hibernate. Err: not set up (said why).
+/// The resume drop-in's text: the file system's UUID and the swap file's offset in it.
+pub fn resume_text(uuid: &str, offset: &str) -> String {
+    format!(
+        "# labyrinth-install-bootfinish: the swap file that holds a hibernated system's memory (/swap/swapfile)\n\
+         resume=UUID={uuid} resume_offset={offset}\n"
+    )
+}
+
+/// Hibernate: a swap file on btrfs the size of RAM, plus the resume words (`RESUME`, in the UKIs from the rebuild that
+/// follows). Any step failing removes what was made, and the power menu simply does not offer Hibernate. Err: not set up
+/// (said why).
 fn hibernate() -> Result<(), ()> {
     if root_fstype() != "btrfs" {
         warn("root is not btrfs; no hibernate");
@@ -207,61 +178,190 @@ fn hibernate() -> Result<(), ()> {
         warn("could not create the /swap subvolume");
         return Err(());
     }
+    let undo = || {
+        let _ = sh::rm_f("/swap/swapfile");
+        sh::quiet(&["btrfs", "subvolume", "delete", "/swap"]);
+    };
     if !sh::quiet(&["btrfs", "filesystem", "mkswapfile", "--size", &format!("{gib}g"), "/swap/swapfile"]) {
         warn("could not create the swap file");
-        sh::quiet(&["btrfs", "subvolume", "delete", "/swap"]);
+        undo();
         return Err(());
     }
+    // the UUID goes into the command line: only a UUID's characters
     let uuid = sh::output(&["findmnt", "-no", "UUID", "/"]);
     let offset = sh::output(&["btrfs", "inspect-internal", "map-swapfile", "-r", "/swap/swapfile"]);
     if !uuid_ok(&uuid) || !sh::digits(&offset) {
         warn("could not read the swap file's resume offset");
-        let _ = sh::rm_f("/swap/swapfile");
-        sh::quiet(&["btrfs", "subvolume", "delete", "/swap"]);
+        undo();
+        return Err(());
+    }
+    if let Err(e) = boot::cmdline_drop_in("/", RESUME, &resume_text(&uuid, &offset)) {
+        warn(&format!("could not write {}/{RESUME} ({e})", boot::CMDLINE_D));
+        undo();
         return Err(());
     }
     // fstab: a lower priority than zram, so ordinary swapping stays in memory
     if !sh::grep("/etc/fstab", |l| sh::starts(l, "/swap/swapfile")) {
         add_line("/etc/fstab", "/swap/swapfile none swap defaults,pri=1 0 0");
     }
-    if sh::is_file(DEFAULT_GRUB) {
-        let insert = format!(" resume=UUID={uuid} resume_offset={offset}");
-        if let Err(e) = sh::sed_i(DEFAULT_GRUB, |l| cmdline_insert(l, &insert)) {
-            warn(&format!("could not edit {DEFAULT_GRUB} ({e})"));
-        }
-    }
-    // the initramfs has the resume hook already (labyrinth-install-cleanup's drop-in): no rebuild
     say(&format!("hibernate ready: {gib} GiB swap file, resume offset {offset}"));
     Ok(())
 }
 
+/// A file that is there and not empty (no folder).
+fn non_empty_file(p: &str) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+/// Step 1 on the system at ROOT, the check that stops the install when it fails: the system starts through systemd-boot (the
+/// installer's /etc/kernel/cmdline is there), systemd-boot's program and loader.conf are on the EFI partition, and every
+/// preset names its UKI and made it. The number of UKIs.
+pub fn check(root: &str) -> Result<usize, String> {
+    if Loader::of(root) != Loader::SystemdBoot {
+        return Err(format!("{} is missing, so the system was not installed with systemd-boot", boot::CMDLINE));
+    }
+    let esp = boot::esp(root);
+    for f in [format!("{esp}{}", boot::LOADER), format!("{esp}/loader/loader.conf")] {
+        if !non_empty_file(&at(root, &f)) {
+            return Err(format!("{f} is missing or empty"));
+        }
+    }
+    let presets = boot::preset_ukis(root);
+    if presets.is_empty() {
+        return Err(format!("{} has no start-up preset", boot::PRESETS));
+    }
+    for (name, uki) in &presets {
+        match uki {
+            None => return Err(format!("{name} makes no unified kernel image")),
+            Some(uki) if !non_empty_file(&at(root, uki)) => return Err(format!("{name} made no unified kernel image at {uki}")),
+            Some(_) => {}
+        }
+    }
+    Ok(presets.len())
+}
+
+/// The boot menu's entry for memtest86+ on the system at ROOT, when the installer copied its program to /boot: Ok(false)
+/// when it is not there.
+pub fn memtest_entry(root: &str) -> io::Result<bool> {
+    if !non_empty_file(&at(root, MEMTEST)) {
+        return Ok(false);
+    }
+    let entry = at(root, MEMTEST_ENTRY);
+    sh::mkdir_p(&at(root, "/boot/loader/entries"))?;
+    let efi = MEMTEST.strip_prefix(boot::BOOT).unwrap_or(MEMTEST);
+    boot::write_synced(&entry, format!("title Memory test (memtest86+)\nefi {efi}\n").as_bytes(), 0o644)?;
+    Ok(true)
+}
+
+/// Step 3 on the system at ROOT: loader.conf (Err when it cannot be written, which stops the install), the USB drop-in and
+/// memtest's entry (a warning each when they cannot be written).
+pub fn menu(root: &str) -> Result<(), String> {
+    let conf = boot::write_loader_conf(root).map_err(|e| format!("could not write the boot menu's loader.conf ({e})"))?;
+    say(&format!("the boot menu starts {} by default ({conf})", boot::MAIN_KERNEL));
+    match boot::cmdline_drop_in(root, USB, USB_TEXT) {
+        Ok(()) => say("USB power saving off on the kernel command line"),
+        Err(e) => warn(&format!("could not write {}/{USB} ({e})", boot::CMDLINE_D)),
+    }
+    match memtest_entry(root) {
+        Ok(true) => say("the boot menu lists the memory tester (memtest86+)"),
+        Ok(false) => {}
+        Err(e) => warn(&format!("could not write {MEMTEST_ENTRY} ({e})")),
+    }
+    Ok(())
+}
+
+/// After the rebuild, on the system at ROOT: every preset's UKI carries the command line mkinitcpio merges now
+/// (boot::ukis_carry_cmdline: /etc/kernel/cmdline and the drop-ins), and loader.conf's default names a UKI in /boot/EFI/Linux.
+/// The number of UKIs.
+pub fn rebuilt(root: &str) -> Result<usize, String> {
+    let n = boot::ukis_carry_cmdline(root)?;
+    let conf = format!("{}/loader/loader.conf", boot::esp(root));
+    let default = fs::read_to_string(at(root, &conf)).ok().as_deref().and_then(boot::loader_default);
+    match default {
+        Some(d) if !d.contains(['/', '*', '?', '[']) && non_empty_file(&at(root, &format!("/boot/EFI/Linux/{d}"))) => Ok(n),
+        d => Err(format!("{conf}'s default ({}) names no unified kernel image in /boot/EFI/Linux", d.unwrap_or_else(|| "none".into()))),
+    }
+}
+
+/// A program the last steps run (its arguments): its exit code and what it said, output and errors together.
+pub type Run<'a> = &'a mut dyn FnMut(&[&str]) -> (i32, Vec<u8>);
+
+/// Snapshots: snapper on the root subvolume, the system as installed kept for good (important=yes is never cleaned up), the
+/// timers.
+fn snapshots(run: Run) {
+    if sh::subst(&run(&["findmnt", "-no", "FSTYPE", "/"]).1) != "btrfs" {
+        return warn("root is not btrfs; skipping snapshots");
+    }
+    if run(&["snapper", "--no-dbus", "-c", "root", "create-config", "/"]).0 != 0 {
+        return warn("snapper create-config failed; no automatic snapshots (system is otherwise fine)");
+    }
+    say("created snapper config for /");
+    let argv = ["snapper", "--no-dbus", "-c", "root", "create", "--description", boot::FRESH_INSTALL, "--userdata", "important=yes"];
+    if run(&argv).0 == 0 {
+        say("took the fresh-install snapshot");
+    } else {
+        warn("could not take the fresh-install snapshot");
+    }
+    if run(&["systemctl", "enable", "snapper-timeline.timer", "snapper-cleanup.timer"]).0 != 0 {
+        warn("could not enable snapper timers");
+    }
+}
+
+/// Steps 4 to 6 on the system at ROOT, whose programs RUN starts: HIBERNATE, then one `mkinitcpio -P` whatever it did, the
+/// check of what it built (`rebuilt`), the snapshots, and the keeper's entries for them. The exit code: 1 when the images
+/// could not be built or are not what the system's files say.
+pub fn last_steps(root: &str, hibernate: &mut dyn FnMut() -> Result<(), ()>, run: Run) -> i32 {
+    if hibernate().is_err() {
+        warn("hibernate not set up");
+    }
+    // 5. the UKIs built again with the drop-ins of steps 3 and 4: without this the machines where hibernation was not set up
+    // would start without the USB words
+    let (code, said) = run(&["mkinitcpio", "-P"]);
+    if code != 0 {
+        let said = String::from_utf8_lossy(&said);
+        let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+        for l in &lines[lines.len().saturating_sub(5)..] {
+            println!("  {l}");
+        }
+        say(&format!("error: the start-up images could not be built again (mkinitcpio -P, exit code {code})"));
+        return 1;
+    }
+    match rebuilt(root) {
+        Ok(n) => say(&format!("rebuilt {n} unified kernel images with the system's command line")),
+        Err(e) => {
+            say(&format!("error: {e}"));
+            return 1;
+        }
+    }
+    // 6. snapshots, then the boot menu's older versions: the fresh-install snapshot's entry (the path unit on /.snapshots does
+    // not run in the installer's chroot)
+    snapshots(run);
+    let (code, said) = run(&["labyrinth-boot-keeper", "sync"]);
+    for l in String::from_utf8_lossy(&said).lines() {
+        println!("{l}");
+    }
+    if code != 0 {
+        warn(&format!("the boot menu's older versions were not made (labyrinth-boot-keeper sync, exit code {code})"));
+    }
+    0
+}
+
 pub fn main() -> i32 {
     sh::set_prog("labyrinth-install-bootfinish");
-    // 1. grub.cfg must exist and boot at least one kernel
-    if !sh::non_empty(CFG) || !sh::grep(CFG, menuentry) {
-        say(&format!("error: {CFG} is missing or has no menu entries; the system would not boot"));
-        return 1;
+    // 1. the system must start: systemd-boot and its settings on the EFI partition, a UKI for every preset
+    match check("/") {
+        Ok(n) => say(&format!("systemd-boot and {n} unified kernel images are in place")),
+        Err(e) => {
+            say(&format!("error: {e}; the system would not start"));
+            return 1;
+        }
     }
-    if !sh::grep(CFG, |l| sh::contains(l, "initrd")) {
-        say(&format!("error: {CFG} lists no initramfs"));
-        return 1;
-    }
-    let entries = std::fs::read(CFG).map(|b| sh::lines(&b).into_iter().filter(|l| menuentry(l)).count()).unwrap_or(0);
-    say(&format!("grub.cfg looks usable ({entries} entries)"));
 
     // the packages asked about below, in one pacman -Q
     let have = sh::installed(&["libratbag"]);
 
     // 2a. services (`systemctl enable` works in a chroot: it only makes links)
-    for unit in [
-        "NetworkManager.service",
-        "fstrim.timer",
-        "ratbagd.service",
-        "labyrinth-appnet.service",
-        "labyrinth-appnet-ask.service",
-        "yggdrasil-powerlimit.service",
-    ] {
-        // gaming mice (libratbag) are on the full image only; D-Bus starts ratbagd when Piper asks
+    for unit in SERVICES {
         if unit == "ratbagd.service" && !have.contains("libratbag") {
             continue;
         }
@@ -360,112 +460,265 @@ pub fn main() -> i32 {
         Err(_) => warn("could not configure zram swap"),
     }
 
-    // the boot menu: two seconds, the default kernel on top, other systems found by os-prober, USB power saving off for
-    // wireless keyboards and mice (they dropped or repeated keys)
-    if sh::is_file(DEFAULT_GRUB) {
-        set_lines(DEFAULT_GRUB, &[(&["GRUB_TIMEOUT="], "GRUB_TIMEOUT=2")]);
-        if sh::grep(DEFAULT_GRUB, |l| sh::starts(l, "GRUB_DISABLE_OS_PROBER=") || sh::starts(l, "#GRUB_DISABLE_OS_PROBER=")) {
-            set_lines(DEFAULT_GRUB, &[(&["GRUB_DISABLE_OS_PROBER=", "#GRUB_DISABLE_OS_PROBER="], "GRUB_DISABLE_OS_PROBER=false")]);
-        } else {
-            add_line(DEFAULT_GRUB, "GRUB_DISABLE_OS_PROBER=false");
-        }
-        if !sh::grep(DEFAULT_GRUB, |l| sh::starts(l, "GRUB_TOP_LEVEL=")) {
-            add_line(DEFAULT_GRUB, "GRUB_TOP_LEVEL=\"/boot/vmlinuz-linux-cachyos\"");
-        }
-        if !sh::grep(DEFAULT_GRUB, usbcore_any) {
-            if let Err(e) = sh::sed_i(DEFAULT_GRUB, |l| cmdline_prepend(l, "usbcore.autosuspend=-1 ")) {
-                warn(&format!("could not edit {DEFAULT_GRUB} ({e})"));
-            }
-        }
+    // 3. the boot menu
+    if let Err(e) = menu("/") {
+        say(&format!("error: {e}"));
+        return 1;
     }
 
-    if hibernate().is_err() {
-        warn("hibernate not set up");
-    }
-
-    // 2c. snapshots: snapper on the root subvolume, grub-btrfs for the boot menu
-    if root_fstype() == "btrfs" && sh::have("snapper") {
-        if sh::run(&["snapper", "--no-dbus", "-c", "root", "create-config", "/"], Io::Inherit, Io::Null) == 0 {
-            say("created snapper config for /");
-            // the system as installed, kept for good (important=yes is never cleaned up)
-            let argv = [
-                "snapper",
-                "--no-dbus",
-                "-c",
-                "root",
-                "create",
-                "--description",
-                crate::boot::FRESH_INSTALL,
-                "--userdata",
-                "important=yes",
-            ];
-            if sh::run(&argv, Io::Inherit, Io::Null) == 0 {
-                say("took the fresh-install snapshot");
-            } else {
-                warn("could not take the fresh-install snapshot");
-            }
-            if !sh::quiet(&["systemctl", "enable", "snapper-timeline.timer", "snapper-cleanup.timer"]) {
-                warn("could not enable snapper timers");
-            }
-            if sh::have("grub-btrfsd") && !sh::quiet(&["systemctl", "enable", "grub-btrfsd.service"]) {
-                warn("could not enable grub-btrfsd");
-            }
-        } else {
-            warn("snapper create-config failed; no automatic snapshots (system is otherwise fine)");
-        }
-    } else {
-        warn("root is not btrfs or snapper is missing; skipping snapshots");
-    }
-
-    // 2d. one grub.cfg for all of the above, with os-prober once (LAB-66): the theme's installer writes it; it puts the old
-    // menu and settings back when its result is unusable, and then a plain one is written; the installer's is kept if that
-    // fails too
-    let themed = if sh::executable(GRUB_THEME) && sh::have("rsvg-convert") {
-        if sh::status(&[GRUB_THEME]) == 0 {
-            say("boot menu theme installed");
-            true
-        } else {
-            warn("could not install the boot menu theme; writing a plain menu");
-            false
-        }
-    } else {
-        warn("labyrinth-grub-theme or rsvg-convert is missing; plain boot menu");
-        false
-    };
-    if !themed && sh::is_file(DEFAULT_GRUB) {
-        let new = "/boot/grub/grub.cfg.new";
-        if sh::quiet(&["grub-mkconfig", "-o", new]) && sh::grep(new, menuentry) {
-            match std::fs::rename(new, CFG) {
-                Ok(()) => say("regenerated grub.cfg"),
-                Err(e) => warn(&format!("could not put the new grub.cfg in place ({e})")),
-            }
-        } else {
-            let _ = sh::rm_f(new);
-            warn("could not regenerate grub.cfg; keeping the installer's (no hibernate until it is regenerated)");
-        }
-    }
-    0
+    // 4.-6. hibernation, the one rebuild, snapshots
+    last_steps("/", &mut hibernate, &mut |argv| sh::combined(argv))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    const KERNELS: [(&str, &str); 2] = [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-cachyos-lts")];
+    const LINE: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw\n";
+
+    fn put(root: &str, rel: &str, text: &[u8]) {
+        let p = at(root, rel);
+        fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    /// A system as the installer leaves it before this step: the command line, two kernels with their UKI presets and UKIs,
+    /// systemd-boot's program and the installer's loader.conf on the EFI partition (at /boot, or at /efi beside a boot
+    /// partition), memtest86+ copied from the medium.
+    fn installed(t: &TempDir, esp: &str) -> String {
+        let root = t.p("root");
+        boot::test_system(&root, "labyrinth", &KERNELS);
+        put(&root, boot::CMDLINE, LINE.as_bytes());
+        put(&root, "/etc/fstab", format!("UUID=1 / btrfs subvol=@ 0 0\nUUID=2 {esp} vfat umask=0077 0 2\n").as_bytes());
+        if esp == "/efi" {
+            fs::write(
+                at(&root, "/etc/fstab"),
+                "UUID=1 / btrfs subvol=@ 0 0\nUUID=3 /boot vfat umask=0077 0 2\nUUID=2 /efi vfat umask=0077 0 2\n",
+            )
+            .unwrap();
+        }
+        for (base, _) in KERNELS {
+            boot::uki_preset(&root, base).unwrap();
+        }
+        put(&root, &format!("{esp}{}", boot::LOADER), b"systemd-boot");
+        put(&root, &format!("{esp}/loader/loader.conf"), b"timeout 2\neditor no\ndefault labyrinth-*.efi\n");
+        put(&root, MEMTEST, b"memtest");
+        boot::test_build(&root);
+        root
+    }
 
     #[test]
-    fn grub_lines() {
-        assert!(menuentry(b"  menuentry 'x'"));
-        assert!(!menuentry(b"submenu 'x'"));
-        assert!(
-            usbcore_any(b"x usbcore.autosuspend=-1")
-                && usbcore_any(b"usbcore_autosuspend")
-                && usbcore_any("usbcoreéautosuspend".as_bytes())
+    fn the_first_check_wants_systemd_boot_and_a_uki_for_every_preset() {
+        for esp in ["/boot", "/efi"] {
+            let t = TempDir::new();
+            let root = installed(&t, esp);
+            assert_eq!(check(&root), Ok(2), "{esp}");
+            let cut = |rel: &str| fs::rename(at(&root, rel), at(&root, &format!("{rel}.away"))).unwrap();
+            let back = |rel: &str| fs::rename(at(&root, &format!("{rel}.away")), at(&root, rel)).unwrap();
+            for (rel, said) in [
+                (boot::CMDLINE.to_string(), "/etc/kernel/cmdline is missing".to_string()),
+                (format!("{esp}{}", boot::LOADER), format!("{esp}/EFI/systemd/systemd-bootx64.efi is missing")),
+                (format!("{esp}/loader/loader.conf"), format!("{esp}/loader/loader.conf is missing")),
+                (
+                    "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi".to_string(),
+                    "linux-cachyos-lts.preset made no unified kernel image at /boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi".to_string(),
+                ),
+            ] {
+                cut(&rel);
+                let e = check(&root).unwrap_err();
+                assert!(e.starts_with(&said), "{esp}: {e}");
+                back(&rel);
+            }
+            assert_eq!(check(&root), Ok(2));
+            put(&root, &format!("{esp}/loader/loader.conf"), b"");
+            assert!(check(&root).unwrap_err().contains("loader.conf is missing or empty"));
+            put(&root, &format!("{esp}/loader/loader.conf"), b"timeout 2\n");
+            put(&root, "/etc/mkinitcpio.d/linux-zen.preset", b"PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+            assert_eq!(check(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
+            for (base, _) in KERNELS.iter().chain([("linux-zen", "")].iter()) {
+                fs::remove_file(at(&root, &format!("/etc/mkinitcpio.d/{base}.preset"))).unwrap();
+            }
+            assert_eq!(check(&root).unwrap_err(), "/etc/mkinitcpio.d has no start-up preset");
+        }
+        // systemd-boot's program on the boot partition is not where the firmware starts it
+        let t = TempDir::new();
+        let root = installed(&t, "/efi");
+        put(&root, &format!("/boot{}", boot::LOADER), b"systemd-boot");
+        fs::remove_file(at(&root, &format!("/efi{}", boot::LOADER))).unwrap();
+        assert!(check(&root).unwrap_err().starts_with("/efi/EFI/systemd/systemd-bootx64.efi"));
+    }
+
+    #[test]
+    fn the_menu_starts_the_main_kernel_and_lists_memtest() {
+        for esp in ["/boot", "/efi"] {
+            let t = TempDir::new();
+            let root = installed(&t, esp);
+            menu(&root).unwrap();
+            let conf = fs::read_to_string(at(&root, &format!("{esp}/loader/loader.conf"))).unwrap();
+            assert_eq!(conf, "timeout 2\neditor no\ndefault labyrinth-linux-cachyos.efi\n", "{esp}");
+            assert_eq!(
+                fs::read_to_string(at(&root, "/etc/cmdline.d/labyrinth-usb.conf"))
+                    .unwrap()
+                    .lines()
+                    .filter(|l| !l.starts_with('#'))
+                    .collect::<Vec<_>>(),
+                ["usbcore.autosuspend=-1"]
+            );
+            assert_eq!(boot::cmdline(&root).unwrap(), "quiet splash root=UUID=1 rootflags=subvol=@ rw usbcore.autosuspend=-1 ");
+            // the entry sits on /boot with memtest, whose path it names from there
+            assert_eq!(
+                fs::read_to_string(at(&root, MEMTEST_ENTRY)).unwrap(),
+                "title Memory test (memtest86+)\nefi /memtest86+/memtest86x64.efi\n"
+            );
+        }
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        fs::remove_file(at(&root, MEMTEST)).unwrap();
+        assert!(!memtest_entry(&root).unwrap());
+        menu(&root).unwrap();
+        assert!(!Path::new(&at(&root, MEMTEST_ENTRY)).exists(), "no entry without memtest");
+        fs::remove_file(at(&root, "/etc/os-release")).unwrap();
+        assert!(menu(&root).unwrap_err().contains("loader.conf"), "loader.conf that cannot be written stops the install");
+    }
+
+    #[test]
+    fn the_resume_words() {
+        let text = resume_text("0b5e8f9c-1d2e-4f3a-9b8c-7d6e5f4a3b2c", "533760");
+        let words: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(words, ["resume=UUID=0b5e8f9c-1d2e-4f3a-9b8c-7d6e5f4a3b2c resume_offset=533760"]);
+    }
+
+    #[test]
+    fn the_services_include_the_boot_menu_s() {
+        assert!(SERVICES.contains(&"labyrinth-boot-menu.service"));
+        assert!(SERVICES.contains(&"NetworkManager.service"));
+        assert!(!SERVICES.iter().any(|s| s.contains("grub")), "no grub-btrfsd");
+    }
+
+    /// The last steps on ROOT with HIBERNATED as hibernation's result (it writes the resume drop-in when Ok), FSTYPE as the
+    /// root's file system and MKINITCPIO as the build's exit code (it builds for 0); the exit code and the programs run, in
+    /// order.
+    fn steps(root: &str, hibernated: bool, fstype: &str, mkinitcpio: i32) -> (i32, Vec<String>) {
+        let log = RefCell::new(vec![]);
+        let mut hibernate = || {
+            log.borrow_mut().push("hibernate".to_string());
+            if !hibernated {
+                return Err(());
+            }
+            boot::cmdline_drop_in(root, RESUME, &resume_text("1-2", "533760")).unwrap();
+            Ok(())
+        };
+        let mut run = |argv: &[&str]| {
+            log.borrow_mut().push(argv.join(" "));
+            match argv[0] {
+                "mkinitcpio" if mkinitcpio == 0 => {
+                    boot::test_build(root);
+                    (0, b"==> Building a UKI\n".to_vec())
+                }
+                "mkinitcpio" => (mkinitcpio, b"==> Building a UKI\n==> ERROR: no room on /boot\n".to_vec()),
+                "findmnt" => (0, format!("{fstype}\n").into_bytes()),
+                "labyrinth-boot-keeper" => (0, b"labyrinth-boot-keeper: snapshot 1 (linux-cachyos): entry written\n".to_vec()),
+                _ => (0, vec![]),
+            }
+        };
+        let code = last_steps(root, &mut hibernate, &mut run);
+        (code, log.into_inner())
+    }
+
+    const SNAPSHOTS: [&str; 5] = [
+        "findmnt -no FSTYPE /",
+        "snapper --no-dbus -c root create-config /",
+        "snapper --no-dbus -c root create --description Fresh Labyrinth OS install --userdata important=yes",
+        "systemctl enable snapper-timeline.timer snapper-cleanup.timer",
+        "labyrinth-boot-keeper sync",
+    ];
+
+    #[test]
+    fn the_images_are_built_once_after_hibernation_whatever_it_did() {
+        for hibernated in [true, false] {
+            let t = TempDir::new();
+            let root = installed(&t, "/boot");
+            menu(&root).unwrap();
+            let (code, ran) = steps(&root, hibernated, "btrfs", 0);
+            assert_eq!(code, 0);
+            let mut want = vec!["hibernate", "mkinitcpio -P"];
+            want.extend(SNAPSHOTS);
+            assert_eq!(ran, want, "hibernated: {hibernated}");
+            // every UKI carries the drop-ins: the USB words always, the resume words when hibernation was set up
+            let resume = if hibernated { "resume=UUID=1-2 resume_offset=533760 " } else { "" };
+            for (base, _) in KERNELS {
+                assert_eq!(
+                    boot::uki_cmdline(&at(&root, &format!("/boot/EFI/Linux/labyrinth-{base}.efi"))).unwrap(),
+                    format!("quiet splash root=UUID=1 rootflags=subvol=@ rw {resume}usbcore.autosuspend=-1 ")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_or_stale_build_stops_the_install() {
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        // mkinitcpio failed: nothing after it runs
+        assert_eq!(steps(&root, true, "btrfs", 1), (1, vec!["hibernate".to_string(), "mkinitcpio -P".to_string()]));
+        // it exited 0 but left the UKIs as the installer built them, without the drop-ins' words
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        let mut stale = |argv: &[&str]| -> (i32, Vec<u8>) {
+            assert_eq!(argv, ["mkinitcpio", "-P"], "nothing runs after a stale build");
+            (0, vec![])
+        };
+        assert_eq!(last_steps(&root, &mut || Ok(()), &mut stale), 1);
+        assert_eq!(
+            rebuilt(&root).unwrap_err(),
+            "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi was not built with the system's command line: it carries \
+             'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
         );
-        assert!(!usbcore_any(b"usbcoreautosuspend") && !usbcore_any(b"usbcore\xffautosuspend"));
-        assert_eq!(cmdline_insert(b"GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"", " r=1").unwrap(), b"GRUB_CMDLINE_LINUX_DEFAULT=\"quiet r=1\"");
-        assert_eq!(cmdline_insert(b"GRUB_CMDLINE_LINUX_DEFAULT='a\"b'", " r").unwrap(), b"GRUB_CMDLINE_LINUX_DEFAULT='a r\"b'");
-        assert_eq!(cmdline_insert(b"GRUB_CMDLINE_LINUX_DEFAULT=\"open", " r"), None);
-        assert_eq!(cmdline_insert(b"GRUB_CMDLINE_LINUX_DEFAULT=quiet", " r"), None);
-        assert_eq!(cmdline_prepend(b"GRUB_CMDLINE_LINUX_DEFAULT='q'", "u ").unwrap(), b"GRUB_CMDLINE_LINUX_DEFAULT='u q'");
+        // loader.conf's default must name a UKI that is there: not the installer's pattern, not a kernel without its UKI
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-*.efi) names no unified kernel image"));
+        menu(&root).unwrap();
+        boot::test_build(&root);
+        assert_eq!(rebuilt(&root), Ok(2));
+        fs::remove_file(at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset")).unwrap();
+        fs::remove_file(at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi")).unwrap();
+        assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-linux-cachyos.efi) names no unified kernel image"));
+        assert_eq!(steps(&root, true, "btrfs", 0).0, 1, "a build that leaves the default's UKI out stops the install");
+    }
+
+    #[test]
+    fn snapshots_need_btrfs_and_snapper_and_the_keeper_runs_after_them() {
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        let (code, ran) = steps(&root, false, "ext4", 0);
+        assert_eq!(code, 0);
+        assert_eq!(ran, ["hibernate", "mkinitcpio -P", "findmnt -no FSTYPE /", "labyrinth-boot-keeper sync"]);
+        let log = RefCell::new(vec![]);
+        let mut run = |argv: &[&str]| {
+            log.borrow_mut().push(argv.join(" "));
+            match argv[0] {
+                "mkinitcpio" => {
+                    boot::test_build(&root);
+                    (0, vec![])
+                }
+                "findmnt" => (0, b"btrfs\n".to_vec()),
+                "snapper" => (1, b"Creating config failed\n".to_vec()),
+                _ => (0, vec![]),
+            }
+        };
+        assert_eq!(last_steps(&root, &mut || Err(()), &mut run), 0, "snapshots may fail with a warning only");
+        assert_eq!(
+            log.into_inner(),
+            ["mkinitcpio -P", "findmnt -no FSTYPE /", "snapper --no-dbus -c root create-config /", "labyrinth-boot-keeper sync"]
+        );
     }
 
     #[test]

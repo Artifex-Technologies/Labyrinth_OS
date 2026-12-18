@@ -23,7 +23,8 @@
 # OVMF keeps that switch ("Attempt Secure Boot") in $OUT/OVMF_VARS.fd, so a disk start after switching it off also runs with
 # Secure Boot off: switch it on again in the same menu before a start that is meant to check Secure Boot.
 # TPM=1: a software TPM 2.0 (swtpm, its state in $OUT/tpm, kept between runs; `new` wipes it). Never the computer's own TPM:
-# nothing here passes a real device through. GRUB under Secure Boot needs one (docs/INSTALLER.md).
+# nothing here passes a real device through. Labyrinth's Secure Boot on systemd-boot needs none (docs/INSTALLER.md), so a run
+# without it checks that.
 # The first run with SECBOOT=1 on variables made without it is fine (the same file); `new` starts over, setup mode again.
 # Not while an ISO or package build runs (the VM takes 6 CPUs and RAM, and the build must have the machine): the script refuses.
 # Nor while a VM of this OUT is already running: a lock on $OUT/.vm.lock, held by qemu until it exits, refuses a second start.

@@ -1,0 +1,17 @@
+# No package transaction while a rollback or its undo waits for the restart (labyrinth-boot-keeper hold, src/boot_keeper.rs;
+# the mark is /run/labyrinth-rollback-pending, which labyrinth-rollback writes on a system that starts through systemd-boot):
+# until then the running system and the one that starts next share /boot, and an update here (a kernel, mkinitcpio, systemd,
+# firmware) would write the running system's kernel and start-up images over those of the system that starts next. Named to
+# run before snap-pac's snapshot (05-snap-pac-pre.hook). Without the mark it does nothing.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Checking that no rollback waits for a restart...
+When = PreTransaction
+Exec = /usr/bin/labyrinth-boot-keeper hold
+AbortOnFail

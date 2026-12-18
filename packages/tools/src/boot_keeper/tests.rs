@@ -26,6 +26,7 @@ fn system(t: &TempDir, snaps: &[(u64, &str, &str)]) -> String {
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     put(&root, "/proc/cmdline", b"quiet splash root=UUID=1 rootflags=subvol=@ rw\n");
     put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi", &[0; 6000]);
+    fs::create_dir_all(at(&root, "/.snapshots")).unwrap();
     for (n, kind, description) in snaps {
         add_snapshot(&root, *n, kind, description, true);
     }
@@ -448,6 +449,50 @@ fn a_rollback_s_folder_goes_with_its_subvolume() {
 }
 
 #[test]
+fn the_entries_stay_when_a_rollback_moved_the_snapshots_into_the_system_that_starts_next() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    keeper(&root, None, &plenty, &none).sync();
+    let made = tree(&at(&root, "/boot"));
+    assert!(made.iter().any(|f| f.starts_with("loader/entries/snapshot-3-")), "{made:?}");
+    // the path unit starts the keeper of the system set aside once the collection has moved out of it
+    fs::rename(at(&root, "/.snapshots"), t.p("next")).unwrap();
+    let mut k = keeper(&root, None, &plenty, &none);
+    k.sync();
+    assert_eq!(tree(&at(&root, "/boot")), made);
+    assert_eq!(
+        k.said,
+        ["there is no /.snapshots (no snapper configuration, or a rollback moved it into the system that starts next): the entries \
+          are left as they are"]
+    );
+}
+
+#[test]
+fn the_room_is_reckoned_after_the_folders_of_deleted_systems_go_and_counts_the_others() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    let size = boot::Uki::of(&at(&root, "/.snapshots/3/snapshot"), "linux-cachyos", "x").unwrap().size().unwrap();
+    put(&root, "/boot/rollback/@broken-2026-12-01-100000/labyrinth-linux-cachyos.efi", &vec![0; 3_000_000]);
+    put(&root, "/boot/rollback/@broken-2026-12-03-100000/labyrinth-linux-cachyos.efi", &vec![0; 2_000_000]);
+    // the room a file needs: free space as the disk has it, with what the folder of a deleted system held given back
+    let held = || boot::tree_bytes(&at(&root, "/boot/rollback"));
+    let free = |_: &str| Some((size + 6000 + 4_000_000).saturating_sub(held()));
+    let listed = || Some(vec!["@".to_string(), "@broken-2026-12-03-100000".into()]);
+    let mut k = keeper(&root, None, &free, &listed);
+    k.sync();
+    assert!(!Path::new(&at(&root, "/boot/rollback/@broken-2026-12-01-100000")).exists());
+    assert!(Path::new(&at(&root, "/boot/snapshots/3/linux-cachyos.efi")).exists(), "{:?}", k.said);
+    // short of room: the refusal says what the kept system's boot files hold
+    fs::remove_dir_all(at(&root, "/boot/snapshots")).unwrap();
+    fs::remove_dir_all(at(&root, "/boot/loader")).unwrap();
+    let short = |_: &str| Some(size);
+    let mut k = keeper(&root, None, &short, &listed);
+    k.sync();
+    assert!(Path::new(&at(&root, "/boot/rollback/@broken-2026-12-03-100000/labyrinth-linux-cachyos.efi")).exists());
+    assert!(k.said.iter().any(|l| l.ends_with("MB are needed; 2 MB of it are in /boot/rollback, the boot files of earlier systems a rollback kept, which go once those systems are deleted")), "{:?}", k.said);
+}
+
+#[test]
 fn a_new_kernel_gets_the_uki_preset_and_its_image_folder() {
     let t = TempDir::new();
     let root = t.p("root");
@@ -517,7 +562,7 @@ fn the_boot_files_are_read_only_from_an_older_version() {
         read_only_drop_in("umask=0077,ro"),
         format!("{}[Mount]\nOptions=umask=0077,ro\n", &read_only_drop_in("x")[..read_only_drop_in("x").find("[Mount]").unwrap()])
     );
-    assert_eq!(unoctal("/my\\040swap\\101\\9"), "/my swapA\\9");
+    assert_eq!(boot::unoctal("/my\\040swap\\101\\9"), "/my swapA\\9");
 }
 
 /// A swap area's first page as mkswap leaves it, and as the kernel leaves it when it hibernated into it.
@@ -592,4 +637,20 @@ fn the_guard_restarts_into_an_older_version_never() {
         ("LoaderEntryLastBooted", "snapshot-12-linux-cachyos.conf")
     ]));
     assert!(!older_with(&[("LoaderEntryLastBooted", "labyrinth-linux-cachyos.efi")]));
+}
+
+#[test]
+fn a_rollback_waiting_for_the_restart_holds_every_package_transaction() {
+    let t = TempDir::new();
+    let mark = t.p("labyrinth-rollback-pending");
+    assert_eq!(held(&mark), (None, 0), "nothing waits: pacman goes on");
+    fs::write(&mark, "the rollback to snapshot 7 on /dev/nvme0n1p2 at 2026-12-17 10:15:00\n").unwrap();
+    let (said, code) = held(&mark);
+    assert_eq!(code, 1, "the hook's AbortOnFail stops the transaction");
+    assert_eq!(
+        said.unwrap(),
+        "restart first: the rollback to snapshot 7 on /dev/nvme0n1p2 at 2026-12-17 10:15:00 waits for the restart. Until then this \
+         system and the one that starts next share /boot, and an update here would write this system's kernel and start-up \
+         images over those of the system that starts next"
+    );
 }

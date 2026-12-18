@@ -6,3 +6,8 @@ labyrinth-rollback: put the whole system back to a snapshot, in one command, and
   labyrinth-rollback last-update [--yes]  the same for the snapshot taken right before the last update
   labyrinth-rollback undo [--yes]         put back the system that the last rollback set aside
   options: --device DEV (the btrfs partition; found by itself), --dry-run (show the steps, change nothing)
+
+On a system that starts through systemd-boot, the system that starts next gets its own boot files (signed when it has
+Secure Boot keys) before it becomes the system; the ones they replace are kept in /boot/rollback/<the system set aside>/ and
+go once it is deleted. Until the restart both systems share /boot: package installs and updates wait for it (pacman refuses
+them and says why).

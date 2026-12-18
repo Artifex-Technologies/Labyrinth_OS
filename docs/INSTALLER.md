@@ -11,6 +11,7 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 
 | Key | What Labyrinth gives it |
 | --- | --- |
+| `boot_loader` | `systemd-boot`: the system starts through systemd-boot and unified kernel images (Yggdrasil's [INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "On systemd-boot") |
 | `cleanup` | `labyrinth-install-cleanup`, run inside the new system first (below) |
 | `finish` | `labyrinth-install-bootfinish`, the last checks (below) |
 | `kernel_options` | `quiet splash nvidia_drm.modeset=1 nvidia_drm.fbdev=1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf`: the boot screen, what NVIDIA's Wayland support needs, and AppArmor on ([HARDENING.md](HARDENING.md)) |
@@ -22,33 +23,46 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 | `base_packages` | `/usr/share/labyrinth/packages.base`: an optional part that is not chosen never takes one of these away |
 | `prefetch` | yes: once online, what the install will download is fetched while the person chooses |
 | `check_medium` | yes: the medium's system image is checked against its checksum before the disk is erased |
-| `boot_files_from_medium` | `memtest86+-efi`: its `.efi` files are copied from the medium, so GRUB has a memory tester entry from the first start |
+| `boot_files_from_medium` | `memtest86+-efi`: its `.efi` files are copied from the medium, so the boot menu has a memory tester from the first start (not after an install from the "run from memory" entry: [Known limitations](#known-limitations)) |
 
 ## The two steps inside the new system
 
 **`labyrinth-install-cleanup`** removes what only the live medium needs (its passwordless account, autologin, sudo and polkit
 rules; the units, helper and packages of the boot entry with speech; archiso's start-up image hooks; the AppArmor profiles
-compiled for the stick's kernel), seeds `/etc/skel`, puts the kernels back in `/boot` with a stock start-up image preset for
-each, adds the resume and snapshot-overlay hooks, and runs `labyrinth-hardware-setup`, which keeps only the drivers this
+compiled for the stick's kernel), seeds `/etc/skel`, puts the kernels back in `/boot` with a preset for each that makes its
+unified kernel image (`/boot/EFI/Linux/labyrinth-<kernel>.efi`, its start-up image kept in `/var/lib/labyrinth/boot` inside the
+system's subvolume, so every snapshot holds its own), and runs `labyrinth-hardware-setup`, which keeps only the drivers this
 computer needs ([ARCHITECTURE.md](ARCHITECTURE.md#2-graphics)). The installer then builds the start-up images once.
 
-**`labyrinth-install-bootfinish`** checks that the boot menu is usable (the one fatal check), then enables the services, sets
-the firewall (incoming blocked, outgoing allowed), zram, the boot menu's settings (2 seconds, other systems found by
-os-prober), hibernation, snapshots, and writes one `grub.cfg` with Labyrinth's theme. Each step after the first may fail with
-a warning only.
+**`labyrinth-install-bootfinish`** checks that the system can start (systemd-boot and its `loader.conf` on the EFI partition,
+a unified kernel image for every kernel), then enables the services, sets the firewall (incoming blocked, outgoing allowed)
+and zram, and sets the boot menu: `loader.conf` starts the `linux-cachyos` image by default, memtest86+ gets an entry when
+the installer copied it, and USB power saving goes off on the kernel command line (`/etc/cmdline.d/labyrinth-usb.conf`,
+for wireless keyboards and mice). Then hibernation (`/etc/cmdline.d/labyrinth-resume.conf`), one `mkinitcpio -P`, so every
+image carries those words, a check that each image's command line is the system's and that `loader.conf`'s default is
+there, the fresh-install snapshot, and `labyrinth-boot-keeper sync`, which gives that snapshot its entry in the menu. It
+enables `labyrinth-boot-menu.service`: the menu shows for 2 seconds after a start that did not reach the login screen, and
+each start that does hides it for the next one. The first check, `loader.conf`, the rebuild and its check stop the install when
+they fail; every other step may fail with a warning only.
 
 ## The installed system
 
 | | |
 | --- | --- |
 | Firmware | UEFI only |
+| Partitions | On a whole disk: a 2 GiB EFI partition (FAT) at `/boot`, which holds systemd-boot and every start-up image, and the rest for the system. Beside Windows: Windows' EFI partition kept as it is, at `/efi`, with systemd-boot's program added beside Windows' own, a new 1 GiB boot partition (XBOOTLDR, FAT) at `/boot` for the start-up images, and the system after it. Both are outside the encryption, mounted with `umask=0077` |
 | File system | Btrfs, `compress=zstd:1,noatime`, subvolumes `@`, `@home`, `@cache` (`/var/cache`) and `@log` (`/var/log`), so a snapshot of the system leaves caches and logs out |
-| Encryption | LUKS2 on the system partition, on by default ([Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "The encrypted disk's key slots") |
-| Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` and `resume_offset=` on the kernel line; a third of the free space at most, else no hibernation |
-| Boot loader | GRUB with grub-btrfs: it reads Btrfs, so the kernels live inside the snapshotted root and a rollback never leaves kernel and modules out of step |
-| Snapshots | snapper on `@`: hourly, and before and after every update (snap-pac, snapper's pacman hook); listed in the boot menu by grub-btrfs ([RESCUE.md](RESCUE.md)); `labyrinth-rollback last-update` goes back to the one before the last update |
-| Kernels | `linux-cachyos` and `linux-cachyos-lts`, each with its preset, image and boot entry |
+| Encryption | LUKS2 on the system partition, on by default. The start-up image opens it (`sd-encrypt`, from `/etc/crypttab`) with the password, typed once at its prompt in the keyboard layout chosen in the installer; that password's key slot (Argon2id) is the disk's only one, and there is no key file ([Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "The encrypted disk's key slots") |
+| Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` and `resume_offset=` on the kernel's command line; a third of the free space at most, else no hibernation |
+| Boot loader | systemd-boot, with one unified kernel image per kernel, `/boot/EFI/Linux/labyrinth-<kernel>.efi`: the kernel, its start-up image and its command line in one EFI program, signed when Secure Boot is set up. `loader.conf` (on the EFI partition) starts `labyrinth-linux-cachyos.efi` by default and has no editor (`editor no`). The menu is hidden: hold the space bar while the computer starts to see it; after a start that did not reach the login screen it shows for 2 seconds. It lists both kernels, the older versions, memtest86+, and Windows when its boot manager is on the same EFI partition |
+| Kernel command line | `/etc/kernel/cmdline`, the installer's (`kernel_options`, the root, `rw`), and the drop-ins in `/etc/cmdline.d` (Labyrinth's own: `labyrinth-usb.conf`, `labyrinth-resume.conf`); mkinitcpio puts them together into each image |
+| Snapshots | snapper on `@`: hourly, and before and after every update (snap-pac, snapper's pacman hook). The two newest from before an update are the boot menu's older versions (the fresh-install snapshot fills in until there are two), each with its own kernel and start-up image (`labyrinth-boot-keeper`); one starts with the system as the snapshot holds it, read-only, and what it changes there is gone at the next start ([RESCUE.md](RESCUE.md)). `labyrinth-rollback last-update` makes the one before the last update the system |
+| Kernels | `linux-cachyos` (the default) and `linux-cachyos-lts`, each with its preset and unified kernel image |
 | Root account | locked; the account made in the installer is in `wheel` and uses sudo |
+
+Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the root:
+updates leave their boot loader as it is, and `labyrinth-rescue`, `labyrinth-rollback` and `labyrinth-selfcheck
+--fix-apparmor` still repair, roll back and change them the GRUB way.
 
 ### The start-up image
 
@@ -62,8 +76,15 @@ Two mkinitcpio hooks keep it small; neither runs on the live medium.
   the modules blacklisted in modprobe.d; wherever nvidia-utils blacklists nouveau, nouveau and its firmware stay out. A
   blacklisted module never loads for a device, so nothing that starts changes. `tests/test_kms_hook.sh`.
 
-On one computer with a Turing card, the start-up image GRUB reads at every start was 58 MB with both hooks, against 223 MB
-without them.
+On one computer with a Turing card, the start-up image was 58 MB with both hooks, against 223 MB without them. Each unified
+kernel image on `/boot` holds one: once per kernel, and once per kernel of each older version in the menu.
+
+A third drop-in, `/etc/mkinitcpio.conf.d/labyrinth-snapshot-volatile.conf`, adds systemd's `sd-volatile` hook to every image
+built with the `systemd` hook, after the others, and leaves any other image (the live medium's, a busybox one) as it is. An
+older version from the menu (`systemd.volatile=overlay` on its line) needs it: its root is the snapshot, read-only, under a
+layer in memory that is gone at the next start. `tests/test_install_system.py` reads it with mkinitcpio's own settings, with
+and without the installer's encryption drop-in, and checks that every other hook stays, `systemd` and `sd-encrypt`
+included.
 
 ## How it is tested
 
@@ -71,7 +92,10 @@ without them.
   `LABYRINTH_INSTALL_PROGRAM_TEST=1` it runs Yggdrasil's install program's own tests on Labyrinth's files (CI does, from a
   pinned Yggdrasil commit).
 - `tests/test_install_cleanup.sh` on the built `labyrinth-install-cleanup`, against a made-up target root.
-- `cargo test` in `packages/tools` (the clean-up, the last checks and the hardware setup on made-up systems).
+- `cargo test` in `packages/tools`, on made-up systems: the clean-up, the last checks (with unified kernel images built from
+  a test stub: the drop-ins, the one rebuild and its check, the default), the keeper, the rollback's boot files, the rescue's
+  repair and the hardware setup. `tests/test_boot_keeper.py` checks the units of the keeper and of the boot menu, the pacman
+  hook and the package's lines.
 - An unattended install in a virtual machine: `scripts/vm/run-iso.sh` with a plan (Yggdrasil's INSTALLER.md, "An unattended
   install in a virtual machine").
 
@@ -79,20 +103,31 @@ without them.
 
 The install sets Secure Boot up where the computer allows it (`secure_boot = yes` in `labyrinth-installer.conf`; what the
 install program does is in Yggdrasil's INSTALLER.md, "Secure Boot"): its own keys made with sbctl, Microsoft's kept in the
-firmware, GRUB built for Secure Boot, and GRUB, every kernel and memtest signed with those keys. The keys are enrolled at the
-new system's first start, and Secure Boot checks from the start after that, once the firmware's Secure Boot option is on.
+firmware, and everything the firmware starts signed with those keys: systemd-boot's program on the EFI partition (and the
+firmware's fallback copy, `EFI/BOOT/BOOTX64.EFI`, on an EFI partition the install formatted), the system's own signed copy of
+it (`/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`, which bootctl copies at systemd's updates), every unified kernel
+image and memtest. A `/boot/vmlinuz-*` is never signed: a signed bare kernel would start with any start-up image and command
+line. The keys are enrolled at the new system's first start, and Secure Boot checks from the start after that, once the
+firmware's Secure Boot option is on.
 
 - **Only where the computer allows it.** The install sets it up when the firmware is in setup mode (no platform key enrolled;
-  the firmware's "clear the Secure Boot keys" or "reset to setup mode"), the computer has a TPM 2.0, and there is
-  no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it). A boot loader of another system is not signed with these keys and may stop starting. Systems on other disks are not checked: those Microsoft did not sign, and GRUB menu entries for other Linux kernels found by os-prober, stop starting once Secure Boot is on. Clearing
-  the firmware's keys can also empty its revocation list (dbx) on some computers, which the install does not restore.
-  Yggdrasil's INSTALLER.md, "Secure Boot", has the full list. Otherwise the log says why it was not set up and the system
-  installs and starts as before. The Labyrinth stick itself is not signed with these keys: it starts only with Secure Boot off,
-  so install with it off, or with the keys cleared.
-- **GRUB needs a TPM 2.0.** There is no shim here. Under Secure Boot GRUB 2.16 locks itself down and refuses every file unless a
-  verifier takes it; the `tpm` module (built in with `--disable-shim-lock --modules=tpm`) is the one that needs no signature
-  per file, so GRUB does not start under Secure Boot without a TPM 2.0 switched on. The firmware checks the kernel against the
-  enrolled keys; GRUB's configuration, the initramfs and the kernel's command line are not checked.
+  the firmware's "clear the Secure Boot keys" or "reset to setup mode") and there is no other system's boot loader on the EFI
+  partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as
+  another system, and so do an `EFI/systemd` or `EFI/Linux` already there and the `EFI/Labyrinth` folder of an earlier install
+  on GRUB; the install log names the folder that stopped it). A boot loader of another system is not signed with these keys
+  and may stop starting. Systems on other disks are not checked: those Microsoft did not sign stop starting once Secure Boot is
+  on. Clearing the firmware's keys can also empty its revocation list (dbx) on some computers, which the install does not
+  restore. Yggdrasil's INSTALLER.md, "Secure Boot", has the full list. Otherwise the log says why it was not set up and the
+  system installs and starts as before. The Labyrinth stick itself is not signed with these keys: it starts only with Secure
+  Boot off, so install with it off, or with the keys cleared.
+- **No TPM needed.** The firmware checks each unified kernel image whole: the kernel, its start-up image and its command line
+  under one signature, so a changed byte in any of them does not start. Under Secure Boot the image's stub ignores options a
+  menu entry passes, and the menu has no editor to pass them.
+- **Updates keep it signed.** mkinitcpio's sbctl hook signs every image it builds once the keys exist; sbctl's own pacman hook
+  signs the files in its list again when a package changes one (systemd-boot's program among them), and
+  `systemd-boot-update.service` puts the signed copy on the EFI partition at the next start. The keeper signs the older
+  versions' images with `sbctl sign -o` and never writes one unsigned. The first start's enrollment checks every file in
+  sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls nothing when one is unsigned.
 - **Kernel and modules.** linux-cachyos does not lock the kernel down under Secure Boot, and module signing is not enforced, so
   modules load as before. The prebuilt `-nvidia-open` modules are signed by the kernel build's own key; modules built by DKMS
   load as before. Settings' GPU unlock refuses to arm under Secure Boot: its module is signed only with DKMS's key, which
@@ -101,20 +136,27 @@ new system's first start, and Secure Boot checks from the start after that, once
   keys are there, that program is signed with them (`labyrinth-fwupd-secure-boot`, run by a pacman hook once
   fwupd-efi's program is installed, so a plain `pacman -S fwupd` is covered too) and fwupd is told to start it without shim; sbctl's
   own hook signs it again at an upgrade, and removing fwupd-efi takes it out of sbctl's list (a second hook).
-- **Rescue.** A repair of GRUB from the stick builds it for Secure Boot again and signs it ([RESCUE.md](RESCUE.md)); the stick
-  needs Secure Boot off, and the keys stay in the firmware. Switch Secure Boot back on after a repair only if the install set
-  it up (its keys are enrolled: `sbctl status` says so); otherwise leave it off.
+- **Rescue and rollback.** The stick needs Secure Boot off, and the keys stay in the firmware. A repair from it, and a rollback
+  from it or from the installed system, sign inside the installed system with its own keys ([RESCUE.md](RESCUE.md)), so it
+  starts again once Secure Boot is back on. Switch Secure Boot back on after using the stick only if the install set it up
+  (its keys are enrolled: `sbctl status` says so); otherwise leave it off.
 - **Games.** Whether Linux anti-cheat (EAC and BattlEye through Proton) accepts a game with Secure Boot on has not been tried.
 
-Secure Boot is set up on encrypted and unencrypted installs alike. On an unencrypted disk, anyone who holds the disk can change
-what Secure Boot does not check (GRUB's configuration, the initramfs and the kernel's command line) and read the signing keys in
-`/var/lib/sbctl/keys`; encryption covers both.
+Secure Boot is set up on encrypted and unencrypted installs alike. It checks what the firmware starts, not the files the
+system reads after that: on an unencrypted disk, anyone who holds the disk can change the system's own files and read the
+signing keys in `/var/lib/sbctl/keys`; encryption covers both.
 
 The image carries `sbctl` and no keys of its own: every install makes its own. `tests/test_install_system.py` checks that
 `profile/airootfs` holds none; the built image is checked in [RELEASE_CHECKS.md](RELEASE_CHECKS.md).
 
 ## Known limitations
 
-- Secure Boot is set up only where the computer allows it: setup mode, a TPM 2.0, no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) (above). Elsewhere it stays off.
+- Secure Boot is set up only where the computer allows it: setup mode, and no other system's boot loader on the EFI
+  partition (above). Elsewhere it stays off.
+- systemd-boot lists Windows only when Windows' boot manager is on its EFI partition. A Windows on another disk starts from
+  the firmware's own boot menu (F12 on Dell, F11 or F8 on many others).
 - The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([COMPONENTS.md](COMPONENTS.md)):
   without either, it cannot be used.
+- After an install from the stick's "run from memory" entry the boot menu has no memory tester: that medium is not mounted,
+  so memtest86+'s files are not copied from it, and only the install writes the menu's entry for them. The package's next
+  update (or `sudo pacman -S memtest86+-efi`) brings the files, but no entry.

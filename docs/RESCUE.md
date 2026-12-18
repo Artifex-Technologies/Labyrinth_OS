@@ -1,23 +1,32 @@
 # Rescue from the USB stick
 
-When an installed Labyrinth OS no longer starts, the Labyrinth USB stick puts it right: it repairs GRUB, rolls the system back
-to a snapshot, or opens a shell inside it. There is no second image: the stick that installs Labyrinth is the rescue medium.
+When an installed Labyrinth OS no longer starts, the Labyrinth USB stick puts it right: it repairs the boot loader, rolls the
+system back to a snapshot, or opens a shell inside it. There is no second image: the stick that installs Labyrinth is the
+rescue medium. The boot loader is systemd-boot; systems installed before it (Labyrinth OS 1.0 and 1.1) start through GRUB,
+and the rescue repairs each the way it was installed.
 
 ## When to use it
 
-- **GRUB does not come up** (a firmware update dropped its boot entry, the EFI partition was overwritten, GRUB's file is gone):
-  repair GRUB.
-- **GRUB comes up but the system does not**, and the snapshots submenu does not help either: roll back to a snapshot.
+- **The boot loader does not come up** (a firmware update dropped its boot entry, the EFI partition was overwritten, a file of
+  the boot loader or a start-up image is gone): repair the boot loader.
+- **The boot loader comes up but the system does not**, and none of the older versions in the boot menu helps either (hold the
+  space bar while the computer starts; on GRUB, the snapshots submenu): roll back to a snapshot.
 - **Anything else** inside the installed system (a package to remove, a setting to undo, a file to rescue): the shell.
 
-When GRUB works, its snapshots submenu and `labyrinth-rollback` on the installed system are quicker; the stick is for when
-they cannot be reached.
+When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
+when they cannot be reached. An older version started from the menu is the system as the snapshot holds it, read-only: what
+changes in it is gone at the next start. To keep it, start normally and run `sudo labyrinth-rollback N` (or `last-update`)
+there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
+is read-only.
 
 ## The stick
 
-The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md#1-flash-the-usb-stick-on-windows) says. Start it through UEFI from the firmware's boot menu
-(F12 on Dell, F11 or F8 on many others), with Secure Boot off (the stick is not signed for it; the installed system's keys stay
-in the firmware; switch Secure Boot back on after a repair only if the install set it up, its keys enrolled (`sbctl status` says so), otherwise leave it off), and pick one of the stick's menu entries:
+The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md#1-flash-the-usb-stick-on-windows) says. Start it through UEFI
+from the firmware's boot menu (F12 on Dell, F11 or F8 on many others), with Secure Boot off: the stick is not signed for it.
+The installed system's keys stay in the firmware. On systemd-boot a repair or a rollback from the stick signs inside the
+installed system with its own keys, so it starts under Secure Boot again: switch Secure Boot back on afterwards only if the
+install set it up, its keys enrolled (`sbctl status` says so); otherwise leave it off. A repair of GRUB signs nothing (step 4).
+Then pick one of the stick's menu entries:
 
 - **Labyrinth OS rescue**: the live system without its desktop; the rescue starts by itself on the first text console.
 - **Labyrinth OS rescue with speech**: the same, read aloud: archiso's console speech asks which sound card to speak on when
@@ -33,7 +42,8 @@ From the live desktop (the stick's normal entries) the same rescue runs in a ter
     sudo labyrinth-rescue
 
 `sudo labyrinth-rescue --dry-run` prints the commands of every step and runs none of them (it only lists the disks with
-`lsblk`). `--device DEV` names the installed system's partition when the rescue should not look for it.
+`lsblk`); it shows the repair for both boot loaders, since it mounts nothing and cannot tell which the system has.
+`--device DEV` names the installed system's partition when the rescue should not look for it.
 
 ## The steps
 
@@ -42,41 +52,112 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
 1. **Find the installed system.** `lsblk` lists the disks; the rescue looks for a btrfs or encrypted (LUKS) partition on a disk
    other than the stick. With one, it says which; with several, it lists them and asks for a number.
 2. **Open it**, when it is encrypted: `cryptsetup open PARTITION labyrinth-root`, the name the installed system gives it
-   itself. cryptsetup asks for the disk password (the one GRUB asks for at each start) on the console; a wrong one can be tried
+   itself. cryptsetup asks for the disk password (the one typed at each start) on the console; a wrong one can be tried
    again. A partition that is open already is used as it is and left open.
 3. **Look at it, read-only**: `labyrinth-rollback --device DEV list` shows the snapshots (number, date, kind, description).
    When it cannot read them (not Labyrinth's layout, no snapshots), the session offers no rollback.
-4. **Repair GRUB.** The rescue mounts the system (`@`) at `/run/labyrinth-rescue/root`, and the EFI partition (and `/boot`,
-   if the system has one of its own) as the system's `/etc/fstab` names them. Then, inside the system (`arch-chroot`, so the
-   system's own GRUB and settings are used), as the installer did it:
+4. **Repair the boot loader.** The rescue mounts the system (`@`) at `/run/labyrinth-rescue/root`, with its boot partitions
+   as the system's `/etc/fstab` names them: `/boot`, and the EFI partition at `/boot`, at `/efi` beside a boot partition, or
+   on GRUB at `/boot/efi`. When the fstab names no EFI partition there, this disk's EFI partition is used. The system's own
+   files say how it starts: systemd-boot when it has `/etc/kernel/cmdline`, else GRUB. Every program then runs inside the
+   system (`arch-chroot`), so its own programs, settings and Secure Boot keys are used; the files the rescue writes itself
+   are written whole (a temporary file beside the new one, flushed to the disk, then renamed). Before "Run them?" the rescue
+   lists the exact steps, with what it found decided.
+
+   **On systemd-boot**, as the installer left it:
+
+       bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no
+       efibootmgr -q -c -d DISK -p N -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'
+       mkinitcpio -P
+       sbctl sign-all
+       labyrinth-boot-keeper sync
+
+   - **The boot loader.** `bootctl install` (with `--esp-path=/efi --boot-path=/boot` when the EFI partition is at `/efi`)
+     only when the EFI partition holds no other system: no folder under `EFI` but `BOOT`, `systemd` and `Linux`. Otherwise
+     (Windows' EFI partition, say) bootctl would also replace the firmware's fallback copy, `EFI/BOOT/BOOTX64.EFI`, which is
+     the other system's; the rescue then copies systemd-boot's program to `EFI/systemd/systemd-bootx64.efi` itself, as bootctl
+     copies it (the system's signed copy, `systemd-bootx64.efi.signed`, when it has one), and writes `loader/entries.srel`
+     when it is missing. Either way it checks that the program on the EFI partition is the system's: in a chroot bootctl may
+     exit 0 having done nothing.
+   - **The firmware's boot entry**, right after the program is in place, so that a later step that fails does not leave the
+     firmware without it: efibootmgr writes it when the firmware has none that starts `\EFI\systemd\systemd-bootx64.efi`
+     from this EFI partition (its PARTUUID); another disk's systemd-boot does not count. `DISK` and `N` are the EFI
+     partition's disk and number. When it fails, the rescue says so and goes on; the shell step can run the line again.
+   - **What the menu needs.** `loader/loader.conf` on the EFI partition when it is missing or empty, with the lines the
+     install leaves: `timeout 2`, `editor no`, `default labyrinth-linux-cachyos.efi`. Each kernel's copy,
+     `/boot/vmlinuz-<kernel>` (the presets read the kernel's version from it), from the system's own
+     `/usr/lib/modules/<version>/vmlinuz` when it is missing or is another kernel's (a rollback cut short leaves the newer
+     kernel's copy over the older modules).
+   - **The images.** `mkinitcpio -P` builds every unified kernel image again; its sbctl hook signs each one when the system
+     has its Secure Boot keys (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list
+     (systemd-boot's program, the fallback copy, memtest) again. `sbctl sign-all` exits 1 when a file in its list is gone (a
+     removed kernel or memtest): the rescue goes on, says that not every file was signed, and does not end with "systemd-boot
+     is repaired"; `sbctl remove-file FILE` in the shell step takes a gone file out of the list.
+   - **The older versions.** `labyrinth-boot-keeper sync` makes the menu's older versions again, signed with the system's
+     keys. When it fails, the rescue says so and goes on: they follow at the next snapshot, or `labyrinth-boot-keeper sync`
+     in the shell step.
+
+   Any other step that fails (the boot loader, `loader.conf`, a kernel copy, `mkinitcpio`) stops the repair: what follows it
+   is not run, and the shell step can look into it. A system whose `/etc/fstab` names its EFI partition at `/efi` but no boot
+   partition at `/boot` is not repaired, since the start-up images would land on the system's own partition.
+
+   **On GRUB** (a system installed before systemd-boot), as the installer did it:
 
        grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Labyrinth --recheck
        grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable
-       sbctl sign-all
        grub-mkconfig -o /boot/grub/grub.cfg
 
-   The second line, the firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), only when the EFI partition holds no other
-   system (Windows keeps its own there). When the system has sbctl (`/usr/bin/sbctl`) and its keys (`/var/lib/sbctl/keys`), which the
-   installer makes when it sets Secure Boot up, both grub-install lines end with
-   `--disable-shim-lock --modules=tpm` (under Secure Boot GRUB refuses its modules and the kernel unless its `tpm` module takes
-   them, so it needs the TPM switched on), the fallback copy is written only when sbctl's list (`/var/lib/sbctl/files.json`)
-   names it (the installer's own record of having written it), and the third line runs, signing what sbctl's list names, GRUB's
-   new files included. `sbctl sign-all` exits 1 when a file in its list is gone (a removed kernel or memtest): the rescue then
-   still writes the menu, says that not every file was signed, and does not end with "GRUB is repaired"; `sbctl remove-file FILE`
-   in the shell step takes a gone file out of the list. Without the keys, none of this is done. Before "Run them?" the rescue
-   lists the exact commands, with these decided. The first grub-install also writes GRUB's firmware boot entry again. An encrypted disk needs nothing more: grub-install finds
-   the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
+   The second line, the firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), only when the EFI partition holds no other system
+   (Windows keeps its own there); when it fails, the rescue goes on, as GRUB's own copy is in place. The first grub-install
+   also writes GRUB's firmware boot entry again. GRUB is written for a start with Secure Boot off, as those systems were
+   installed, and nothing is signed. When such a system has sbctl's keys all the same (Secure Boot set up on it by hand),
+   the rescue says so before "Run them?": leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`,
+   after any grub-install options that set-up used) before switching it on. An encrypted disk needs nothing more:
+   grub-install finds the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
 5. **Roll back to a snapshot.** The list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
    shows what it will do, and after a yes `labyrinth-rollback --device DEV --yes N` does it: the current system is kept as
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
-   `--device` from the stick) puts the previous one back. Home folders, `/var/cache` and `/var/log` are not touched.
+   `--device` from the stick) puts the previous one back, keeping the copy as `@rolled-back-DATE`. Home folders,
+   `/var/cache` and `/var/log` are not touched.
    A snapshot leaves out the subvolumes nested in the system: the snapshot collection and `/swap`, which holds the swap file
    for hibernation. So both move into the new system, and back again on undo. A move keeps the swap file in its place on the
    disk, so the resume offset on the kernel line still fits. When `/swap` cannot move, the rollback still finishes: it says
    where the swap file stays and how to move it by hand, and `labyrinth-rollback status` says it again. Until it is moved,
    the system starts without it and cannot hibernate. Deleting the kept system before that would delete the swap file too.
+
+   On systemd-boot the kernels and start-up images are on `/boot`, outside the subvolumes, so a rollback also gives the system
+   that starts next its own boot files, before it becomes the system. The copy of the snapshot is made as
+   `@labyrinth-rollback-next` first, and nothing else changes while its boot files are made: for each kernel it holds, its
+   unified kernel image, built from its own kernel, start-up image, os-release and command line, and its kernel's copy in
+   `/boot`. This runs inside the copy (`arch-chroot`, with the boot partition its `/etc/fstab` names mounted at its `/boot`),
+   and when it has sbctl's keys each image is signed with them (`sbctl sign -o`), from the stick too, never with the keys of
+   the system the rollback runs on. Meanwhile `/boot` is locked against `labyrinth-boot-keeper`: when the keeper is changing
+   the menu, the rollback says so and waits for it. Only when the boot files are all made do the rest follow, back to back:
+   the current system becomes `@broken-DATE` and the copy `@`, the snapshot collection moves in, the file system is written
+   out to the disk, and the boot files take their places. The files they replace, and those of kernels the snapshot does not
+   hold, go to `/boot/rollback/@broken-DATE/`; `labyrinth-boot-keeper sync`, in the same chroot, then makes the menu's older
+   versions match the snapshots. `undo` does the same the other way, the system it puts back keeping its `@broken-DATE` name
+   while its boot files are made: the images in `/boot/rollback/@broken-DATE/` go back (one that is not signed, on a system
+   that signs them, or one of another kernel than the system holds, is built again), the kernel copies come from the system it
+   puts back, and the replaced ones go to `/boot/rollback/@rolled-back-DATE/`. `/boot` must have room for all the new files at
+   once and, after them, for one more of the system's images, as the keeper keeps it, so that the next kernel update still
+   fits; otherwise nothing is changed, and the refusal says how much the folders in `/boot/rollback` hold. Temporary files
+   that an earlier run cut short left on `/boot`, and a `@labyrinth-rollback-next` it left, are removed first. When making or
+   signing the boot files fails, nothing has changed (the copy is deleted) and the command says so; when putting them in
+   place fails, the previous system is put back as it was. It never leaves a system whose kernel is not its own, or an
+   unsigned image where the system signs them. After the "yes", Ctrl+C, a closed terminal or a kill does not end it midway:
+   before the renames it stops with nothing changed, and once they have begun the run finishes. A power cut between the
+   renames and the boot files in place can leave the new system with the previous one's boot files: the repair (step 4)
+   builds its own again, and `labyrinth-rollback undo` puts the previous system back with its own. A rollback to a snapshot
+   from before systemd-boot, or to one without a kernel, is refused before anything changes.
+
+   Until the computer restarts, the system that runs and the one that starts next share `/boot`: a kernel or package update
+   in between would write the running system's kernel and images over the new ones. So after a rollback or an undo on the
+   installed system, every package install, update or removal waits for the restart (pacman's hook
+   `00-labyrinth-rollback-hold.hook` refuses it and says why); a rollback from the stick needs no wait.
 6. **A shell inside the installed system**: the system and all of its file systems on the same disk mounted as its
-   `/etc/fstab` says (home, cache, log, EFI partition), then `arch-chroot`, as its root user. `exit` comes back to the rescue.
+   `/etc/fstab` says (home, cache, log, the boot and EFI partitions), then `arch-chroot`, as its root user. `exit` comes
+   back to the rescue.
 7. **Restart.** Everything the rescue mounted is unmounted (`umount -R`; lazily when something still uses it) and the
    partition it opened is closed (`cryptsetup close labyrinth-root`) first.
 
@@ -84,24 +165,46 @@ Each step unmounts what it mounted when it ends. On every way out of the session
 a question or while a program runs) the rescue unmounts and closes everything it mounted and opened before it stops; Ctrl+C
 ends it with exit code 130. Ctrl+C inside the shell belongs to the shell.
 
+## Deleting a kept system
+
+A rollback keeps the system it replaced as `@broken-DATE`, and an undo keeps the copy it took back as `@rolled-back-DATE`:
+each is the way back until it is deleted. On systemd-boot each also has a folder in `/boot/rollback` with the boot files it
+started with (up to about 75 MB per kernel), and `/boot` is small: delete the two together once the system works. On the
+installed system, started normally:
+
+    sudo labyrinth-rollback status
+
+It names the partition (`Partition: ...`) and the systems kept. With that partition and a kept system's name:
+
+    sudo mount -o subvolid=5 PARTITION /mnt
+    sudo btrfs subvolume delete /mnt/@broken-DATE
+    sudo umount /mnt
+    sudo labyrinth-boot-keeper sync
+
+The last line removes `/boot/rollback/@broken-DATE` now that its subvolume is gone, and says so ("removed
+/boot/rollback/@broken-DATE: the subvolume @broken-DATE is gone"); on GRUB there is no such folder, and it does nothing.
+Without it the folder goes at the keeper's next run, which the next snapshot starts. When `labyrinth-rollback status` says the
+swap file stayed in the kept system, move it out first, as it says: deleting the kept system would delete it too.
+
 ## What it never does
 
 - Write to any disk but the installed system's in its own steps: an EFI partition or file system on another disk is left
   alone and said so, and the stick is never a candidate.
 - Change anything before a yes, or close a partition it did not open.
-- Delete anything: a rollback keeps the previous system, and the GRUB repair only writes GRUB's own files.
+- Delete a system: a rollback keeps the previous one, and the repair writes only the boot loader's own files, the start-up
+  images and their entries.
 - Use the network.
 
 ## Known limitations
 
 - UEFI only, like the installer: a computer that started the stick without UEFI, or a disk without an EFI partition, gets no
-  GRUB repair (the shell still works).
+  repair of the boot loader (the shell still works).
 - It looks for btrfs: a system installed by hand on ext4 or XFS has no snapshots, and the rescue does not find it by itself
   (`--device` neither, as it is not btrfs).
-- A Secure Boot set-up made by hand with other grub-install options than the installer's is not reproduced: run that
-  grub-install in the shell step, then `sbctl sign-all`. The repair never enrolls keys or turns Secure Boot on; the keys the
-  installer enrolled stay in the firmware.
-- When the system has os-prober on (it does after an install beside Windows), `grub-mkconfig` looks at the other disks
+- The repair never enrolls keys or turns Secure Boot on; the keys the installer enrolled stay in the firmware.
+- On GRUB the repair signs nothing: a system whose Secure Boot was set up by hand with sbctl starts again only with Secure
+  Boot off, until GRUB's files are signed again in the shell step.
+- On GRUB, when the system has os-prober on (it does after an install beside Windows), `grub-mkconfig` looks at the other disks
   read-only for their systems, as it does at every update.
 - A rollback from the stick writes its log line into the stick's own log (gone at the next start); the system's
   `/.labyrinth-rollback` note says what was done, and `labyrinth-rollback status` shows it.
@@ -109,8 +212,20 @@ ends it with exit code 130. Ctrl+C inside the shell belongs to the shell.
 ## The proof
 
 `cargo test` in `packages/tools` runs the whole session against a stand-in for the computer (`rescue.rs`'s tests): finding the
-system and an encrypted partition in `lsblk` output, the exact command lines of every step (encrypted or not, with and without
-sbctl, with and without another system on the EFI partition, without UEFI or an EFI partition, an EFI partition on another
-disk), the dry run running nothing but `lsblk`, and the clean-up on every way out. `tests/test_boot_entries.sh` checks the
-Rescue entries, their unit and that the program is built and installed. What only a built ISO in a VM shows is in
-[RELEASE_CHECKS.md](RELEASE_CHECKS.md).
+system and an encrypted partition in `lsblk` output, the exact command lines of every step on systemd-boot and on GRUB
+(encrypted or not, with and without Secure Boot keys, with and without another system on the EFI partition, the firmware's
+entry on this EFI partition or on another, each step failing, without UEFI or an EFI partition, an EFI partition on another
+disk), the dry run running nothing but `lsblk`, and the clean-up on every way out. The rollback's boot files
+(`rollback/boot_files.rs`'s tests) are built from a test stub, signed by a stand-in signer, staged and put in place on a
+made-up `/boot`: a rollback and its undo, a failed signing, too little room (with and without signing), an unsigned image
+kept by an earlier rollback or of another kernel, the temporary files of a run cut short, a stop while the files are made,
+and a failed rename undone or left when it cannot be undone. `rollback.rs`'s tests run its systemd-boot half on plain folders
+with a stand-in for btrfs, mount and sbctl: a rollback whose boot files are all made before the copy becomes the system,
+nothing changed after a failed signing or a stop at each point before the renames, the previous system put back after a
+failed rename on `/boot` or a snapshot collection that cannot move in, an undo and its failures, the copy left by a run cut
+short, a btrfs that says it failed when it did not, the keeper's lock waited for, and the refusals. The keeper's tests
+remove a `/boot/rollback` folder whose subvolume is gone, and refuse every package transaction while a rollback waits for the
+restart. `tests/test_labyrinth_rollback.sh` (root only: release-check runs it
+with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs image, and on systemd-boot with a FAT `/boot` image.
+`tests/test_boot_entries.sh` checks the Rescue entries, their unit and that the program is built and installed. What only a
+built ISO in a VM shows is in [RELEASE_CHECKS.md](RELEASE_CHECKS.md).

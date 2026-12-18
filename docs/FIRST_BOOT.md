@@ -31,7 +31,7 @@ which.
 ## 2. Firmware (BIOS) settings
 
 - **Boot mode: UEFI** (not Legacy or CSM). The installer needs UEFI.
-- **Secure Boot: off for the stick** (it is not signed for it). The installer sets Secure Boot up when the firmware is in setup mode (clear its Secure Boot keys first), the computer has a TPM 2.0 and there is no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) (the full list: Yggdrasil's INSTALLER.md, "Secure Boot"). Systems on other disks are not checked: those Microsoft did not sign, and GRUB menu entries for other Linux kernels found by os-prober, stop starting once Secure Boot is on. It does this on encrypted and unencrypted installs alike. The installed system's `/var/log/installer.log` says whether it did: look for the line `Secure Boot: keys made and N boot files signed` (the earlier line `INFO Secure Boot is set up` alone is not enough, since signing can still fail after it). Switch Secure Boot on after the first start only when that line is there and the first start enrolled the keys (`journalctl -u yggdrasil-secure-boot-enroll` says so, and `sbctl status` shows Setup Mode disabled); otherwise leave it off, since the firmware's factory keys refuse this GRUB. If it was not set up after you cleared the keys (the install declined, or the enrollment failed), restore the firmware's factory keys ("restore factory keys" or "install default keys") and leave Secure Boot off. With Windows on the computer, save its BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it. On some firmware, clearing the keys also empties the revocation list (dbx), which the install does not restore ([INSTALLER.md](INSTALLER.md#secure-boot)).
+- **Secure Boot: off for the stick** (it is not signed for it). The installer sets Secure Boot up when the firmware is in setup mode (clear its Secure Boot keys first) and there is no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) (the full list: Yggdrasil's INSTALLER.md, "Secure Boot"). Systems on other disks are not checked: those Microsoft did not sign stop starting once Secure Boot is on. It does this on encrypted and unencrypted installs alike. The installed system's `/var/log/installer.log` says whether it did: look for the line `Secure Boot: keys made and N boot files signed` (the earlier line `INFO Secure Boot is set up` alone is not enough, since signing can still fail after it). Switch Secure Boot on after the first start only when that line is there and the first start enrolled the keys (`journalctl -u yggdrasil-secure-boot-enroll` says so, and `sbctl status` shows Setup Mode disabled); otherwise leave it off, since the firmware's factory keys refuse this systemd-boot. If it was not set up after you cleared the keys (the install declined, or the enrollment failed), restore the firmware's factory keys ("restore factory keys" or "install default keys") and leave Secure Boot off. With Windows on the computer, save its BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it. On some firmware, clearing the keys also empties the revocation list (dbx), which the install does not restore ([INSTALLER.md](INSTALLER.md#secure-boot)).
 - **Storage: AHCI.** Some PCs (Dell's often) ship with "RAID On", under which Linux cannot see an M.2 drive. Changing it stops an
   existing Windows on that machine from booting, so only change it on a disk you will erase.
 
@@ -76,7 +76,8 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
      the box.
    - **Time zone:** click your part of the world map, or pick from the list beside it (search by city, country or offset).
    - **Disk:** choose the disk, then how: beside Windows (when the disk holds it), erase all of it, or choose partitions by hand
-     (for example keeping Windows' EFI partition). Encryption is on by default: type its password twice. **Next** asks once
+     (for example keeping Windows' EFI partition, which then needs a boot partition of 1 GB or more at `/boot` for the start-up
+     images). Encryption is on by default: type its password twice. **Next** asks once
      more before anything is written; from then on the system is copied while you answer the remaining pages, and there is no
      way back to this page.
    - **Your account:** your name, the account name, the computer's name, the password twice.
@@ -88,25 +89,26 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
    - **Summary:** every choice on one page; **Install** finishes the work.
 3. **Installing** shows each step. When it says it is done, press **Restart now** and remove the stick.
 
-What it does: a 1 GiB EFI partition and the rest for the system (or the partitions you chose), LUKS2 if encryption is on, btrfs
-with `@`, `@home`, `@cache` and `@log`, the system copied from the stick, your account (an administrator with sudo; root stays
-locked), GRUB with Labyrinth's menu, snapper, zram and a swap file for hibernation, and the firewall on. Details:
+What it does: a 2 GiB EFI partition for the boot loader and the start-up images, and the rest for the system (beside Windows a
+1 GB boot partition and the system, with the boot loader added to Windows' EFI partition; or the partitions you chose), LUKS2 if
+encryption is on, btrfs with `@`, `@home`, `@cache` and `@log`, the system copied from the stick, your account (an
+administrator with sudo; root stays locked), systemd-boot with a start-up image for each kernel, snapper, zram and a swap file
+for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-installed-system) and
 [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
 
 ## 5. The first start
 
-- With encryption, GRUB asks for the disk password first. You type it once: the system opens the disk with a key kept inside it.
-  GRUB takes about 3.5 seconds to check the password, on purpose: the password's key slot is Argon2id with up to 512 MiB of
-  memory, so every guess at a stolen disk's password costs that memory and time. GRUB needs the memory free while it checks;
-  1 GiB in the computer is the least I tested. Details: "The encrypted disk's key slots" in
+- The boot menu shows for 2 seconds at the first start. From then on it is hidden and the computer starts straight into
+  Labyrinth; hold the space bar while it starts to see the menu: the `linux-cachyos` kernel (the default), the LTS kernel,
+  the older versions (section 6), memtest86+, Windows when it is on the same EFI partition, and the firmware's settings. After a
+  start that did not reach the login screen (a power cut, the power button held, a crash) the menu shows for 2 seconds again at
+  the next start.
+- With encryption, the start-up image asks for the disk password, once, in the keyboard layout you chose in the installer;
+  that password alone opens the disk. Checking it takes about 2 seconds, on purpose: its key slot is Argon2id, measured at the
+  install to take 2 seconds on this computer with up to 1 GiB of memory, so every guess at a stolen disk's password costs that
+  memory and time. Details: "The encrypted disk's key slots" in
   [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
-- The GRUB menu shows for about 2 seconds, then the boot screen, then Yggdrasil's login screen.
-
-  ![The boot menu: Labyrinth Linux, its advanced options, and the firmware's own entries](../assets/screenshots/boot-menu.png)
-
-  *The boot menu (in a virtual machine): Labyrinth with its emblem, its advanced options, the
-  UEFI firmware settings, and any other system found on the disks. Theme:
-  [grub-evodevo](https://github.com/ftonneau/grub-evodevo), MIT.*
+- Then the boot screen, then Yggdrasil's login screen.
 
 - At the first login, the parts ticked on the Optional software page that were not on the stick are installed, online. Notifications
   say what is happening, and the password box asks once. Without a network they are installed as soon as the computer comes
@@ -124,9 +126,16 @@ locked), GRUB with Labyrinth's menu, snapper, zram and a swap file for hibernati
   `/etc/apparmor.d/force-complain`); `journalctl -k -g 'apparmor="DENIED"'` finds nothing.
 - **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". After the first update (or any package installed or
   removed) it also shows a `pre` and `post` pair around it, and `sudo labyrinth-rollback --dry-run last-update` names the `pre`
-  one. A snapshots submenu appears in GRUB once a snapshot exists; Settings > Restore points lists them.
+  one. The boot menu's older versions are the two newest snapshots from before an update (the fresh install until there
+  are two): each starts the system as it was then, with its own kernel, read-only, and what it changes in the system is gone
+  at the next start (home folders, `/var/log` and `/var/cache` are the real ones). Settings > Restore points lists every
+  snapshot. To make an older version the system, start normally and run `sudo labyrinth-rollback N` ([RESCUE.md](RESCUE.md)).
+- **Boot:** `bootctl status` names systemd-boot and whether Secure Boot is on; `bootctl list` marks
+  `labyrinth-linux-cachyos.efi` as the default and lists the LTS kernel, the older versions and memtest86+.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
-  Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows.
+  Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows. An older
+  version started from the menu while the system is hibernated restarts the computer into the hibernated system instead, so
+  nothing of it is lost; shut it down normally first to try an older version.
 - Vivaldi (or the default you chose) opens web links, Minos previews files, sound and the network work, and wireless keyboards do
   not drop keys.
 

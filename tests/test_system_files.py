@@ -60,6 +60,26 @@ class SystemFiles(unittest.TestCase):
         lines = [l.split() for l in conf.read_text(encoding="utf-8").splitlines() if l.strip() and not l.lstrip().startswith("#")]
         self.assertEqual(lines, [["*", "-", "nice", "0"]])
 
+    def test_the_recovery_file_names_what_settings_and_safe_mode_run(self):
+        # Yggdrasil's Settings > Restore points (docs/INTEGRATIONS.md, recovery) shows run0 commands for `rollback` and the
+        # boot menu's older versions for `boot_menu`; both must be what labyrinth-tools and its keeper really do
+        conf = (AIROOTFS / "usr" / "share" / "yggdrasil" / "integrations" / "labyrinth-recovery.conf").read_text(encoding="utf-8")
+        keys = dict(l.split("=", 1) for l in conf.splitlines() if l.strip() and not l.lstrip().startswith("#"))
+        keys = {k.strip(): v.split(" #")[0].strip() for k, v in keys.items()}
+        self.assertEqual(keys["kind"], "recovery")
+        self.assertEqual(keys["undo_update"], "/usr/bin/labyrinth-rollback last-update")
+        self.assertEqual(keys["rollback"], "/usr/bin/labyrinth-rollback")
+        tools = ROOT / "packages" / "tools"
+        self.assertIn('name = "labyrinth-rollback"', (tools / "Cargo.toml").read_text(encoding="utf-8"))
+        rollback = (tools / "src" / "rollback.rs").read_text(encoding="utf-8")
+        for word in ('"list"', '"undo"', '"last-update"'):
+            self.assertIn(word, rollback, f"labyrinth-rollback takes {word}")
+        keeper = (tools / "src" / "boot_keeper.rs").read_text(encoding="utf-8")
+        self.assertIn("const KEEP: usize = 2;", keeper)
+        self.assertTrue(keys["boot_menu"].startswith("the two newest restore points from before an update"), keys["boot_menu"])
+        self.assertIn("the fresh install", keys["boot_menu"])
+        self.assertIn("/usr/share/yggdrasil/integrations/labyrinth-recovery.conf", listed(), "an update brings it to every install")
+
     def test_every_rule_still_matches_a_file(self):
         files = every_file()
         stale = [r for r in rules() if not fnmatch.filter(files, r.removeprefix("recipe:"))]

@@ -8,7 +8,10 @@
 //! /var/lib/labyrinth/boot, so that every snapshot holds the image that belongs to its kernel, and pins mkinitcpio to its own
 //! builder (`--no-ukify`). The keeper builds a snapshot's UKI itself from that snapshot's files (`Uki`, with the PE writer in
 //! boot/pe.rs: no binutils at run time), signs it when sbctl's keys are there (`sign`: `sbctl sign -o`, never `-s`, so the
-//! file never enters sbctl's list), and writes every file whole (`write_synced`).
+//! file never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does), and
+//! writes every file whole (`write_synced`, `place`, `stage`). The menu's settings are one file on the EFI
+//! partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again (`write_loader_conf`); a word for
+//! the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
 pub mod pe;
 
@@ -35,6 +38,13 @@ pub const STUB: &str = "/usr/lib/systemd/boot/efi/linuxx64.efi.stub";
 pub const BOOT: &str = "/boot";
 /// The installed system as it was at the end of the install: labyrinth-install-bootfinish's snapshot.
 pub const FRESH_INSTALL: &str = "Fresh Labyrinth OS install";
+/// systemd-boot's program on the EFI partition (what bootctl installs, and the firmware's boot entry starts).
+pub const LOADER: &str = "/EFI/systemd/systemd-bootx64.efi";
+/// The kernel the menu starts by default: loader.conf's `default` names its UKI.
+pub const MAIN_KERNEL: &str = "linux-cachyos";
+/// What a rollback replaced on /boot, one folder per subvolume it set aside (labyrinth-rollback); the keeper removes a folder
+/// once its subvolume is gone.
+pub const ROLLBACK: &str = "/boot/rollback";
 
 /// ROOT with PATH (absolute) under it; ROOT "" or "/" is the running system.
 pub fn at(root: &str, path: &str) -> String {
@@ -201,6 +211,18 @@ pub fn cmdline(root: &str) -> io::Result<String> {
     String::from_utf8(text).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the command line is not UTF-8"))
 }
 
+/// Writes /etc/cmdline.d/NAME of the system at ROOT whole (0644; the folder made when it is missing): an owner's words for
+/// the command line, which reach the UKIs at their next build (`mkinitcpio -P`). TEXT is the file's lines; one that starts
+/// with "#" is a comment.
+pub fn cmdline_drop_in(root: &str, name: &str, text: &str) -> io::Result<()> {
+    if name.is_empty() || name.contains('/') || !name.ends_with(".conf") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("odd drop-in name '{name}'")));
+    }
+    let dir = at(root, CMDLINE_D);
+    sh::mkdir_p(&dir)?;
+    write_synced(&format!("{dir}/{name}"), text.as_bytes(), 0o644)
+}
+
 /// The root's btrfs subvolume on a command line: the last subvol= of its rootflags (systemd joins every rootflags= word).
 pub fn root_subvolume(line: &str) -> Option<String> {
     line.split_whitespace()
@@ -283,20 +305,31 @@ pub fn kernels(root: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The preset of kernel BASE on a system with the ID: its UKI where the menu's default finds it (/boot/EFI/Linux/<id>-*.efi),
-/// its start-up image inside the root subvolume, mkinitcpio's own builder (ukify would change the sections and could add a
-/// .pcrpkey), the kernel's copy in /boot as pacman's script keeps it.
+/// The UKI of kernel BASE on a system with the ID, where the menu's default finds it (/boot/EFI/Linux/<id>-*.efi).
+pub fn main_uki(id: &str, base: &str) -> String {
+    format!("/boot/EFI/Linux/{id}-{base}.efi")
+}
+
+/// Kernel BASE's copy in /boot, as pacman's script keeps it; the presets read the kernel's version from it.
+pub fn kernel_copy(base: &str) -> String {
+    format!("/boot/vmlinuz-{base}")
+}
+
+/// The preset of kernel BASE on a system with the ID: its UKI (`main_uki`), its start-up image inside the root subvolume,
+/// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey), the kernel's copy (`kernel_copy`).
 pub fn preset_text(id: &str, base: &str) -> String {
     format!(
         "# mkinitcpio preset file for the '{base}' package: a unified kernel image for systemd-boot (labyrinth-tools, boot.rs)\n\
          \n\
-         ALL_kver=\"/boot/vmlinuz-{base}\"\n\
+         ALL_kver=\"{}\"\n\
          \n\
          PRESETS=('default')\n\
          \n\
          default_image=\"{IMAGES}/initramfs-{base}.img\"\n\
-         default_uki=\"/boot/EFI/Linux/{id}-{base}.efi\"\n\
-         default_options=\"--no-ukify\"\n"
+         default_uki=\"{}\"\n\
+         default_options=\"--no-ukify\"\n",
+        kernel_copy(base),
+        main_uki(id, base)
     )
 }
 
@@ -316,6 +349,104 @@ pub fn uki_preset(root: &str, base: &str) -> io::Result<()> {
     let presets = at(root, PRESETS);
     sh::mkdir_p(&presets)?;
     write_synced(&format!("{presets}/{base}.preset"), preset_text(&id, base).as_bytes(), 0o644)
+}
+
+/// A preset's `default_uki` as bash leaves it (the last one, without its quotes); None when it has none or it is empty.
+pub fn preset_uki(text: &str) -> Option<String> {
+    let v = text.lines().filter_map(|l| l.trim().strip_prefix("default_uki=")).next_back()?;
+    let v = match v.chars().next() {
+        Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
+        _ => v.split_whitespace().next().unwrap_or(""),
+    };
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The presets of the system at ROOT (/etc/mkinitcpio.d/*.preset), by name, each with the UKI it makes (`preset_uki`).
+pub fn preset_ukis(root: &str) -> Vec<(String, Option<String>)> {
+    let dir = at(root, PRESETS);
+    let mut out: Vec<(String, Option<String>)> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".preset"))
+        .map(|n| {
+            let uki = fs::read_to_string(format!("{dir}/{n}")).ok().as_deref().and_then(preset_uki);
+            (n, uki)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+// ---- the menu: systemd-boot's settings on the EFI partition
+
+/// fstab's octal escapes (\040 for a space).
+pub fn unoctal(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        let octal = |k: usize, top: u8| b.get(k).is_some_and(|c| (b'0'..=top).contains(c));
+        if b[i] == b'\\' && octal(i + 1, b'3') && octal(i + 2, b'7') && octal(i + 3, b'7') {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// fstab's lines as fields, comments and blank lines left out.
+pub fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+    fstab
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| l.split_whitespace().map(unoctal).collect::<Vec<_>>())
+        .filter(|f| f.len() >= 2)
+}
+
+/// Where the EFI partition of the system at ROOT is mounted, by its fstab (`esp_in`). Its loader/loader.conf is the only one
+/// systemd-boot reads.
+pub fn esp(root: &str) -> &'static str {
+    esp_in(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
+}
+
+/// Where an fstab (its text) mounts the EFI partition: /efi beside a boot partition at /boot, else /boot (the EFI partition
+/// holds the start-up images itself).
+pub fn esp_in(fstab: &str) -> &'static str {
+    if fstab_fields(fstab).any(|f| f[1].trim_end_matches('/') == "/efi") {
+        "/efi"
+    } else {
+        BOOT
+    }
+}
+
+/// loader.conf as the install leaves it on a system with the ID: the menu shown for 2 s (a start that reaches the login
+/// screen hides it for the next one, labyrinth-boot-menu.service), no editor for the command line, and the main kernel's UKI
+/// started by default, so that which kernel starts is never decided by the files' names.
+pub fn loader_conf(id: &str) -> String {
+    format!("timeout 2\neditor no\ndefault {id}-{MAIN_KERNEL}.efi\n")
+}
+
+/// Writes loader.conf (`loader_conf`) whole on the EFI partition of the system at ROOT; the file's path.
+pub fn write_loader_conf(root: &str) -> io::Result<String> {
+    let id = os_id(root)?;
+    let dir = format!("{}/loader", at(root, esp(root)));
+    sh::mkdir_p(&dir)?;
+    let path = format!("{dir}/loader.conf");
+    write_synced(&path, loader_conf(&id).as_bytes(), 0o644)?;
+    Ok(path)
+}
+
+/// loader.conf's `default` (the last one, as systemd-boot reads it); None when it has none.
+pub fn loader_default(text: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|l| l.trim().split_once(char::is_whitespace).filter(|(k, _)| *k == "default").map(|(_, v)| v.trim().to_string()))
+        .next_back()
+        .filter(|v| !v.is_empty())
 }
 
 // ---- unified kernel images
@@ -384,6 +515,29 @@ impl Uki {
     }
 }
 
+/// The command line a UKI at PATH carries (its .cmdline section, as mkinitcpio and `Uki` write it): up to its NUL, without
+/// the newline before it.
+pub fn uki_cmdline(path: &str) -> Result<String, String> {
+    let b = pe::section(path, ".cmdline")?;
+    let b = b.split(|&c| c == 0).next().unwrap_or_default();
+    Ok(String::from_utf8_lossy(b.strip_suffix(b"\n").unwrap_or(b)).into_owned())
+}
+
+/// After `mkinitcpio -P` on the system at ROOT: every preset names its UKI, and each carries the command line mkinitcpio
+/// merges now (`cmdline`: /etc/kernel/cmdline and the drop-ins). The number of UKIs.
+pub fn ukis_carry_cmdline(root: &str) -> Result<usize, String> {
+    let line = cmdline(root).map_err(|e| format!("the system's command line cannot be read ({e})"))?;
+    let presets = preset_ukis(root);
+    for (name, uki) in &presets {
+        let uki = uki.as_deref().ok_or_else(|| format!("{name} makes no unified kernel image"))?;
+        let carried = uki_cmdline(&at(root, uki))?;
+        if carried != line {
+            return Err(format!("{uki} was not built with the system's command line: it carries '{}'", carried.trim_end()));
+        }
+    }
+    Ok(presets.len())
+}
+
 /// sbctl's command that signs INPUT into OUT: `-o`, and never `-s` (saved to sbctl's list), so a file that goes later never
 /// makes `sbctl sign-all` fail.
 pub fn sign_argv<'a>(input: &'a str, out: &'a str) -> [&'a str; 5] {
@@ -392,7 +546,28 @@ pub fn sign_argv<'a>(input: &'a str, out: &'a str) -> [&'a str; 5] {
 
 /// INPUT signed with sbctl's keys into OUT (which must not be there yet), by `sign_argv`.
 pub fn sign(input: &str, out: &str) -> Result<(), String> {
-    let (code, said) = sh::combined(&sign_argv(input, out));
+    signed_by(&sign_argv(input, out), out)
+}
+
+/// `sign_argv` run inside the system at ROOT (arch-chroot), with INPUT and OUT (paths under ROOT) as that system sees them.
+pub fn sign_inside_argv(root: &str, input: &str, out: &str) -> Result<Vec<String>, String> {
+    let root = root.trim_end_matches('/');
+    let inner = |p: &str| p.strip_prefix(root).filter(|r| r.starts_with('/')).map(str::to_string).ok_or(format!("{p} is not under {root}"));
+    let (input, out) = (inner(input)?, inner(out)?);
+    let mut argv = vec!["arch-chroot".to_string(), root.to_string()];
+    argv.extend(sign_argv(&input, &out).map(str::to_string));
+    Ok(argv)
+}
+
+/// `sign` inside the system at ROOT (`sign_inside_argv`): its own sbctl with its own keys, also when this program runs from the
+/// rescue stick, whose sbctl has none.
+pub fn sign_inside(root: &str, input: &str, out: &str) -> Result<(), String> {
+    signed_by(&sign_inside_argv(root, input, out)?, out)
+}
+
+/// ARGV, an sbctl signing that writes OUT, run: Err with sbctl's last words when it failed or OUT is not there.
+fn signed_by<S: AsRef<std::ffi::OsStr>>(argv: &[S], out: &str) -> Result<(), String> {
+    let (code, said) = sh::combined(argv);
     if code != 0 || !sh::is_file(out) {
         let said = String::from_utf8_lossy(&said);
         return Err(format!("sbctl sign failed (exit code {code}): {}", said.trim().lines().last().unwrap_or("")));
@@ -421,32 +596,95 @@ pub fn free_bytes(path: &str) -> Option<u64> {
     Some(s.f_bfree as u64 * s.f_frsize as u64)
 }
 
+/// The bytes of the files under DIR (0 when it is not there).
+pub fn tree_bytes(dir: &str) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => tree_bytes(&e.path().to_string_lossy()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Why new files do not fit on /boot: FREE (None: unknown) against NEED bytes, and KEPT, what /boot/rollback holds (the
+/// files of systems a rollback set aside, which go once those subvolumes are deleted), said when it holds any.
+pub fn no_room(free: Option<u64>, need: u64, kept: u64) -> String {
+    let free = free.map_or("unknown".to_string(), |f| format!("{} MB", f / 1_000_000));
+    let mut why = format!("/boot has {free} free, {} MB are needed", need.div_ceil(1_000_000));
+    if kept > 0 {
+        why += &format!(
+            "; {} MB of it are in {ROLLBACK}, the boot files of earlier systems a rollback kept, which go once those systems are deleted",
+            kept.div_ceil(1_000_000)
+        );
+    }
+    why
+}
+
+/// The bytes /boot (of the system at ROOT, with the ID) must keep free after new files: room for one more of the system's own
+/// UKIs, the largest of those in /boot/EFI/Linux and SIZE, so that the next kernel update still fits (mkinitcpio writes a new
+/// image beside the old one before it replaces it).
+pub fn reserve(root: &str, id: &str, size: u64) -> u64 {
+    let own = fs::read_dir(at(root, "/boot/EFI/Linux")).into_iter().flatten().flatten().filter(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        n.starts_with(&format!("{id}-")) && n.ends_with(".efi")
+    });
+    own.filter_map(|e| e.metadata().ok().map(|m| m.len())).fold(size, u64::max)
+}
+
 /// What signs a file: (input, output that is not there yet), as `sign`.
 pub type Signer<'a> = &'a dyn Fn(&str, &str) -> Result<(), String>;
 
-/// A new file at DEST: WRITE makes it beside DEST under a temporary name (a new file), SIGN (when given) signs it into a second
-/// one, which is flushed and renamed to DEST. DEST is the old file or the whole new one, never half of one, and never unsigned
-/// when a signer was given.
-pub fn place(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<(), String> {
+/// The random bytes in the name of a file `stage` makes (twice as many hex digits).
+const STAGED_RANDOM: usize = 4;
+
+/// The file NAME (in the same folder) is one `stage` made for and that was never renamed: `.<file>.<8 hex digits>`; None for
+/// any other name.
+pub fn staged_for(name: &str) -> Option<&str> {
+    let (file, random) = name.strip_prefix('.')?.rsplit_once('.')?;
+    let hex = random.len() == 2 * STAGED_RANDOM && random.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    (hex && !file.is_empty()).then_some(file)
+}
+
+/// A new file for DEST, made beside it under a temporary name and left there, flushed to the disk: WRITE makes it (a new file),
+/// SIGN (when given) signs it into a second one, which is the one kept. Its path; nothing is left when it fails. `place` puts
+/// it at DEST at once; a rollback renames several such files together, once all of them are made.
+pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<String, String> {
     let dir = Path::new(dest).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned());
     let name = sh::base(dest);
-    let unsigned = format!("{dir}/.{name}.{}", sh::random_hex(4));
-    let signed = format!("{dir}/.{name}.{}", sh::random_hex(4));
-    let done = (|| {
+    let unsigned = format!("{dir}/.{name}.{}", sh::random_hex(STAGED_RANDOM));
+    let signed = format!("{dir}/.{name}.{}", sh::random_hex(STAGED_RANDOM));
+    let made = (|| {
         write(&unsigned)?;
-        let last = match sign {
+        match sign {
             Some(sign) => {
                 sign(&unsigned, &signed)?;
                 fs::File::open(&signed).and_then(|f| f.sync_all()).map_err(|e| format!("{signed}: {e}"))?;
-                &signed
+                Ok(signed.clone())
             }
-            None => &unsigned,
-        };
-        fs::rename(last, dest).map_err(|e| format!("{dest}: {e}"))?;
-        sync_dir(&dir).map_err(|e| format!("{dir}: {e}"))
+            None => Ok(unsigned.clone()),
+        }
     })();
-    let _ = fs::remove_file(&unsigned);
-    let _ = fs::remove_file(&signed);
+    for f in [&unsigned, &signed] {
+        if made.as_ref() != Ok(f) {
+            let _ = fs::remove_file(f);
+        }
+    }
+    made
+}
+
+/// A new file at DEST (`stage`), renamed there: DEST is the old file or the whole new one, never half of one, and never
+/// unsigned when a signer was given.
+pub fn place(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<(), String> {
+    let made = stage(dest, write, sign)?;
+    let dir = Path::new(dest).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned());
+    let done = fs::rename(&made, dest).map_err(|e| format!("{dest}: {e}")).and_then(|()| sync_dir(&dir).map_err(|e| format!("{dir}: {e}")));
+    if done.is_err() {
+        let _ = fs::remove_file(&made);
+    }
     done
 }
 
@@ -465,6 +703,21 @@ pub fn test_system(root: &str, id: &str, kernels: &[(&str, &str)]) {
         w(&format!("/usr/lib/modules/{ver}/pkgbase"), format!("{base}\n").as_bytes());
         w(&format!("/usr/lib/modules/{ver}/vmlinuz"), format!("kernel {ver}").as_bytes());
         w(&format!("{IMAGES}/initramfs-{base}.img"), format!("image of {base} {ver}").as_bytes());
+    }
+}
+
+/// For the tests: what `mkinitcpio -P` does at ROOT with the presets `uki_preset` writes, each preset's UKI built again with
+/// the command line as it merges it now.
+#[cfg(test)]
+pub fn test_build(root: &str) {
+    let (id, line) = (os_id(root).unwrap(), cmdline(root).unwrap());
+    for (_, uki) in preset_ukis(root) {
+        let uki = uki.unwrap();
+        let base = uki.strip_prefix(&format!("/boot/EFI/Linux/{id}-")).unwrap().strip_suffix(".efi").unwrap();
+        let out = at(root, &uki);
+        fs::create_dir_all(Path::new(&out).parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&out);
+        Uki::of(root, base, &line).unwrap().write(&out).unwrap();
     }
 }
 
@@ -599,6 +852,74 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_s_uki_as_bash_leaves_it() {
+        assert_eq!(preset_uki(&preset_text("labyrinth", "linux-cachyos")).as_deref(), Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi"));
+        assert_eq!(preset_uki("default_uki='/a.efi'\n  default_uki=\"/b.efi\" # the last one\n").as_deref(), Some("/b.efi"));
+        assert_eq!(preset_uki("default_uki=/c.efi\n").as_deref(), Some("/c.efi"));
+        assert_eq!(preset_uki("#default_uki=\"/boot/EFI/Linux/x.efi\"\ndefault_image=\"/boot/x.img\"\n"), None, "a comment");
+        assert_eq!(preset_uki("default_uki=\"\"\n"), None);
+        let t = TempDir::new();
+        let root = t.p("");
+        assert!(preset_ukis(&root).is_empty());
+        put(&t, "etc/os-release", "ID=labyrinth\n");
+        uki_preset(&root, "linux-cachyos-lts").unwrap();
+        uki_preset(&root, "linux-cachyos").unwrap();
+        put(&t, "etc/mkinitcpio.d/linux-zen.preset", "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+        put(&t, "etc/mkinitcpio.d/notes.txt", "default_uki=/n.efi\n");
+        assert_eq!(
+            preset_ukis(&root),
+            [
+                ("linux-cachyos-lts.preset".to_string(), Some("/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi".to_string())),
+                ("linux-cachyos.preset".to_string(), Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi".to_string())),
+                ("linux-zen.preset".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drop_in_s_words_reach_the_merged_line() {
+        let t = TempDir::new();
+        let root = t.p("");
+        put(&t, "etc/kernel/cmdline", "quiet root=UUID=1 rootflags=subvol=@ rw\n");
+        cmdline_drop_in(&root, "labyrinth-usb.conf", "# why\nusbcore.autosuspend=-1\n").unwrap();
+        assert_eq!(fs::read_to_string(t.p("etc/cmdline.d/labyrinth-usb.conf")).unwrap(), "# why\nusbcore.autosuspend=-1\n");
+        assert_eq!(fs::metadata(t.p("etc/cmdline.d/labyrinth-usb.conf")).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(cmdline(&root).unwrap(), "quiet root=UUID=1 rootflags=subvol=@ rw usbcore.autosuspend=-1 ");
+        cmdline_drop_in(&root, "labyrinth-usb.conf", "usbcore.autosuspend=-1 x\n").unwrap();
+        assert_eq!(cmdline(&root).unwrap(), "quiet root=UUID=1 rootflags=subvol=@ rw usbcore.autosuspend=-1 x ", "written whole");
+        for odd in ["", "../x.conf", "a/b.conf", "x.txt"] {
+            assert_eq!(cmdline_drop_in(&root, odd, "y\n").unwrap_err().kind(), io::ErrorKind::InvalidInput, "{odd}");
+        }
+    }
+
+    #[test]
+    fn loader_conf_goes_onto_the_efi_partition() {
+        assert_eq!(loader_conf("labyrinth"), "timeout 2\neditor no\ndefault labyrinth-linux-cachyos.efi\n");
+        assert_eq!(loader_default(&loader_conf("labyrinth")).as_deref(), Some("labyrinth-linux-cachyos.efi"));
+        assert_eq!(loader_default("default a.efi\n  default\tlabyrinth-*.efi \n#default c.efi\n").as_deref(), Some("labyrinth-*.efi"));
+        assert_eq!(loader_default("timeout 2\ndefault\n"), None);
+        let t = TempDir::new();
+        let root = t.p("");
+        assert!(write_loader_conf(&root).is_err(), "no os-release, no ID");
+        put(&t, "etc/os-release", "ID=labyrinth\n");
+        // the EFI partition holds /boot itself: no fstab yet, or one without /efi
+        assert_eq!(esp(&root), "/boot");
+        put(&t, "etc/fstab", "UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n# UUID=3 /efi vfat 0 2\n");
+        assert_eq!(esp(&root), "/boot");
+        assert_eq!(write_loader_conf(&root).unwrap(), t.p("boot/loader/loader.conf"));
+        assert_eq!(fs::read_to_string(t.p("boot/loader/loader.conf")).unwrap(), loader_conf("labyrinth"));
+        // beside a boot partition the EFI partition is at /efi, where systemd-boot reads it
+        put(&t, "etc/fstab", "UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\nUUID=3 /efi/ vfat umask=0077 0 2\n");
+        assert_eq!(esp(&root), "/efi");
+        assert_eq!(esp_in("UUID=3 /efi vfat umask=0077 0 2\n"), "/efi");
+        assert_eq!(esp_in("UUID=3 /boot/efi vfat umask=0077 0 2\n"), "/boot", "GRUB's place is not systemd-boot's");
+        put(&t, "efi/loader/loader.conf", "timeout 2\neditor no\ndefault labyrinth-*.efi\n");
+        assert_eq!(write_loader_conf(&root).unwrap(), t.p("efi/loader/loader.conf"));
+        assert_eq!(fs::read_to_string(t.p("efi/loader/loader.conf")).unwrap(), loader_conf("labyrinth"), "replaced whole");
+        assert_eq!(fstab_fields("a\\040b /x\\011y vfat\n").next().unwrap(), ["a b", "/x\ty", "vfat"]);
+    }
+
+    #[test]
     fn a_uki_from_the_system_s_own_files() {
         let t = TempDir::new();
         let root = t.p("root");
@@ -613,6 +934,7 @@ mod tests {
         let names: Vec<String> = pe::tests::sections(&b).into_iter().skip(2).map(|s| s.0).collect();
         assert_eq!(names, [".osrel", ".cmdline", ".uname", ".initrd", ".linux"]);
         assert_eq!(pe::tests::section(&b, ".cmdline"), format!("{line}\n\0").as_bytes());
+        assert_eq!(uki_cmdline(&out).unwrap(), line, "read back as written");
         assert_eq!(pe::tests::section(&b, ".osrel"), b"VERSION_ID=6.18.1-2-cachyos\nNAME=\"Test OS\"\nID=labyrinth\n");
         assert_eq!(pe::tests::section(&b, ".uname"), b"6.18.1-2-cachyos");
         assert_eq!(pe::tests::section(&b, ".linux"), b"kernel 6.18.1-2-cachyos");
@@ -643,10 +965,56 @@ mod tests {
     }
 
     #[test]
+    fn every_uki_carries_the_merged_line() {
+        let t = TempDir::new();
+        let root = t.p("root");
+        test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+        assert!(ukis_carry_cmdline(&root).unwrap_err().contains("command line cannot be read"));
+        put(&t, "root/etc/kernel/cmdline", "quiet rw\n");
+        uki_preset(&root, "linux-cachyos").unwrap();
+        test_build(&root);
+        assert_eq!(ukis_carry_cmdline(&root), Ok(1));
+        // a drop-in written after the build: the UKI is stale until the next one
+        cmdline_drop_in(&root, "labyrinth-x.conf", "x\n").unwrap();
+        assert_eq!(
+            ukis_carry_cmdline(&root).unwrap_err(),
+            "/boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it carries 'quiet rw'"
+        );
+        test_build(&root);
+        assert_eq!(ukis_carry_cmdline(&root), Ok(1));
+        put(&t, "root/etc/mkinitcpio.d/linux-zen.preset", "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+        assert_eq!(ukis_carry_cmdline(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
+    }
+
+    #[test]
     fn signing_never_puts_a_file_into_sbctl_s_list() {
         let argv = sign_argv("/boot/snapshots/3/.linux.efi.1a2b", "/boot/snapshots/3/.linux.efi.3c4d");
         assert_eq!(argv, ["sbctl", "sign", "-o", "/boot/snapshots/3/.linux.efi.3c4d", "/boot/snapshots/3/.linux.efi.1a2b"]);
         assert!(!argv.iter().any(|a| a.starts_with("-s") || *a == "--save"), "never -s");
+        // inside another system (a rollback's): its sbctl, the paths as it sees them
+        let inside = sign_inside_argv("/run/r.1/", "/run/r.1/boot/EFI/Linux/.a.efi.1a2b", "/run/r.1/boot/EFI/Linux/.a.efi.3c4d").unwrap();
+        assert_eq!(
+            inside,
+            ["arch-chroot", "/run/r.1", "sbctl", "sign", "-o", "/boot/EFI/Linux/.a.efi.3c4d", "/boot/EFI/Linux/.a.efi.1a2b"]
+        );
+        assert!(sign_inside_argv("/run/r.1", "/run/r.10/boot/x", "/run/r.1/boot/y").is_err(), "a path outside it");
+        assert!(sign_inside_argv("/run/r.1", "/run/r.1", "/run/r.1/boot/y").is_err());
+    }
+
+    #[test]
+    fn room_on_boot_and_what_a_rollback_keeps_there() {
+        let t = TempDir::new();
+        assert_eq!(tree_bytes(&t.p("none")), 0);
+        put(&t, "rollback/@broken-1/labyrinth-linux-cachyos.efi", &"x".repeat(1_500_000));
+        put(&t, "rollback/@broken-1/vmlinuz-linux-cachyos", &"x".repeat(600_000));
+        put(&t, "rollback/@rolled-back-2/x", "yz");
+        assert_eq!(tree_bytes(&t.p("rollback")), 2_100_002);
+        assert_eq!(no_room(Some(5_900_000), 7_000_001, 0), "/boot has 5 MB free, 8 MB are needed");
+        assert_eq!(
+            no_room(None, 1, 2_100_002),
+            "/boot has unknown free, 1 MB are needed; 3 MB of it are in /boot/rollback, the boot files of earlier systems a \
+             rollback kept, which go once those systems are deleted"
+        );
     }
 
     #[test]
@@ -670,6 +1038,14 @@ mod tests {
         place(&dest, &write, None).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), "new");
         assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 1, "no temporary file is left");
+        // made and left beside it, for a rename later: only the signed one stays
+        let made = stage(&dest, &write, Some(&sign)).unwrap();
+        assert!(sh::base(&made).starts_with(".x.efi."), "{made}");
+        assert_eq!(fs::read_to_string(&made).unwrap(), "signed new");
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "new", "the file there is not touched");
+        assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 2);
+        assert!(stage(&dest, &write, Some(&refuse)).is_err());
+        assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 2, "nothing is left when it fails");
     }
 
     #[test]

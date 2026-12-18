@@ -19,7 +19,7 @@ CONF = os.path.join(AIROOTFS, "usr", "share", "yggdrasil", "integrations", "laby
 YGG = os.environ.get("YGGDRASIL_DIR") or os.path.join(os.path.dirname(ROOT), "Yggdrasil")
 # labyrinth-tools' Rust program (the image runs /usr/bin/labyrinth-first-components)
 FIRST = os.path.join(ROOT, "packages", "tools", "src", "first_components.rs")
-# the install program and its tests for an OS's own files (Yggdrasil 972193f, the merge of the Secure Boot set-up)
+# the install program and its tests for an OS's own files (Yggdrasil d4486b6, the merge of the systemd-boot install)
 INSTALL_PROGRAM = os.path.join(YGG, "packages", "install-system")
 
 
@@ -44,11 +44,8 @@ class TheIntegrationFile(unittest.TestCase):
             name = os.path.basename(c[key])
             self.assertEqual(c[key], "/usr/bin/" + name, key)
             self.assertRegex(pkgbuild, r"\b%s\b" % re.escape(name), f"{key}: labyrinth-tools installs {name}")
-        # the menu's look comes from the last checks (after their settings and os-prober), not as a third menu (LAB-66)
-        self.assertNotIn("boot_menu_theme", c)
-        bootfinish = open(os.path.join(ROOT, "packages", "tools", "src", "bootfinish.rs")).read()
-        self.assertIn("/usr/bin/labyrinth-grub-theme", bootfinish)
-        self.assertRegex(pkgbuild, r"\blabyrinth-grub-theme\b")
+        # the system starts through systemd-boot and unified kernel images (LAB-132; Yggdrasil's INSTALLER.md, "On systemd-boot")
+        self.assertEqual(c["boot_loader"], "systemd-boot")
         for key in ("browsers", "extras", "components"):
             self.assertTrue(os.path.isfile(AIROOTFS + c[key]), f"{key}: {c[key]} is on the medium")
         self.assertIn("nvidia_drm.modeset=1", c["kernel_options"].split())
@@ -139,7 +136,7 @@ class TheInstallProgram(unittest.TestCase):
 
     def run_rust_test(self, name):
         with open(os.path.join(INSTALL_PROGRAM, "tests", "install.rs"), encoding="utf-8") as f:
-            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (972193f or later)")
+            self.assertIn(f"fn {name}()", f.read(), f"Yggdrasil at {YGG} predates the test (d4486b6 or later)")
         c = conf_values()
         with tempfile.TemporaryDirectory() as root:
             files = [(AIROOTFS + c[k], c[k]) for k in ("browsers", "extras", "components")]
@@ -169,8 +166,9 @@ class TheInstallProgram(unittest.TestCase):
 
     def test_labyrinths_settings_make_its_install(self):
         """Name, system image, target and encrypted system's name from labyrinth-installer.conf and os-release; Heimdall's,
-        Sarina's and the live medium's accounts refused for the new account; an encrypted install names GRUB's menu
-        Labyrinth, starts the kernel with kernel_options and gives the new account the groups."""
+        Sarina's and the live medium's accounts refused for the new account; an encrypted install on systemd-boot starts every
+        image's command line with kernel_options, opens the disk by that name from /etc/crypttab, writes the menu's settings
+        and gives the new account the groups."""
         self.run_rust_test("an_os_s_settings_make_its_install")
 
     def test_the_browsers_are_offered_and_chosen_as_listed(self):
@@ -566,15 +564,13 @@ class LiveMediumPackages(unittest.TestCase):
         self.assertIn('"/etc/mkinitcpio.conf.d/archiso.conf"', cleanup, "the live image's HOOKS line goes with the live files")
 
     def test_no_installed_image_asks_for_them(self):
-        """The drop-ins an installed system keeps (on the medium, and the two the clean-up writes) only look for archiso's hook
-        to leave the live image alone; none adds one. The presets are mkinitcpio's own (test_install_cleanup.sh)."""
+        """The drop-ins an installed system keeps (those on the medium) only look for archiso's hook to leave the live image
+        alone; none adds one. The presets are Labyrinth's own, which name no hooks (test_install_cleanup.sh)."""
         names = "|".join(self.HOOKS)
         adds = re.compile(rf"HOOKS(\+?=\(|\[[^\]]*\]=)[^)\n]*\b({names})\b")
         conf_d = os.path.join(AIROOTFS, "etc", "mkinitcpio.conf.d")
         kept = [os.path.join(conf_d, n) for n in sorted(os.listdir(conf_d)) if n != "archiso.conf"]
-        kept += [os.path.join(ROOT, "packages", "tools", "src", "text", n)
-                 for n in ("labyrinth-resume.conf", "labyrinth-snapshot-overlay.conf")]
-        self.assertGreaterEqual(len(kept), 4)
+        self.assertGreaterEqual(len(kept), 3)
         for p in kept:
             self.assertNotRegex(self.read(p), adds, p)
         self.assertRegex(self.read(conf_d, "archiso.conf"), adds, "the pattern finds the live image's own line")
@@ -582,10 +578,10 @@ class LiveMediumPackages(unittest.TestCase):
 
 
 class MemoryTester(unittest.TestCase):
-    """LAB-82: installed systems keep memtest86+-efi, and GRUB's "Memory Tester" entry is there from the first start: the
-    installer integration names the package in boot_files_from_medium, so Yggdrasil's install program copies its .efi files
-    from the medium's /boot/memtest86+ (where mkarchiso puts them; it empties the image's /boot) into the new system's /boot,
-    checked against the package's record, before the boot menu is written. Reads the files only."""
+    """LAB-82: installed systems keep memtest86+-efi, and its .efi files are there from the first start: the installer
+    integration names the package in boot_files_from_medium, so Yggdrasil's install program copies them from the medium's
+    /boot/memtest86+ (where mkarchiso puts them; it empties the image's /boot) into the new system's /boot, checked against the
+    package's record. Reads the files only."""
 
     def read(self, *parts):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
@@ -606,6 +602,145 @@ class MemoryTester(unittest.TestCase):
             self.skipTest(f"no Yggdrasil checkout at {YGG}")
         with open(conf, encoding="utf-8") as f:
             self.assertIn('conf.text("boot_files_from_medium")', f.read())
+
+
+# mkinitcpio 42's own settings (its package's /etc/mkinitcpio.conf, which the image keeps as it is), as far as HOOKS go
+MKINITCPIO_CONF = """MODULES=()
+BINARIES=()
+FILES=()
+HOOKS=(base systemd autodetect microcode modconf kms keyboard sd-vconsole block filesystems fsck)
+"""
+# the drop-in Yggdrasil's install program writes for an encrypted disk on systemd-boot (install-system's initramfs(), YGG-454)
+ENCRYPT_DROP_IN = """# Written by yggdrasil-install-system: the system disk is encrypted. "sd-encrypt" opens it (before resume and filesystems)
+# as /etc/crypttab says, and asks for its password.
+if [[ " ${HOOKS[*]} " != *" encrypt "* && " ${HOOKS[*]} " != *" sd-encrypt "* ]]; then
+  _ly=()
+  for _h in "${HOOKS[@]}"; do
+    [[ $_h == resume || $_h == filesystems ]] && [[ " ${_ly[*]} " != *" sd-encrypt "* ]] && _ly+=(sd-encrypt)
+    _ly+=("$_h")
+  done
+  HOOKS=("${_ly[@]}")
+  unset _ly _h
+fi
+"""
+VOLATILE = "labyrinth-snapshot-volatile.conf"
+
+
+class SystemdBoot(unittest.TestCase):
+    """LAB-132: the install starts the system through systemd-boot and unified kernel images (labyrinth-installer.conf's
+    boot_loader; TheIntegrationFile). What the image needs for it: objcopy for every image built after the install (binutils, in
+    the base list), none of GRUB's packages, and sd-volatile in every start-up image built with systemd, for the older versions the menu offers
+    (systemd.volatile=overlay on their command line), from a drop-in that labyrinth-system-files ships, so systems installed
+    before it get it with an update; it keeps the systemd and sd-encrypt hooks an encrypted disk needs. Reads the files and
+    runs bash; no root."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_lists_have_objcopy_and_none_of_grubs_packages(self):
+        for name in ("packages.base", "packages.x86_64"):
+            listed = [l for l in self.read("profile", name).split("\n") if l and not l.startswith("#")]
+            self.assertIn("binutils", listed, name)
+            for p in ("grub", "grub-btrfs", "os-prober"):
+                self.assertNotIn(p, listed, f"{name}: {p}")
+            # what systemd-boot's installs still use: the firmware's entry, Secure Boot, snapshots, the memory tester
+            for p in ("efibootmgr", "sbctl", "snapper", "snap-pac", "memtest86+-efi", "mkinitcpio"):
+                self.assertIn(p, listed, f"{name}: {p}")
+
+    def test_no_package_of_ours_in_the_image_brings_grubs_packages_back(self):
+        # the installed system is a copy of the live image, so a dependency of a package the image lists stays on every install:
+        # grub there would bring /etc/default/grub, which Settings' boot screen takes for a GRUB system, and grub-mkconfig
+        # writing into a /boot that systemd-boot owns. Labyrinth's and Yggdrasil's own recipes, followed through each other
+        pkgbuilds = {}
+        for base in (ROOT, YGG):
+            folder = os.path.join(base, "packages", "pkgbuilds")
+            for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+                if os.path.isfile(os.path.join(folder, n, "PKGBUILD")):
+                    pkgbuilds.setdefault(n, os.path.join(folder, n))
+        if not os.path.isdir(os.path.join(YGG, "packages", "pkgbuilds")):
+            self.skipTest(f"no Yggdrasil checkout at {YGG}")
+
+        def depends(folder):
+            out = subprocess.run(["bash", "-c", 'cd "$1" && source ./PKGBUILD >/dev/null 2>&1; printf "%s\\n" "${depends[@]}"', "_",
+                                  folder], check=True, capture_output=True, text=True).stdout
+            return [re.split(r"[<>=]", d, maxsplit=1)[0] for d in out.split()]
+
+        for name in ("packages.base", "packages.x86_64"):
+            queue = [(l, l) for l in self.read("profile", name).split("\n") if l in pkgbuilds]
+            seen = set()
+            while queue:
+                pkg, via = queue.pop()
+                if pkg in seen:
+                    continue
+                seen.add(pkg)
+                for d in depends(pkgbuilds[pkg]):
+                    self.assertNotIn(d, ("grub", "grub-btrfs", "os-prober"), f"{name}: {via} depends on {d} ({pkgbuilds[pkg]})")
+                    if d in pkgbuilds:
+                        queue.append((d, f"{via} -> {d}"))
+
+    def test_the_volatile_drop_in_is_packaged(self):
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        self.assertIn("/etc/mkinitcpio.conf.d/" + VOLATILE, packaged, "labyrinth-system-files brings it to every install")
+
+    def resolve(self, drop_ins, main=MKINITCPIO_CONF):
+        """HOOKS as mkinitcpio 42 reads them (/usr/bin/mkinitcpio): the main settings, then every drop-in, named in `sort -V`
+        order, in one file that bash sources; and the status of that `.`, which mkinitcpio stops on when it is not 0."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "mkinitcpio.conf.d"))
+            with open(os.path.join(d, "mkinitcpio.conf"), "w", encoding="utf-8") as f:
+                f.write(main)
+            for name, text in drop_ins.items():
+                with open(os.path.join(d, "mkinitcpio.conf.d", name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            script = r"""f=$1/mkinitcpio.conf
+mapfile -d '' names < <(LC_ALL=C.UTF-8 find "$f.d" -maxdepth 1 -xtype f -name '*.conf' -print0 | sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
+cat -- "$f" >"$1/all"
+for n in "${names[@]}"; do cat -- "$f.d/$n" >>"$1/all"; done
+. "$1/all"
+echo "$? ${HOOKS[*]}"
+"""
+            out = subprocess.run(["bash", "-c", script, "bash", d], check=True, capture_output=True, text=True).stdout
+        status, _, hooks = out.strip().partition(" ")
+        return int(status), hooks.split()
+
+    def image_drop_ins(self):
+        """The drop-ins an installed system has from the image (archiso.conf is the live medium's: the clean-up removes it)."""
+        conf_d = os.path.join(AIROOTFS, "etc", "mkinitcpio.conf.d")
+        return {n: self.read(conf_d, n) for n in sorted(os.listdir(conf_d)) if n != "archiso.conf"}
+
+    def test_an_image_built_with_systemd_gets_sd_volatile_and_keeps_its_hooks(self):
+        for encrypted in (True, False):
+            with self.subTest(encrypted=encrypted):
+                drop_ins = self.image_drop_ins()
+                self.assertIn(VOLATILE, drop_ins)
+                if encrypted:
+                    drop_ins["labyrinth-encrypt.conf"] = ENCRYPT_DROP_IN
+                without = {n: t for n, t in drop_ins.items() if n != VOLATILE}
+                status, hooks = self.resolve(drop_ins)
+                self.assertEqual(status, 0)
+                self.assertEqual(hooks, self.resolve(without)[1] + ["sd-volatile"], "sd-volatile added after the others, nothing else changed")
+                self.assertIn("systemd", hooks)
+                self.assertEqual("sd-encrypt" in hooks, encrypted)
+                if encrypted:
+                    self.assertLess(hooks.index("sd-encrypt"), hooks.index("filesystems"))
+
+    def test_other_images_are_left_alone(self):
+        volatile = self.read("profile", "airootfs", "etc", "mkinitcpio.conf.d", VOLATILE)
+        busybox = "HOOKS=(base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems fsck)\n"
+        # a busybox image (an older install may have one) with this drop-in alone, so it is the last thing read, where a failing
+        # status would be that of the settings: no sd-volatile, and the settings still read without an error
+        self.assertEqual(self.resolve({VOLATILE: volatile}, busybox),
+                         (0, "base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems fsck".split()))
+        # the live medium's (its preset names archiso.conf alone, so mkinitcpio reads no drop-in; nor would its hooks take it)
+        live = self.read("profile", "airootfs", "etc", "mkinitcpio.conf.d", "archiso.conf")
+        status, hooks = self.resolve({"archiso.conf": live, VOLATILE: volatile})
+        self.assertEqual((status, "sd-volatile" in hooks), (0, False))
+        self.assertIn("archiso_config='/etc/mkinitcpio.conf.d/archiso.conf'",
+                      self.read("profile", "airootfs", "etc", "mkinitcpio.d", "linux-cachyos.preset"))
+        # read twice, added once
+        self.assertEqual(self.resolve({VOLATILE: volatile}, MKINITCPIO_CONF + volatile)[1].count("sd-volatile"), 1)
 
 
 class SnapshotsBeforeUpdates(unittest.TestCase):

@@ -6,7 +6,7 @@ base
 # every firmware part (the meta-package): among them MediaTek, Realtek and Atheros for USB Wi-Fi adapters (mt76, rtw88,
 # rtl8xxxu, ath9k_htc in the kernel); tests/test_install_system.py checks it
 linux-firmware
-# processor microcode for both makers (the boot loader loads the one that matches)
+# processor microcode for both makers (mkinitcpio's microcode hook puts the one this processor needs into each start-up image)
 intel-ucode
 amd-ucode
 btrfs-progs
@@ -69,26 +69,25 @@ git
 # installer (yggdrasil-installer and its yggdrasil-install-system): rsync, and unsquashfs to copy the system from the medium
 rsync
 squashfs-tools
-grub
-librsvg
-# finds Windows and other systems on the disks for the boot menu (dual boot)
-os-prober
 ntfs-3g
 # installing beside Windows: the installer shrinks Windows' NTFS partition to make room (ntfsresize)
 ntfsprogs
 efibootmgr
-grub-btrfs
-# arch-chroot: the rescue's GRUB repair and shell inside the installed system (labyrinth-rescue, docs/RESCUE.md)
+# arch-chroot: the rescue's boot repair and shell inside the installed system (labyrinth-rescue, docs/RESCUE.md), and a
+# rollback's boot files on systemd-boot, made and signed inside the system that starts next (labyrinth-rollback)
 arch-install-scripts
-# grub-btrfsd (snapshot entries) needs inotifywait; hostname for scripts
-inotify-tools
+# hostname for scripts
 inetutils
 dosfstools
 zram-generator
 mkinitcpio
+# objcopy, with which mkinitcpio puts the kernel, its start-up image and its command line into one unified kernel image for
+# systemd-boot whenever the images are built after the install (a kernel or driver update; the presets pin mkinitcpio's own
+# builder, not ukify)
+binutils
 # live medium: archiso's initramfs hooks (labyrinth-install-cleanup removes them from the installed system) and the UEFI
 # memory tester, which installed systems keep: the installer copies its .efi files from the medium's /boot (mkarchiso empties
-# the image's), so GRUB's "Memory Tester" entry is there from the first start (labyrinth-installer.conf)
+# the image's), so the boot menu's memory tester is there from the first start (labyrinth-installer.conf)
 mkinitcpio-archiso
 memtest86+-efi
 # live medium only, for its boot entry with speech (accessibility=on): espeakup reads the text console aloud; archiso's

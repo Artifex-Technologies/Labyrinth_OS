@@ -61,9 +61,10 @@ These need a built ISO, a VM or real hardware:
   installed system. On the stick, `systemd-analyze blame | grep apparmor` shows how long loading the profiles took.
 - **The "run from memory" entry** (`copytoram=y`; the other entries start the desktop straight from the stick, `copytoram=n`):
   the installer copies `/run/archiso/copytoram/airootfs.sfs` and keeps the stick off its disk list. After such an install, the
-  installer's last page notes that memtest86+-efi's next update (or `sudo pacman -S memtest86+-efi`) brings its files; after an
-  install from a normal entry, GRUB's menu has "Memory Tester (memtest86+)", it starts, and `pacman -Qk memtest86+-efi` finds
-  no missing files.
+  installer's last page notes that memtest86+-efi's next update (or `sudo pacman -S memtest86+-efi`) brings its files, and the
+  boot menu has no memory tester ([INSTALLER.md](INSTALLER.md#known-limitations)); after an install from a normal entry, the
+  boot menu (hold the space bar) has "Memory test (memtest86+)", it starts, and `pacman -Qk memtest86+-efi` finds no missing
+  files.
 - **A browser ticked that the medium lacks** (Firefox): the new system's pacman takes the lists the ISO was built from
   (`/usr/share/labyrinth/sync`, copied into the live system's `/var/lib/pacman/sync` at start) and the live keyring, and installs
   it without a full upgrade.
@@ -76,30 +77,65 @@ These need a built ISO, a VM or real hardware:
   `systemd-udev-settle.service` (`systemd-analyze blame` does not list it): the unmuter waits for udev itself, only when its
   condition holds.
 - **The Rescue entries** ([RESCUE.md](RESCUE.md)): the live system starts without its desktop and `labyrinth-rescue` comes up
-  on the first console (read aloud after the entry with speech); on a VM installed with an encrypted disk whose GRUB files were
-  deleted from the EFI partition, it opens the disk, repairs GRUB and rolls back to a snapshot, and the VM then starts the
-  snapshot's system; the installed system has no `labyrinth-rescue.service`.
+  on the first console (read aloud after the entry with speech); on a VM installed with an encrypted disk whose `EFI/systemd`
+  folder and one unified kernel image were deleted, it opens the disk, repairs systemd-boot and rolls back to a snapshot, and
+  the VM then starts the snapshot's system with the snapshot's own kernel (`uname -r`); the installed system has no
+  `labyrinth-rescue.service`.
+- **systemd-boot**, in a VM, after an install on the whole disk, encrypted and not:
+  1. The layout: a 2 GiB EFI partition at `/boot`, `/etc/kernel/cmdline`, and one unified kernel image per kernel in
+     `/boot/EFI/Linux`, whose command line (its `.cmdline` section) is `/etc/kernel/cmdline` with the drop-ins of
+     `/etc/cmdline.d`, with no `archiso` word. `efibootmgr` lists one entry for `\EFI\systemd\systemd-bootx64.efi`, on this
+     EFI partition. `pacman -Q grub grub-btrfs os-prober` finds none of them, and there is no `/etc/default/grub`.
+  2. The first start shows the menu for 2 seconds; `bootctl list` marks `labyrinth-linux-cachyos.efi` as the default, lists the
+     older versions after both kernels, and memtest86+. The next start goes straight to the system; holding the space bar
+     shows the menu. A start stopped before the login screen (the VM switched off at the boot screen) shows it again at the
+     next start, and a start that reaches the login screen hides it for the one after.
+  3. On an encrypted disk the start-up image asks for the password once, in the keyboard layout chosen in the installer;
+     `cryptsetup luksDump` lists one key slot, and `lsinitcpio -l /var/lib/labyrinth/boot/initramfs-linux-cachyos.img`
+     (the start-up image inside the unified one) lists `etc/crypttab` and no key file.
+  4. A kernel update rebuilds both images (signed, with Secure Boot set up), and snap-pac's `pre` snapshot gets an entry per
+     kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. An older version starts with its own
+     kernel and modules, its root read-only under an overlay.
+  5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
+     and again after `labyrinth-rollback undo`, `/boot/vmlinuz-<kernel>` is each time the running system's kernel, and `undo`
+     brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,
+     `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. Deleting a kept
+     system as RESCUE.md says, then `labyrinth-boot-keeper sync`, removes its folder in `/boot/rollback`.
+  6. Hibernate, hold the space bar and start an older version: the computer restarts into the hibernated system instead.
+  7. Beside a made-up Windows (a GPT disk with a 100 MB EFI partition holding `EFI/Microsoft/Boot/bootmgfw.efi` and an
+     `EFI/BOOT/BOOTX64.EFI`, and an NTFS partition), encrypted and not: a 1 GiB boot partition at `/boot`, the EFI partition at
+     `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a
+     newer program, and `bootctl list` shows Windows' boot manager. Real Windows with BitLocker is a check on hardware.
 
-- **Secure Boot set-up**, in a VM, once with an encrypted disk and once without (their GRUB images differ). Not while a build
-  runs, and never with a real TPM. Every start of the VM, in this order, with `SECBOOT=1 TPM=1`:
+- **Secure Boot set-up**, in a VM, once with an encrypted disk and once without. Not while a build runs, and never with a
+  real TPM. systemd-boot needs no TPM for it, so one run is without `TPM=1`. Every start of the VM, in this order, with
+  `SECBOOT=1` (and `TPM=1` or not, the same each time):
   1. `scripts/vm/run-iso.sh new` makes fresh variables (setup mode) and a fresh software TPM.
   2. `scripts/vm/run-iso.sh iso` for the install. On the live system before the install, none of `/var/lib/sbctl/keys`,
      `/etc/sbctl/sbctl.conf` and `/usr/share/secureboot` exists (the repository test checks `profile/airootfs`;
      `/var/lib/sbctl` itself is there with sbctl's empty lists, from its pacman hook, and does not count). After the install, its
      log says `Secure Boot: keys made and N boot files signed` and no `WARN Secure Boot is not set up` follows it.
-  3. `scripts/vm/run-iso.sh disk` for every start of the installed system, with the same `SECBOOT=1 TPM=1`: a start without a TPM
-     uses up the first start's one try at enrolling the keys. At that first start `yggdrasil-secure-boot-enroll.service`
-     enrolls the keys; `sbctl status` and `sbctl verify` then show the keys enrolled and every file signed. From the start after
-     it Secure Boot is on (OVMF turns it on once a platform key exists), and GRUB, the kernel and the desktop start.
+  3. `scripts/vm/run-iso.sh disk` for every start of the installed system. At the first start
+     `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sbctl verify`
+     shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
+     signed, and each `/boot/vmlinuz-*` unsigned. From the start after it Secure Boot is on (OVMF turns it on once a platform
+     key exists; `bootctl status` says so), and systemd-boot, the image and the desktop start. A main image with one byte
+     changed does not start, and neither does a hand-written entry that names `/boot/vmlinuz-linux-cachyos`; an older version
+     still starts.
   4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
      scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
-     setup, then Device Manager > Secure Boot Configuration), break GRUB and repair it with `labyrinth-rescue`. OVMF keeps that switch in `$OUT/OVMF_VARS.fd`, so a `disk` start now would also run with Secure
-     Boot off and pass whether or not the repaired GRUB is signed. Switch Secure Boot on again in the same menu, start with
-     `SECBOOT=1 TPM=1 scripts/vm/run-iso.sh disk`, and check that GRUB, the kernel and the desktop start and that `sbctl status`
-     shows Secure Boot enabled.
+     setup, then Device Manager > Secure Boot Configuration), delete `EFI/systemd` and a unified kernel image and repair them
+     with `labyrinth-rescue`. OVMF keeps that switch in `$OUT/OVMF_VARS.fd`, so a `disk` start now would also run with Secure
+     Boot off and pass whether or not the repaired files are signed. Switch Secure Boot on again in the same menu, start the
+     installed system again (`disk`, as before), and check that systemd-boot, the image and the desktop start and that
+     `sbctl verify` finds every file signed.
+  5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
+     snapshot's kernel and `sbctl verify` finds every file signed, the older versions' images included.
 
-The encrypted-disk install has been run on real hardware, beside Windows.
+The encrypted-disk install with GRUB (Labyrinth OS 1.0 and 1.1) has been run on real hardware, beside Windows.
 
 ## Known limitations
 
 - Secure Boot set-up and enrolment have not been run on a built image.
+- Nothing of the systemd-boot install (the layout, the encrypted start, the hidden menu, the older versions, a rollback's boot
+  files, the rescue's repair) has been started from a built image; the checks above are the ones that cover it.

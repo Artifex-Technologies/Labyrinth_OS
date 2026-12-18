@@ -100,10 +100,6 @@ name = "labyrinth-hardware-setup"
 path = "src/bin/labyrinth-hardware-setup.rs"
 
 [[bin]]
-name = "labyrinth-grub-theme"
-path = "src/bin/labyrinth-grub-theme.rs"
-
-[[bin]]
 name = "labyrinth-security-setting"
 path = "src/bin/labyrinth-security-setting.rs"
 

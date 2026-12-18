@@ -245,7 +245,6 @@ fn deploy_paths_are_clean_and_not_where_root_looks() {
         "/usr/share/yggdrasil/gpu-unlock/supported.json",
         "/usr/share/yggdrasil/gpu-unlock",
         "/usr/share/labyrinth/pkgbuilds/yggdrasil-x/PKGBUILD",
-        "/usr/share/labyrinth/grub-evodevo/install.sh",
     ] {
         assert!(refusal(deploy_mode(bad.as_bytes())).contains("root uses what is there"), "{bad}");
     }

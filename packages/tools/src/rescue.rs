@@ -1,46 +1,68 @@
 //! labyrinth-rescue: an installed Labyrinth OS put right from the Labyrinth USB stick when it no longer starts (LAB-12). The
 //! boot menu's Rescue entries start it on the first console (labyrinth-rescue.service, live medium only); `sudo labyrinth-rescue`
 //! starts it in a terminal. A guided session in plain lines, which a screen reader reads as they come (nothing is drawn on the
-//! screen): it finds the installed system's partition and opens it when it is encrypted, shows the snapshots, repairs GRUB as
-//! the installer installed it, rolls back to a snapshot and opens a shell inside the system. Every step is shown before it runs
-//! and asked with yes or no; what it mounted and opened is unmounted and closed on every way out, Ctrl+C included.
-//! `--dry-run` prints the commands and runs none (only lsblk, which reads). Its help is src/doc/labyrinth-rescue.txt, the guide
-//! docs/RESCUE.md.
+//! screen): it finds the installed system's partition and opens it when it is encrypted, shows the snapshots, repairs the boot
+//! loader as the installer installed it, rolls back to a snapshot and opens a shell inside the system. Every step is shown
+//! before it runs and asked with yes or no; what it mounted and opened is unmounted and closed on every way out, Ctrl+C
+//! included. `--dry-run` prints the commands and runs none (only lsblk, which reads). Its help is src/doc/labyrinth-rescue.txt,
+//! the guide docs/RESCUE.md.
 //!
 //! The snapshots and the rollback are labyrinth-rollback's own code (rollback.rs, called in this process with `--device`): its
-//! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes. GRUB is installed as Yggdrasil's installer
-//! (yggdrasil-install-system) installs it, which is UEFI only: `grub-install --target=x86_64-efi --efi-directory=/boot/efi
-//! --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
-//! system, then `grub-mkconfig`; all of it inside the system (arch-chroot), so its own GRUB, settings and modules are used. A
-//! system with sbctl (/usr/bin/sbctl) and its keys (/var/lib/sbctl/keys), which the installer makes when it sets Secure Boot
-//! up, gets the same grub-install lines with `--disable-shim-lock --modules=tpm` added
-//! as the installer wrote them (under Secure Boot GRUB refuses its modules and the kernel unless its `tpm` module takes them,
-//! so it needs the TPM switched on), and `sbctl sign-all` after them; its fallback copy is written only when sbctl's list
-//! (files.json) names it. sign-all exits 1 when a file in sbctl's list is gone (a removed kernel): the menu is then still
-//! written, and the session says the signing was not complete. The stick itself starts only with Secure Boot off.
-//! Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
+//! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes.
+//!
+//! The boot loader's repair mounts the system with the boot partitions its /etc/fstab names (/boot, and the EFI partition at
+//! /boot/efi or /efi), then goes by how the system starts (`boot::Loader::of`). Every program of it runs inside the system
+//! (arch-chroot), so its own programs, settings and Secure Boot keys are used; the files the rescue writes itself are written
+//! whole (a temporary file beside the new one, flushed to the disk, then renamed). Both loaders are UEFI only, as Yggdrasil's
+//! installer (yggdrasil-install-system) installs them, and the stick itself starts only with Secure Boot off:
+//!
+//! - systemd-boot (a system with /etc/kernel/cmdline; Yggdrasil's docs/CONTRACTS.md, "systemd-boot installs"): `bootctl install`
+//!   when the EFI partition holds no other system; else systemd-boot's program copied there as bootctl copies it (the system's
+//!   signed copy, systemd-bootx64.efi.signed, when it has one), since bootctl would also replace the firmware's fallback copy,
+//!   which may be the other system's, with loader/entries.srel when it is missing. Then a check that the program there is the
+//!   system's (in a chroot bootctl may exit 0 having done nothing); the firmware's boot entry (efibootmgr) when it has none
+//!   that starts systemd-boot from this EFI partition, right after the program it names is in place, so that no later step's
+//!   failure keeps it from being written; loader.conf as the install leaves it (boot::write_loader_conf) when it is missing
+//!   or empty; a kernel's copy in /boot (/boot/vmlinuz-<pkgbase>, which the presets read) from the system's own kernel when
+//!   it is missing or is another kernel's; `mkinitcpio -P`, whose sbctl hook signs each image it builds when the system has
+//!   sbctl's keys; with those keys `sbctl sign-all`, for the rest of sbctl's list; and `labyrinth-boot-keeper sync`, the
+//!   older versions in the boot menu.
+//! - GRUB (a system installed before systemd-boot): `grub-install --target=x86_64-efi --efi-directory=/boot/efi
+//!   --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
+//!   system, then `grub-mkconfig`. Nothing is signed: where the system has sbctl's keys (Secure Boot set up by hand), the
+//!   session says so.
+//!
+//! sign-all exits 1 when a file in sbctl's list is gone (a removed kernel): the rest still runs, and the session says the
+//! signing was not complete. A firmware entry or a keeper run that fails is said, and the rest runs too. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a
+//! fake.
 
+use crate::boot::{self, Loader};
 use crate::sbctl;
 use crate::sh::{self, Io};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const DOC: &str = include_str!("doc/labyrinth-rescue.txt");
-/// GRUB's folder on the EFI partition and its firmware boot entry's label: the installer's (the OS's name in
-/// labyrinth-installer.conf, `name = Labyrinth`)
+/// GRUB's folder on the EFI partition, and the label of the firmware's boot entry, GRUB's or systemd-boot's: the installer's
+/// (the OS's name in labyrinth-installer.conf, `name = Labyrinth`)
 pub const LOADER_ID: &str = "Labyrinth";
 /// The name the installer gives the opened encrypted root (Yggdrasil's installer: the OS's ID and "-root"), so that the system
 /// seen from inside is as it sees itself when it starts
 pub const MAPPER: &str = "labyrinth-root";
 const BASE: &str = "/run/labyrinth-rescue";
-/// Where the installed system is mounted for the GRUB repair and the shell
+/// Where the installed system is mounted for the boot loader's repair and the shell
 pub const ROOT: &str = "/run/labyrinth-rescue/root";
 /// GPT's type of an EFI system partition, as lsblk writes it
 const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
-/// The fallback copy the installer records in sbctl's list (sbctl.rs) when it writes and signs one
-const FALLBACK_FILE: &str = "/boot/efi/EFI/BOOT/BOOTX64.EFI";
+/// systemd-boot's program in the installed system, which bootctl copies onto the EFI partition
+const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+/// Its copy signed with the system's Secure Boot keys (`sbctl sign -s -o`, when the installer set Secure Boot up), which bootctl
+/// copies instead whenever it is there (bootctl(1), "SIGNED .EFI FILES")
+const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
+/// The file the firmware's boot entry starts (the installer's): the same path on every EFI partition, so only an entry that
+/// also names this EFI partition counts
+const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"];
 
 fn v(a: &[&str]) -> Vec<String> {
@@ -191,7 +213,7 @@ pub struct Entry {
     pub opts: String,
 }
 
-/// The file systems in an fstab, without swap and those marked noauto.
+/// The file systems in an fstab, without swap and those marked noauto; a mount point without a "/" at its end.
 pub fn fstab(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|l| {
@@ -203,7 +225,11 @@ pub fn fstab(text: &str) -> Vec<Entry> {
             if opts.split(',').any(|o| o == "noauto") {
                 return None;
             }
-            Some(Entry { spec: f[0].to_string(), dir: f[1].to_string(), fstype: f[2].to_string(), opts: opts.to_string() })
+            let dir = match f[1].trim_end_matches('/') {
+                "" => "/",
+                d => d,
+            };
+            Some(Entry { spec: f[0].to_string(), dir: dir.to_string(), fstype: f[2].to_string(), opts: opts.to_string() })
         })
         .collect()
 }
@@ -243,33 +269,158 @@ fn rollback_args(dev: &str, rest: &[&str]) -> Vec<String> {
     a
 }
 
+/// A command run inside the system mounted at ROOT.
+fn inside(a: &[&str]) -> Vec<String> {
+    let mut c = v(&["arch-chroot", ROOT]);
+    c.extend(v(a));
+    c
+}
+
 /// GRUB written again inside the system mounted at ROOT, as the installer wrote it: its own copy, the firmware's fallback copy
-/// (`fallback`), sbctl's signatures (`sbctl`: only for what its own list names), then the menu. With `sbctl` both copies are
-/// built for Secure Boot (`--disable-shim-lock --modules=tpm`, as yggdrasil-install-system does), so that GRUB starts with
-/// Secure Boot on; the signatures come after them, since grub-install writes new files.
-pub fn grub_commands(fallback: bool, sbctl: bool) -> Vec<Vec<String>> {
-    let inside = |a: &[&str]| -> Vec<String> {
-        let mut c = v(&["arch-chroot", ROOT]);
-        c.extend(v(a));
-        c
-    };
+/// (`fallback`), then the menu.
+pub fn grub_commands(fallback: bool) -> Vec<Vec<String>> {
     let id = format!("--bootloader-id={LOADER_ID}");
-    let secure: &[&str] = if sbctl { &["--disable-shim-lock", "--modules=tpm"] } else { &[] };
     let install = |rest: &[&str]| {
         let mut a = vec!["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi"];
         a.extend(rest);
-        a.extend(secure);
         inside(&a)
     };
     let mut c = vec![install(&[&id, "--recheck"])];
     if fallback {
         c.push(install(&["--removable"]));
     }
-    if sbctl {
-        c.push(inside(&["sbctl", "sign-all"]));
-    }
     c.push(inside(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]));
     c
+}
+
+/// One step of systemd-boot's repair, in the system mounted at ROOT (its paths as the system sees them).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// a program run inside it (arch-chroot)
+    Run(Vec<String>),
+    /// a file copied whole (from, to)
+    Copy(String, String),
+    /// a file written whole (the file, its text)
+    Write(String, String),
+    /// the file (systemd-boot's program on the EFI partition) must be a copy of the second
+    Same(String, String),
+    /// loader.conf (its path) as the install leaves it (boot::write_loader_conf)
+    LoaderConf(String),
+}
+
+impl Step {
+    /// The step as the session shows it.
+    pub fn shown(&self) -> String {
+        match self {
+            Step::Run(c) => shown(c),
+            Step::Copy(from, to) => format!("copy {from} to {to}"),
+            Step::Write(p, text) => format!("write {p}: {}", text.trim_end()),
+            Step::Same(p, of) => format!("check that {p} is a copy of {of}"),
+            Step::LoaderConf(p) => {
+                format!("write {p} as the install leaves it: timeout 2, editor no, the {} kernel's image by default", boot::MAIN_KERNEL)
+            }
+        }
+    }
+
+    /// The program it runs inside the system (`Step::Run`).
+    fn program(&self) -> Option<&str> {
+        match self {
+            Step::Run(c) => c.get(2).map(String::as_str),
+            _ => None,
+        }
+    }
+}
+
+/// What systemd-boot's repair of the system mounted at ROOT does, read from it before anything runs (`steps`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SdBoot {
+    /// where the system mounts its EFI partition: /boot, or /efi beside a boot partition at /boot
+    pub esp: String,
+    /// what else the EFI partition holds (another system's folders under EFI): systemd-boot's program is then copied, not
+    /// installed with bootctl
+    pub others: Vec<String>,
+    /// the system has systemd-boot's signed copy
+    pub signed: bool,
+    /// loader/entries.srel is missing on the EFI partition
+    pub srel: bool,
+    /// loader/loader.conf is missing on the EFI partition, or holds nothing (a damaged FAT file system can leave it so)
+    pub conf: bool,
+    /// the kernels (package base, version) whose copy in /boot is missing, or is not their own kernel (a rollback cut short
+    /// leaves the newer kernel's copy over the older modules, and mkinitcpio reads the version from it)
+    pub kernels: Vec<(String, String)>,
+    /// the system has sbctl's keys
+    pub keys: bool,
+    /// the firmware's boot entry to write: (disk, the EFI partition's number); None when the firmware has one
+    pub entry: Option<(String, String)>,
+}
+
+impl SdBoot {
+    /// What bootctl copies onto the EFI partition: the signed copy when there is one.
+    fn source(&self) -> &'static str {
+        if self.signed {
+            PROGRAM_SIGNED
+        } else {
+            PROGRAM
+        }
+    }
+
+    /// The steps, in order.
+    pub fn steps(&self) -> Vec<Step> {
+        let esp = &self.esp;
+        let on_esp = format!("{esp}{}", boot::LOADER);
+        let mut s = vec![];
+        if self.others.is_empty() {
+            let (esp_path, boot_path) = (format!("--esp-path={esp}"), format!("--boot-path={}", boot::BOOT));
+            let mut a = vec!["bootctl", "install", &esp_path];
+            if esp != boot::BOOT {
+                a.push(&boot_path);
+            }
+            a.extend(["--variables=no", "--random-seed=no", "--make-entry-directory=no"]);
+            s.push(Step::Run(inside(&a)));
+        } else {
+            s.push(Step::Copy(self.source().into(), on_esp.clone()));
+            if self.srel {
+                s.push(Step::Write(format!("{esp}/loader/entries.srel"), "type1\n".into()));
+            }
+        }
+        s.push(Step::Same(on_esp, self.source().into()));
+        if let Some((disk, n)) = &self.entry {
+            s.push(Step::Run(inside(&["efibootmgr", "-q", "-c", "-d", disk, "-p", n, "-w", "-L", LOADER_ID, "-l", ENTRY_FILE])));
+        }
+        if self.conf {
+            s.push(Step::LoaderConf(format!("{esp}/loader/loader.conf")));
+        }
+        for (base, ver) in &self.kernels {
+            s.push(Step::Copy(format!("/usr/lib/modules/{ver}/vmlinuz"), boot::kernel_copy(base)));
+        }
+        s.push(Step::Run(inside(&["mkinitcpio", "-P"])));
+        if self.keys {
+            s.push(Step::Run(inside(&["sbctl", "sign-all"])));
+        }
+        s.push(Step::Run(inside(&["labyrinth-boot-keeper", "sync"])));
+        s
+    }
+}
+
+/// Whether efibootmgr's list (LISTED) has a boot entry that starts systemd-boot from the EFI partition with PARTUUID: the
+/// file's path is the same on every EFI partition, so the partition must be named too (without case, as the installer reads
+/// it). An unknown PARTUUID matches none.
+pub fn entry_listed(listed: &str, partuuid: &str) -> bool {
+    let (file, uuid) = (ENTRY_FILE.to_ascii_lowercase(), partuuid.to_ascii_lowercase());
+    listed.lines().any(|l| {
+        let line = l.to_ascii_lowercase();
+        l.strip_prefix("Boot").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+            && line.contains(&file)
+            && !uuid.is_empty()
+            && line.contains(&uuid)
+    })
+}
+
+/// A partition's number, as efibootmgr's -p takes it: the digits that end its device's name (the kernel's number for it,
+/// GPT's slot).
+pub fn part_number(dev: &str) -> Option<String> {
+    let n = dev.len() - dev.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    (n > 0).then(|| dev[dev.len() - n..].to_string())
 }
 
 // ---- what the session needs of the computer
@@ -300,6 +451,18 @@ pub trait Sys {
     /// Ctrl+C (or SIGTERM, SIGHUP, SIGQUIT) came since the start or the last forget
     fn interrupted(&self) -> bool;
     fn forget_interrupt(&mut self);
+    /// how the system mounted at ROOT starts (`boot::Loader::of`)
+    fn loader(&self, root: &str) -> Loader;
+    /// the kernels installed in the system at ROOT: (package base, version), as `boot::kernels`
+    fn kernels(&self, root: &str) -> Vec<(String, String)>;
+    /// a file copied whole (its folder made when missing)
+    fn copy(&mut self, from: &str, to: &str) -> Result<(), String>;
+    /// a file written whole with DATA (its folder made when missing)
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
+    /// two files that are there and the same
+    fn same(&self, a: &str, b: &str) -> bool;
+    /// loader.conf of the system at ROOT written as the install leaves it (`boot::write_loader_conf`)
+    fn loader_conf(&mut self, root: &str) -> Result<(), String>;
 }
 
 // ---- the session
@@ -480,9 +643,9 @@ impl Session<'_> {
         if !snapshots {
             self.say("labyrinth-rollback could not read the snapshots there (see above), so this session offers no rollback.");
         }
-        if self.yes("Repair GRUB, the boot menu? It is installed again as the installer installed it, on this disk only.")? {
+        if self.yes("Repair the boot loader and its menu? They are written again as the installer wrote them, on this disk only.")? {
             let mark = self.undo.len();
-            let r = self.grub(&t, &dev);
+            let r = self.repair(&t, &dev);
             self.unwind(mark);
             r?;
         }
@@ -549,7 +712,7 @@ impl Session<'_> {
             return Ok(o.clone());
         }
         let cmd = open_cmd(&t.part);
-        self.say(&format!("{} is encrypted. Opening it asks for the disk password, the one GRUB asks for at each start:", t.part));
+        self.say(&format!("{} is encrypted. Opening it asks for the disk password, the one typed at each start:", t.part));
         self.show(&cmd);
         if !self.yes("Open it?")? {
             return self.die("the rescue needs it open; stopped, nothing was changed");
@@ -598,52 +761,86 @@ impl Session<'_> {
         self.mount(a)
     }
 
-    fn grub(&mut self, t: &Target, dev: &str) -> Res<()> {
+    /// The boot loader written again as the installer wrote it, after a yes: the system mounted with its boot partitions
+    /// (`boot_partitions`), then systemd-boot or GRUB, as the system starts (`Sys::loader`).
+    fn repair(&mut self, t: &Target, dev: &str) -> Res<()> {
         if !self.sys.efi() {
-            self.say("This computer did not start the USB stick through UEFI. Labyrinth installs GRUB for UEFI only, so the rescue");
-            self.say("cannot repair it from here: start the stick through UEFI (the firmware's boot menu names it with UEFI).");
+            self.say("This computer did not start the USB stick through UEFI. Labyrinth's boot loader starts through UEFI only, so");
+            self.say("the rescue cannot repair it from here: start the stick through UEFI (the firmware's boot menu names it with UEFI).");
             return Ok(());
         }
         if !self.mount_root(dev)? {
             return Ok(());
         }
-        let mut boot: Vec<Entry> = fstab(&self.sys.read_file(&format!("{ROOT}/etc/fstab")))
-            .into_iter()
-            .filter(|e| e.dir == "/boot" || e.dir == "/boot/efi")
-            .collect();
-        if !boot.iter().any(|e| e.dir == "/boot/efi") {
+        let loader = self.sys.loader(ROOT);
+        let Some(esp) = self.boot_partitions(t, loader)? else {
+            return Ok(());
+        };
+        match loader {
+            Loader::Grub => self.grub(),
+            Loader::SystemdBoot => self.systemd_boot(&esp),
+        }
+    }
+
+    /// The system's boot partitions mounted inside it, as its /etc/fstab names them: /boot, and the EFI partition (at
+    /// /boot/efi on GRUB; on systemd-boot at /efi beside a boot partition at /boot, else at /boot itself, `boot::esp_in`).
+    /// When the fstab names no EFI partition there, this disk's goes there. The EFI partition's line; None when they could
+    /// not all be mounted (said).
+    fn boot_partitions(&mut self, t: &Target, loader: Loader) -> Res<Option<Entry>> {
+        let text = self.sys.read_file(&format!("{ROOT}/etc/fstab"));
+        let (name, esp) = match loader {
+            Loader::Grub => ("GRUB", "/boot/efi"),
+            Loader::SystemdBoot => ("systemd-boot", boot::esp_in(&text)),
+        };
+        let mut boot: Vec<Entry> = fstab(&text).into_iter().filter(|e| matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi")).collect();
+        if !boot.iter().any(|e| e.dir == esp) {
             match esp_on(&self.devs, &t.disk) {
                 Some(p) => {
                     self.say(&format!("The system's /etc/fstab names no EFI partition; this disk's is {p}."));
-                    boot.push(Entry { spec: p, dir: "/boot/efi".into(), fstype: "vfat".into(), opts: "umask=0077".into() });
+                    boot.push(Entry { spec: p, dir: esp.into(), fstype: "vfat".into(), opts: "umask=0077".into() });
                 }
                 None => {
-                    self.say("Neither the system's /etc/fstab nor this disk has an EFI partition, so GRUB is not repaired:");
-                    self.say("Labyrinth installs it for UEFI only.");
-                    return Ok(());
+                    self.say(&format!("Neither the system's /etc/fstab nor this disk has an EFI partition, so {name} is not repaired:"));
+                    self.say("Labyrinth starts through UEFI only.");
+                    return Ok(None);
                 }
             }
+        }
+        if !boot.iter().any(|e| e.dir == boot::BOOT) && loader == Loader::SystemdBoot {
+            self.say("The system's /etc/fstab names its EFI partition at /efi but no boot partition at /boot, which holds the");
+            self.say("start-up images, so systemd-boot is not repaired.");
+            return Ok(None);
         }
         boot.sort_by_key(|e| depth(&e.dir));
         for e in &boot {
             if !self.place(t, e)? {
-                self.say("GRUB is not repaired.");
-                return Ok(());
+                self.say(&format!("{name} is not repaired."));
+                return Ok(None);
             }
         }
-        let others: Vec<String> = self
-            .sys
-            .names(&format!("{ROOT}/boot/efi/EFI"))
-            .into_iter()
-            .filter(|n| !n.eq_ignore_ascii_case("BOOT") && !n.eq_ignore_ascii_case(LOADER_ID))
-            .collect();
-        let sbctl = self.sys.exists(&format!("{ROOT}/usr/bin/sbctl")) && self.sys.is_dir(&format!("{ROOT}{}", sbctl::KEYS));
-        // without sbctl's keys the folder decides (no other system's folder: the installer wrote the fallback copy); with them
-        // the installer's own record does: sbctl's list names the copy only when the installer wrote and signed it
-        let recorded = sbctl && sbctl::files_json_names(&self.sys.read_file(&format!("{ROOT}{}", sbctl::FILES_JSON)), FALLBACK_FILE);
-        let fallback = if sbctl { recorded && others.is_empty() } else { others.is_empty() };
-        let cmds = grub_commands(fallback, sbctl);
-        self.say("These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:");
+        Ok(boot.into_iter().find(|e| e.dir == esp))
+    }
+
+    /// The names of the EFI partition's folders (under EFI, at ESP in the system) other than these, without case.
+    fn others(&self, esp: &str, ours: &[&str]) -> Vec<String> {
+        let mut n: Vec<String> =
+            self.sys.names(&format!("{ROOT}{esp}/EFI")).into_iter().filter(|n| !ours.iter().any(|o| n.eq_ignore_ascii_case(o))).collect();
+        n.sort();
+        n
+    }
+
+    /// GRUB written again, on a system installed with it (before systemd-boot): `grub_commands`, the fallback copy only when
+    /// the EFI partition holds no other system. Nothing is signed; a system with sbctl's keys (Secure Boot set up by hand,
+    /// in sbctl's folder now or its older one) is told so.
+    fn grub(&mut self) -> Res<()> {
+        let others = self.others("/boot/efi", &["BOOT", LOADER_ID]);
+        let cmds = grub_commands(others.is_empty());
+        self.say(
+            "The system starts through GRUB. These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:",
+        );
+        if [sbctl::KEYS, "/usr/share/secureboot/keys"].iter().any(|k| self.sys.is_dir(&format!("{ROOT}{k}"))) {
+            self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on.");
+        }
         for c in &cmds {
             self.show(c);
         }
@@ -653,32 +850,12 @@ impl Session<'_> {
                 others.join(", ")
             ));
         }
-        if sbctl && !recorded && others.is_empty() {
-            self.say(&format!(
-                "The firmware's fallback copy (EFI/BOOT) is left alone: sbctl's list ({}) does not name it, and only a copy sbctl signed is written again.",
-                sbctl::FILES_JSON
-            ));
-        }
-        if sbctl {
-            self.say(
-                "The system has sbctl (/usr/bin/sbctl) and its keys, which the installer makes when it sets Secure Boot up: GRUB is built so that its tpm module takes its modules and the kernel under Secure Boot (it needs the TPM switched on), and sbctl signs it again.",
-            );
-        }
         if !self.yes("Run them?")? {
             return Ok(());
         }
-        let mut unsigned = false;
         for c in &cmds {
             let code = self.exec(c)?;
             if code == 0 {
-                continue;
-            }
-            if c.iter().any(|a| a == "sbctl") {
-                // sbctl exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others
-                self.say(&format!(
-                    "  sbctl could not sign every file in its list (exit code {code}): a file it names may be gone (`sbctl remove-file FILE` in the shell step takes it out of the list); going on with the menu"
-                ));
-                unsigned = true;
                 continue;
             }
             if c.iter().any(|a| a == "--removable") {
@@ -688,12 +865,139 @@ impl Session<'_> {
             self.say(&format!("  that failed (exit code {code}), so what follows it was not run; the shell step can look into it"));
             return Ok(());
         }
+        self.say("GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
+        Ok(())
+    }
+
+    /// The firmware's boot entry systemd-boot's repair writes for the EFI partition (ESP, its line in the system's fstab):
+    /// (disk, partition number). Err why none is written: the firmware already has one that starts systemd-boot from it
+    /// (efibootmgr's list, `entry_listed`), or the partition's number is not in its device's name.
+    fn firmware_entry(&mut self, esp: &Entry) -> Result<(String, String), String> {
+        let d = resolve(&self.devs, &esp.spec)
+            .cloned()
+            .ok_or(format!("The firmware's boot entry is not written: {} is not a device lsblk lists", esp.spec))?;
+        let (_, listed) = self.sys.read(&v(&["efibootmgr"]));
+        if entry_listed(&listed, &d.partuuid) {
+            return Err(format!("The firmware already has a boot entry that starts systemd-boot from {}: it is left as it is", d.name));
+        }
+        let n = part_number(&d.name)
+            .ok_or(format!("The firmware's boot entry is not written: {} has no partition number in its name", d.name))?;
+        Ok((d.disk, n))
+    }
+
+    /// systemd-boot written again on a system that has /etc/kernel/cmdline, its EFI partition (ESP, its line in the system's
+    /// fstab) and boot partition mounted: `SdBoot::steps`, read from the system first and shown, then run after a yes.
+    fn systemd_boot(&mut self, esp: &Entry) -> Res<()> {
+        let e = esp.dir.clone();
+        let entry = self.firmware_entry(esp);
+        let at = |p: &str| format!("{ROOT}{p}");
+        let kernels = self
+            .sys
+            .kernels(ROOT)
+            .into_iter()
+            .filter(|(base, ver)| {
+                let copy = at(&boot::kernel_copy(base));
+                !self.sys.exists(&copy) || !self.sys.same(&copy, &at(&format!("/usr/lib/modules/{ver}/vmlinuz")))
+            })
+            .collect();
+        let r = SdBoot {
+            esp: e.clone(),
+            others: self.others(&e, &["BOOT", "systemd", "Linux"]),
+            signed: self.sys.exists(&at(PROGRAM_SIGNED)),
+            srel: !self.sys.exists(&at(&format!("{e}/loader/entries.srel"))),
+            conf: self
+                .sys
+                .read_file(&at(&format!("{e}/loader/loader.conf")))
+                .split('\n')
+                .all(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\0').is_empty()),
+            kernels,
+            keys: self.sys.is_dir(&at(sbctl::KEYS)),
+            entry: entry.clone().ok(),
+        };
+        let steps = r.steps();
+        self.say(&format!(
+            "The system starts through systemd-boot. These put systemd-boot onto its EFI partition ({e}), build its start-up images again and list them in the boot menu, inside the system:"
+        ));
+        for s in &steps {
+            self.say(&format!("    {}", s.shown()));
+        }
+        if !r.others.is_empty() {
+            self.say(&format!(
+                "systemd-boot's program is copied, not installed with bootctl: the EFI partition also holds {}, and bootctl would also replace the firmware's fallback copy (EFI/BOOT), which may be theirs.",
+                r.others.join(", ")
+            ));
+        }
+        if r.keys {
+            self.say("The system has sbctl's Secure Boot keys (/var/lib/sbctl/keys): mkinitcpio's sbctl hook signs each image it builds, sbctl signs the rest of its list again, and the keeper signs the older versions' images, all with the system's own keys.");
+        }
+        if let Err(why) = entry {
+            self.say(&format!("{why}."));
+        }
+        if !self.yes("Run them?")? {
+            return Ok(());
+        }
+        let (mut unsigned, mut older, mut no_entry) = (false, false, false);
+        for s in &steps {
+            let Err(why) = self.step(s)? else { continue };
+            match s.program() {
+                Some("sbctl") => {
+                    // sbctl exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others
+                    self.say(&format!("  sbctl could not sign every file in its list ({why}): a file it names may be gone (`sbctl remove-file FILE` in the shell step takes it out of the list); going on"));
+                    unsigned = true;
+                }
+                Some("labyrinth-boot-keeper") => {
+                    self.say(&format!(
+                        "  the older versions' entries could not all be made ({why}): the system's own are in place; going on"
+                    ));
+                    older = true;
+                }
+                Some("efibootmgr") => {
+                    self.say(&format!("  the firmware's boot entry could not be written ({why}); going on"));
+                    no_entry = true;
+                }
+                _ => {
+                    self.say(&format!("  that failed ({why}), so what follows it was not run; the shell step can look into it"));
+                    return Ok(());
+                }
+            }
+        }
         if unsigned {
-            self.say("GRUB's boot loader is on the EFI partition and its menu is written again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.");
+            self.say("systemd-boot is on the EFI partition and the start-up images are built again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.");
         } else {
-            self.say("GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
+            self.say(
+                "systemd-boot is repaired: its program is on the EFI partition, and the start-up images are built again and in its menu.",
+            );
+        }
+        if older {
+            self.say(
+                "The boot menu's older versions are made again at the next snapshot, or by `labyrinth-boot-keeper sync` in the shell step.",
+            );
+        }
+        if no_entry {
+            self.say("The firmware has no boot entry for systemd-boot on this EFI partition: the shell step can run the efibootmgr line shown above again.");
         }
         Ok(())
+    }
+
+    /// One of systemd-boot's steps in the system mounted at ROOT, shown as it starts (a program by `exec`): Err why it failed.
+    fn step(&mut self, s: &Step) -> Res<Result<(), String>> {
+        if !matches!(s, Step::Run(_)) {
+            self.say(&format!("  doing: {}", s.shown()));
+        }
+        let at = |p: &str| format!("{ROOT}{p}");
+        let done = match s {
+            Step::Run(c) => match self.exec(c)? {
+                0 => Ok(()),
+                code => Err(format!("exit code {code}")),
+            },
+            Step::Copy(from, to) => self.sys.copy(&at(from), &at(to)),
+            Step::Write(p, text) => self.sys.write(&at(p), text.as_bytes()),
+            Step::Same(p, of) if self.sys.same(&at(p), &at(of)) => Ok(()),
+            Step::Same(p, of) => Err(format!("{p} is missing, or is not a copy of {of}")),
+            Step::LoaderConf(_) => self.sys.loader_conf(ROOT),
+        };
+        self.check()?;
+        Ok(done)
     }
 
     fn roll_back(&mut self, dev: &str) -> Res<()> {
@@ -748,33 +1052,54 @@ impl Session<'_> {
         }
         self.say("Look at it (read-only): Labyrinth's layout and its snapshots:");
         self.show(&rollback_args(&dev, &["list"]));
-        self.say("Repair GRUB:");
+        self.say("Repair the boot loader:");
         if !self.sys.efi() {
-            self.say("    (not from here: this computer did not start the stick through UEFI, and Labyrinth installs GRUB for UEFI only)");
+            self.say("    (not from here: this computer did not start the stick through UEFI, and Labyrinth's boot loader starts through UEFI only)");
         } else {
             self.show(&root_mount(&dev));
-            match esp_on(&self.devs, &t.disk) {
+            self.say("    (then the system's own files decide: systemd-boot when it has /etc/kernel/cmdline, else GRUB)");
+            match esp_on(&self.devs, &t.disk).and_then(|e| self.devs.iter().find(|d| d.name == e).cloned()) {
+                None => self.say("    (no EFI partition on this disk: the boot loader would not be repaired)"),
                 Some(e) => {
-                    self.show(&v(&["mount", &e, &format!("{ROOT}/boot/efi")]));
+                    self.say("  On systemd-boot:");
+                    self.show(&v(&["mount", &e.name, &format!("{ROOT}/boot")]));
+                    self.say("    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)");
+                    let r = SdBoot {
+                        esp: boot::BOOT.into(),
+                        conf: true,
+                        kernels: vec![("KERNEL".into(), "VERSION".into())],
+                        keys: true,
+                        entry: part_number(&e.name).map(|n| (e.disk.clone(), n)),
+                        ..SdBoot::default()
+                    };
+                    for s in r.steps() {
+                        self.say(&format!("    {}", s.shown()));
+                        let note = match (&s, s.program()) {
+                            (_, Some("bootctl")) => "only when the EFI partition holds no other system; else systemd-boot's program is copied there as bootctl copies it, with loader/entries.srel when it is missing",
+                            (Step::Same(..), _) => "or of its signed copy, systemd-bootx64.efi.signed, when the system has one",
+                            (Step::LoaderConf(_), _) => "only when it is missing or empty",
+                            (Step::Copy(..), _) => "only for a kernel whose copy in /boot is missing or is another kernel's",
+                            (_, Some("sbctl")) => "only when the system has sbctl's Secure Boot keys",
+                            (_, Some("efibootmgr")) => "only when the firmware has no boot entry that starts systemd-boot from this EFI partition",
+                            _ => "",
+                        };
+                        if !note.is_empty() {
+                            self.say(&format!("    ({note})"));
+                        }
+                    }
+                    self.show(&v(&["umount", "-R", &format!("{ROOT}/boot")]));
+                    self.say("  On GRUB:");
+                    self.show(&v(&["mount", &e.name, &format!("{ROOT}/boot/efi")]));
                     self.say("    (the EFI partition and options the system's /etc/fstab names; it must be on this disk)");
-                }
-                None => self.say("    (no EFI partition on this disk: GRUB would not be repaired)"),
-            }
-            let mut noted = false;
-            for c in grub_commands(true, true) {
-                self.show(&c);
-                if c.iter().any(|a| a == "--removable") {
-                    self.say("    (only when the EFI partition holds no other system, and, with sbctl's keys, sbctl's list names it)");
-                }
-                if c.iter().any(|a| a == "--modules=tpm") && !noted {
-                    noted = true;
-                    self.say("    (--disable-shim-lock --modules=tpm on both grub-install lines only when the system has sbctl's Secure Boot keys)");
-                }
-                if c.iter().any(|a| a == "sbctl") {
-                    self.say("    (only when the system has sbctl's Secure Boot keys)");
+                    for c in grub_commands(true) {
+                        self.show(&c);
+                        if c.iter().any(|a| a == "--removable") {
+                            self.say("    (only when the EFI partition holds no other system)");
+                        }
+                    }
+                    self.show(&v(&["umount", "-R", &format!("{ROOT}/boot/efi")]));
                 }
             }
-            self.show(&v(&["umount", "-R", &format!("{ROOT}/boot/efi")]));
             self.show(&v(&["umount", "-R", ROOT]));
         }
         self.say("Roll back to a snapshot (N: the number typed):");
@@ -824,25 +1149,6 @@ pub fn session(sys: &mut dyn Sys, args: &[String]) -> i32 {
 
 // ---- the real computer
 
-static STOP: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn on_signal(_: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
-}
-
-/// Ctrl+C and the other ends only set STOP: the session cleans up and stops. No SA_RESTART, so a read waiting for an answer
-/// ends with EINTR. A program started meanwhile gets the default handling back (exec resets caught signals).
-fn catch_signals() {
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-        libc::sigemptyset(&mut sa.sa_mask);
-        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-            libc::sigaction(s, &sa, std::ptr::null_mut());
-        }
-    }
-}
-
 struct Real;
 
 impl Sys for Real {
@@ -864,7 +1170,7 @@ impl Sys for Real {
         let _ = std::io::stdout().flush();
         let mut got = vec![];
         loop {
-            if STOP.load(Ordering::SeqCst) {
+            if sh::interrupted() {
                 println!();
                 return None;
             }
@@ -934,17 +1240,43 @@ impl Sys for Real {
     }
 
     fn interrupted(&self) -> bool {
-        STOP.load(Ordering::SeqCst)
+        sh::interrupted()
     }
 
     fn forget_interrupt(&mut self) {
-        STOP.store(false, Ordering::SeqCst);
+        sh::forget_interrupt();
+    }
+
+    fn loader(&self, root: &str) -> Loader {
+        Loader::of(root)
+    }
+
+    fn kernels(&self, root: &str) -> Vec<(String, String)> {
+        boot::kernels(root)
+    }
+
+    fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let data = fs::read(from).map_err(|e| format!("{from}: {e}"))?;
+        self.write(to, &data)
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
+        let dir = std::path::Path::new(path).parent().map_or(".".into(), |d| d.to_string_lossy().into_owned());
+        sh::mkdir_p(&dir).and_then(|()| boot::write_synced(path, data, 0o644)).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn same(&self, a: &str, b: &str) -> bool {
+        matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
+    }
+
+    fn loader_conf(&mut self, root: &str) -> Result<(), String> {
+        boot::write_loader_conf(root).map(|_| ()).map_err(|e| format!("loader.conf: {e}"))
     }
 }
 
 pub fn main(args: &[String]) -> i32 {
     sh::set_prog("labyrinth-rescue");
-    catch_signals();
+    sh::catch_signals();
     session(&mut Real, args)
 }
 
@@ -976,10 +1308,11 @@ mod tests {
         ))
     }
 
+    /// the system's partition, btrfs without encryption
+    const PLAIN: &str = r#"{"name":"/dev/vda2","type":"part","fstype":"btrfs","parttype":"0fc63daf-8483-4772-8e79-3d69d8477de4","uuid":"b7f3-btrfs","partuuid":"0a0b0c0d-02","label":null,"size":"39G"}"#;
+
     fn plain() -> String {
-        tree(
-            r#"{"name":"/dev/vda2","type":"part","fstype":"btrfs","parttype":"0fc63daf-8483-4772-8e79-3d69d8477de4","uuid":"b7f3-btrfs","partuuid":"0a0b0c0d-02","label":null,"size":"39G"}"#,
-        )
+        tree(PLAIN)
     }
 
     /// the installer's /etc/fstab (Yggdrasil's install-system writes these lines)
@@ -1005,7 +1338,13 @@ mod tests {
         not_root: bool,
         bios: bool,
         stop: bool,
-        /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ..."
+        /// what efibootmgr lists
+        efibootmgr: String,
+        /// the kernels installed in the system: (package base, version)
+        kernels: Vec<(String, String)>,
+        /// files that are not the same as the one they are compared with
+        differ: Vec<String>,
+        /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
         log: Vec<String>,
         out: Vec<String>,
     }
@@ -1040,6 +1379,9 @@ mod tests {
     impl Sys for Fake {
         fn read(&mut self, argv: &[String]) -> (i32, String) {
             self.log.push(format!("read: {}", shown(argv)));
+            if argv[0] == "efibootmgr" {
+                return (0, self.efibootmgr.clone());
+            }
             if argv[0] != "lsblk" {
                 return (0, String::new());
             }
@@ -1123,6 +1465,43 @@ mod tests {
         fn forget_interrupt(&mut self) {
             self.stop = false;
         }
+
+        fn loader(&self, root: &str) -> Loader {
+            if self.exists(&format!("{root}{}", boot::CMDLINE)) {
+                Loader::SystemdBoot
+            } else {
+                Loader::Grub
+            }
+        }
+
+        fn kernels(&self, _: &str) -> Vec<(String, String)> {
+            self.kernels.clone()
+        }
+
+        fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
+            let l = format!("copy {from} {to}");
+            self.log.push(l.clone());
+            if self.code(&l) != 0 {
+                return Err(format!("{to}: no room"));
+            }
+            self.files.push((to.to_string(), String::new()));
+            Ok(())
+        }
+
+        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
+            self.log.push(format!("write {path}"));
+            self.files.push((path.to_string(), String::from_utf8_lossy(data).into_owned()));
+            Ok(())
+        }
+
+        fn same(&self, a: &str, _: &str) -> bool {
+            !self.differ.iter().any(|d| d == a)
+        }
+
+        fn loader_conf(&mut self, root: &str) -> Result<(), String> {
+            let esp = boot::esp_in(&self.read_file(&format!("{root}/etc/fstab")));
+            self.write(&format!("{root}{esp}/loader/loader.conf"), b"timeout 2\n")
+        }
     }
 
     fn go(f: &mut Fake, args: &[&str]) -> i32 {
@@ -1137,7 +1516,6 @@ mod tests {
         "run: arch-chroot /run/labyrinth-rescue/root grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Labyrinth --recheck";
     const FALLBACK: &str =
         "run: arch-chroot /run/labyrinth-rescue/root grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable";
-    const SB: &str = " --disable-shim-lock --modules=tpm";
     const SIGN: &str = "run: arch-chroot /run/labyrinth-rescue/root sbctl sign-all";
     const MENU: &str = "run: arch-chroot /run/labyrinth-rescue/root grub-mkconfig -o /boot/grub/grub.cfg";
     const UMNT_ESP: &str = "run: umount -R /run/labyrinth-rescue/root/boot/efi";
@@ -1214,23 +1592,20 @@ mod tests {
 
     #[test]
     fn grubs_command_lines() {
-        let lines = |f, s| grub_commands(f, s).iter().map(|c| format!("run: {}", shown(c))).collect::<Vec<_>>();
-        assert_eq!(lines(true, false), [INSTALL, FALLBACK, MENU]);
-        assert_eq!(lines(false, false), [INSTALL, MENU]);
-        // set up for Secure Boot: both grub-install lines carry the options, the signatures come after them
-        let (install_sb, fallback_sb) = (format!("{INSTALL}{SB}"), format!("{FALLBACK}{SB}"));
-        assert_eq!(lines(true, true), [install_sb.as_str(), fallback_sb.as_str(), SIGN, MENU]);
-        assert_eq!(lines(false, true), [install_sb.as_str(), SIGN, MENU]);
+        let lines = |f| grub_commands(f).iter().map(|c| format!("run: {}", shown(c))).collect::<Vec<_>>();
+        assert_eq!(lines(true), [INSTALL, FALLBACK, MENU]);
+        assert_eq!(lines(false), [INSTALL, MENU]);
         assert_eq!(shown(&v(&["a b", "it's", ""])), r#"'a b' 'it'\''s' ''"#);
     }
 
-    /// An encrypted system, UEFI, sbctl's keys, nothing else on the EFI partition: open, list, repair GRUB, close.
+    /// An encrypted system on GRUB, UEFI, nothing else on the EFI partition: open, list, repair GRUB, close. sbctl's keys (Secure
+    /// Boot set up by hand) change nothing: GRUB is written as for a start with Secure Boot off, nothing is signed, and the
+    /// session says so, so that Secure Boot is not switched on over unsigned files.
     #[test]
-    fn grub_repaired_on_an_encrypted_disk_with_sbctl() {
+    fn grub_repaired_on_an_encrypted_disk() {
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"]);
         f.dirs.extend([format!("{ROOT}/var/lib/sbctl/keys")]);
         f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
-        f.files.push((format!("{ROOT}{}", sbctl::FILES_JSON), RECORDED.into()));
         f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Labyrinth", "BOOT"])));
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(
@@ -1239,75 +1614,34 @@ mod tests {
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LIST],
                 &DIRS,
-                &[MNT, ESP_MNT, &format!("{INSTALL}{SB}"), &format!("{FALLBACK}{SB}"), SIGN, MENU, UMNT_ESP, UMNT],
+                &[MNT, ESP_MNT, INSTALL, FALLBACK, MENU, UMNT_ESP, UMNT],
                 &RMDIRS,
                 &[CLOSE],
             ])
         );
-        assert!(f.said("its tpm module takes its modules and the kernel") && f.said("sbctl signs it again") && f.said("GRUB is repaired"));
+        assert!(f.said("The system starts through GRUB.") && f.said("GRUB is repaired"));
+        assert!(!f.log.iter().any(|l| l.contains("sbctl")), "nothing signed");
+        assert!(f.said("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off"));
         assert!(f.said("    arch-chroot /run/labyrinth-rescue/root grub-mkconfig -o /boot/grub/grub.cfg"), "shown before the question");
-    }
-
-    /// What sbctl's list holds after an install that wrote the fallback copy (the shape sbctl 0.18 writes).
-    const RECORDED: &str = r#"{"/boot/efi/EFI/Labyrinth/grubx64.efi":{"file":"/boot/efi/EFI/Labyrinth/grubx64.efi","output_file":"/boot/efi/EFI/Labyrinth/grubx64.efi"},"/boot/efi/EFI/BOOT/BOOTX64.EFI":{"file":"/boot/efi/EFI/BOOT/BOOTX64.EFI","output_file":"/boot/efi/EFI/BOOT/BOOTX64.EFI"}}"#;
-
-    /// sbctl's list names a file that is gone (a removed kernel): sign-all exits 1, the menu is still written, and the session
-    /// does not end with a plain "GRUB is repaired".
-    #[test]
-    fn a_failed_sign_all_does_not_stop_the_menu() {
-        let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
-        f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
-        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
-        f.files.push((format!("{ROOT}{}", sbctl::FILES_JSON), RECORDED.into()));
-        f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Labyrinth", "BOOT"])));
-        f.fail.push((SIGN[5..].to_string(), 1));
-        assert_eq!(go(&mut f, &[]), 0);
-        let a = f.acts();
-        assert!(a.contains(&SIGN) && a.contains(&MENU), "{a:?}");
-        assert!(a.iter().position(|l| *l == SIGN) < a.iter().position(|l| *l == MENU));
-        assert!(f.said("sbctl could not sign every file in its list") && f.said("sbctl remove-file FILE"));
-        assert!(f.said("did not sign every file") && !f.said("GRUB is repaired"), "{:#?}", f.out);
-    }
-
-    /// With sbctl's keys the installer's record decides the fallback copy: the EFI partition holds only Labyrinth and BOOT, but
-    /// sbctl's list does not name BOOTX64.EFI, so none is written.
-    #[test]
-    fn no_fallback_copy_when_sbctls_list_does_not_name_it() {
-        let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
-        f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
-        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
-        f.files.push((format!("{ROOT}{}", sbctl::FILES_JSON), r#"{"/boot/efi/EFI/Labyrinth/grubx64.efi":{"file":"/boot/efi/EFI/Labyrinth/grubx64.efi","output_file":"/boot/efi/EFI/Labyrinth/grubx64.efi"}}"#.into()));
+        // sbctl's older folder for its keys, as on a system set up by hand with an older sbctl
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"]);
+        f.dirs.extend([format!("{ROOT}/usr/share/secureboot/keys")]);
         f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Labyrinth", "BOOT"])));
         assert_eq!(go(&mut f, &[]), 0);
-        let mnt = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
-        let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
-        assert_eq!(f.acts(), seq(&[&[&list], &DIRS, &[&mnt, ESP_MNT, &format!("{INSTALL}{SB}"), SIGN, MENU, UMNT_ESP, UMNT], &RMDIRS]));
-        assert!(f.said("/var/lib/sbctl/files.json) does not name it, and only a copy sbctl signed is written again"));
-        assert!(sbctl::files_json_names(RECORDED, FALLBACK_FILE));
+        assert!(f.said("The system has sbctl's Secure Boot keys, but this repair signs nothing"));
     }
 
-    /// The older layout (keys in /usr/share/secureboot/keys, its list elsewhere) was not set up by the installer: not rebuilt.
+    /// btrfs without encryption, the EFI partition shared with Windows: no fallback copy, nothing opened.
     #[test]
-    fn the_older_sbctl_layout_is_not_taken_for_a_set_up_system() {
+    fn grub_repaired_beside_windows() {
         let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
-        f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
-        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new()));
-        assert_eq!(go(&mut f, &[]), 0);
-        let a = f.acts();
-        assert!(a.contains(&INSTALL) && !a.contains(&SIGN), "{a:?}");
-    }
-
-    /// btrfs without encryption, the EFI partition shared with Windows, no sbctl: no fallback copy, nothing signed, nothing opened.
-    #[test]
-    fn grub_repaired_beside_windows_without_sbctl() {
-        let mut f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
-        f.files.push((format!("{ROOT}/usr/bin/sbctl"), String::new())); // installed, but no keys: not used
         f.names.push((format!("{ROOT}/boot/efi/EFI"), v(&["Microsoft", "Labyrinth", "Boot"])));
         assert_eq!(go(&mut f, &[]), 0);
         let mnt = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
         let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
         assert_eq!(f.acts(), seq(&[&[&list], &DIRS, &[&mnt, ESP_MNT, INSTALL, MENU, UMNT_ESP, UMNT], &RMDIRS]));
         assert!(f.said("the EFI partition also holds Microsoft"));
+        assert!(!f.said("Secure Boot keys"), "no keys, nothing to say");
     }
 
     #[test]
@@ -1434,11 +1768,6 @@ mod tests {
             "    cryptsetup open /dev/vda2 labyrinth-root",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root list",
             "    mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root",
-            "    mount /dev/vda1 /run/labyrinth-rescue/root/boot/efi",
-            &format!("    {}{SB}", &INSTALL[5..]),
-            &format!("    {}{SB}", &FALLBACK[5..]),
-            &format!("    {}", &SIGN[5..]),
-            &format!("    {}", &MENU[5..]),
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run N",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --yes N",
             "    arch-chroot /run/labyrinth-rescue/root",
@@ -1448,28 +1777,349 @@ mod tests {
             assert!(f.out.iter().any(|o| o == l), "{l} in {:#?}", f.out);
         }
         assert!(!f.out.iter().any(|l| l.contains("Type yes or no")), "asks nothing");
-        // the repair's lines from the first grub-install to grub-mkconfig, exactly: each note once
-        let from = f.out.iter().position(|l| l.contains("grub-install")).unwrap();
-        let to = f.out.iter().position(|l| l.contains("grub-mkconfig")).unwrap();
+        // the repair for each boot loader, exactly: each note once
+        let at = |l: &str| f.out.iter().position(|o| o == l).unwrap();
+        let inside = |c: &str| format!("    arch-chroot /run/labyrinth-rescue/root {c}");
         assert_eq!(
-            f.out[from..=to],
+            f.out[at("  On systemd-boot:")..at("  On GRUB:")],
             [
-                format!("    {}{SB}", &INSTALL[5..]),
-                "    (--disable-shim-lock --modules=tpm on both grub-install lines only when the system has sbctl's Secure Boot keys)"
-                    .to_string(),
-                format!("    {}{SB}", &FALLBACK[5..]),
-                "    (only when the EFI partition holds no other system, and, with sbctl's keys, sbctl's list names it)".to_string(),
-                format!("    {}", &SIGN[5..]),
-                "    (only when the system has sbctl's Secure Boot keys)".to_string(),
-                format!("    {}", &MENU[5..]),
+                "  On systemd-boot:".to_string(),
+                "    mount /dev/vda1 /run/labyrinth-rescue/root/boot".into(),
+                "    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)".into(),
+                inside("bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no"),
+                "    (only when the EFI partition holds no other system; else systemd-boot's program is copied there as bootctl copies it, with loader/entries.srel when it is missing)".into(),
+                "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi".into(),
+                "    (or of its signed copy, systemd-bootx64.efi.signed, when the system has one)".into(),
+                inside(r"efibootmgr -q -c -d /dev/vda -p 1 -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'"),
+                "    (only when the firmware has no boot entry that starts systemd-boot from this EFI partition)".into(),
+                "    write /boot/loader/loader.conf as the install leaves it: timeout 2, editor no, the linux-cachyos kernel's image by default".into(),
+                "    (only when it is missing or empty)".into(),
+                "    copy /usr/lib/modules/VERSION/vmlinuz to /boot/vmlinuz-KERNEL".into(),
+                "    (only for a kernel whose copy in /boot is missing or is another kernel's)".into(),
+                inside("mkinitcpio -P"),
+                inside("sbctl sign-all"),
+                "    (only when the system has sbctl's Secure Boot keys)".into(),
+                inside("labyrinth-boot-keeper sync"),
+                "    umount -R /run/labyrinth-rescue/root/boot".into(),
             ]
         );
+        assert_eq!(
+            f.out[at("  On GRUB:")..=at("    umount -R /run/labyrinth-rescue/root")],
+            [
+                "  On GRUB:".to_string(),
+                "    mount /dev/vda1 /run/labyrinth-rescue/root/boot/efi".into(),
+                "    (the EFI partition and options the system's /etc/fstab names; it must be on this disk)".into(),
+                format!("    {}", &INSTALL[5..]),
+                format!("    {}", &FALLBACK[5..]),
+                "    (only when the EFI partition holds no other system)".into(),
+                format!("    {}", &MENU[5..]),
+                "    umount -R /run/labyrinth-rescue/root/boot/efi".into(),
+                "    umount -R /run/labyrinth-rescue/root".into(),
+            ]
+        );
+        assert!(!f.out.iter().any(|l| l.contains("--modules=tpm") || l.contains("shim")), "no Secure Boot options for GRUB");
 
         // already open, given by hand: no open or close in the plan
         let mut f = Fake::new(&[luks(true)], &[]);
         assert_eq!(go(&mut f, &["--dry-run", "--device", "/dev/mapper/labyrinth-root"]), 0);
         assert!(!f.out.iter().any(|l| l.contains("cryptsetup")));
         assert_eq!(f.log.len(), 1);
+    }
+
+    /// the installer's /etc/fstab on systemd-boot with the EFI partition at /boot (Erase's layout)
+    const FSTAB_SD: &str = "# written by the installer\n\
+        UUID=b7f3-btrfs / btrfs compress=zstd:1,noatime,subvol=/@ 0 0\n\
+        UUID=b7f3-btrfs /home btrfs compress=zstd:1,noatime,subvol=/@home 0 0\n\
+        UUID=ABCD-1234 /boot vfat umask=0077 0 2\n\
+        /swap/swapfile none swap defaults 0 0\n";
+    /// beside Windows: a boot partition (XBOOTLDR) at /boot, Windows' EFI partition at /efi
+    const FSTAB_BESIDE: &str = "UUID=b7f3-btrfs / btrfs compress=zstd:1,noatime,subvol=/@ 0 0\n\
+        UUID=B007-0003 /boot vfat umask=0077 0 2\n\
+        UUID=ABCD-1234 /efi vfat umask=0077 0 2\n";
+    const XBOOTLDR: &str = r#"{"name":"/dev/vda3","type":"part","fstype":"vfat","parttype":"bc13c2ff-59e6-4262-a352-b275fd6f7172","uuid":"B007-0003","partuuid":"0a0b0c0d-03","label":"BOOT","size":"1G"}"#;
+
+    const BOOT_MNT: &str = "run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/boot";
+    const UMNT_BOOT: &str = "run: umount -R /run/labyrinth-rescue/root/boot";
+    const BOOTCTL: &str = "run: arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no";
+    const MKINITCPIO: &str = "run: arch-chroot /run/labyrinth-rescue/root mkinitcpio -P";
+    const KEEPER: &str = "run: arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper sync";
+    const ENTRY: &str = r"run: arch-chroot /run/labyrinth-rescue/root efibootmgr -q -c -d /dev/vda -p 1 -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'";
+    const EFIBOOTMGR: &str = "read: efibootmgr";
+
+    /// A system on systemd-boot (it has /etc/kernel/cmdline) with FSTAB and two kernels, each with its copy in /boot.
+    fn sd(lsblk: &[String], answers: &[&str], fstab: &str) -> Fake {
+        let mut f = Fake::new(lsblk, answers);
+        f.files[0].1 = fstab.to_string();
+        f.files.push((format!("{ROOT}{}", boot::CMDLINE), "quiet root=UUID=b7f3-btrfs rootflags=subvol=@ rw\n".into()));
+        f.kernels = vec![("linux-cachyos".into(), "6.18.1-2-cachyos".into()), ("linux-cachyos-lts".into(), "6.12.9-1-cachyos-lts".into())];
+        for (base, _) in f.kernels.clone() {
+            f.files.push((format!("{ROOT}/boot/vmlinuz-{base}"), String::new()));
+        }
+        let esp = boot::esp_in(fstab);
+        f.files.push((format!("{ROOT}{esp}/loader/loader.conf"), "timeout 2\n".into()));
+        f.files.push((format!("{ROOT}{esp}/loader/entries.srel"), "type1\n".into()));
+        f
+    }
+
+    /// efibootmgr's list (efibootmgr 18): Windows' boot manager, and an entry that starts systemd-boot from the EFI partition
+    /// with PARTUUID
+    fn listed(partuuid: &str) -> String {
+        format!(
+            "BootCurrent: 0001\nTimeout: 1 seconds\nBootOrder: 0001,0000\n\
+             Boot0000* Windows Boot Manager\tHD(1,GPT,0a0b0c0d-01,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n\
+             Boot0001* Labyrinth\tHD(1,GPT,{partuuid},0x800,0x32000)/\\EFI\\systemd\\systemd-bootx64.efi\n"
+        )
+    }
+
+    /// An encrypted system on systemd-boot with its EFI partition at /boot and Secure Boot set up, after loader.conf, a kernel's
+    /// copy and the firmware's entry were lost (the entry the firmware lists starts systemd-boot from another disk's EFI
+    /// partition): everything inside the system, in the installer's order.
+    #[test]
+    fn systemd_boot_repaired_on_its_own_efi_partition() {
+        let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+        f.files.retain(|(p, _)| !p.ends_with("/loader/loader.conf") && !p.ends_with("/vmlinuz-linux-cachyos-lts"));
+        f.files.push((format!("{ROOT}{PROGRAM_SIGNED}"), String::new()));
+        f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
+        f.names.push((format!("{ROOT}/boot/EFI"), v(&["BOOT", "systemd", "Linux"])));
+        f.efibootmgr = listed("6a7b8c9d-01");
+        assert_eq!(go(&mut f, &[]), 0);
+        assert_eq!(
+            f.log,
+            seq(&[
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LIST],
+                &DIRS,
+                &[MNT, BOOT_MNT, EFIBOOTMGR, BOOTCTL, ENTRY],
+                &["write /run/labyrinth-rescue/root/boot/loader/loader.conf"],
+                &["copy /run/labyrinth-rescue/root/usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz /run/labyrinth-rescue/root/boot/vmlinuz-linux-cachyos-lts"],
+                &[MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT],
+                &RMDIRS,
+                &[CLOSE],
+            ])
+        );
+        for l in [
+            "The system starts through systemd-boot.",
+            "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
+            "  doing: write /boot/loader/loader.conf as the install leaves it",
+            "the keeper signs the older versions' images, all with the system's own keys",
+            "systemd-boot is repaired",
+        ] {
+            assert!(f.said(l), "{l} in {:#?}", f.out);
+        }
+        assert!(f.said(&format!("    {}", &KEEPER[5..])), "shown before the question");
+        assert!(!f.said("GRUB") && !f.log.iter().any(|l| l.contains("grub")));
+    }
+
+    /// Beside Windows: the boot partition at /boot and Windows' EFI partition at /efi, which also holds Microsoft's folder, so
+    /// systemd-boot's program is copied there (never bootctl, which would replace Windows' fallback copy); the firmware's entry
+    /// for it on this EFI partition is there already; no keys, nothing signed.
+    #[test]
+    fn systemd_boot_beside_windows_is_copied_and_its_entry_kept() {
+        let mut f = sd(&[tree(&format!("{XBOOTLDR},{PLAIN}"))], &["yes", "yes", "no", "no", "no"], FSTAB_BESIDE);
+        f.files.retain(|(p, _)| !p.ends_with("/loader/entries.srel"));
+        f.names.push((format!("{ROOT}/efi/EFI"), v(&["Microsoft", "Boot", "systemd"])));
+        f.efibootmgr = listed("0A0B0C0D-01");
+        assert_eq!(go(&mut f, &[]), 0);
+        let r = "/run/labyrinth-rescue/root";
+        assert_eq!(
+            f.acts(),
+            seq(&[
+                &["rollback: labyrinth-rollback --device /dev/vda2 list"],
+                &DIRS,
+                &[&format!("run: mount -o subvol=@ /dev/vda2 {r}")],
+                &[
+                    &format!("run: mount -t vfat -o umask=0077 /dev/vda3 {r}/boot"),
+                    &format!("run: mount -t vfat -o umask=0077 /dev/vda1 {r}/efi")
+                ],
+                &[&format!("copy {r}/usr/lib/systemd/boot/efi/systemd-bootx64.efi {r}/efi/EFI/systemd/systemd-bootx64.efi")],
+                &[&format!("write {r}/efi/loader/entries.srel"), MKINITCPIO, KEEPER],
+                &[&format!("run: umount -R {r}/efi"), UMNT_BOOT, UMNT],
+                &RMDIRS,
+            ])
+        );
+        assert!(f.said("the EFI partition also holds Microsoft, and bootctl would also replace the firmware's fallback copy"));
+        assert!(f.said("The firmware already has a boot entry that starts systemd-boot from /dev/vda1: it is left as it is."));
+        assert!(f.said("systemd-boot is repaired") && !f.said("Secure Boot keys"));
+        assert_eq!(f.read_file(&format!("{r}/efi/loader/entries.srel")), "type1\n");
+    }
+
+    /// A rollback cut short (or whose putting back failed) leaves the newer kernel's copy in /boot over the system's older
+    /// modules: it is written again from the system's own kernel before mkinitcpio reads its version from it.
+    #[test]
+    fn a_kernel_copy_of_another_kernel_is_written_again() {
+        let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+        f.differ.push(format!("{ROOT}/boot/vmlinuz-linux-cachyos"));
+        f.efibootmgr = listed("0a0b0c0d-01");
+        assert_eq!(go(&mut f, &[]), 0);
+        let copy = "copy /run/labyrinth-rescue/root/usr/lib/modules/6.18.1-2-cachyos/vmlinuz /run/labyrinth-rescue/root/boot/vmlinuz-linux-cachyos";
+        let (at_copy, at_build) = (f.log.iter().position(|l| l == copy), f.log.iter().position(|l| l == MKINITCPIO));
+        assert!(at_copy.is_some() && at_copy < at_build, "{:#?}", f.log);
+        assert!(!f.log.iter().any(|l| l.contains("/boot/vmlinuz-linux-cachyos-lts")), "its own kernel's copy stays");
+    }
+
+    /// A loader.conf that holds nothing (a damaged FAT file system can leave it so) would leave systemd-boot on its own defaults,
+    /// the command-line editor among them: it is written again, as a missing one is.
+    #[test]
+    fn an_empty_loader_conf_is_written_again() {
+        for text in ["", "\n \n", "\0\0\0\0"] {
+            let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+            f.files.retain(|(p, _)| !p.ends_with("/loader/loader.conf"));
+            f.files.push((format!("{ROOT}/boot/loader/loader.conf"), text.into()));
+            f.efibootmgr = listed("0a0b0c0d-01");
+            assert_eq!(go(&mut f, &[]), 0);
+            assert!(f.log.contains(&"write /run/labyrinth-rescue/root/boot/loader/loader.conf".to_string()), "{text:?}: {:#?}", f.log);
+        }
+        let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+        f.efibootmgr = listed("0a0b0c0d-01");
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.log.iter().any(|l| l.ends_with("/loader/loader.conf")), "one with its lines stays");
+    }
+
+    #[test]
+    fn systemd_boot_s_steps() {
+        let steps = |r: &SdBoot| r.steps().iter().map(Step::shown).collect::<Vec<_>>();
+        // an EFI partition at /efi with no other system, beside a boot partition: bootctl names both
+        let r = SdBoot { esp: "/efi".into(), ..SdBoot::default() };
+        assert_eq!(
+            steps(&r),
+            [
+                "arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no",
+                "check that /efi/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi",
+                "arch-chroot /run/labyrinth-rescue/root mkinitcpio -P",
+                "arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper sync",
+            ]
+        );
+        // another system there, the signed copy, every file missing, Secure Boot's keys, no entry in the firmware
+        let r = SdBoot {
+            esp: "/boot".into(),
+            others: v(&["Microsoft"]),
+            signed: true,
+            srel: true,
+            conf: true,
+            kernels: vec![("linux-cachyos".into(), "6.18.1-2-cachyos".into())],
+            keys: true,
+            entry: Some(("/dev/nvme0n1".into(), "1".into())),
+        };
+        assert_eq!(
+            r.steps(),
+            [
+                Step::Copy(PROGRAM_SIGNED.into(), "/boot/EFI/systemd/systemd-bootx64.efi".into()),
+                Step::Write("/boot/loader/entries.srel".into(), "type1\n".into()),
+                Step::Same("/boot/EFI/systemd/systemd-bootx64.efi".into(), PROGRAM_SIGNED.into()),
+                // as soon as the program it names is in place, so no later failure keeps it from being written
+                Step::Run(inside(&["efibootmgr", "-q", "-c", "-d", "/dev/nvme0n1", "-p", "1", "-w", "-L", "Labyrinth", "-l", ENTRY_FILE])),
+                Step::LoaderConf("/boot/loader/loader.conf".into()),
+                Step::Copy("/usr/lib/modules/6.18.1-2-cachyos/vmlinuz".into(), "/boot/vmlinuz-linux-cachyos".into()),
+                Step::Run(inside(&["mkinitcpio", "-P"])),
+                Step::Run(inside(&["sbctl", "sign-all"])),
+                Step::Run(inside(&["labyrinth-boot-keeper", "sync"])),
+            ]
+        );
+        assert!(!r.steps().iter().any(|s| s.program() == Some("bootctl")));
+    }
+
+    #[test]
+    fn the_firmware_s_entry_names_this_efi_partition() {
+        assert!(entry_listed(&listed("0a0b0c0d-01"), "0a0b0c0d-01"));
+        assert!(
+            entry_listed(&listed("0A0B0C0D-01").replace(r"systemd\systemd-bootx64.efi", r"SYSTEMD\SYSTEMD-BOOTX64.EFI"), "0a0b0c0d-01"),
+            "without case"
+        );
+        assert!(!entry_listed(&listed("6a7b8c9d-01"), "0a0b0c0d-01"), "systemd-boot from another EFI partition");
+        assert!(!entry_listed(&listed("0a0b0c0d-01"), ""), "an unknown partition");
+        assert!(!entry_listed("BootOrder: 0001 0a0b0c0d-01 \\EFI\\systemd\\systemd-bootx64.efi\n", "0a0b0c0d-01"), "only Boot#### lines");
+        assert!(!entry_listed("Boot0003* Labyrinth\tHD(1,GPT,0a0b0c0d-01)/\\EFI\\Labyrinth\\grubx64.efi\n", "0a0b0c0d-01"), "GRUB's");
+        assert_eq!(part_number("/dev/vda1").as_deref(), Some("1"));
+        assert_eq!(part_number("/dev/nvme0n1p12").as_deref(), Some("12"));
+        assert_eq!(part_number("/dev/sda"), None);
+    }
+
+    /// sign-all exits 1 (a file in sbctl's list is gone): the keeper still follows, and the session does not end with a plain
+    /// "repaired". The keeper's failure and the firmware entry's are notes too. A bootctl that did nothing, a failed copy or a
+    /// failed mkinitcpio stops what follows, but the firmware's entry was written before them.
+    #[test]
+    fn systemd_boot_s_failures() {
+        let go_sd = |fail: Option<(&str, i32)>, edit: &dyn Fn(&mut Fake)| {
+            let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
+            f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
+            if let Some((c, code)) = fail {
+                f.fail.push((c.to_string(), code));
+            }
+            edit(&mut f);
+            assert_eq!(go(&mut f, &[]), 0, "the session goes on to the next question");
+            f
+        };
+        let after = |f: &Fake, l: &str| f.acts().into_iter().skip_while(|a| *a != l).skip(1).map(str::to_string).collect::<Vec<_>>();
+        let f = go_sd(Some((&SIGN[5..], 1)), &|_| {});
+        assert_eq!(after(&f, SIGN), [KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert!(f.said("sbctl could not sign every file in its list (exit code 1)") && f.said("sbctl remove-file FILE"));
+        assert!(f.said("did not sign every file") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
+
+        let f = go_sd(Some((&KEEPER[5..], 1)), &|_| {});
+        assert_eq!(after(&f, KEEPER), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert!(f.said("older versions' entries could not all be made") && f.said("systemd-boot is repaired"));
+
+        // the firmware's entry that cannot be written is said; the images are built and the summary comes all the same
+        let f = go_sd(Some((&ENTRY[5..], 1)), &|_| {});
+        assert_eq!(after(&f, ENTRY), [MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert!(f.said("  the firmware's boot entry could not be written (exit code 1); going on"));
+        assert!(f.said("systemd-boot is repaired") && f.said("The firmware has no boot entry for systemd-boot on this EFI partition"));
+
+        // in a chroot bootctl may exit 0 having done nothing
+        let f = go_sd(None, &|f| f.differ.push(format!("{ROOT}/boot/EFI/systemd/systemd-bootx64.efi")));
+        assert_eq!(after(&f, BOOTCTL), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert!(f.said(
+            "that failed (/boot/EFI/systemd/systemd-bootx64.efi is missing, or is not a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi)"
+        ));
+        assert!(!f.said("systemd-boot is repaired"));
+
+        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|_| {});
+        assert_eq!(after(&f, MKINITCPIO), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert!(f.said("that failed (exit code 1), so what follows it was not run"));
+        assert!(f.acts().iter().position(|a| *a == ENTRY) < f.acts().iter().position(|a| *a == MKINITCPIO), "the entry is there");
+
+        let f = go_sd(Some(("copy /run/labyrinth-rescue/root/usr/lib/modules/", 1)), &|f| {
+            f.files.retain(|(p, _)| !p.ends_with("vmlinuz-linux-cachyos"))
+        });
+        assert!(!f.acts().contains(&MKINITCPIO) && f.said("that failed (/run/labyrinth-rescue/root/boot/vmlinuz-linux-cachyos: no room)"));
+
+        // the older layout (keys in /usr/share/secureboot/keys) was not set up by the installer: nothing signed
+        let f = go_sd(None, &|f| {
+            f.dirs.clear();
+            f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
+        });
+        assert!(f.acts().contains(&MKINITCPIO) && !f.acts().contains(&SIGN));
+    }
+
+    /// The boot partitions as the system's /etc/fstab names them: a boot partition must be there beside an EFI partition at
+    /// /efi; without a line for /boot on Erase's layout this disk's EFI partition goes there; a "/" at a mount point's end
+    /// does not count.
+    #[test]
+    fn systemd_boot_s_partitions() {
+        let mut f =
+            sd(&[plain()], &["yes", "no", "no", "no"], "UUID=b7f3-btrfs / btrfs subvol=/@ 0 0\nUUID=ABCD-1234 /efi vfat umask=0077 0 2\n");
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.said("names its EFI partition at /efi but no boot partition at /boot"));
+        assert!(!f.log.iter().any(|l| l.contains("vfat") || l.contains("bootctl")), "{:?}", f.log);
+
+        let mut f = sd(&[plain()], &["yes", "no", "no", "no", "no"], "UUID=b7f3-btrfs / btrfs subvol=/@ 0 0\n");
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.said("The system's /etc/fstab names no EFI partition; this disk's is /dev/vda1."));
+        assert!(f.acts().contains(&"run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/boot"));
+        assert!(f.said("    arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/boot --variables=no"));
+
+        let fstab = FSTAB_BESIDE.replace(" /efi ", " /efi/ ").replace(" /boot ", " /boot/ ");
+        let mut f = sd(&[tree(&format!("{XBOOTLDR},{PLAIN}"))], &["yes", "no", "no", "no", "no"], &fstab);
+        assert_eq!(go(&mut f, &[]), 0);
+        let mounts: Vec<&str> = f.acts().into_iter().filter(|a| a.contains("vfat")).collect();
+        assert_eq!(
+            mounts,
+            [
+                "run: mount -t vfat -o umask=0077 /dev/vda3 /run/labyrinth-rescue/root/boot",
+                "run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/efi"
+            ]
+        );
+        assert!(f.said("onto its EFI partition (/efi)") && f.said("--esp-path=/efi --boot-path=/boot"));
     }
 
     #[test]
@@ -1513,6 +2163,15 @@ mod tests {
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no", "no", "no", "yes"]);
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(f.acts(), [OPEN, LIST, CLOSE, "run: systemctl reboot"]);
+
+        // Ctrl+C while mkinitcpio runs on systemd-boot: nothing after it, unmounted, closed, 130
+        let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes"], FSTAB_SD);
+        f.ctrl_c_at = Some(MKINITCPIO[5..].to_string());
+        assert_eq!(go(&mut f, &[]), 130);
+        assert_eq!(
+            f.acts(),
+            seq(&[&[OPEN, LIST], &DIRS, &[MNT, BOOT_MNT, BOOTCTL, ENTRY, MKINITCPIO, UMNT_BOOT, UMNT], &RMDIRS, &[CLOSE]])
+        );
     }
 
     #[test]

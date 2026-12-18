@@ -11,6 +11,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
 
 static PROG: OnceLock<&'static str> = OnceLock::new();
@@ -43,7 +44,9 @@ fn not_started(name: &OsStr, e: &io::Error, err: Io) -> i32 {
     let code = if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 };
     if err == Io::Inherit {
         let why = if code == 127 { "command not found".to_string() } else { e.to_string() };
-        eprintln!("{}: {}: {why}", prog(), name.to_string_lossy());
+        // never eprintln!, which ends the program when standard error is a terminal that is gone (EIO): a rollback that must
+        // finish or put the previous system back calls this
+        let _ = writeln!(io::stderr(), "{}: {}: {why}", prog(), name.to_string_lossy());
     }
     code
 }
@@ -63,6 +66,17 @@ fn command<S: AsRef<OsStr>>(argv: &[S]) -> Command {
 pub fn run<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
     let _ = io::stdout().flush();
     match command(argv).stdout(stdio(out)).stderr(stdio(err)).status() {
+        Ok(st) => code_of(st),
+        Err(e) => not_started(argv[0].as_ref(), &e, err),
+    }
+}
+
+/// `run` in a process group of its own, so that what the terminal sends its foreground group (Ctrl+C, the SIGHUP of a closed
+/// terminal) never reaches it: for a step that must not be cut short once the program has caught those (`catch_signals`),
+/// because a program ended after its work was done (a subvolume made or deleted) would report a failure that is not one.
+pub fn run_alone<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
+    let _ = io::stdout().flush();
+    match command(argv).process_group(0).stdout(stdio(out)).stderr(stdio(err)).status() {
         Ok(st) => code_of(st),
         Err(e) => not_started(argv[0].as_ref(), &e, err),
     }
@@ -253,6 +267,39 @@ pub fn which(name: &str) -> Option<String> {
 
 pub fn have(name: &str) -> bool {
     which(name).is_some()
+}
+
+// ---- Ctrl+C and the other ends, for a program that must clean up or undo what it started
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, AtomicOrdering::SeqCst);
+}
+
+/// From now on Ctrl+C, a closed terminal (SIGHUP), SIGTERM and SIGQUIT only set a flag (`interrupted`): the program cleans up
+/// or undoes what it started, and stops. No SA_RESTART, so a read waiting for an answer ends with EINTR. A program started
+/// meanwhile gets the default handling back (exec resets caught signals), so one in the terminal's process group still ends at
+/// Ctrl+C, and its failure is seen. The rescue and labyrinth-rollback (which the rescue runs in its own process) share it.
+pub fn catch_signals() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+            libc::sigaction(s, &sa, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Whether one of `catch_signals`' signals came.
+pub fn interrupted() -> bool {
+    STOP.load(AtomicOrdering::SeqCst)
+}
+
+/// One that came is answered: `interrupted` is false again.
+pub fn forget_interrupt() {
+    STOP.store(false, AtomicOrdering::SeqCst);
 }
 
 // ---- tests of files, as [[ ]] does them
@@ -695,6 +742,40 @@ pub fn os(b: &[u8]) -> &OsStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_run_alone_has_a_process_group_of_its_own() {
+        // its group is its own number: what the terminal sends this program's group never reaches it
+        let own = ["sh", "-c", r#"read -r pid comm state ppid pgrp rest </proc/$$/stat; [ "$pgrp" = "$$" ]"#];
+        assert_eq!(run_alone(&own, Io::Null, Io::Null), 0);
+        assert_ne!(run(&own, Io::Null, Io::Null), 0, "run keeps it in this program's group");
+    }
+
+    /// Run on its own (`a_program_not_started_is_said_even_where_standard_error_fails` starts it, with standard error on
+    /// /dev/full): saying that a program cannot be started does not end this one.
+    #[test]
+    fn a_program_not_started_with_standard_error_failing() {
+        if std::env::var_os("LABYRINTH_TEST_STDERR_FULL").is_none() {
+            return;
+        }
+        assert_eq!(run(&["/nonexistent/labyrinth-test-program"], Io::Null, Io::Inherit), 127);
+        assert_eq!(run_alone(&["/nonexistent/labyrinth-test-program"], Io::Null, Io::Inherit), 127);
+    }
+
+    #[test]
+    fn a_program_not_started_is_said_even_where_standard_error_fails() {
+        // writes to /dev/full fail (ENOSPC), as writes to a terminal that is gone fail (EIO): eprintln! would panic there
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sh::tests::a_program_not_started_with_standard_error_failing", "--nocapture", "--test-threads=1"])
+            .env("LABYRINTH_TEST_STDERR_FULL", "1")
+            .stdout(Stdio::piped())
+            .stderr(full)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{}: {said}", out.status);
+    }
 
     #[test]
     fn installed_packages_from_one_query() {

@@ -18,8 +18,9 @@ scriptlets.
 | `.install` scriptlets: labyrinth-keyring, labyrinth-sudo-rs, labyrinth-tools, limbo-git and the fonts | sh | pacman runs scriptlets with bash; they call pacman-key, fc-cache, systemctl, visudo (sudo-rs: keeps a system's sudoers readable) and, in labyrinth-tools, `labyrinth-os-release` and `labyrinth-bluetooth-privacy` |
 | `profile/profiledef.sh` | bash | archiso's format |
 | `profile/airootfs/etc/profile.d/labyrinth-path.sh` | sh | read by every login shell |
-| Pacman hooks (`60-labyrinth-nosuid-*.hook`, `61-labyrinth-proton-perms.hook`, labyrinth-tools' `labyrinth-bluetooth-privacy.hook` and `labyrinth-fwupd-secure-boot.hook` and `labyrinth-fwupd-secure-boot-remove.hook`) | pacman's format | each names one program by argv (`chmod`, `labyrinth-bluetooth-privacy`, `labyrinth-fwupd-secure-boot --remove`); no shell |
+| Pacman hooks (`60-labyrinth-nosuid-*.hook`, `61-labyrinth-proton-perms.hook`, labyrinth-tools' `labyrinth-bluetooth-privacy.hook`, `labyrinth-fwupd-secure-boot.hook`, `labyrinth-fwupd-secure-boot-remove.hook`, `80-labyrinth-uki-preset.hook` and `00-labyrinth-rollback-hold.hook`) | pacman's format | each names one program by argv (`chmod`, `labyrinth-bluetooth-privacy`, `labyrinth-fwupd-secure-boot --remove`, `labyrinth-boot-keeper preset`, `labyrinth-boot-keeper hold`); no shell |
 | The mkinitcpio hooks (`profile/airootfs/usr/lib/initcpio/install/labyrinth-gpu-firmware`, `labyrinth-kms`) | bash | mkinitcpio sources its hooks |
+| The mkinitcpio settings that add or swap a hook (`profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-gpu-firmware.conf`, `zz-labyrinth-kms.conf`, `labyrinth-snapshot-volatile.conf`) | bash | mkinitcpio sources its settings; each looks at `HOOKS` first |
 | Command lines a person writes: the distress password's "Run commands" | sh | the shell is the feature; everything the computer itself supplies goes by argv |
 | `scripts/windows/Reset-UsbDrive.ps1` and `.cmd` | PowerShell | runs on Windows, to reset a USB stick |
 
@@ -27,8 +28,6 @@ scriptlets.
 
 None of these runs as a service.
 
-- `profile/airootfs/usr/share/labyrinth/grub-evodevo/install.sh`: the boot menu theme's own installer (vendored, MIT, sh), run
-  as root by `labyrinth-grub-theme` at install.
 - `profile/airootfs/usr/local/bin/livecd-sound`: archiso's sound helper for the boot entry with speech (vendored,
   GPL-3.0-or-later, bash), run as root by archiso's two units on the live medium only, when it was started with that entry.
 - The build and release tooling, run by hand: `scripts/build.sh`, `release.sh`, `release-check.sh`, `system-files.sh`,

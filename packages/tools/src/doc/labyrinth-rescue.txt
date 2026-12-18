@@ -6,6 +6,11 @@ labyrinth-rescue: put an installed Labyrinth OS right from the Labyrinth USB sti
            --console (the rescue console's: at the end it waits for Enter, then its service starts it again)
 
 It finds the installed system's partition and opens it with the disk password when it is encrypted, shows the snapshots,
-repairs GRUB as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a shell inside
-the system. On every way out, Ctrl+C included, it unmounts what it mounted and closes what it opened. The boot menu's
-Rescue entries start it on the first console; docs/RESCUE.md in the Labyrinth OS repository says more.
+repairs the boot loader as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a
+shell inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot
+(a system with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry when it has none,
+loader.conf when it is missing or empty, each kernel's copy in /boot when it is missing or another kernel's, mkinitcpio -P,
+sbctl sign-all when the system has sbctl's keys and labyrinth-boot-keeper sync; on GRUB grub-install and grub-mkconfig,
+unsigned (for a start with Secure Boot off). On every way out, Ctrl+C included, it unmounts what it mounted and closes what it
+opened. The boot menu's Rescue entries start it on the first console; docs/RESCUE.md in the Labyrinth OS repository says
+more.

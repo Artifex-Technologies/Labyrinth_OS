@@ -1,0 +1,20 @@
+[Unit]
+Description=Labyrinth: the boot menu stays hidden at the next start, since this one reached the login screen
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# loader.conf shows the menu for 2 s; each start that gets this far hides it for the next start only (one firmware variable),
+# so after a start that never got here the menu shows. Only on a system that starts through systemd-boot, and never in an
+# older version started from the boot menu: the next start then shows the menu again
+ConditionPathExists=/etc/kernel/cmdline
+ConditionKernelCommandLine=!systemd.volatile=overlay
+After=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bootctl set-timeout-oneshot menu-hidden
+# it writes one of systemd-boot's EFI variables, nothing else
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical.target

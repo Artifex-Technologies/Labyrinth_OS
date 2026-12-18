@@ -8,10 +8,11 @@ screens, the installer and the rest are documented there ([built-in apps](https:
 
 ## What stays in this repository
 
-The operating system: the ISO profile, the install steps and the first boot, the boot menu and boot screen themes, the games
-setup, the Sarina, Heimdall and Limbo setup, Labyrinth's own programs (`packages/tools`), the package recipes and the package
-repository, and the security parts that belong to the OS rather than the desktop: the distress password's helper and PAM
-module (`packages/distress`, `packages/distress-pam`; [DISTRESS_PASSWORD.md](DISTRESS_PASSWORD.md)). Settings shows the
+The operating system: the ISO profile, the install steps and the first boot, what keeps the system starting after the
+install (the boot menu's older versions, the rollback and the rescue; [RESCUE.md](RESCUE.md)), the boot screen's theme, the
+games setup, the Sarina, Heimdall and Limbo setup, Labyrinth's own programs (`packages/tools`), the package recipes and the
+package repository, and the security parts that belong to the OS rather than the desktop: the distress password's helper and
+PAM module (`packages/distress`, `packages/distress-pam`; [DISTRESS_PASSWORD.md](DISTRESS_PASSWORD.md)). Settings shows the
 distress password page only when that helper is installed.
 
 ## How the two fit together

@@ -45,19 +45,15 @@ python
 git
 rsync
 squashfs-tools
-grub
-librsvg
-os-prober
 ntfs-3g
 ntfsprogs
 efibootmgr
-grub-btrfs
 arch-install-scripts
-inotify-tools
 inetutils
 dosfstools
 zram-generator
 mkinitcpio
+binutils
 mkinitcpio-archiso
 memtest86+-efi
 espeakup
@@ -187,7 +183,6 @@ jdk21-openjdk
 nodejs
 npm
 bubblewrap
-binutils
 sarina-git
 # component: heimdall
 clamav
