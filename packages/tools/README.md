@@ -29,6 +29,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-gaming`, `steam_playall` | are Steam and Proton installed and working; Steam Play for all titles ([PROTON_GAMES.md](../../docs/PROTON_GAMES.md)) | `gaming.rs`, `playall.rs` |
 | `labyrinth-bluetooth-privacy` | `Privacy = device` in BlueZ's `main.conf`, from the scriptlet and `hooks/labyrinth-bluetooth-privacy.hook` | `bt_privacy.rs` |
 | `labyrinth-fwupd-secure-boot` | fwupd's EFI program signed with the Secure Boot keys, with fwupd told to start it without shim, when the keys are there; run by two pacman hooks: once fwupd-efi's program is installed (`hooks/labyrinth-fwupd-secure-boot.hook`) and, with `--remove`, before it is removed (`hooks/labyrinth-fwupd-secure-boot-remove.hook`) ([INSTALLER.md](../../docs/INSTALLER.md#secure-boot)) | `fwupd_secure_boot.rs` |
+| `labyrinth-boot-keeper`, `labyrinth-boot-generator` | on a system that starts through systemd-boot: an entry in the boot menu, with its own unified kernel image per kernel, for each of the two newest snapshots from before an update (`sync`, run by `units/system/labyrinth-boot-keeper.path` when `/.snapshots` changes); each new kernel's unified kernel image preset (`preset`, run by `hooks/80-labyrinth-uki-preset.hook` before mkinitcpio's own hook); in an older version started from the menu, the restart of a hibernated system instead (`guard`, `labyrinth-boot-guard.service`) and `/boot` and `/efi` mounted read-only (the generator). On GRUB they do nothing ([CONTRACTS.md](../../docs/CONTRACTS.md)) | `boot_keeper.rs`, `boot.rs` |
 | `labyrinth-notify-activate` | starts the panel when a notification arrives before it is up | `small.rs` |
 | `labyrinth-os-release` | the system version in `/etc/os-release`, from the scriptlet ([VERSIONING.md](../../docs/VERSIONING.md)) | `os_release.rs` |
 | `ipconfig` | Windows' `ipconfig`, from `ip` and NetworkManager | `ipconfig.rs` |
@@ -39,7 +40,14 @@ run other programs share: every program is started by argv, never through a shel
 stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pycompat` is a copy of Yggdrasil's
 `packages/pycompat`.
 
-`units/` holds the services and timers the package installs (user and system), `hooks/` the pacman hooks.
+`src/boot.rs` holds what the boot programs share on a system that starts through systemd-boot: which boot loader a system
+uses, the kernel command line merged as mkinitcpio merges it, the unified kernel image preset, and unified kernel images
+built by its own PE writer (`src/boot/pe.rs`: systemd's stub with the sections after it, laid out as ukify lays them out,
+so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written beside their
+place, synced and renamed into it.
+
+`units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
+the repository's `tests/test_boot_keeper.py` checks the boot keeper's units, hook and package lines.
 
 ## Building and testing
 

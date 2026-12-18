@@ -1,0 +1,10 @@
+labyrinth-boot-keeper: the boot menu's older versions on a system that starts through systemd-boot.
+
+  labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest snapshots
+                                 from before an update (the fresh-install snapshot fills in); entries no longer wanted go
+  labyrinth-boot-keeper preset   a unified kernel image preset for each installed kernel that has none (the pacman hook)
+  labyrinth-boot-keeper guard    in an older version started from the boot menu: when the system was hibernated, start it
+                                 again instead (labyrinth-boot-guard.service)
+
+On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
+menu, sync and preset change nothing. Run as root.

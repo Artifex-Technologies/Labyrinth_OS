@@ -174,6 +174,17 @@ path = "src/bin/labyrinth-bluetooth-privacy.rs"
 name = "labyrinth-fwupd-secure-boot"
 path = "src/bin/labyrinth-fwupd-secure-boot.rs"
 
+# the boot menu's older versions on systemd-boot (src/boot_keeper.rs): run by its path unit on /.snapshots, by a pacman hook
+# (preset) and by labyrinth-boot-guard.service (guard)
+[[bin]]
+name = "labyrinth-boot-keeper"
+path = "src/bin/labyrinth-boot-keeper.rs"
+
+# a systemd generator (installed in /usr/lib/systemd/system-generators): /boot and /efi read-only in an older version
+[[bin]]
+name = "labyrinth-boot-generator"
+path = "src/bin/labyrinth-boot-generator.rs"
+
 [dependencies]
 libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
