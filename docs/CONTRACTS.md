@@ -149,7 +149,10 @@ tell the other side.
   read-only and the keeper changes nothing. `labyrinth-boot-keeper preset` (a pacman hook, before mkinitcpio's) writes
   `/etc/mkinitcpio.d/<pkgbase>.preset` for a kernel that has none: `default_uki="/boot/EFI/Linux/<id>-<pkgbase>.efi"`,
   `default_image="/var/lib/labyrinth/boot/initramfs-<pkgbase>.img"` (a folder only root reads), `ALL_kver="/boot/vmlinuz-<pkgbase>"`
-  and `default_options="--no-ukify"`. On a system that starts through GRUB the keeper writes nothing.
+  and `default_options="--no-ukify"`. A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
+  before the transaction (its version changed, or it was removed and is installed again) gets that file back as its preset
+  instead, so the preset a kernel had stays and no `.pacsave` is left. On a system that starts through GRUB the keeper writes
+  nothing.
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
   by their `sort-key` and the files their `uki` lines name, and checks the presets.
 - **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`; on a system, from `labyrinth-tools`:
