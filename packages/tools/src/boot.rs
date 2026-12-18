@@ -424,11 +424,16 @@ pub fn esp_in(fstab: &str) -> &'static str {
     }
 }
 
-/// loader.conf as the install leaves it on a system with the ID: the menu shown for 2 s (a start that reaches the login
-/// screen hides it for the next one, labyrinth-boot-menu.service), no editor for the command line, and the main kernel's UKI
-/// started by default, so that which kernel starts is never decided by the files' names.
+/// loader.conf as the install leaves it on a system with the ID: the menu hidden (a key held while the computer starts shows
+/// it), no editor for the command line, and the main kernel's UKI started by default, so that which kernel starts is never
+/// decided by the files' names. The menu shows for 2 s at the start after one that did not reach the login screen, through
+/// systemd-boot's one-shot timeout, which the loader removes when it reads it: the start-up image sets it to 2 s early in
+/// every start (labyrinth-boot-menu-initrd.service), a start that reaches the login screen removes it again
+/// (labyrinth-boot-menu.service), and labyrinth-install-bootfinish sets it for the first start. Nothing of Labyrinth's sets
+/// the persistent LoaderConfigTimeout, which every systemd-boot on the computer would read, the USB stick's too: this file
+/// alone hides the menu, and after a firmware reset it still does.
 pub fn loader_conf(id: &str) -> String {
-    format!("timeout 2\neditor no\ndefault {id}-{MAIN_KERNEL}.efi\n")
+    format!("timeout menu-hidden\neditor no\ndefault {id}-{MAIN_KERNEL}.efi\n")
 }
 
 /// Writes loader.conf (`loader_conf`) whole on the EFI partition of the system at ROOT; the file's path.
@@ -894,7 +899,7 @@ mod tests {
 
     #[test]
     fn loader_conf_goes_onto_the_efi_partition() {
-        assert_eq!(loader_conf("labyrinth"), "timeout 2\neditor no\ndefault labyrinth-linux-cachyos.efi\n");
+        assert_eq!(loader_conf("labyrinth"), "timeout menu-hidden\neditor no\ndefault labyrinth-linux-cachyos.efi\n");
         assert_eq!(loader_default(&loader_conf("labyrinth")).as_deref(), Some("labyrinth-linux-cachyos.efi"));
         assert_eq!(loader_default("default a.efi\n  default\tlabyrinth-*.efi \n#default c.efi\n").as_deref(), Some("labyrinth-*.efi"));
         assert_eq!(loader_default("timeout 2\ndefault\n"), None);

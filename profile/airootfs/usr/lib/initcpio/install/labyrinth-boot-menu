@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# labyrinth-boot-menu: the start-up image's half of the hidden boot menu, on a system that starts through systemd-boot.
+# loader.conf hides the menu; early in every start, labyrinth-boot-menu-initrd.service, which this puts in the image, sets
+# systemd-boot's one-shot timeout to 2 s, and labyrinth-boot-menu.service removes it again once the start reaches the login
+# screen, so a start that never gets that far leaves it for the next one, which shows the menu for 2 s. The unit
+# is this hook's own (labyrinth-system-files ships both), kept in /usr/lib/initcpio/labyrinth and nowhere in the system's own
+# units: it runs in the image only, and a new version of anything under /usr/lib/initcpio makes mkinitcpio's pacman hook build
+# every image again, so no image keeps an older copy. It asks for nothing else of the image but bootctl. Added by
+# /etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf to an image built with the systemd hook.
+
+build() {
+    local unit=labyrinth-boot-menu-initrd.service
+    add_file "/usr/lib/initcpio/labyrinth/$unit" "/usr/lib/systemd/system/$unit"
+    add_symlink "/usr/lib/systemd/system/initrd.target.wants/$unit" "/usr/lib/systemd/system/$unit"
+    add_binary /usr/bin/bootctl
+}
+
+help() {
+    cat <<HELPEOF
+Shows systemd-boot's menu for 2 seconds at the next start unless this start reaches the login screen: early in every start
+it sets systemd-boot's one-shot timeout, which labyrinth-boot-menu.service removes once a start gets there.
+HELPEOF
+}
