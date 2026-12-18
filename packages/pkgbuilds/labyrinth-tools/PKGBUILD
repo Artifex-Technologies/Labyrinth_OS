@@ -68,8 +68,11 @@ package() {
            labyrinth-boot-keeper; do
     install -Dm755 "$srcdir/target/release/$b" "$pkgdir/usr/bin/$b"
   done
+  # the user units, and a drop-in that keeps OpenRazer's daemon (labyrinth-install-bootfinish enables it for every account) out
+  # of system accounts such as the login screen's
   for u in labyrinth-scan.service labyrinth-scan.timer labyrinth-scan-watch.service labyrinth-scan-full.service labyrinth-scan-full.timer \
-           labyrinth-appnet-prepare.service labyrinth-appnet-ask-agent.service labyrinth-first-components.service; do
+           labyrinth-appnet-prepare.service labyrinth-appnet-ask-agent.service labyrinth-first-components.service \
+           openrazer-daemon.service.d/10-labyrinth.conf; do
     install -Dm644 "$_src/units/user/$u" "$pkgdir/usr/lib/systemd/user/$u"
   done
   # the optional parts chosen in the installer: at sign-in, and again when the computer comes online (Yggdrasil's target)

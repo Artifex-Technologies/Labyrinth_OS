@@ -1,5 +1,9 @@
 [Unit]
 Description=Scan new files for malware as they arrive (Downloads, mail attachments, drives)
+# enabled for every account (systemctl --global), so it also started in the login screen's greeter, a system account whose
+# home is /: there it could not make /.local and Restart= tried again every 20 s for as long as the login screen ran
+# (LAB-159). People's accounts only
+ConditionUser=!@system
 
 [Service]
 ExecStart=/usr/bin/labyrinth-scan-downloads --watch

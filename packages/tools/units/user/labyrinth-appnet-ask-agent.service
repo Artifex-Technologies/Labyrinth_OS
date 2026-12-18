@@ -1,5 +1,8 @@
 [Unit]
 Description=Labyrinth: notifications that ask whether an app may reach a destination
+# enabled for every account; a question goes only to the account whose app asked, so in a system account such as the login
+# screen's greeter it only stayed running (LAB-159). People's accounts only
+ConditionUser=!@system
 After=graphical-session.target
 
 [Service]
