@@ -47,6 +47,8 @@ for n in 1 2; do
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
 echo grub-old >"$R/@/.snapshots/2/snapshot/boot/grub/x86_64-efi/normal.mod"   # grub-install ran after snapshot 2
+# snap-pac takes a pre snapshot while pacman holds its lock, so snapshot 2 holds the lock file
+mkdir -p "$R/@/.snapshots/2/snapshot/var/lib/pacman" && : >"$R/@/.snapshots/2/snapshot/var/lib/pacman/db.lck"
 info 1 "2026-10-26 22:00:01" "timeline" >"$R/@/.snapshots/1/info.xml"
 info 2 "2026-10-26 23:30:00" "before NVIDIA drivers" pre >"$R/@/.snapshots/2/info.xml"
 truncate -s 400M "$W/disk.img"
@@ -112,11 +114,14 @@ check_rolled() {
   [[ ! -e $b/swap ]] || { echo "swap subvolume left behind"; return 1; }
   check_swap "$m" || return 1
   [[ $(cat "$m/@/boot/grub/x86_64-efi/normal.mod") == grub-now ]] || { echo "grub not carried"; return 1; }
+  [[ ! -e $m/@/var/lib/pacman/db.lck && -f $m/@/.snapshots/2/snapshot/var/lib/pacman/db.lck ]] ||
+    { echo "pacman's lock is in the new system, or gone from the snapshot"; return 1; }
   [[ $(cat "$m/@home/user/vault.md") == "Sarina lives here" ]] || { echo "home touched"; return 1; }
   grep -q "from snapshot 2" "$m/@/.labyrinth-rollback" || { echo "no note"; return 1; }
 }
 look check_rolled || fail "after rollback"
 pass "rollback: snapshot 2 is the system, the old one kept, snapshots moved, GRUB carried over, home untouched"
+pass "rollback: pacman's lock from the snapshot is not in the new system; the snapshot keeps it"
 pass "rollback: the swap subvolume moved into @, swapon takes its file, and the resume offset is the same"
 
 out=$(T status)
@@ -275,6 +280,7 @@ for n in 1 2; do
   sd_system "$s" "linux-cachyos=6.18.$n-1-cachyos"
   mkdir -p "$s/.snapshots"
   echo "snap$n" >"$s/etc/marker"
+  mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as snap-pac takes them
   info "$n" "2026-12-1$n 10:00:00" "pacman -Syu" >"$R2/@/.snapshots/$n/info.xml"
 done
 mkdir -p "$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys"   # Secure Boot keys, and no sbctl to sign with
@@ -318,6 +324,8 @@ k=$(kept @broken-)
 [[ $k == @broken-* ]] || fail "systemd-boot: no system was set aside"
 look2 bash -c '[[ $(cat "$0/@/etc/marker") == snap1 && $(stat -c %i "$0/@/.snapshots") == 256 ]]' ||
   fail "systemd-boot: snapshot 1 is not the system, or the snapshot collection did not move into it"
+look2 bash -c '[[ ! -e $0/@/var/lib/pacman/db.lck && -f $0/@/.snapshots/1/snapshot/var/lib/pacman/db.lck ]]' ||
+  fail "systemd-boot: pacman's lock is in the new system, or gone from the snapshot"
 bget EFI/Linux/labyrinth-linux-cachyos.efi >/dev/null || fail "systemd-boot: no image after the rollback"
 [[ $(head -c 2 "$W/got") == MZ ]] && grep -qaF "kernel 6.18.1-1-cachyos" "$W/got" &&
   grep -qaF "image of linux-cachyos 6.18.1-1-cachyos" "$W/got" && grep -qaF "rootflags=subvol=@ rw" "$W/got" ||
@@ -335,6 +343,7 @@ vmlinuz-linux-cachyos"
 [[ $(bsum "rollback/$k/labyrinth-linux-cachyos.efi") == "$UKI" &&
    $(bget "rollback/$k/vmlinuz-linux-cachyos-lts") == "kernel 6.12.9-1-lts" ]] || fail "systemd-boot: the replaced files changed"
 pass "systemd-boot: rollback: snapshot 1's own image and kernel copy, none for the kernel it lacks, the old ones in /boot/rollback/$k"
+pass "systemd-boot: rollback: pacman's lock from the snapshot is not in the new system; the snapshot keeps it"
 
 T2 undo --yes >"$W/out" 2>"$W/err" || fail "systemd-boot: undo: $(cat "$W/err")"
 grep -qF "linux-cachyos 6.19.0-1-cachyos (put back)" "$W/out" && grep -qF "linux-cachyos-lts 6.12.9-1-lts (put back)" "$W/out" ||
