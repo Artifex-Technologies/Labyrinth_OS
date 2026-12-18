@@ -27,7 +27,10 @@
 //! starts the running system's keeper too.
 //!
 //! `preset` writes the UKI preset (boot::uki_preset) for each installed kernel that has none: a pacman hook runs it after a
-//! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset (no UKI).
+//! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset (no UKI). A
+//! kernel whose preset mkinitcpio's remove hook saved as <kernel>.preset.pacsave before the transaction (its version changed,
+//! or it was removed and is installed again) gets that one back instead, as mkinitcpio's own hook would give it: that hook
+//! finds a preset once this one ran and would leave the .pacsave behind.
 //!
 //! `guard` runs (from labyrinth-boot-guard.service) at the start of a session from a snapshot entry, before the local file
 //! systems are mounted: the session mounts /home, /var/log and /var/cache read-write, on the same file system as the system it
@@ -495,8 +498,9 @@ impl Keeper<'_> {
 // ---- the preset of a new kernel
 
 /// `preset` on the system at ROOT started with CMDLINE, by root (AS_ROOT) or not: the kernels that have no preset each given
-/// the UKI preset, on systemd-boot and outside an older version only. The lines to say, and the exit code: 1 when it must
-/// run as root and does not, or a preset could not be written.
+/// back the one mkinitcpio saved as <kernel>.preset.pacsave, else the UKI preset, on systemd-boot and outside an older
+/// version only. The lines to say, and the exit code: 1 when it must run as root and does not, or a preset could not be put
+/// back or written.
 pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
     match session(root, cmdline) {
         Session::Grub => return (vec![], 0),
@@ -507,7 +511,22 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
     let mut said = vec![];
     let mut code = 0;
     for (base, _) in boot::kernels(root) {
-        if sh::exists(&at(root, &format!("{}/{base}.preset", boot::PRESETS))) {
+        let preset = at(root, &format!("{}/{base}.preset", boot::PRESETS));
+        if sh::exists(&preset) {
+            continue;
+        }
+        // mkinitcpio's remove hook saved the kernel's own preset before the transaction (its version changed, or it was
+        // removed and is installed again): back in place, as mkinitcpio's install hook would put it, which then finds a
+        // preset and leaves the .pacsave
+        let saved = format!("{preset}.pacsave");
+        if sh::exists(&saved) {
+            match fs::rename(&saved, &preset) {
+                Ok(()) => said.push(format!("put back the preset mkinitcpio saved for {base} ({base}.preset.pacsave)")),
+                Err(e) => {
+                    said.push(format!("the preset for {base} could not be put back from {base}.preset.pacsave: {e}"));
+                    code = 1;
+                }
+            }
             continue;
         }
         match boot::uki_preset(root, &base) {

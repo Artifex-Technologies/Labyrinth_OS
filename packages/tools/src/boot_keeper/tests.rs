@@ -520,6 +520,39 @@ fn a_new_kernel_gets_the_uki_preset_and_its_image_folder() {
 }
 
 #[test]
+fn a_kernel_keeps_its_preset_across_a_version_change() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")]);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    let preset = |base: &str| at(&root, &format!("/etc/mkinitcpio.d/{base}.preset"));
+    assert_eq!(presets(&root, NORMAL, true).1, 0);
+    let ours = fs::read_to_string(preset("linux-cachyos")).unwrap();
+    let changed = fs::read_to_string(preset("linux-cachyos-lts")).unwrap() + "default_options=\"--no-ukify -S autodetect\"\n";
+    // both kernels updated to a new version: mkinitcpio's remove hook saved each preset (it differs from mkinitcpio's stock
+    // one) as .pacsave before the transaction, the lts one as a person changed it
+    fs::rename(preset("linux-cachyos"), preset("linux-cachyos") + ".pacsave").unwrap();
+    fs::remove_file(preset("linux-cachyos-lts")).unwrap();
+    put(&root, "/etc/mkinitcpio.d/linux-cachyos-lts.preset.pacsave", changed.as_bytes());
+    let modules = at(&root, "/usr/lib/modules");
+    fs::rename(format!("{modules}/6.18.1-2-cachyos"), format!("{modules}/6.18.2-1-cachyos")).unwrap();
+    fs::rename(format!("{modules}/6.12.9-1-lts"), format!("{modules}/6.12.10-1-lts")).unwrap();
+    let (said, code) = presets(&root, NORMAL, true);
+    assert_eq!(tree(&at(&root, boot::PRESETS)), ["linux-cachyos-lts.preset", "linux-cachyos.preset"], "no .pacsave stays");
+    assert_eq!(code, 0);
+    assert_eq!(
+        said,
+        [
+            "put back the preset mkinitcpio saved for linux-cachyos (linux-cachyos.preset.pacsave)",
+            "put back the preset mkinitcpio saved for linux-cachyos-lts (linux-cachyos-lts.preset.pacsave)"
+        ]
+    );
+    assert_eq!(fs::read_to_string(preset("linux-cachyos")).unwrap(), ours);
+    assert_eq!(fs::read_to_string(preset("linux-cachyos-lts")).unwrap(), changed, "the person's preset is the one in use");
+    assert_eq!(presets(&root, NORMAL, true), (vec![], 0), "nothing left to do");
+}
+
+#[test]
 fn the_generator_and_the_guard_act_only_in_an_older_version_on_systemd_boot() {
     let t = TempDir::new();
     let root = t.p("root");
