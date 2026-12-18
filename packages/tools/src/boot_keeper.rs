@@ -50,7 +50,7 @@
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
 //! (`generator_main`) mounts /boot and /efi read-only there. `sync` and `guard` exit 0 also when they could not do their work
-//! (they say why), so that their callers go on; `preset` exits 1 when a preset could not be written, which pacman shows.
+//! (they say why), so that their callers go on; `preset` exits 1 when a preset could not be put back or written, which pacman shows.
 
 use crate::boot::{self, at, fstab_fields, Loader};
 use crate::rollback::{local_time, xml};
@@ -520,7 +520,8 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
         // preset and leaves the .pacsave
         let saved = format!("{preset}.pacsave");
         if sh::exists(&saved) {
-            match fs::rename(&saved, &preset) {
+            // the folder synced too, as boot::write_synced does, so that the rename is on the disk with the image built from it
+            match fs::rename(&saved, &preset).and_then(|()| boot::sync_dir(&at(root, boot::PRESETS))) {
                 Ok(()) => said.push(format!("put back the preset mkinitcpio saved for {base} ({base}.preset.pacsave)")),
                 Err(e) => {
                     said.push(format!("the preset for {base} could not be put back from {base}.preset.pacsave: {e}"));

@@ -553,6 +553,23 @@ fn a_kernel_keeps_its_preset_across_a_version_change() {
 }
 
 #[test]
+fn a_pacsave_beside_a_preset_in_use_is_left_alone() {
+    // an install from before the .pacsave was put back keeps a stale one beside the preset in use: the keeper never puts it
+    // over that preset
+    let t = TempDir::new();
+    let root = t.p("root");
+    boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    assert_eq!(presets(&root, NORMAL, true).1, 0);
+    let preset = at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset");
+    let ours = fs::read_to_string(&preset).unwrap();
+    put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset.pacsave", b"# an older one\n");
+    assert_eq!(presets(&root, NORMAL, true), (vec![], 0));
+    assert_eq!(fs::read_to_string(&preset).unwrap(), ours);
+    assert_eq!(fs::read_to_string(format!("{preset}.pacsave")).unwrap(), "# an older one\n");
+}
+
+#[test]
 fn the_generator_and_the_guard_act_only_in_an_older_version_on_systemd_boot() {
     let t = TempDir::new();
     let root = t.p("root");
