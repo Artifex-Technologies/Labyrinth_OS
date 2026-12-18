@@ -28,9 +28,9 @@ impl From<io::Error> for Crash {
 
 pub type R<T> = Result<T, Crash>;
 
-/// Prints what a script's traceback would have ended with and gives its exit code.
+/// Prints the error the program stopped on, after its name, and gives its exit code (1, as the script's traceback did).
 pub fn crashed(prog: &str, c: &Crash) -> i32 {
-    eprintln!("{prog}: unexpected error (the Python script stopped here with a traceback): {}", c.0);
+    eprintln!("{prog}: unexpected error: {}", c.0);
     1
 }
 

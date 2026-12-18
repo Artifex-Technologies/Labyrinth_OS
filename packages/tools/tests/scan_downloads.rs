@@ -137,6 +137,18 @@ fn a_scanner_that_is_missing_is_logged_as_python_said_it() {
 }
 
 #[test]
+fn a_home_it_cannot_write_in_stops_it_with_the_error_after_its_name() {
+    // in the login screen's greeter (home /) it said "the Python script stopped here with a traceback" (LAB-159); a home that
+    // is a file stops it at the same place, as root too
+    let s = Scan::new();
+    let home = s.d.p("a-file");
+    write(&home, "");
+    let r = run(SCAN, &["--full"], &with(&s.env, "HOME", &home));
+    assert_eq!(code(&r), 1);
+    assert_eq!(err(&r), format!("labyrinth-scan-downloads: unexpected error: [Errno 20] Not a directory: '{home}/.local'\n"));
+}
+
+#[test]
 fn the_watcher_scans_a_folder_after_new_files_stop_arriving() {
     let s = Scan::new();
     let mut child = std::process::Command::new(SCAN)

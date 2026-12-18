@@ -478,7 +478,7 @@ fn handle(shared: Arc<Mutex<Shared>>, stream: UnixStream, conn: u64) {
         }
     }
     if let Some(p) = problem {
-        eprintln!("labyrinth-appnet-ask: a connection ended on an error (the script's asyncio wrote a traceback): {p}");
+        eprintln!("labyrinth-appnet-ask: a connection ended on an error: {p}");
     }
     let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(list) = sh.subs.get_mut(&uid) {

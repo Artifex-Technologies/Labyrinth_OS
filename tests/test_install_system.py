@@ -53,6 +53,10 @@ class TheIntegrationFile(unittest.TestCase):
         # word (lsm=...,lockdown,... is the list of security modules, a different word)
         self.assertEqual(c["secure_boot"], "yes")
         self.assertEqual([w for w in c["kernel_options"].split() if w.startswith("lockdown=")], [], "no lockdown= word")
+        # LAB-164: splash is the boot screen's own (Settings > Appearance > Boot screen writes it into
+        # /etc/cmdline.d/yggdrasil-bootscreen.conf, YGG-453). mkinitcpio's drop-ins only add words, so with splash in
+        # kernel_options (the installer's /etc/kernel/cmdline) the boot screen could never decide the images' command line
+        self.assertNotIn("splash", c["kernel_options"].split())
         self.assertEqual(set(c["reserved_logins"].split()), {"heimdall", "sarina"})
         # the window fetches the install's downloads beforehand while the choices are made (Yggdrasil's INSTALLER.md)
         self.assertEqual(c["prefetch"], "yes")
