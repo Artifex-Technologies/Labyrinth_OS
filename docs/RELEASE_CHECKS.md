@@ -132,23 +132,26 @@ These need a built ISO, a VM or real hardware:
      key exists; `bootctl status` says so), and systemd-boot, the image and the desktop start. A main image with one byte
      changed does not start, and neither does a hand-written entry that names `/boot/vmlinuz-linux-cachyos`; an older version
      still starts. With a boot partition (the systemd-boot check's item 7: the EFI partition at `/efi`, the boot partition at
-     `/boot`) the check, here and in steps 4 and 5, is `ESP_PATH=/boot sbctl verify`. sbctl 0.18's `verify` checks the files
-     in its own list (`/var/lib/sbctl/files.json`) and every program on the EFI partition it is given (`ESP_PATH`) or finds,
-     and the images, signed without `-s`, are not in that list: there a plain `sbctl verify` shows the list and `/efi`
-     (Windows' programs unsigned: sbctl checks against its own keys only) and no image, and naming the images does not help,
-     since its sandbox (Landlock) reads only that EFI partition and the list's files ("permission denied. Can't read file").
-     `ESP_PATH=/boot sbctl verify` shows the list (systemd-boot's program on `/efi`, its signed copy in
-     `/usr/lib/systemd/boot/efi` and memtest) and every program on `/boot`: every image signed, each `/boot/vmlinuz-*`
-     unsigned. On either layout memtest's 32-bit `memtest86ia32.efi`, which no entry starts, shows unsigned.
+     `/boot`) the check, here and in steps 4 and 5, is `sudo env ESP_PATH=/boot sbctl verify`, and its first line must read
+     `Verifying file database and EFI images in /boot...`: sudo drops a variable set in front of it, and
+     `ESP_PATH=/boot sudo sbctl verify` then walks `/efi` without a warning (sbctl exits 0 whatever it finds). sbctl
+     0.18's `verify` checks the files in its own list (`/var/lib/sbctl/files.json`) and every program on the EFI partition it
+     is given (`ESP_PATH`) or finds, and the images, signed without `-s`, are not in that list: there a plain `sbctl verify`
+     shows the list and `/efi` (Windows' programs unsigned: sbctl checks against its own keys only) and no image, and naming
+     the images does not help, since its sandbox (Landlock) reads only that EFI partition and the list's files ("permission
+     denied. Can't read file"). `ESP_PATH=/boot sbctl verify` shows the list (systemd-boot's program on `/efi`, its signed
+     copy in `/usr/lib/systemd/boot/efi` and memtest) and every program on `/boot`: every image signed, each
+     `/boot/vmlinuz-*` unsigned. On either layout memtest's 32-bit `memtest86ia32.efi`, which no entry starts, shows unsigned.
   4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
      scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
      setup, then Device Manager > Secure Boot Configuration), delete `EFI/systemd` and a unified kernel image and repair them
      with `labyrinth-rescue`. OVMF keeps that switch in `$OUT/OVMF_VARS.fd`, so a `disk` start now would also run with Secure
      Boot off and pass whether or not the repaired files are signed. Switch Secure Boot on again in the same menu, start the
      installed system again (`disk`, as before), and check that systemd-boot, the image and the desktop start and that
-     `sbctl verify` finds every file signed.
+     `sbctl verify` (step 3's command for the layout) shows what step 3 lists, signed and unsigned.
   5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
-     snapshot's kernel and `sbctl verify` finds every file signed, the older versions' images included.
+     snapshot's kernel and `sbctl verify` shows what step 3 lists and, in each folder the rollback kept in `/boot/rollback`,
+     the images signed and each `vmlinuz-*` unsigned.
 
 The encrypted-disk install with GRUB (Labyrinth OS 1.0 and 1.1) has been run on real hardware, beside Windows.
 
