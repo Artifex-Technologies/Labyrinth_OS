@@ -149,8 +149,8 @@ firmware in setup mode: Erase, unencrypted (with a TPM and without) and encrypte
 in the keyboard layout chosen; the password's slot the disk's only one; no key file in any image), each with Secure Boot set
 up, its keys enrolled at the first start and Secure Boot on from the second; and beside a made-up Windows (its EFI partition
 kept at `/efi`, a boot partition at `/boot`), encrypted and not, with Windows' files unchanged and its boot manager in
-systemd-boot's menu. On the unencrypted install, with Secure Boot on: kernel updates built and signed the images and gave the
-snapshot before each its entries, and a third dropped the oldest; an older version started with its own kernel, and one
+systemd-boot's menu. On the unencrypted install, with Secure Boot on: an added kernel's install and two updates of it built
+and signed its image and gave the snapshot before each its entries, and the third dropped the oldest; an older version started with its own kernel, and one
 chosen after a hibernation resumed the hibernated system instead; `labyrinth-rollback` and its undo each started the system
 they named; an image with one byte changed and an entry naming a bare kernel did not start; and after the rescue's repair
 and a rollback from the stick (Secure Boot off for the stick) the system started under Secure Boot again.
@@ -166,11 +166,12 @@ and a rollback from the stick (Secure Boot off for the stick) the system started
   pressed.
 - Secure Boot beside a boot partition has not been set up in a VM with the installer's check as it is now, which reads the
   images on `/boot` (sbctl's `--disable-landlock`): on the 2026-12-18 image the installs there said `Secure Boot is not set
-  up: not signed: ...` and set nothing up.
+  up: not signed: ...` and enrolled nothing.
 - A rollback's new system without pacman's lock has not been seen in a VM: on the 2026-12-18 image, which still copied it,
   pacman refused to run after a rollback to a snapshot taken before an update ("unable to lock database").
-- The rescue has not opened an encrypted disk on systemd-boot in a VM: its repair and the rollback from the stick ran on the
-  unencrypted install.
+- On an encrypted disk only the install and its first starts have run in a VM: the kernel updates, the older versions, the
+  rollbacks and the rescue (which has to open the disk) ran on the unencrypted install, and the rescue's repair only on a
+  whole-disk install, not beside Windows. The default kernels' own images have not been rebuilt by a version change in a VM.
 - A real systemd update (sbctl's hook signing the new `.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI
   partition at the next start) has not run, only the update unit with a newer copy signed by hand; nor has a firmware
   (capsule) update through fwupd: OVMF has no capsule device.
