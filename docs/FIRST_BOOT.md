@@ -101,8 +101,13 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
 - The boot menu shows for 2 seconds at the first start. From then on it is hidden and the computer starts straight into
   Labyrinth; hold the space bar while it starts to see the menu: the `linux-cachyos` kernel (the default), the LTS kernel,
   the older versions (section 6), memtest86+, Windows when it is on the same EFI partition, and the firmware's settings. After a
-  start that did not reach the login screen (a power cut, the power button held, a crash) the menu shows for 2 seconds again at
-  the next start.
+  start that did not reach the login screen (a power cut, the power button held, a crash), and after an older version, the
+  menu shows for 2 seconds again at the next start. A start that stopped earlier (in the firmware, in the boot menu, in the
+  first moments of the start-up image, or, on a system that can hibernate, at the disk password) leaves the menu hidden: hold
+  the space bar.
+- Take the USB stick out before the first start. Those 2 seconds are a one-time setting that whichever systemd-boot starts
+  next takes for itself: a stick that starts first shows its own menu with a 2-second countdown, and the installed system then
+  starts with its menu hidden. The same holds after a start that did not reach the login screen.
 - With encryption, the start-up image asks for the disk password, once, in the keyboard layout you chose in the installer;
   that password alone opens the disk. Checking it takes about 2 seconds, on purpose: its key slot is Argon2id, measured at the
   install to take 2 seconds on this computer with up to 1 GiB of memory, so every guess at a stolen disk's password costs that

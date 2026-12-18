@@ -628,6 +628,8 @@ if [[ " ${HOOKS[*]} " != *" encrypt "* && " ${HOOKS[*]} " != *" sd-encrypt "* ]]
 fi
 """
 VOLATILE = "labyrinth-snapshot-volatile.conf"
+# LAB-154: the boot menu's hook in the start-up image, on a system that starts through systemd-boot (tests/test_boot_menu_hook.sh)
+BOOT_MENU = "labyrinth-boot-menu.conf"
 
 
 class SystemdBoot(unittest.TestCase):
@@ -635,8 +637,17 @@ class SystemdBoot(unittest.TestCase):
     boot_loader; TheIntegrationFile). What the image needs for it: objcopy for every image built after the install (binutils, in
     the base list), none of GRUB's packages, and sd-volatile in every start-up image built with systemd, for the older versions the menu offers
     (systemd.volatile=overlay on their command line), from a drop-in that labyrinth-system-files ships, so systems installed
-    before it get it with an update; it keeps the systemd and sd-encrypt hooks an encrypted disk needs. Reads the files and
-    runs bash; no root."""
+    before it get it with an update; it keeps the systemd and sd-encrypt hooks an encrypted disk needs. LAB-154: likewise the
+    boot menu's hook (labyrinth-boot-menu), in every image built with systemd on a system that starts through systemd-boot and
+    in no other. Reads the files and runs bash; no root."""
+
+    def setUp(self):
+        # /etc/kernel/cmdline, which labyrinth-boot-menu.conf looks for (only the installer writes it, on systemd-boot): a file
+        # of the test's own, there or not, never this computer's
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.cmdline = {True: os.path.join(d.name, "cmdline"), False: os.path.join(d.name, "absent")}
+        open(self.cmdline[True], "w").close()
 
     def read(self, *parts):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
@@ -683,10 +694,13 @@ class SystemdBoot(unittest.TestCase):
                     if d in pkgbuilds:
                         queue.append((d, f"{via} -> {d}"))
 
-    def test_the_volatile_drop_in_is_packaged(self):
+    def test_the_volatile_and_boot_menu_drop_ins_are_packaged(self):
         packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
                                   text=True).stdout.split()
-        self.assertIn("/etc/mkinitcpio.conf.d/" + VOLATILE, packaged, "labyrinth-system-files brings it to every install")
+        for path in ("/etc/mkinitcpio.conf.d/" + VOLATILE, "/etc/mkinitcpio.conf.d/" + BOOT_MENU,
+                     "/usr/lib/initcpio/install/labyrinth-boot-menu",
+                     "/usr/lib/initcpio/labyrinth/labyrinth-boot-menu-initrd.service"):
+            self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
 
     def resolve(self, drop_ins, main=MKINITCPIO_CONF):
         """HOOKS as mkinitcpio 42 reads them (/usr/bin/mkinitcpio): the main settings, then every drop-in, named in `sort -V`
@@ -709,10 +723,15 @@ echo "$? ${HOOKS[*]}"
         status, _, hooks = out.strip().partition(" ")
         return int(status), hooks.split()
 
-    def image_drop_ins(self):
-        """The drop-ins an installed system has from the image (archiso.conf is the live medium's: the clean-up removes it)."""
+    def image_drop_ins(self, systemd_boot=True):
+        """The drop-ins an installed system has from the image (archiso.conf is the live medium's: the clean-up removes it), on
+        a system that starts through systemd-boot or not."""
         conf_d = os.path.join(AIROOTFS, "etc", "mkinitcpio.conf.d")
-        return {n: self.read(conf_d, n) for n in sorted(os.listdir(conf_d)) if n != "archiso.conf"}
+        drop_ins = {n: self.read(conf_d, n) for n in sorted(os.listdir(conf_d)) if n != "archiso.conf"}
+        test = "[[ -e /etc/kernel/cmdline && "
+        self.assertEqual(drop_ins[BOOT_MENU].count(test), 1)
+        drop_ins[BOOT_MENU] = drop_ins[BOOT_MENU].replace(test, f"[[ -e {self.cmdline[systemd_boot]} && ")
+        return drop_ins
 
     def test_an_image_built_with_systemd_gets_sd_volatile_and_keeps_its_hooks(self):
         for encrypted in (True, False):
@@ -730,17 +749,35 @@ echo "$? ${HOOKS[*]}"
                 if encrypted:
                     self.assertLess(hooks.index("sd-encrypt"), hooks.index("filesystems"))
 
+    def test_a_systemd_boot_image_gets_the_boot_menu_hook_and_a_grub_one_does_not(self):
+        for encrypted in (True, False):
+            with self.subTest(encrypted=encrypted):
+                sd_boot, grub = self.image_drop_ins(systemd_boot=True), self.image_drop_ins(systemd_boot=False)
+                if encrypted:
+                    sd_boot["labyrinth-encrypt.conf"] = grub["labyrinth-encrypt.conf"] = ENCRYPT_DROP_IN
+                status, hooks = self.resolve(sd_boot)
+                self.assertEqual(status, 0)
+                self.assertEqual(hooks.count("labyrinth-boot-menu"), 1)
+                # appended, after the systemd hook, which makes the image one that runs units
+                self.assertLess(hooks.index("systemd"), hooks.index("labyrinth-boot-menu"))
+                without = {n: t for n, t in grub.items() if n != BOOT_MENU}
+                self.assertEqual([h for h in hooks if h != "labyrinth-boot-menu"], self.resolve(without)[1], "nothing else changed")
+                self.assertEqual(self.resolve(grub), self.resolve(without), "on GRUB the image stays as it was")
+                self.assertEqual("sd-encrypt" in hooks, encrypted)
+
     def test_other_images_are_left_alone(self):
         volatile = self.read("profile", "airootfs", "etc", "mkinitcpio.conf.d", VOLATILE)
+        boot_menu = self.image_drop_ins(systemd_boot=True)[BOOT_MENU]
         busybox = "HOOKS=(base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems fsck)\n"
         # a busybox image (an older install may have one) with this drop-in alone, so it is the last thing read, where a failing
         # status would be that of the settings: no sd-volatile, and the settings still read without an error
-        self.assertEqual(self.resolve({VOLATILE: volatile}, busybox),
-                         (0, "base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems fsck".split()))
+        for name, text in ((VOLATILE, volatile), (BOOT_MENU, boot_menu)):
+            self.assertEqual(self.resolve({name: text}, busybox),
+                             (0, "base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems fsck".split()))
         # the live medium's (its preset names archiso.conf alone, so mkinitcpio reads no drop-in; nor would its hooks take it)
         live = self.read("profile", "airootfs", "etc", "mkinitcpio.conf.d", "archiso.conf")
-        status, hooks = self.resolve({"archiso.conf": live, VOLATILE: volatile})
-        self.assertEqual((status, "sd-volatile" in hooks), (0, False))
+        status, hooks = self.resolve({"archiso.conf": live, VOLATILE: volatile, BOOT_MENU: boot_menu})
+        self.assertEqual((status, "sd-volatile" in hooks, "labyrinth-boot-menu" in hooks), (0, False, False))
         self.assertIn("archiso_config='/etc/mkinitcpio.conf.d/archiso.conf'",
                       self.read("profile", "airootfs", "etc", "mkinitcpio.d", "linux-cachyos.preset"))
         # read twice, added once
