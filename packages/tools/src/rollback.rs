@@ -450,6 +450,17 @@ fn copied(ops: &mut dyn Ops, from: &str, to: &str) -> bool {
     ops.snapshot(from, to) || ops.is_subvol(to)
 }
 
+/// pacman's lock file: while it is there, pacman refuses every transaction ("unable to lock database").
+const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
+
+/// pacman's lock removed from the copy of a snapshot at SYS before it becomes the system. snap-pac takes its snapshots inside
+/// a package transaction, while pacman holds the lock, so every pre and post snapshot holds the file; nothing runs in a copy
+/// that has not started, so the lock is nobody's. The snapshot (read-only) and the system set aside keep theirs. Err: why not.
+fn unlock_pacman(sys: &str) -> Result<(), String> {
+    let p = at(sys, PACMAN_LOCK);
+    sh::rm_f(&p).map_err(|e| format!("could not remove {p}: {e}"))
+}
+
 /// The nested subvolume `name` (directly under @) from `from` into `to`, by a rename: its files keep their place on the disk. A
 /// snapshot of @ holds an empty folder where a nested subvolume was; that folder is removed first. When `from` has no such
 /// subvolume (nothing there, or only such an empty folder), nothing moves. Err: why it did not move; it is still in `from`.
@@ -1072,8 +1083,9 @@ fn rollback(st: &mut St) -> Res<()> {
 }
 
 /// A rollback to snapshot N once it is confirmed, the system now set aside as KEPT; SD: on systemd-boot (`switch_boot`, with
-/// the copy made under `NEXT` first), else on GRUB, where the copy is made as @ right away. Ok: on systemd-boot, the boot files
-/// of the system that starts next, in words.
+/// the copy made under `NEXT` first), else on GRUB, where the copy is made as @ right away. On both, pacman's lock goes from
+/// the copy first (`unlock_pacman`); when it cannot, the previous system stays. Ok: on systemd-boot, the boot files of the
+/// system that starts next, in words.
 fn roll(st: &mut St, n: &str, kept: &str, sd: bool) -> Res<Option<String>> {
     let (top, dev) = (st.top.clone(), st.device.clone());
     let (cur, old) = (format!("{top}/@"), format!("{top}/{kept}"));
@@ -1093,6 +1105,9 @@ fn roll(st: &mut St, n: &str, kept: &str, sd: bool) -> Res<Option<String>> {
             st.ops.note(&format!("copying snapshot {n} failed; nothing was changed"));
             return die(&format!("could not copy snapshot {n}; nothing was changed"));
         }
+        if let Err(e) = unlock_pacman(&next) {
+            return let_go(st, NEXT, &Now::Copy, &e).map(Some);
+        }
         return switch_boot(st, NEXT, kept, &Now::Copy, None).map(Some);
     }
     mv(&*st.ops, &cur, &old)?;
@@ -1103,6 +1118,9 @@ fn roll(st: &mut St, n: &str, kept: &str, sd: bool) -> Res<Option<String>> {
     }
     if st.ops.interrupted() {
         return put_back(st, kept, &Now::Copy, false, STOPPED).map(|_| None);
+    }
+    if let Err(e) = unlock_pacman(&cur) {
+        return put_back(st, kept, &Now::Copy, false, &e).map(|_| None);
     }
     move_snapshots(&*st.ops, &old, &cur)?;
     carry_swap(&mut *st.ops, &old, &cur, kept, &dev);
@@ -1679,6 +1697,46 @@ mod tests {
             assert_eq!(roll(&mut st, "1", KEPT, sd), Err(1));
             assert_eq!(names(&top), ["@"], "{sd}");
             previous_is_back(&top);
+        }
+    }
+
+    #[test]
+    fn the_new_system_never_carries_pacman_s_lock() {
+        // snap-pac takes its snapshots while pacman holds its lock, so snapshot 1 holds the lock file, as every pre and post
+        // snapshot does; @ holds one too (a transaction cut short). On both loaders the system made from the snapshot has none
+        // and keeps the rest of pacman's database; the snapshot and the system set aside keep theirs.
+        for sd in [true, false] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, _) = before(&t, false, Fake::default());
+            let top = st.top.clone();
+            let snap = format!("{top}/@/.snapshots/1/snapshot");
+            put(&format!("{snap}/var/lib/pacman/db.lck"), "");
+            put(&format!("{snap}/var/lib/pacman/local/ALPM_DB_VERSION"), "9\n");
+            put(&format!("{top}/@/var/lib/pacman/db.lck"), "");
+            roll(&mut st, "1", KEPT, sd).unwrap();
+            assert_eq!(names(&top), ["@", KEPT], "{sd}");
+            assert_eq!(fs::read_to_string(format!("{top}/@/which")).unwrap(), "copy");
+            assert!(!Path::new(&format!("{top}/@/var/lib/pacman/db.lck")).exists(), "the new system is locked ({sd})");
+            assert_eq!(fs::read_to_string(format!("{top}/@/var/lib/pacman/local/ALPM_DB_VERSION")).unwrap(), "9\n");
+            assert!(Path::new(&format!("{top}/@/.snapshots/1/snapshot/var/lib/pacman/db.lck")).is_file(), "the snapshot ({sd})");
+            assert!(Path::new(&format!("{top}/{KEPT}/var/lib/pacman/db.lck")).is_file(), "the system set aside ({sd})");
+        }
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_removed_changes_nothing() {
+        // something at pacman's lock that is not a file: the copy is not made the system, and the previous one stays
+        for sd in [true, false] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, seen) = before(&t, false, Fake::default());
+            let (top, boot) = (st.top.clone(), contents(&t.p("boot")));
+            put(&format!("{top}/@/.snapshots/1/snapshot/var/lib/pacman/db.lck/x"), "");
+            assert_eq!(roll(&mut st, "1", KEPT, sd), Err(1));
+            assert_eq!(names(&top), ["@"], "{sd}");
+            previous_is_back(&top);
+            assert_eq!(contents(&t.p("boot")), boot);
+            let last = seen.log.borrow().last().unwrap().clone();
+            assert!(last.starts_with("note could not remove ") && last.contains("/var/lib/pacman/db.lck"), "{sd}: {last}");
         }
     }
 
