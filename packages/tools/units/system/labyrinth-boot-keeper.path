@@ -1,0 +1,15 @@
+[Unit]
+Description=Labyrinth: the boot menu's older versions follow the snapshots
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# only on a system that starts through systemd-boot (its kernel command line is there), never in an older version started
+# from the boot menu
+ConditionPathExists=/etc/kernel/cmdline
+ConditionKernelCommandLine=!systemd.volatile=overlay
+
+[Path]
+# a snapshot made or deleted (a folder in /.snapshots); the keeper waits for one snapper is still making
+PathChanged=/.snapshots
+Unit=labyrinth-boot-keeper.service
+
+[Install]
+WantedBy=paths.target

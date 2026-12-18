@@ -128,3 +128,27 @@ tell the other side.
 - **Who uses it:** Claude Code sessions on a Labyrinth system (through `claude-sudo`); Heimdall (reads the log, attributes the
   actions).
 - **Where:** `packages/tools/src/agent.rs`, `agent_rec.rs`, `agent_setup.rs`, `agent_window.rs`; `docs/AGENT_ACCOUNT.md`.
+
+## The boot menu's older versions on systemd-boot (`labyrinth-boot-keeper`)
+
+- **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),
+  `labyrinth-boot-keeper sync` gives each kernel of the two newest snapshots from before an update (snapper's kind `pre`; the
+  fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
+  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N/<pkgbase>.efi`. Its unified
+  kernel image is `/boot/snapshots/N/<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
+  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay` and
+  `noresume`, and without the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
+  starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
+  one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
+  under `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay` or `uki`
+  line (names compared without case, as on FAT). A folder `/boot/rollback/<subvolume>/` goes once that subvolume is gone. A session
+  started from such an entry has `systemd.volatile` on its kernel command line; there `/boot` and `/efi` are mounted
+  read-only and the keeper changes nothing. `labyrinth-boot-keeper preset` (a pacman hook, before mkinitcpio's) writes
+  `/etc/mkinitcpio.d/<pkgbase>.preset` for a kernel that has none: `default_uki="/boot/EFI/Linux/<id>-<pkgbase>.efi"`,
+  `default_image="/var/lib/labyrinth/boot/initramfs-<pkgbase>.img"` (a folder only root reads), `ALL_kver="/boot/vmlinuz-<pkgbase>"`
+  and `default_options="--no-ukify"`. On a system that starts through GRUB the keeper writes nothing.
+- **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
+  by their `sort-key` and the files their `uki` lines name, and checks the presets.
+- **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`, `packages/tools/units/system/` (the path unit
+  on `/.snapshots`, the service, the hibernation guard), `packages/tools/hooks/80-labyrinth-uki-preset.hook`;
+  `tests/test_boot_keeper.py`. Yggdrasil's side: its docs/CONTRACTS.md, "systemd-boot installs".

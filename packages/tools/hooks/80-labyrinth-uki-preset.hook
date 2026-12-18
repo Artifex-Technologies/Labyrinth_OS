@@ -1,0 +1,14 @@
+# A unified kernel image preset for a kernel installed on a system that starts through systemd-boot (labyrinth-boot-keeper
+# preset, src/boot_keeper.rs): written before mkinitcpio's own hook (90-mkinitcpio-install.hook, which this name sorts before),
+# which otherwise writes mkinitcpio's stock preset, without a unified kernel image. A kernel that has a preset keeps it. On a
+# system that starts through GRUB it does nothing.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Writing unified kernel image presets...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-boot-keeper preset

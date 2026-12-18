@@ -304,7 +304,11 @@ class FirmwareUpdates(unittest.TestCase):
         cargo = open(os.path.join(ROOT, "packages", "tools", "Cargo.toml")).read()
         bins = re.findall(r'^\[\[bin\]\]\nname = "([^"]+)"', cargo, re.M)
         self.assertIn("labyrinth-fwupd-secure-boot", bins)
-        self.assertEqual([b for b in bins if b not in words], [], "every program of the crate is installed by the package")
+        # a systemd generator goes where systemd looks for generators instead (tests/test_boot_keeper.py)
+        generators = re.findall(r'install -Dm755 "\$srcdir/target/release/([^"]+)" '
+                                r'"\$pkgdir/usr/lib/systemd/system-generators/\1"', pkgbuild)
+        self.assertEqual([b for b in bins if b not in words + generators], [],
+                         "every program of the crate is installed by the package")
         hooks = os.path.join(ROOT, "packages", "tools", "hooks")
         # installed: signed and configured once the program is there (an upgrade is sbctl's own hook's: it signs listed files)
         # removed: taken out of sbctl's list first, or every later `sbctl sign-all` exits 1 for the missing file

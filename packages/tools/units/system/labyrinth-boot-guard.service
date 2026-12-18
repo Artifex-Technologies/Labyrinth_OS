@@ -1,0 +1,19 @@
+[Unit]
+Description=Labyrinth: start a hibernated system again instead of an older version
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# only in an older version started from the boot menu on a system that starts through systemd-boot: before /home, /var/log
+# and /var/cache, which such a session mounts read-write, are mounted
+ConditionKernelCommandLine=systemd.volatile=overlay
+ConditionPathExists=/etc/kernel/cmdline
+DefaultDependencies=no
+Wants=local-fs-pre.target
+Before=local-fs-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/labyrinth-boot-keeper guard
+StandardOutput=journal+console
+
+[Install]
+WantedBy=sysinit.target

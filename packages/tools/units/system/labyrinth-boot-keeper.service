@@ -1,0 +1,18 @@
+[Unit]
+Description=Labyrinth: the boot menu's older versions follow the snapshots
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+ConditionPathExists=/etc/kernel/cmdline
+ConditionKernelCommandLine=!systemd.volatile=overlay
+RequiresMountsFor=/boot /.snapshots
+
+[Service]
+Type=oneshot
+# exits 0 also when it could not do its work; what it did and why not is in the journal
+ExecStart=/usr/bin/labyrinth-boot-keeper sync
+Nice=19
+IOSchedulingClass=idle
+# it writes /boot and reads the snapshots and the subvolume list (btrfs, sbctl), nothing of the users'
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

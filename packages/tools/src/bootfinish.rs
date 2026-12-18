@@ -395,7 +395,7 @@ pub fn main() -> i32 {
                 "root",
                 "create",
                 "--description",
-                "Fresh Labyrinth OS install",
+                crate::boot::FRESH_INSTALL,
                 "--userdata",
                 "important=yes",
             ];

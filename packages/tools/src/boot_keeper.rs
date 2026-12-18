@@ -1,0 +1,801 @@
+//! labyrinth-boot-keeper: the boot menu's older versions on a system that starts through systemd-boot (src/boot.rs), and what
+//! keeps such a version from changing the system it is older than. Its help is src/doc/labyrinth-boot-keeper.txt.
+//!
+//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every package
+//! transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds; the
+//! fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get none. A
+//! snapshot's UKI is built from the snapshot's own files: its kernel, its start-up image (/var/lib/labyrinth/boot), its
+//! os-release, systemd's stub and its own command line, with the root on the snapshot
+//! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
+//! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
+//! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-N`, so the snapshots follow the
+//! system's own UKIs (sort-key <id>) in the menu and never become its default; its file is /boot/snapshots/N/<kernel>.efi,
+//! never under /boot/EFI/Linux (systemd-boot lists every file there as an entry of its own). Yggdrasil's installer relies on
+//! that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o` when sbctl's keys are there, and with them it is
+//! never written unsigned (one made before the keys were there is built again, signed); it is written beside its place and
+//! renamed there, and the entry is written last. Entries of this system's that are no longer wanted go (the entry first,
+//! then its file), and so does one whose UKI is not the one its snapshot gives now, which is then built again: snapper gives
+//! a new snapshot the number after the highest there is, so a deleted snapshot's number can come back with another system in
+//! it. Files under /boot/snapshots that no entry names (by any of its file lines) go too. A file is built only when /boot
+//! keeps room afterwards for one more of the system's own UKIs, so that the next kernel update still fits. A folder
+//! /boot/rollback/<name> (a rollback keeps the files it replaced there) goes once the subvolume of that name is gone. A path
+//! unit runs `sync` when /.snapshots changes; it waits for a snapshot snapper is still making, and goes over the snapshots
+//! again while they changed during its run (made, deleted, or made again under a number), because the path unit does not see
+//! what happens while the program runs.
+//!
+//! `preset` writes the UKI preset (boot::uki_preset) for each installed kernel that has none: a pacman hook runs it after a
+//! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset (no UKI).
+//!
+//! `guard` runs (from labyrinth-boot-guard.service) at the start of a session from a snapshot entry, before the local file
+//! systems are mounted: the session mounts /home, /var/log and /var/cache read-write, on the same file system as the system it
+//! is older than. When that system was hibernated (its swap file says so), the next normal start would take up a memory image
+//! over file systems that changed after it was written. So the guard restarts the computer instead, without touching
+//! anything; the hibernated system then comes back from the menu's default, and an older version can be started after it was
+//! shut down normally. When a restart could start an older version again (its entry was made the menu's default with the `d`
+//! key, or the default is `@saved`, which starts the entry started last, or a pattern), the guard first points the next
+//! start alone at the system's own unified kernel images (`bootctl set-oneshot '<id>-*.efi'`), so it does not restart into
+//! the older version again and again.
+//!
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
+//! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
+//! (`generator_main`) mounts /boot and /efi read-only there. `sync` and `guard` exit 0 also when they could not do their work
+//! (they say why), so that their callers go on; `preset` exits 1 when a preset could not be written, which pacman shows.
+
+use crate::boot::{self, at, Loader};
+use crate::rollback::{local_time, xml};
+use crate::sh::{self, Io};
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant, SystemTime};
+
+pub const DOC: &str = include_str!("doc/labyrinth-boot-keeper.txt");
+const PROG: &str = "labyrinth-boot-keeper";
+/// snapper's snapshots of the root
+const SNAPSHOTS: &str = "/.snapshots";
+const ENTRIES: &str = "/boot/loader/entries";
+/// The snapshots' UKIs, one folder per snapshot (an entry names a file as /snapshots/N/<kernel>.efi on its partition)
+const FILES: &str = "/boot/snapshots";
+/// A rollback's replaced boot files, one folder per kept subvolume
+const ROLLBACK: &str = "/boot/rollback";
+/// How many snapshots from before an update get an entry
+const KEEP: usize = 2;
+/// A snapshot folder younger than this without its info.xml or subvolume is one snapper is still making
+const YOUNG: Duration = Duration::from_secs(60);
+/// The longest a title's description may be (characters)
+const TITLE_LEN: usize = 60;
+
+fn say(m: &str) {
+    println!("{PROG}: {m}");
+}
+
+/// How the system at ROOT was started, by its boot loader and the kernel command line (CMDLINE): what the commands may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    /// GRUB starts it: every command does nothing
+    Grub,
+    /// systemd-boot, a normal start: `sync` and `preset` keep the boot files
+    Main,
+    /// systemd-boot, an older version started from the boot menu (systemd.volatile): the boot files stay as they are, the
+    /// generator makes them read-only and the guard looks for a hibernated system
+    Older,
+}
+
+pub fn session(root: &str, cmdline: &str) -> Session {
+    match (Loader::of(root), boot::volatile_session(cmdline)) {
+        (Loader::Grub, _) => Session::Grub,
+        (Loader::SystemdBoot, false) => Session::Main,
+        (Loader::SystemdBoot, true) => Session::Older,
+    }
+}
+
+/// The kernel command line of the session at ROOT ("" when it cannot be read).
+fn proc_cmdline(root: &str) -> String {
+    fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default()
+}
+
+// ---- the snapshots and which of them get an entry
+
+/// One of snapper's snapshots, from its info.xml.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snap {
+    pub n: u64,
+    pub kind: String,
+    pub date: String,
+    pub description: String,
+    /// info.xml and the snapshot's subvolume are there
+    pub complete: bool,
+    /// made less than a minute ago
+    pub young: bool,
+}
+
+/// XML's five entities, as snapper writes them into info.xml.
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The snapshots in DIR (snapper's /.snapshots), by number.
+pub fn snapshots(dir: &str, now: SystemTime) -> Vec<Snap> {
+    let mut out = vec![];
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(n) = name.parse::<u64>().ok().filter(|_| sh::digits(&name)) else { continue };
+        let folder = format!("{dir}/{name}");
+        let info = format!("{folder}/info.xml");
+        let young = fs::metadata(&folder).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() < YOUNG);
+        out.push(Snap {
+            n,
+            kind: xml(&info, "type"),
+            date: xml(&info, "date"),
+            description: unescape(&xml(&info, "description")),
+            complete: sh::is_file(&info) && sh::is_dir(&format!("{folder}/snapshot")),
+            young,
+        });
+    }
+    out.sort_by_key(|s| s.n);
+    out
+}
+
+/// The snapshots that get an entry, newest first: the two newest from before an update, then the fresh-install snapshot while
+/// there are fewer.
+pub fn keep(snaps: &[Snap]) -> Vec<u64> {
+    let mut keep: Vec<u64> = snaps.iter().filter(|s| s.complete && s.kind == "pre").map(|s| s.n).collect();
+    keep.sort_unstable_by(|a, b| b.cmp(a));
+    keep.truncate(KEEP);
+    if keep.len() < KEEP {
+        let fresh = snaps.iter().filter(|s| s.complete && s.kind == "single" && s.description == boot::FRESH_INSTALL).map(|s| s.n).min();
+        keep.extend(fresh);
+    }
+    keep
+}
+
+/// The menu's words for a snapshot's entry: when it was taken (local time), what it was taken for, and the kernel.
+pub fn title(snap: &Snap, base: &str) -> String {
+    let when = local_time(&snap.date).unwrap_or_else(|| format!("snapshot {}", snap.n));
+    let clean: String = snap.description.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut what = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if what.chars().count() > TITLE_LEN {
+        what = what.chars().take(TITLE_LEN - 3).collect::<String>() + "...";
+    }
+    if what.is_empty() {
+        format!("Older version: {when} ({base})")
+    } else {
+        format!("Older version: {when}, {what} ({base})")
+    }
+}
+
+pub fn entry_name(n: u64, base: &str) -> String {
+    format!("snapshot-{n}-{base}.conf")
+}
+
+/// The entry's file on its partition (/boot), as its `uki` line names it.
+pub fn uki_file(n: u64, base: &str) -> String {
+    format!("/snapshots/{n}/{base}.efi")
+}
+
+/// A snapshot entry (Boot Loader Specification type #1): no options, the UKI holds its command line.
+pub fn entry_text(id: &str, n: u64, base: &str, title: &str) -> String {
+    format!("title {title}\nsort-key {id}-snapshot-{n}\nuki {}\n", uki_file(n, base))
+}
+
+/// The values of an entry's KEY lines (`key value`).
+fn entry_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    text.lines().filter_map(move |l| l.trim().split_once(char::is_whitespace).filter(|(k, _)| *k == key).map(|(_, v)| v.trim()))
+}
+
+/// The files an entry names on its partition, by every key of the Boot Loader Specification that names one (`linux`,
+/// `initrd`, `efi`, `devicetree`, `devicetree-overlay` with its list, `uki`), as "/path" in lower case: the partition is FAT,
+/// whose names the firmware finds in any case.
+fn named_files(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    for key in ["linux", "initrd", "efi", "devicetree", "devicetree-overlay", "uki"] {
+        for v in entry_values(text, key) {
+            let paths: Vec<&str> = if key == "devicetree-overlay" { v.split_whitespace().collect() } else { vec![v] };
+            out.extend(paths.into_iter().map(|p| format!("/{}", p.trim_start_matches('/').to_ascii_lowercase())));
+        }
+    }
+    out
+}
+
+/// A top-level subvolume's names from `btrfs subvolume list`'s output (the lines of "top level 5").
+pub fn top_subvolumes(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_once(" path "))
+        .filter(|(head, _)| head.ends_with(" top level 5"))
+        .map(|(_, p)| p.trim().trim_start_matches("<FS_TREE>/").to_string())
+        .collect()
+}
+
+/// A UKI the menu should have.
+struct Want {
+    n: u64,
+    base: String,
+    root: String,
+    line: String,
+    title: String,
+}
+
+/// The keeper of the snapshot entries of the system at `root` ("" on the running system).
+pub struct Keeper<'a> {
+    pub root: String,
+    /// Some when sbctl's keys are there: then every UKI is signed with it, or not written
+    pub sign: Option<boot::Signer<'a>>,
+    /// The top-level subvolumes' names, None when they cannot be read
+    pub subvolumes: &'a dyn Fn() -> Option<Vec<String>>,
+    /// The bytes free on the file system of a path
+    pub free: &'a dyn Fn(&str) -> Option<u64>,
+    /// How long to wait for a snapshot snapper is still making
+    pub settle: Duration,
+    /// What it said, in order
+    pub said: Vec<String>,
+}
+
+impl Keeper<'_> {
+    fn say(&mut self, m: String) {
+        say(&m);
+        self.said.push(m);
+    }
+
+    fn p(&self, path: &str) -> String {
+        at(&self.root, path)
+    }
+
+    /// The snapshots, once none is still being made (or the wait is over).
+    fn settled(&self) -> Vec<Snap> {
+        let start = Instant::now();
+        loop {
+            let snaps = snapshots(&self.p(SNAPSHOTS), SystemTime::now());
+            if !snaps.iter().any(|s| !s.complete && s.young) || start.elapsed() >= self.settle {
+                return snaps;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// The entries the menu should have, as the snapshots are now.
+    fn wanted(&mut self, snaps: &[Snap]) -> Vec<Want> {
+        let mut want = vec![];
+        for n in keep(snaps) {
+            let snap = snaps.iter().find(|s| s.n == n).expect("kept from the list");
+            let root = format!("{}/{n}/snapshot", self.p(SNAPSHOTS));
+            if Loader::of(&root) != Loader::SystemdBoot {
+                self.say(format!("snapshot {n} is from before the system started through systemd-boot: no entry"));
+                continue;
+            }
+            let line = match boot::cmdline(&root) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.say(format!("snapshot {n}: its command line cannot be read ({e}): no entry"));
+                    continue;
+                }
+            };
+            let Some(subvolume) = boot::root_subvolume(&line) else {
+                self.say(format!("snapshot {n}: its command line names no btrfs subvolume for the root: no entry"));
+                continue;
+            };
+            let line = boot::snapshot_line(&line, &format!("{subvolume}/.snapshots/{n}/snapshot"));
+            for (base, _) in boot::kernels(&root) {
+                let words = title(snap, &base);
+                want.push(Want { n, base, root: root.clone(), line: line.clone(), title: words });
+            }
+        }
+        want
+    }
+
+    /// The bytes /boot must keep free after a new file: room for one more of the system's own UKIs (the largest, or this one).
+    fn reserve(&self, id: &str, size: u64) -> u64 {
+        let dir = self.p("/boot/EFI/Linux");
+        let own = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with(&format!("{id}-")) && n.ends_with(".efi")
+        });
+        own.filter_map(|e| e.metadata().ok().map(|m| m.len())).fold(size, u64::max)
+    }
+
+    /// Whether the UKI of W on /boot is the one its snapshot gives now: not one of a deleted snapshot whose number snapper gave
+    /// to a new one, nor one an earlier keeper built differently.
+    fn current(&self, w: &Want) -> bool {
+        let file = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
+        boot::Uki::of(&w.root, &w.base, &w.line).is_ok_and(|u| u.matches(&file))
+    }
+
+    /// One look at the snapshots and the menu, and the menu made to match.
+    fn pass(&mut self, id: &str) {
+        let snaps = self.settled();
+        let want = self.wanted(&snaps);
+        let entries = self.p(ENTRIES);
+        let ours = format!("{id}-snapshot-");
+        // the entries: ours that are not wanted, or whose image is not the snapshot's now, go; every file an entry names
+        // under snapshots/ is kept
+        let mut named: HashSet<String> = HashSet::new();
+        let mut have: HashSet<(u64, String)> = HashSet::new();
+        let mut names: Vec<String> =
+            fs::read_dir(&entries).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        for name in names {
+            let path = format!("{entries}/{name}");
+            if name.starts_with(".snapshot-") {
+                // a temporary file of ours that was never renamed
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            if !name.ends_with(".conf") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let mine = name.starts_with("snapshot-") && entry_values(&text, "sort-key").any(|k| k.starts_with(&ours));
+            if !mine {
+                named.extend(named_files(&text));
+                continue;
+            }
+            let files: Vec<String> = entry_values(&text, "uki").map(|f| format!("/{}", f.trim_start_matches('/'))).collect();
+            let fits = want.iter().find(|w| {
+                entry_name(w.n, &w.base) == name
+                    && files == [uki_file(w.n, &w.base)]
+                    && entry_values(&text, "sort-key").eq([format!("{id}-snapshot-{}", w.n).as_str()])
+            });
+            match fits {
+                Some(w) if self.current(w) => {
+                    let (text_now, file) = (entry_text(id, w.n, &w.base, &w.title), uki_file(w.n, &w.base));
+                    if text != text_now {
+                        if let Err(e) = boot::write_synced(&path, text_now.as_bytes(), 0o644) {
+                            self.say(format!("{path}: {e}"));
+                        }
+                    }
+                    // one made before sbctl's keys were there is built again, signed, over it
+                    let signed = || head(&self.p(&format!("{}{file}", boot::BOOT))).is_some_and(|h| boot::pe::signed(&h));
+                    if self.sign.is_none() || signed() {
+                        have.insert((w.n, w.base.clone()));
+                    }
+                    named.insert(file.to_ascii_lowercase());
+                }
+                _ => match fs::remove_file(&path) {
+                    Ok(()) => self.say(format!("removed the entry {name}")),
+                    Err(e) => {
+                        self.say(format!("{path} could not be removed: {e}"));
+                        named.extend(named_files(&text));
+                    }
+                },
+            }
+        }
+        // the files under /boot/snapshots that no entry names, and their folders once empty
+        let files = self.p(FILES);
+        let mut folders: Vec<String> =
+            fs::read_dir(&files).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        folders.sort();
+        for folder in folders {
+            let dir = format!("{files}/{folder}");
+            if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.file_type().is_ok_and(|t| !t.is_dir()) && !named.contains(&format!("/snapshots/{folder}/{name}").to_ascii_lowercase())
+                {
+                    match fs::remove_file(e.path()) {
+                        Ok(()) if !name.starts_with('.') => self.say(format!("removed /boot/snapshots/{folder}/{name}")),
+                        Ok(()) => {}
+                        Err(err) => self.say(format!("/boot/snapshots/{folder}/{name} could not be removed: {err}")),
+                    }
+                }
+            }
+            let _ = fs::remove_dir(&dir);
+        }
+        self.rollback_folders();
+        // what is missing, the newest snapshot first
+        for w in want.iter().filter(|w| !have.contains(&(w.n, w.base.clone()))) {
+            self.add(id, w);
+        }
+    }
+
+    /// A wanted entry that is not there: its UKI built, signed when it must be, placed; then the entry.
+    fn add(&mut self, id: &str, w: &Want) {
+        let what = format!("snapshot {} ({})", w.n, w.base);
+        let uki = match boot::Uki::of(&w.root, &w.base, &w.line) {
+            Ok(u) => u,
+            Err(e) => return self.say(format!("{what}: no entry: {e}")),
+        };
+        let size = match uki.size() {
+            Ok(s) => s,
+            Err(e) => return self.say(format!("{what}: no entry: {e}")),
+        };
+        let boot_dir = self.p(boot::BOOT);
+        let need = size * if self.sign.is_some() { 2 } else { 1 } + self.reserve(id, size);
+        match (self.free)(&boot_dir) {
+            Some(free) if free >= need => {}
+            free => {
+                let free = free.map_or("unknown".to_string(), |f| format!("{} MB", f / 1_000_000));
+                return self.say(format!("{what}: no entry: /boot has {free} free, {} MB are needed", need.div_ceil(1_000_000)));
+            }
+        }
+        let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
+        if let Err(e) = sh::mkdir_p(&self.p(&format!("{FILES}/{}", w.n))) {
+            return self.say(format!("{what}: no entry: {e}"));
+        }
+        if let Err(e) = boot::place(&dest, &|out| uki.write(out), self.sign) {
+            return self.say(format!("{what}: no entry: {e}"));
+        }
+        let entries = self.p(ENTRIES);
+        let entry = format!("{entries}/{}", entry_name(w.n, &w.base));
+        let written =
+            sh::mkdir_p(&entries).and_then(|()| boot::write_synced(&entry, entry_text(id, w.n, &w.base, &w.title).as_bytes(), 0o644));
+        match written {
+            Ok(()) => {
+                self.say(format!("{what}: entry {} written{}", entry_name(w.n, &w.base), if self.sign.is_some() { ", signed" } else { "" }))
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&dest);
+                self.say(format!("{what}: the entry could not be written ({e}); its image was removed"));
+            }
+        }
+    }
+
+    /// /boot/rollback/<name> goes once the subvolume <name> (a system a rollback kept aside) is gone.
+    fn rollback_folders(&mut self) {
+        let dir = self.p(ROLLBACK);
+        let mut kept: Vec<String> = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("@broken-") || n.starts_with("@rolled-back-"))
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
+        kept.sort();
+        let Some(subvolumes) = (self.subvolumes)() else {
+            return self.say("the subvolumes could not be listed: /boot/rollback is left as it is".into());
+        };
+        for name in kept.into_iter().filter(|n| !subvolumes.contains(n)) {
+            match sh::rm_rf(&format!("{dir}/{name}")) {
+                Ok(()) => self.say(format!("removed /boot/rollback/{name}: the subvolume {name} is gone")),
+                Err(e) => self.say(format!("/boot/rollback/{name} could not be removed: {e}")),
+            }
+        }
+    }
+
+    /// The menu's snapshot entries made to match the snapshots (see the top of this file). Writes nothing on a system that
+    /// starts through GRUB, or in a session from a snapshot entry.
+    pub fn sync(&mut self) {
+        match session(&self.root, &proc_cmdline(&self.root)) {
+            Session::Grub => return,
+            Session::Older => {
+                return self.say("this is an older version started from the boot menu: its boot files are not changed".into())
+            }
+            Session::Main => {}
+        }
+        let id = match boot::os_id(&self.root) {
+            Ok(id) => id,
+            Err(e) => return self.say(format!("the system's ID cannot be read: {e}")),
+        };
+        // one keeper at a time (the path unit and the finishing step or a rollback may start one each)
+        let lock = match fs::File::open(self.p(boot::BOOT)) {
+            Ok(f) => f,
+            Err(e) => return self.say(format!("/boot: {e}")),
+        };
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        // a snapshot made, completed, deleted, or deleted and made again under its number (its date tells)
+        let state =
+            |k: &Self| snapshots(&k.p(SNAPSHOTS), SystemTime::now()).into_iter().map(|s| (s.n, s.complete, s.date)).collect::<Vec<_>>();
+        for _ in 0..5 {
+            let before = state(self);
+            self.pass(&id);
+            if state(self) == before {
+                break;
+            }
+        }
+    }
+}
+
+// ---- the preset of a new kernel
+
+/// `preset` on the system at ROOT started with CMDLINE, by root (AS_ROOT) or not: the kernels that have no preset each given
+/// the UKI preset, on systemd-boot and outside an older version only. The lines to say, and the exit code: 1 when it must
+/// run as root and does not, or a preset could not be written.
+pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
+    match session(root, cmdline) {
+        Session::Grub => return (vec![], 0),
+        Session::Older => return (vec!["this is an older version started from the boot menu: no preset is written".into()], 0),
+        Session::Main if !as_root => return (vec!["needs root: run it with sudo".into()], 1),
+        Session::Main => {}
+    }
+    let mut said = vec![];
+    let mut code = 0;
+    for (base, _) in boot::kernels(root) {
+        if sh::exists(&at(root, &format!("{}/{base}.preset", boot::PRESETS))) {
+            continue;
+        }
+        match boot::uki_preset(root, &base) {
+            Ok(()) => said.push(format!("wrote the unified kernel image preset for {base}")),
+            Err(e) => {
+                said.push(format!("the preset for {base} could not be written: {e}"));
+                code = 1;
+            }
+        }
+    }
+    (said, code)
+}
+
+// ---- the session from a snapshot entry: /boot read-only, and the hibernated system's guard
+
+/// fstab's octal escapes (\040 for a space).
+fn unoctal(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        let octal = |k: usize, top: u8| b.get(k).is_some_and(|c| (b'0'..=top).contains(c));
+        if b[i] == b'\\' && octal(i + 1, b'3') && octal(i + 2, b'7') && octal(i + 3, b'7') {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// fstab's lines as fields, comments and blank lines left out.
+fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+    fstab
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| l.split_whitespace().map(unoctal).collect::<Vec<_>>())
+        .filter(|f| f.len() >= 2)
+}
+
+/// The mount units of /boot and /efi in fstab, each with its options made read-only.
+pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for f in fstab_fields(fstab) {
+        let point = f[1].trim_end_matches('/');
+        let unit = match point {
+            "/boot" => "boot.mount",
+            "/efi" => "efi.mount",
+            _ => continue,
+        };
+        let mut options: Vec<&str> =
+            f.get(3).map_or("defaults", |o| o.as_str()).split(',').filter(|o| !o.is_empty() && *o != "rw" && *o != "ro").collect();
+        options.push("ro");
+        out.push((unit.to_string(), options.join(",")));
+    }
+    out
+}
+
+/// The drop-in that makes a mount read-only.
+pub fn read_only_drop_in(options: &str) -> String {
+    format!(
+        "# labyrinth-boot-generator: an older version started from the boot menu (systemd.volatile on the kernel command line)\n\
+         # reads the boot files but never changes them\n\
+         [Mount]\n\
+         Options={options}\n"
+    )
+}
+
+/// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): in an
+/// older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
+/// /efi as fstab mounts them. None elsewhere.
+pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
+    if session(root, cmdline) != Session::Older {
+        return vec![];
+    }
+    read_only_mounts(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
+        .into_iter()
+        .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)))
+        .collect()
+}
+
+/// labyrinth-boot-generator: systemd runs it at every start and reload with its three output folders (systemd.generator(7));
+/// it writes `generator_drop_ins` into the first. Always exit 0 for systemd.
+pub fn generator_main(args: &[String]) -> i32 {
+    let Some(out) = args.get(1) else {
+        eprintln!("usage: labyrinth-boot-generator NORMAL-DIR [EARLY-DIR LATE-DIR] (systemd runs it at start)");
+        return 2;
+    };
+    for (file, text) in generator_drop_ins("", &proc_cmdline("")) {
+        let path = std::path::Path::new(out).join(file);
+        if let Err(e) = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, text)) {
+            eprintln!("labyrinth-boot-generator: {}: {e}", path.display());
+        }
+    }
+    0
+}
+
+/// The swap files fstab names (not swap partitions), as paths from the root.
+pub fn swap_files(fstab: &str) -> Vec<String> {
+    fstab_fields(fstab)
+        .filter(|f| f.get(2).is_some_and(|t| t == "swap") && f[0].starts_with('/') && !f[0].starts_with("/dev/"))
+        .map(|f| f[0].clone())
+        .collect()
+}
+
+/// The device of `root=` on a kernel command line (the last one), as udev names it.
+pub fn root_device(cmdline: &str) -> Option<String> {
+    let v = cmdline.split_whitespace().filter_map(|w| w.strip_prefix("root=")).next_back()?;
+    let link = |dir: &str, v: &str| (!v.is_empty() && !v.contains('/')).then(|| format!("/dev/disk/{dir}/{v}"));
+    if let Some(u) = v.strip_prefix("UUID=") {
+        link("by-uuid", u)
+    } else if let Some(u) = v.strip_prefix("PARTUUID=") {
+        link("by-partuuid", &u.to_ascii_lowercase())
+    } else if let Some(l) = v.strip_prefix("LABEL=") {
+        link("by-label", l)
+    } else if let Some(l) = v.strip_prefix("PARTLABEL=") {
+        link("by-partlabel", l)
+    } else {
+        v.starts_with("/dev/").then(|| v.to_string())
+    }
+}
+
+/// What the guard reads for the system at ROOT started with CMDLINE, in an older version started from the boot menu on a
+/// system that starts through systemd-boot: the root's device and, from the top of its btrfs, the system's swap files (under
+/// the subvolume the snapshot belongs to). None elsewhere.
+pub fn guard_plan(root: &str, cmdline: &str) -> Option<(String, Vec<String>)> {
+    if session(root, cmdline) != Session::Older {
+        return None;
+    }
+    let device = root_device(cmdline)?;
+    let subvolume = boot::root_subvolume(cmdline)?;
+    let system = subvolume.split("/.snapshots/").next().unwrap_or(&subvolume).trim_matches('/').to_string();
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let files: Vec<String> = swap_files(&fstab).into_iter().map(|f| format!("{system}{f}")).collect();
+    (!files.is_empty()).then_some((device, files))
+}
+
+/// Whether a swap area's first bytes say a hibernated system's image is in it: the kernel's signature (S1SUSPEND) where the
+/// swap signature was, with that one kept beside it, at the end of the first page (of 4, 8, 16 or 64 KiB).
+pub fn hibernated(header: &[u8]) -> bool {
+    [4096usize, 8192, 16384, 65536].iter().any(|&page| {
+        header.len() >= page
+            && matches!(&header[page - 20..page - 10], b"SWAPSPACE2" | b"SWAP-SPACE")
+            && matches!(&header[page - 10..page - 1], b"S1SUSPEND" | b"S2SUSPEND")
+    })
+}
+
+/// systemd-boot's EFI variables (LoaderEntryDefault and the others) as efivarfs names them: <name>-<this vendor id>.
+const LOADER_VARIABLES: &str = "/sys/firmware/efi/efivars";
+const LOADER_VENDOR: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+
+/// One of systemd-boot's string variables as efivarfs gives it (four bytes of attributes, then UTF-16LE up to a NUL).
+pub fn loader_string(raw: &[u8]) -> Option<String> {
+    let units: Vec<u16> = raw.get(4..)?.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|&u| u != 0).collect();
+    String::from_utf16(&units).ok()
+}
+
+/// Whether a restart could start an older version again, so that the guard would restart it for ever. VAR reads one of
+/// systemd-boot's variables by its name. The default set in the firmware (LoaderEntryDefault, from the menu's `d` key or
+/// `bootctl set-default`; LoaderEntryPreferred, from `bootctl set-preferred`) is an older version's entry, `@saved` (the
+/// entry started last starts again) or a pattern; or the entry started last, which systemd-boot keeps only for `@saved`
+/// (LoaderEntryLastBooted, before every other default), is one. Entry names compare without case, as systemd-boot's.
+pub fn default_is_older(var: &dyn Fn(&str) -> Option<Vec<u8>>) -> bool {
+    let value = |name: &str| var(name).as_deref().and_then(loader_string).map(|e| e.to_ascii_lowercase());
+    let older = |e: &str| e.starts_with("snapshot-") && e.ends_with(".conf");
+    ["LoaderEntryDefault", "LoaderEntryPreferred"]
+        .into_iter()
+        .filter_map(value)
+        .any(|e| older(&e) || e == "@saved" || e.contains(['*', '?', '[']))
+        || value("LoaderEntryLastBooted").is_some_and(|e| older(&e))
+}
+
+/// The first 64 KiB of a file (less when it is shorter).
+fn head(path: &str) -> Option<Vec<u8>> {
+    let mut b = vec![];
+    fs::File::open(path).ok()?.take(65536).read_to_end(&mut b).ok()?;
+    Some(b)
+}
+
+/// The guard (see the top of this file). Mounts the top of the root's btrfs read-only in a private folder under /run to read
+/// the swap files' first page, and restarts the computer when one holds a hibernated image.
+fn guard() -> i32 {
+    let Some((device, files)) = guard_plan("", &proc_cmdline("")) else { return 0 };
+    let top = match sh::mkdtemp("/run/labyrinth-boot-guard.XXXXXX") {
+        Ok(d) => d,
+        Err(e) => {
+            say(&format!("no folder for the check under /run ({e}): a hibernated system is not looked for"));
+            return 0;
+        }
+    };
+    let mut found = None;
+    if sh::run(&["mount", "-t", "btrfs", "-o", "ro,nosuid,nodev,noexec,subvolid=5", &device, &top], Io::Inherit, Io::Inherit) == 0 {
+        found = files.iter().find(|f| head(&format!("{top}/{f}")).is_some_and(|h| hibernated(&h))).cloned();
+        if sh::run(&["umount", &top], Io::Null, Io::Inherit) != 0 {
+            sh::run(&["umount", "-l", &top], Io::Null, Io::Inherit);
+        }
+    } else {
+        say(&format!("{device} could not be mounted read-only: a hibernated system is not looked for"));
+    }
+    let _ = fs::remove_dir(&top);
+    if let Some(f) = found {
+        say(&format!(
+            "the system is hibernated (/{f}): starting it again instead of the older version, so nothing of it is lost; to start \
+             an older version, shut the system down normally first"
+        ));
+        // the menu's default starts the hibernated system, unless a restart could start an older version again: then the next
+        // start only goes to the system's own unified kernel images (one firmware variable, for that start alone)
+        let var = |name: &str| fs::read(format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}")).ok();
+        if default_is_older(&var) {
+            match boot::os_id("/") {
+                Ok(id) => {
+                    sh::run(&["bootctl", "set-oneshot", &format!("{id}-*.efi")], Io::Inherit, Io::Inherit);
+                }
+                Err(e) => say(&format!("the system's ID cannot be read ({e}): the next start is the menu's default")),
+            }
+        }
+        sh::run(&["systemctl", "--no-block", "reboot"], Io::Inherit, Io::Inherit);
+    }
+    0
+}
+
+// ---- the program
+
+/// Whether /boot is a mount of its own (an EFI or boot partition), not a folder of the root.
+fn boot_mounted() -> bool {
+    match (fs::metadata(boot::BOOT), fs::metadata("/")) {
+        (Ok(b), Ok(r)) => b.is_dir() && b.dev() != r.dev(),
+        _ => false,
+    }
+}
+
+/// The names of the root btrfs's top-level subvolumes.
+fn subvolumes() -> Option<Vec<String>> {
+    let (code, out) = sh::capture(&["btrfs", "subvolume", "list", "/"], Io::Null);
+    (code == 0).then(|| top_subvolumes(&String::from_utf8_lossy(&out)))
+}
+
+fn sync() -> i32 {
+    if Loader::of("/") != Loader::SystemdBoot {
+        return 0;
+    }
+    if sh::euid() != 0 {
+        eprintln!("{PROG}: needs root: run it with sudo");
+        return 1;
+    }
+    if !boot_mounted() {
+        say("/boot is not mounted: nothing was changed");
+        return 0;
+    }
+    let sign = |input: &str, out: &str| boot::sign(input, out);
+    let keys = sh::is_dir(crate::sbctl::KEYS);
+    let mut keeper = Keeper {
+        root: String::new(),
+        sign: if keys { Some(&sign) } else { None },
+        subvolumes: &subvolumes,
+        free: &boot::free_bytes,
+        settle: Duration::from_secs(10),
+        said: vec![],
+    };
+    keeper.sync();
+    0
+}
+
+fn preset() -> i32 {
+    let (said, code) = presets("", &proc_cmdline(""), sh::euid() == 0);
+    for l in said {
+        say(&l);
+    }
+    code
+}
+
+/// ARGS as the program got them (its own name first).
+pub fn main(args: &[String]) -> i32 {
+    sh::set_prog(PROG);
+    match args.get(1..).unwrap_or_default() {
+        [c] if c == "sync" => sync(),
+        [c] if c == "preset" => preset(),
+        [c] if c == "guard" => guard(),
+        [h] if h == "-h" || h == "--help" => {
+            print!("{DOC}");
+            0
+        }
+        _ => {
+            eprint!("{DOC}");
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
