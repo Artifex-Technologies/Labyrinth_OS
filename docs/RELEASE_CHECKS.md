@@ -144,8 +144,33 @@ These need a built ISO, a VM or real hardware:
 
 The encrypted-disk install with GRUB (Labyrinth OS 1.0 and 1.1) has been run on real hardware, beside Windows.
 
+The systemd-boot install has been run in a QEMU/OVMF virtual machine from a Labyrinth OS test image of 2026-12-18, the
+firmware in setup mode: Erase, unencrypted (with a TPM and without) and encrypted (one password prompt, the start-up image's,
+in the keyboard layout chosen; the password's slot the disk's only one; no key file in any image), each with Secure Boot set
+up, its keys enrolled at the first start and Secure Boot on from the second; and beside a made-up Windows (its EFI partition
+kept at `/efi`, a boot partition at `/boot`), encrypted and not, with Windows' files unchanged and its boot manager in
+systemd-boot's menu. On the unencrypted install, with Secure Boot on: kernel updates built and signed the images and gave the
+snapshot before each its entries, and a third dropped the oldest; an older version started with its own kernel, and one
+chosen after a hibernation resumed the hibernated system instead; `labyrinth-rollback` and its undo each started the system
+they named; an image with one byte changed and an entry naming a bare kernel did not start; and after the rescue's repair
+and a rollback from the stick (Secure Boot off for the stick) the system started under Secure Boot again.
+
 ## Known limitations
 
-- Secure Boot set-up and enrolment have not been run on a built image.
-- Nothing of the systemd-boot install (the layout, the encrypted start, the hidden menu, the older versions, a rollback's boot
-  files, the rescue's repair) has been started from a built image; the checks above are the ones that cover it.
+- The systemd-boot install has not run on real hardware, beside a real Windows (with BitLocker or without), or with a
+  firmware that has keys of its own to enroll (OVMF has none: the enrollment's first try, with `--firmware-builtin`, always
+  failed there, and only the second, without it, enrolled).
+- The hidden menu has not been seen in a VM as it is hidden now (`loader.conf`'s `timeout menu-hidden`, the one-shot timeout
+  set early in each start and removed at the login screen: systemd-boot's check 2 above). The 2026-12-18 image hid it another
+  way, and there the start after one that reached the login screen stopped at the menu, with no countdown, until a key was
+  pressed.
+- Secure Boot beside a boot partition has not been set up in a VM with the installer's check as it is now, which reads the
+  images on `/boot` (sbctl's `--disable-landlock`): on the 2026-12-18 image the installs there said `Secure Boot is not set
+  up: not signed: ...` and set nothing up.
+- A rollback's new system without pacman's lock has not been seen in a VM: on the 2026-12-18 image, which still copied it,
+  pacman refused to run after a rollback to a snapshot taken before an update ("unable to lock database").
+- The rescue has not opened an encrypted disk on systemd-boot in a VM: its repair and the rollback from the stick ran on the
+  unencrypted install.
+- A real systemd update (sbctl's hook signing the new `.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI
+  partition at the next start) has not run, only the update unit with a newer copy signed by hand; nor has a firmware
+  (capsule) update through fwupd: OVMF has no capsule device.
