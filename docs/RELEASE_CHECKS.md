@@ -131,7 +131,15 @@ These need a built ISO, a VM or real hardware:
      signed, and each `/boot/vmlinuz-*` unsigned. From the start after it Secure Boot is on (OVMF turns it on once a platform
      key exists; `bootctl status` says so), and systemd-boot, the image and the desktop start. A main image with one byte
      changed does not start, and neither does a hand-written entry that names `/boot/vmlinuz-linux-cachyos`; an older version
-     still starts.
+     still starts. With a boot partition (the systemd-boot check's item 7: the EFI partition at `/efi`, the boot partition at
+     `/boot`) the check, here and in steps 4 and 5, is `ESP_PATH=/boot sbctl verify`. sbctl 0.18's `verify` checks the files
+     in its own list (`/var/lib/sbctl/files.json`) and every program on the EFI partition it is given (`ESP_PATH`) or finds,
+     and the images, signed without `-s`, are not in that list: there a plain `sbctl verify` shows the list and `/efi`
+     (Windows' programs unsigned: sbctl checks against its own keys only) and no image, and naming the images does not help,
+     since its sandbox (Landlock) reads only that EFI partition and the list's files ("permission denied. Can't read file").
+     `ESP_PATH=/boot sbctl verify` shows the list (systemd-boot's program on `/efi`, its signed copy in
+     `/usr/lib/systemd/boot/efi` and memtest) and every program on `/boot`: every image signed, each `/boot/vmlinuz-*`
+     unsigned. On either layout memtest's 32-bit `memtest86ia32.efi`, which no entry starts, shows unsigned.
   4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
      scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
      setup, then Device Manager > Secure Boot Configuration), delete `EFI/systemd` and a unified kernel image and repair them
