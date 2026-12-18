@@ -122,6 +122,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
    `--device` from the stick) puts the previous one back, keeping the copy as `@rolled-back-DATE`. Home folders,
    `/var/cache` and `/var/log` are not touched.
+   The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): snap-pac takes its snapshots while pacman holds it, so a
+   system made from one would refuse every package install and update. The snapshot keeps its lock, and so does the system
+   set aside when its own package transaction was cut short; when the copy's lock cannot be removed, nothing changes.
    A snapshot leaves out the subvolumes nested in the system: the snapshot collection and `/swap`, which holds the swap file
    for hibernation. So both move into the new system, and back again on undo. A move keeps the swap file in its place on the
    disk, so the resume offset on the kernel line still fits. When `/swap` cannot move, the rollback still finishes: it says
@@ -226,7 +229,8 @@ and a failed rename undone or left when it cannot be undone. `rollback.rs`'s tes
 with a stand-in for btrfs, mount and sbctl: a rollback whose boot files are all made before the copy becomes the system,
 nothing changed after a failed signing or a stop at each point before the renames, the previous system put back after a
 failed rename on `/boot` or a snapshot collection that cannot move in, an undo and its failures, the copy left by a run cut
-short, a btrfs that says it failed when it did not, the keeper's lock waited for, and the refusals. The keeper's tests
+short, a btrfs that says it failed when it did not, the keeper's lock waited for, the refusals, and on both loaders a
+snapshot's pacman lock left out of the new system (nothing changed when it cannot be removed). The keeper's tests
 remove a `/boot/rollback` folder whose subvolume is gone, and refuse every package transaction while a rollback waits for the
 restart. `tests/test_labyrinth_rollback.sh` (root only: release-check runs it
 with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs image, and on systemd-boot with a FAT `/boot` image.
