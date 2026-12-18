@@ -2,8 +2,9 @@
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
 path unit on /.snapshots and its service, the hibernation guard, the generator, the pacman hook that writes a kernel's unified
 kernel image preset before mkinitcpio's own hook, the one that holds every package transaction while a rollback waits for the
-restart, and the tmpfiles.d line of the image folder; and the unit that hides systemd-boot's menu again after each start that
-reaches the login screen (LAB-132), which labyrinth-install-bootfinish enables.
+restart, and the tmpfiles.d line of the image folder; and the boot menu's two units (LAB-132, LAB-154): the one that hides
+systemd-boot's menu for the next start once a start reaches the login screen, which labyrinth-install-bootfinish enables, and
+the one in the start-up image that shows it again early in every start (tests/test_boot_menu_hook.sh puts it there).
 All of them act only on a system that starts through systemd-boot (/etc/kernel/cmdline), so a system on GRUB gets nothing
 new. Reads the files; the units are checked with systemd-analyze when it is there. Run: python tests/test_boot_keeper.py"""
 
@@ -25,6 +26,10 @@ RECIPE = ROOT / "packages" / "pkgbuilds" / "labyrinth-tools" / "PKGBUILD"
 KEEPER = ("labyrinth-boot-keeper.path", "labyrinth-boot-keeper.service")
 GUARD = "labyrinth-boot-guard.service"
 MENU = "labyrinth-boot-menu.service"
+# the boot menu's early half, in the start-up image (the hook labyrinth-boot-menu adds it), and the variable it removes:
+# systemd-boot's LoaderConfigTimeout, under the boot loader's vendor GUID
+EARLY = "labyrinth-boot-menu-initrd.service"
+TIMEOUT_VARIABLE = "/sys/firmware/efi/efivars/LoaderConfigTimeout-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 # a snapshot entry's command line (boot::snapshot_line) and the system's own
 SNAPSHOT_LINE = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume"
 SYSTEM_LINE = "root=UUID=1 rootflags=subvol=@ rw quiet resume=UUID=1 resume_offset=533760"
@@ -59,16 +64,46 @@ class TheUnits(unittest.TestCase):
                      "WantedBy=sysinit.target"):
             self.assertIn(line, guard)
 
-    def test_the_boot_menu_is_hidden_again_by_a_start_that_reaches_the_login_screen(self):
-        """loader.conf shows the menu for 2 s; this hides it for the next start only, so a start that never gets to the
-        login screen (graphical.target) leaves the menu for the one after it (and so does an older version started from the
-        menu)."""
+    def test_a_start_that_reaches_the_login_screen_hides_the_menu_for_the_next_one(self):
+        """loader.conf shows the menu for 2 s; this hides it with the persistent variable (LoaderConfigTimeout). Never the
+        one-shot one: systemd-boot 262 shows the menu with no countdown whenever LoaderConfigTimeoutOneShot is set, so every
+        start stopped at the menu. The start-up image removes the variable again early in each start (EARLY)."""
         menu = unit(MENU)
         for line in ("After=graphical.target", "WantedBy=graphical.target", "Type=oneshot",
-                     "ExecStart=/usr/bin/bootctl set-timeout-oneshot menu-hidden", "ConditionPathExists=/etc/kernel/cmdline",
+                     "ExecStart=/usr/bin/bootctl set-timeout menu-hidden", "ConditionPathExists=/etc/kernel/cmdline",
                      "ConditionKernelCommandLine=!systemd.volatile=overlay"):
             self.assertIn(line, menu)
-        self.assertEqual([l for l in menu if l.startswith("ExecStart")], ["ExecStart=/usr/bin/bootctl set-timeout-oneshot menu-hidden"])
+        self.assertEqual([l for l in menu if l.startswith("ExecStart")], ["ExecStart=/usr/bin/bootctl set-timeout menu-hidden"])
+        for name in (MENU, EARLY):
+            self.assertNotIn("oneshot", " ".join(l for l in unit(name) if l.startswith("Exec")), name)
+
+    def test_early_in_every_start_the_image_shows_the_menu_again_for_the_next_one(self):
+        """In the start-up image: the variable removed, so a start that never reaches the login screen leaves loader.conf's
+        2 s menu for the next one. Only when the variable is there (no write after a start that did not set it), after the
+        firmware's variables are mounted and after a resume from hibernation was tried (a resumed system already passed the
+        login screen and keeps it hidden), before the image hands over to the system. It never stops or holds up a start:
+        nothing requires it, it requires nothing, its failure is ignored, it waits for no device of its own, and its time is
+        capped. In an older version from the menu it runs too (no command line condition), so the start after it shows the
+        menu."""
+        early = unit(EARLY)
+        for line in ("DefaultDependencies=no", "ConditionPathExists=/etc/initrd-release",
+                     f"ConditionPathExists={TIMEOUT_VARIABLE}", "Conflicts=shutdown.target", "Type=oneshot"):
+            self.assertIn(line, early)
+        after = " ".join(l.partition("=")[2] for l in early if l.startswith("After=")).split()
+        self.assertEqual(sorted(after), ["sys-firmware-efi-efivars.mount", "systemd-hibernate-resume.service"])
+        before = " ".join(l.partition("=")[2] for l in early if l.startswith("Before=")).split()
+        self.assertEqual(sorted(before), ["initrd.target", "shutdown.target"])
+        self.assertEqual([l for l in early if l.startswith("Exec")], ['ExecStart=-/usr/bin/bootctl set-timeout ""'])
+        self.assertTrue(any(re.fullmatch(r"TimeoutSec=\d+s", l) for l in early), "its time is capped")
+        for key in ("Requires", "Requisite", "BindsTo", "PartOf", "Upholds", "Wants", "OnFailure", "OnSuccess", "FailureAction",
+                    "SuccessAction", "ConditionKernelCommandLine", "RequiresMountsFor", "WantsMountsFor", "WantedBy",
+                    "RequiredBy", "StartLimitAction", "JobTimeoutAction"):
+            self.assertFalse([l for l in early if l.startswith(key + "=")], key)
+        self.assertNotIn("[Install]", early, "the hook links it into the image's initrd.target, nothing enables it")
+        for name in os.listdir(UNITS):
+            for l in unit(name):
+                if re.match(r"(Requires|Requisite|BindsTo|RequiredBy|Upholds)=", l):
+                    self.assertNotIn(EARLY, l, name)
 
     @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
     def test_the_command_line_decides_which_of_them_runs(self):
@@ -92,7 +127,7 @@ class TheUnits(unittest.TestCase):
                            r"manager.*not|Transport|Failed to connect|is not executable|Command .* (is not|not found)|"
                            r"Failed to prepare|Failed to lookup|Failed to initialize")
         with tempfile.TemporaryDirectory() as runtime:
-            for name in (*KEEPER, GUARD, MENU):
+            for name in (*KEEPER, GUARD, MENU, EARLY):
                 r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(UNITS / name)], capture_output=True, text=True,
                                    timeout=60, env=dict(os.environ, XDG_RUNTIME_DIR=runtime))
                 said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not noise.search(l)]
@@ -141,12 +176,13 @@ class ThePackage(unittest.TestCase):
         units = re.search(r"^\s*for u in (labyrinth-appnet\.service .*?); do\s*\n\s*install -Dm644 \"\$_src/units/system/\$u\"",
                           self.recipe, re.M | re.S)
         self.assertTrue(units, "the system units' loop")
-        for name in (*KEEPER, GUARD, MENU):
+        for name in (*KEEPER, GUARD, MENU, EARLY):
             self.assertIn(name, units.group(1).replace("\\\n", " ").split())
         for target, name in (("paths.target", KEEPER[0]), ("sysinit.target", GUARD)):
             self.assertIn(f'ln -s ../{name} "$pkgdir/usr/lib/systemd/system/{target}.wants/{name}"', self.recipe)
         self.assertNotIn(".wants/labyrinth-boot-keeper.service", self.recipe, "the path unit starts the service")
         self.assertNotIn(f".wants/{MENU}", self.recipe, "an install enables it, not the package")
+        self.assertNotIn(f".wants/{EARLY}", self.recipe, "only the start-up image wants it (the hook labyrinth-boot-menu)")
         for hook in (HOOK, HOLD):
             self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
 
@@ -155,6 +191,7 @@ class ThePackage(unittest.TestCase):
         services = re.search(r"pub const SERVICES: \[&str; \d+\] = \[(.*?)\];", finish, re.S)
         self.assertTrue(services, "bootfinish.rs' SERVICES")
         self.assertIn(f'"{MENU}"', services.group(1))
+        self.assertNotIn(f'"{EARLY}"', services.group(1), "it runs in the start-up image, not enabled in the system")
 
     def test_the_image_folder_comes_back_at_a_start(self):
         files = subprocess.run([str(ROOT / "scripts" / "system-files.sh")], check=True, capture_output=True,

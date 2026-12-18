@@ -14,7 +14,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-apps` | installs and removes Labyrinth's optional components ([COMPONENTS.md](../../docs/COMPONENTS.md)); Agora's component installer | `apps.rs` |
 | `labyrinth-first-components` | at the first sign-in, the optional parts chosen in the installer that the medium did not carry | `first_components.rs` |
 | `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
-| `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last enables `units/system/labyrinth-boot-menu.service`, which hides systemd-boot's menu again after each start that reaches the login screen | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
+| `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last enables `units/system/labyrinth-boot-menu.service`, which hides systemd-boot's menu for the next start once a start reaches the login screen (`units/system/labyrinth-boot-menu-initrd.service`, in the start-up image, shows it again early in every start) | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
 | `labyrinth-hardware-setup` | only the drivers and device tools this computer needs | `hardware.rs` |
 | `labyrinth-rollback` | the whole system back to a snapshot in one command, and undone if needed; on systemd-boot with the boot files of the system that starts next, the replaced ones kept in `/boot/rollback` ([RESCUE.md](../../docs/RESCUE.md)) | `rollback.rs`, `rollback/boot_files.rs` |
 | `labyrinth-rescue` | the rescue from the USB stick: the boot loader repaired (systemd-boot, or GRUB on a system installed before it), a rollback, a shell ([RESCUE.md](../../docs/RESCUE.md)) | `rescue.rs` |
@@ -47,8 +47,8 @@ lays them out, so no binutils at run time), signed with `sbctl sign -o` when the
 beside their place, synced and renamed into it.
 
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
-the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's, the hook and the package
-lines.
+the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two, the hook and the package
+lines; `tests/test_boot_menu_hook.sh` the mkinitcpio hook that puts the boot menu's early unit in the start-up image.
 
 ## Building and testing
 

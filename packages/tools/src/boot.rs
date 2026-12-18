@@ -424,9 +424,12 @@ pub fn esp_in(fstab: &str) -> &'static str {
     }
 }
 
-/// loader.conf as the install leaves it on a system with the ID: the menu shown for 2 s (a start that reaches the login
-/// screen hides it for the next one, labyrinth-boot-menu.service), no editor for the command line, and the main kernel's UKI
-/// started by default, so that which kernel starts is never decided by the files' names.
+/// loader.conf as the install leaves it on a system with the ID: the menu shown for 2 s, no editor for the command line, and
+/// the main kernel's UKI started by default, so that which kernel starts is never decided by the files' names. The 2 s apply
+/// whenever systemd-boot's LoaderConfigTimeout variable is not set: a start that reaches the login screen sets it to hide the
+/// menu for the next one (labyrinth-boot-menu.service), and the start-up image removes it early in every start
+/// (labyrinth-boot-menu-initrd.service), so the menu shows after a start that did not get there, a firmware reset and the
+/// first start.
 pub fn loader_conf(id: &str) -> String {
     format!("timeout 2\neditor no\ndefault {id}-{MAIN_KERNEL}.efi\n")
 }

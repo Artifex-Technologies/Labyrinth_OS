@@ -41,9 +41,10 @@ the installer copied it, and USB power saving goes off on the kernel command lin
 for wireless keyboards and mice). Then hibernation (`/etc/cmdline.d/labyrinth-resume.conf`), one `mkinitcpio -P`, so every
 image carries those words, a check that each image's command line is the system's and that `loader.conf`'s default is
 there, the fresh-install snapshot, and `labyrinth-boot-keeper sync`, which gives that snapshot its entry in the menu. It
-enables `labyrinth-boot-menu.service`: the menu shows for 2 seconds after a start that did not reach the login screen, and
-each start that does hides it for the next one. The first check, `loader.conf`, the rebuild and its check stop the install when
-they fail; every other step may fail with a warning only.
+enables `labyrinth-boot-menu.service`, which hides the menu for the next start once a start reaches the login screen; the
+start-up image, built with the `labyrinth-boot-menu` hook ([below](#the-start-up-image)), shows it again early in every
+start, so the menu shows for 2 seconds after a start that did not reach the login screen. The first check, `loader.conf`,
+the rebuild and its check stop the install when they fail; every other step may fail with a warning only.
 
 ## The installed system
 
@@ -85,6 +86,25 @@ older version from the menu (`systemd.volatile=overlay` on its line) needs it: i
 layer in memory that is gone at the next start. `tests/test_install_system.py` reads it with mkinitcpio's own settings, with
 and without the installer's encryption drop-in, and checks that every other hook stays, `systemd` and `sd-encrypt`
 included.
+
+A fourth, `/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf`, appends the hook **`labyrinth-boot-menu`** (after `systemd`) to
+every image built with the `systemd` hook on a system that starts through systemd-boot (where `/etc/kernel/cmdline` exists);
+a system on GRUB, the live medium's image and a busybox one stay as they are. The hook puts `bootctl` and
+`labyrinth-boot-menu-initrd.service` (from `labyrinth-tools`) in the image, wanted by its `initrd.target`. Early in every
+start, once a resume from hibernation has been tried (a resumed system passed the login screen before), that unit removes
+systemd-boot's `LoaderConfigTimeout` variable when it is there (`bootctl set-timeout ""`); `labyrinth-boot-menu.service` sets
+it to `menu-hidden` again (`bootctl set-timeout menu-hidden`) once the start reaches the login screen. So the menu is hidden
+after a start that got there, shows for 2 seconds (`loader.conf`'s `timeout 2`) after one that did not, after a firmware
+reset and at the first start, and costs at most two firmware variable writes per start: the removal, only when the variable
+is there, and the setting, only when the start reaches the login screen. An older version from the menu runs the early unit
+too, but not the late one, so the start after it shows the menu. Nothing requires the early unit: it waits for no device of
+its own (systemd mounts the firmware's variables before any unit; the resume attempt it follows waits for the swap file's
+disk, which on an encrypted disk is opened by the password), its failure is ignored, its time is capped at 10 seconds, and
+without the unit file the hook only warns, so an image is never held up by it. systemd-boot 262 shows the menu with no
+countdown, and waits for a key, whenever the one-start variable (`LoaderConfigTimeoutOneShot`) is set, so neither unit uses
+it. A timeout set in the menu itself (its `+` and `-` keys) is not kept: it is the same variable, and the same start's
+start-up image removes it. `tests/test_boot_menu_hook.sh` (the hook and the drop-in), `tests/test_boot_keeper.py` (both units
+and the package) and `tests/test_install_system.py` (the drop-in with mkinitcpio's own settings).
 
 ## How it is tested
 

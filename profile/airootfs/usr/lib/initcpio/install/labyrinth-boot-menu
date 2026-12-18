@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# labyrinth-boot-menu: the start-up image's half of the hidden boot menu, on a system that starts through systemd-boot. Once a
+# start reaches the login screen, labyrinth-boot-menu.service hides the menu for the next start (systemd-boot's
+# LoaderConfigTimeout variable); early in every start, labyrinth-boot-menu-initrd.service, which this puts in the image,
+# removes that variable again, so a start that never gets that far leaves loader.conf's 2 s menu for the next one. The unit
+# comes from labyrinth-tools and asks for nothing else of the image but bootctl (mkinitcpio's systemd hook adds no program
+# for an Exec line whose failure is ignored). Without the unit the image is built as before, with a warning: never an error
+# that would stop mkinitcpio. Added by /etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf, after the systemd hook, which
+# defines add_systemd_unit. LABYRINTH_UNITS (tests) names the folder the unit is looked for in.
+
+build() {
+    local unit=labyrinth-boot-menu-initrd.service
+    if [[ ! -f ${LABYRINTH_UNITS:-/usr/lib/systemd/system}/$unit ]]; then
+        warning "%s is not installed (labyrinth-tools): the boot menu stays hidden after a start that fails" "$unit"
+        return 0
+    fi
+    add_systemd_unit "$unit"
+    add_symlink "/usr/lib/systemd/system/initrd.target.wants/$unit" "/usr/lib/systemd/system/$unit"
+    add_binary /usr/bin/bootctl
+}
+
+help() {
+    cat <<HELPEOF
+Shows systemd-boot's menu at the next start unless this start reaches the login screen: early in every start it removes the
+LoaderConfigTimeout variable that labyrinth-boot-menu.service sets once a start gets there.
+HELPEOF
+}

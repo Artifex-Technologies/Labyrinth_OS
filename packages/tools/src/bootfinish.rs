@@ -39,7 +39,9 @@ pub const SERVICES: [&str; 7] = [
     "labyrinth-appnet.service",
     "labyrinth-appnet-ask.service",
     "yggdrasil-powerlimit.service",
-    // the boot menu hidden again by each start that reaches the login screen (after one that did not it shows for 2 s)
+    // the boot menu hidden for the next start by each start that reaches the login screen; its other half, which shows it
+    // again early in every start (so it shows for 2 s after a start that did not get there), is in the start-up image
+    // (labyrinth-boot-menu-initrd.service, put there by the mkinitcpio hook labyrinth-boot-menu), never enabled here
     "labyrinth-boot-menu.service",
 ];
 /// USB power saving off, for wireless keyboards and mice (they dropped or repeated keys): a drop-in in /etc/cmdline.d.
@@ -595,6 +597,7 @@ mod tests {
     #[test]
     fn the_services_include_the_boot_menu_s() {
         assert!(SERVICES.contains(&"labyrinth-boot-menu.service"));
+        assert!(!SERVICES.contains(&"labyrinth-boot-menu-initrd.service"), "it runs in the start-up image, not in the system");
         assert!(SERVICES.contains(&"NetworkManager.service"));
         assert!(!SERVICES.iter().any(|s| s.contains("grub")), "no grub-btrfsd");
     }

@@ -175,11 +175,19 @@ tell the other side.
     Another program that adds words writes a drop-in of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
     installer copied memtest86+'s program from the medium.
-  - **The hidden menu.** `/usr/lib/systemd/system/labyrinth-boot-menu.service` (from `labyrinth-tools`, enabled by
-    `labyrinth-install-bootfinish`, wanted by `graphical.target` and ordered after it) runs `bootctl set-timeout-oneshot
-    menu-hidden` once a start reaches the login screen, so the next start alone hides the menu; after a start that did not get
-    there, `loader.conf`'s `timeout 2` shows it. It runs only where `/etc/kernel/cmdline` exists and never in an older version
-    (`systemd.volatile=overlay` on the line).
+  - **The hidden menu.** Two units from `labyrinth-tools` and systemd-boot's persistent `LoaderConfigTimeout` variable, at
+    most two writes per start. `/usr/lib/systemd/system/labyrinth-boot-menu.service` (enabled by
+    `labyrinth-install-bootfinish`, wanted by `graphical.target` and ordered after it) runs `bootctl set-timeout menu-hidden`
+    once a start reaches the login screen, so the next start hides the menu (a held space bar shows it). It runs only where
+    `/etc/kernel/cmdline` exists and never in an older version (`systemd.volatile=overlay` on the line).
+    `labyrinth-boot-menu-initrd.service` runs in the start-up image only: the mkinitcpio hook `labyrinth-boot-menu` (from
+    `labyrinth-system-files`, appended by `/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf` to `HOOKS` that have `systemd`,
+    where `/etc/kernel/cmdline` exists; like sd-volatile's below, that drop-in never sets `HOOKS` anew) puts it and `bootctl`
+    there and links it into the image's `initrd.target`. Early in every start, after `systemd-hibernate-resume.service` and
+    before `initrd.target`, it removes the variable when it is there (`bootctl set-timeout ""`), so after a start that did
+    not reach the login screen, and after an older version, `loader.conf`'s `timeout 2` shows the menu. Nothing requires it,
+    its failure is ignored and its time is capped. Neither uses the one-start `LoaderConfigTimeoutOneShot`: systemd-boot 262
+    shows the menu with no countdown whenever it is set.
   - **sd-volatile.** `/etc/mkinitcpio.conf.d/labyrinth-snapshot-volatile.conf` (from `labyrinth-system-files`) adds the
     `sd-volatile` hook, after the others, to an image whose `HOOKS` has `systemd`, and leaves every other image as it is; it
     never sets `HOOKS` anew, so `systemd` and `sd-encrypt` stay, as Yggdrasil's contract asks of the OS's drop-ins.
@@ -198,6 +206,8 @@ tell the other side.
 - **Who uses it:** Yggdrasil's installer (its `loader.conf`, which the finishing step narrows; the presets and hooks it
   checks before the first build) and Settings > Restore (which tells how to start an older version and how to keep it).
 - **Where:** `packages/tools/src/bootfinish.rs`, `src/boot.rs`, `src/rollback.rs` with `src/rollback/boot_files.rs`,
-  `src/rescue.rs`, `src/selfcheck/apparmor.rs`, `packages/tools/units/system/labyrinth-boot-menu.service`,
-  `profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-snapshot-volatile.conf`; `tests/test_boot_keeper.py`,
-  `tests/test_install_system.py`. Yggdrasil's side: its docs/CONTRACTS.md, "systemd-boot installs".
+  `src/rescue.rs`, `src/selfcheck/apparmor.rs`, `packages/tools/units/system/labyrinth-boot-menu.service` and
+  `labyrinth-boot-menu-initrd.service`, `profile/airootfs/usr/lib/initcpio/install/labyrinth-boot-menu`,
+  `profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf` and `labyrinth-snapshot-volatile.conf`;
+  `tests/test_boot_keeper.py`, `tests/test_boot_menu_hook.sh`, `tests/test_install_system.py`. Yggdrasil's side: its
+  docs/CONTRACTS.md, "systemd-boot installs".

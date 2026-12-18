@@ -9,8 +9,10 @@
 # EFI program signed with the Secure Boot keys, run by two pacman hooks, once fwupd-efi's program is installed and before it is removed)
 # and labyrinth-boot-keeper with labyrinth-boot-generator (the boot menu's older versions on systemd-boot, the kernels' unified
 # kernel image presets, and no package transaction while a rollback waits for the restart; run by a path unit and two pacman
-# hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's menu hidden again by each start that
-# reaches the login screen; labyrinth-install-bootfinish enables it).
+# hooks). Their units come with them, and the boot menu's two: labyrinth-boot-menu.service (systemd-boot's menu hidden for the
+# next start by each start that reaches the login screen; labyrinth-install-bootfinish enables it) and
+# labyrinth-boot-menu-initrd.service (the variable that hides it removed early in every start; labyrinth-system-files' mkinitcpio
+# hook labyrinth-boot-menu puts it in the start-up image, nothing enables it in the system).
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1
@@ -78,7 +80,8 @@ package() {
   # systemd runs a generator at every start and reload: in an older version started from the boot menu, /boot and /efi read-only
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
-           labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service labyrinth-boot-menu.service; do
+           labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service labyrinth-boot-menu.service \
+           labyrinth-boot-menu-initrd.service; do
     install -Dm644 "$_src/units/system/$u" "$pkgdir/usr/lib/systemd/system/$u"
   done
   # the drivers follow the chips: at each start, doing nothing while they match the last run (labyrinth-hardware-setup)

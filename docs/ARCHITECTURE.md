@@ -53,8 +53,9 @@ Windows' EFI partition. The start-up image opens the encrypted disk with the pas
 systemd-boot after trying it in virtual machines against GRUB and Limine: under Secure Boot the firmware checks each image
 whole, kernel, start-up image and command line together, where GRUB checked the kernel only, and it needs no TPM; the menu
 has no editor; the start times were within a second of each other. The menu is hidden (hold the space bar while the computer
-starts), and shows for 2 seconds after a start that did not reach the login screen
-([INSTALLER.md](INSTALLER.md#the-installed-system)).
+starts), and shows for 2 seconds after a start that did not reach the login screen: each start that gets there hides it for
+the next one, and the start-up image shows it again early in every start
+([INSTALLER.md](INSTALLER.md#the-start-up-image)).
 
 With the kernels outside the snapshotted root, a snapshot needs its own kernel beside it: started with the newer kernel, its
 modules would not match. `labyrinth-boot-keeper` gives the two newest snapshots from before an update an entry each in the
