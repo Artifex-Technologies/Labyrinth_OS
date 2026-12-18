@@ -1,7 +1,8 @@
 # Maintainer: Labyrinth OS
 #
 # Daedalus CAD: a SketchUp-style modeler in Rust (3D push/pull modeling, solid inspector, sheet-metal flat patterns), built from
-# its public repository; the desktop entry and icon are the project's own (packaging/). To build a local checkout instead:
+# its public repository, with FBX import (the viewer's `fbx` feature, off in a plain cargo build); the desktop entry and icon
+# are the project's own (packaging/). To build a local checkout instead:
 # DAEDALUS_SRC=file://$HOME/Documents/Github/Daedalus_CAD makepkg -si
 pkgname=daedalus-cad-git
 pkgver=1.0.0
@@ -35,12 +36,12 @@ prepare() {
 
 build() {
   cd "$srcdir/daedalus-cad"
-  cargo build --release --locked -p daedalus-viewer -p daedalus-app --target-dir "$srcdir/target"
+  cargo build --release --locked -p daedalus-viewer -p daedalus-app --features daedalus-viewer/fbx --target-dir "$srcdir/target"
 }
 
 check() {
   cd "$srcdir/daedalus-cad"
-  cargo test --release --locked --workspace --target-dir "$srcdir/target"
+  cargo test --release --locked --workspace --features daedalus-viewer/fbx --target-dir "$srcdir/target"
 }
 
 package() {
