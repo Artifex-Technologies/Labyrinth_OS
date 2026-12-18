@@ -26,10 +26,10 @@ from the firmware's boot menu (F12 on Dell, F11 or F8 on many others), with Secu
 The installed system's keys stay in the firmware. On systemd-boot a repair or a rollback from the stick signs inside the
 installed system with its own keys, so it starts under Secure Boot again: switch Secure Boot back on afterwards only if the
 install set it up, its keys enrolled (`sbctl status` says so); otherwise leave it off. A repair of GRUB signs nothing (step 4).
-Hold the space bar while the stick starts: an installed Labyrinth on systemd-boot hides the boot menu with a setting in the
-firmware that every systemd-boot on the computer reads, the stick's too, and when the system no longer starts it stays set.
-The stick then shows no menu and gives no beep, and starts its first entry, the live desktop without speech. With the space
-bar held, its menu comes up. Then pick one of the stick's menu entries:
+The stick's menu counts down from 15 seconds, with a beep. When the installed system's last start got into its start-up
+image but not to the login screen, the stick's countdown starts at 2 seconds instead, once: that start asked systemd-boot
+for a 2-second menu at the next start, and the stick's systemd-boot takes the request (the installed system's next start
+then hides its menu). Any key stops the countdown. Then pick one of the stick's menu entries:
 
 - **Labyrinth OS rescue**: the live system without its desktop; the rescue starts by itself on the first text console.
 - **Labyrinth OS rescue with speech**: the same, read aloud: archiso's console speech asks which sound card to speak on when
@@ -87,7 +87,7 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      from this EFI partition (its PARTUUID); another disk's systemd-boot does not count. `DISK` and `N` are the EFI
      partition's disk and number. When it fails, the rescue says so and goes on; the shell step can run the line again.
    - **What the menu needs.** `loader/loader.conf` on the EFI partition when it is missing or empty, with the lines the
-     install leaves: `timeout 2`, `editor no`, `default labyrinth-linux-cachyos.efi`. Each kernel's copy,
+     install leaves: `timeout menu-hidden`, `editor no`, `default labyrinth-linux-cachyos.efi`. Each kernel's copy,
      `/boot/vmlinuz-<kernel>` (the presets read the kernel's version from it), from the system's own
      `/usr/lib/modules/<version>/vmlinuz` when it is missing or is another kernel's (a rollback cut short leaves the newer
      kernel's copy over the older modules).

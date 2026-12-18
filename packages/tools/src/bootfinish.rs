@@ -7,10 +7,11 @@
 //! 1. the boot files must be usable (`check`, the first fatal check): systemd-boot's program and loader.conf on the EFI
 //!    partition, and the UKI of every preset;
 //! 2. services (labyrinth-boot-menu.service among them), the firewall's defaults, zram;
-//! 3. the boot menu (`menu`): loader.conf's default narrowed to the main kernel's UKI (boot::write_loader_conf; the installer's
-//!    `<id>-*.efi` would leave the choice to the files' names), USB power saving off in /etc/cmdline.d/labyrinth-usb.conf, and
-//!    memtest86+'s entry when the installer copied it from the medium; then systemd-boot's LoaderConfigTimeout removed when an
-//!    earlier install on this computer left it (`clear_menu_timeout`), so the first start shows the menu for 2 s;
+//! 3. the boot menu (`menu`): loader.conf written anew, the menu hidden and its default narrowed to the main kernel's UKI
+//!    (boot::write_loader_conf; the installer's `<id>-*.efi` would leave the choice to the files' names), USB power saving off
+//!    in /etc/cmdline.d/labyrinth-usb.conf, and memtest86+'s entry when the installer copied it from the medium; then
+//!    systemd-boot's one-shot timeout set to 2 s (`menu_at_first_start`), so the first start shows the menu for 2 s although
+//!    loader.conf hides it;
 //! 4. hibernation: a swap file on its own subvolume, nested in the root's (/swap), and its resume words in
 //!    /etc/cmdline.d/labyrinth-resume.conf;
 //! 5. one `mkinitcpio -P` (`last_steps`), whatever hibernation did, so that every UKI carries the words of the drop-ins above
@@ -19,7 +20,7 @@
 //! 6. snapshots: snapper's configuration for /, the fresh-install snapshot and the timers, then `labyrinth-boot-keeper sync`,
 //!    which gives the fresh-install snapshot its entry in the boot menu (nothing in the install starts the keeper's path unit).
 //!
-//! Steps 2, 4 and 6 and the drop-in, memtest's entry and the variable of step 3 may fail with a warning only. The programs
+//! Steps 2, 4 and 6 and the drop-in, memtest's entry and the one-shot timeout of step 3 may fail with a warning only. The programs
 //! (systemctl, pacman, findmnt, btrfs, snapper, mkinitcpio, labyrinth-boot-keeper, bootctl) are started with their arguments;
 //! the edits of ufw's files and /etc/fstab, the swap size (/proc/meminfo, statvfs) and the file writes are done here.
 //! LABYRINTH_SWAP_GIB (tests) gives the swap file's size in GiB, read as a decimal number also with leading zeros. A setting
@@ -40,9 +41,10 @@ pub const SERVICES: [&str; 7] = [
     "labyrinth-appnet.service",
     "labyrinth-appnet-ask.service",
     "yggdrasil-powerlimit.service",
-    // the boot menu hidden for the next start by each start that reaches the login screen; its other half, which shows it
-    // again early in every start (so it shows for 2 s after a start that did not get there), is in the start-up image
-    // (labyrinth-boot-menu-initrd.service, put there by the mkinitcpio hook labyrinth-boot-menu), never enabled here
+    // once a start reaches the login screen, the one-shot timeout the start-up image set early in it removed, so the next
+    // start hides the menu as loader.conf says; the start-up image's half, which sets it in every start (so the menu shows for
+    // 2 s after a start that did not get there), is labyrinth-boot-menu-initrd.service, put there by the mkinitcpio hook
+    // labyrinth-boot-menu, never enabled here
     "labyrinth-boot-menu.service",
 ];
 /// USB power saving off, for wireless keyboards and mice (they dropped or repeated keys): a drop-in in /etc/cmdline.d.
@@ -55,10 +57,10 @@ pub const RESUME: &str = "labyrinth-resume.conf";
 /// Boot keys when they are there; and its entry in the boot menu, on the same partition.
 pub const MEMTEST: &str = "/boot/memtest86+/memtest86x64.efi";
 pub const MEMTEST_ENTRY: &str = "/boot/loader/entries/memtest86+.conf";
-/// systemd-boot's LoaderConfigTimeout (under the boot loader's vendor GUID) as efivarfs shows it, which the installer mounts in
-/// the new system: labyrinth-boot-menu.service sets it to menu-hidden once a start reaches the login screen, and the start-up
-/// image removes it early in every start.
-pub const MENU_TIMEOUT: &str = "/sys/firmware/efi/efivars/LoaderConfigTimeout-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+/// systemd-boot's one-shot timeout set to 2 s, the command the start-up image runs early in every start
+/// (labyrinth-boot-menu-initrd.service): the next systemd-boot that starts shows its menu for 2 s and removes the variable.
+/// Never the persistent LoaderConfigTimeout (`bootctl set-timeout`), which every systemd-boot on the computer would read.
+pub const MENU_ONCE: [&str; 3] = ["bootctl", "set-timeout-oneshot", "2"];
 
 fn say(m: &str) {
     println!("labyrinth-install-bootfinish: {m}");
@@ -277,23 +279,21 @@ pub fn menu(root: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The end of step 3 on the system at ROOT: the LoaderConfigTimeout an earlier install on this computer left (menu-hidden,
-/// from its last start that reached the login screen) removed with `bootctl set-timeout ""`, which RUN starts, so the first
-/// start shows the menu for 2 s, as loader.conf says, and the USB stick's systemd-boot, which reads the same variable, shows
-/// its menu again. Nothing is written when it is not there. True when it was removed; a warning when bootctl could not remove
-/// it (the stick was not started through systemd-boot), never a stop.
-pub fn clear_menu_timeout(root: &str, run: Run) -> bool {
-    if !sh::exists(&at(root, MENU_TIMEOUT)) {
-        return false;
-    }
-    let (code, said) = run(&["bootctl", "set-timeout", ""]);
+/// The end of step 3: systemd-boot's one-shot timeout set to 2 s (`MENU_ONCE`, which RUN starts; one firmware variable write),
+/// so the first start shows the menu for 2 s although loader.conf hides it. The firmware keeps it until a systemd-boot starts
+/// and removes it: the installed system's, or the USB stick's when the stick starts first (its menu then counts down from 2 s,
+/// and the installed system's first start hides the menu). True when it was set; a warning when bootctl could not set it (the
+/// stick was not started through systemd-boot), never a stop.
+pub fn menu_at_first_start(run: Run) -> bool {
+    let (code, said) = run(&MENU_ONCE);
     if code == 0 {
-        say("removed the boot menu's timeout an earlier install left: the first start shows the menu");
+        say("the boot menu shows for 2 seconds at the first start");
         return true;
     }
     let said = String::from_utf8_lossy(&said);
     warn(&format!(
-        "could not remove the boot menu's timeout an earlier install left, so the first start hides the menu (bootctl: {})",
+        "could not set the boot menu to show at the first start, so it stays hidden there: hold the space bar while the computer \
+         starts to see it (bootctl: {})",
         said.trim()
     ));
     false
@@ -494,7 +494,7 @@ pub fn main() -> i32 {
         say(&format!("error: {e}"));
         return 1;
     }
-    clear_menu_timeout("/", &mut |argv| sh::combined(argv));
+    menu_at_first_start(&mut |argv| sh::combined(argv));
 
     // 4.-6. hibernation, the one rebuild, snapshots
     last_steps("/", &mut hibernate, &mut |argv| sh::combined(argv))
@@ -589,7 +589,7 @@ mod tests {
             let root = installed(&t, esp);
             menu(&root).unwrap();
             let conf = fs::read_to_string(at(&root, &format!("{esp}/loader/loader.conf"))).unwrap();
-            assert_eq!(conf, "timeout 2\neditor no\ndefault labyrinth-linux-cachyos.efi\n", "{esp}");
+            assert_eq!(conf, "timeout menu-hidden\neditor no\ndefault labyrinth-linux-cachyos.efi\n", "{esp}");
             assert_eq!(
                 fs::read_to_string(at(&root, "/etc/cmdline.d/labyrinth-usb.conf"))
                     .unwrap()
@@ -623,25 +623,17 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_timeout_an_earlier_install_left_is_removed_so_the_first_start_shows_the_menu() {
-        let t = TempDir::new();
-        let root = installed(&t, "/boot");
+    fn the_first_start_shows_the_menu_through_the_one_shot_timeout() {
         let ran = RefCell::new(Vec::<Vec<String>>::new());
         let mut run = |argv: &[&str]| {
             ran.borrow_mut().push(argv.iter().map(|a| a.to_string()).collect());
             (0, vec![])
         };
-        assert!(!clear_menu_timeout(&root, &mut run), "nothing to remove");
-        assert!(ran.borrow().is_empty(), "nothing is written when the variable is not there");
-        // as efivarfs shows it: the attributes (non-volatile, boot and run time), then "menu-hidden" in UTF-16
-        let mut value = vec![7, 0, 0, 0];
-        value.extend("menu-hidden\0".encode_utf16().flat_map(u16::to_le_bytes));
-        put(&root, MENU_TIMEOUT, &value);
-        assert!(clear_menu_timeout(&root, &mut run));
-        assert_eq!(ran.into_inner(), [["bootctl", "set-timeout", ""]], "removed with bootctl, once");
+        assert!(menu_at_first_start(&mut run));
+        assert_eq!(ran.into_inner(), [["bootctl", "set-timeout-oneshot", "2"]], "one write: the one-shot variable, 2 s");
         // bootctl refused (the stick was not started through systemd-boot): a warning, never a stop
         let mut refused = |_: &[&str]| (1, b"Not booted with a supported boot loader.\n".to_vec());
-        assert!(!clear_menu_timeout(&root, &mut refused));
+        assert!(!menu_at_first_start(&mut refused));
     }
 
     #[test]

@@ -41,10 +41,7 @@ Pick the stick's UEFI entry in the firmware's boot menu (F12 on Dell, F11 or F8 
 Labyrinth's logo, then the Yggdrasil desktop comes up by itself: the live user is signed in without a password. The stick's own
 menu also has an entry "with speech": it reads the text console aloud, the live desktop starts the Orca screen reader by
 itself (Super+Alt+S stops and starts it), and the installer then has the screen reader ticked. The menu's Rescue entries are
-for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). On a computer where Labyrinth is installed, the
-stick's menu is usually hidden, as the installed system's is (section 5): the stick then starts the live desktop without
-speech, with no menu and no beep. Hold the space bar while the stick starts to see its menu and choose another entry, such as
-"with speech". Try it before installing:
+for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it before installing:
 
 - Does every screen come up at its full resolution and refresh rate? Is the network up (top bar)?
 - Tap the **Super** (Windows) key: the start menu opens. Super+Return opens a terminal (Ghostty), Super+E opens Minos.
@@ -101,15 +98,16 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
 
 ## 5. The first start
 
-- The boot menu shows for 2 seconds at the first start, also when Labyrinth was installed on this computer before (the
-  install removes the setting that hid it). From then on it is hidden and the computer starts straight into Labyrinth; hold
-  the space bar while it starts to see the menu: the `linux-cachyos` kernel (the default), the LTS kernel, the older
-  versions (section 6), memtest86+, Windows when it is on the same EFI partition, and the firmware's settings. After a start
-  that did not reach the login screen (a power cut, the power button held, a crash), and after an older version, the menu
-  shows for 2 seconds again at the next start: each start that reaches the login screen hides it for the next one, and early
-  in every start the start-up image shows it again. A start that stopped before that early step (in the firmware, or at the
-  disk password when the system can hibernate) leaves the menu hidden: hold the space bar. The setting is the firmware's,
-  read by every systemd-boot on the computer, so while it hides this menu it hides the USB stick's too (section 3).
+- The boot menu shows for 2 seconds at the first start. From then on it is hidden and the computer starts straight into
+  Labyrinth; hold the space bar while it starts to see the menu: the `linux-cachyos` kernel (the default), the LTS kernel,
+  the older versions (section 6), memtest86+, Windows when it is on the same EFI partition, and the firmware's settings. After a
+  start that did not reach the login screen (a power cut, the power button held, a crash), and after an older version, the
+  menu shows for 2 seconds again at the next start. A start that stopped earlier (in the firmware, in the boot menu, in the
+  first moments of the start-up image, or, on a system that can hibernate, at the disk password) leaves the menu hidden: hold
+  the space bar.
+- Take the USB stick out before the first start. Those 2 seconds are a one-time setting that whichever systemd-boot starts
+  next takes for itself: a stick that starts first shows its own menu with a 2-second countdown, and the installed system then
+  starts with its menu hidden. The same holds after a start that did not reach the login screen.
 - With encryption, the start-up image asks for the disk password, once, in the keyboard layout you chose in the installer;
   that password alone opens the disk. Checking it takes about 2 seconds, on purpose: its key slot is Argon2id, measured at the
   install to take 2 seconds on this computer with up to 1 GiB of memory, so every guess at a stolen disk's password costs that

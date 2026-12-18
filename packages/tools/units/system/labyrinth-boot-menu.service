@@ -1,22 +1,21 @@
 [Unit]
 Description=Labyrinth: the boot menu stays hidden at the next start, since this one reached the login screen
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
-# loader.conf shows the menu for 2 s. Each start that gets this far hides it for the next start (systemd-boot's persistent
-# LoaderConfigTimeout variable; holding the space bar still shows the menu), and early in every start the start-up image
-# removes the variable again (labyrinth-boot-menu-initrd.service), so after a start that never got here the menu shows: at
-# most two firmware variable writes per start, three when the timeout was changed in the menu (+ or -), which systemd-boot
-# writes itself. Every systemd-boot on the computer reads the variable, so the USB stick's menu is hidden too while it is set.
-# Never the one-shot variable: systemd-boot 262 shows the menu with no countdown whenever LoaderConfigTimeoutOneShot is set.
-# Only on a system that starts through systemd-boot, and never in an older version started from the boot menu: the next start
-# then shows the menu again
+# loader.conf hides the menu (timeout menu-hidden). Early in every start the start-up image sets systemd-boot's one-shot
+# timeout to 2 s (labyrinth-boot-menu-initrd.service), and each start that gets this far removes it again, so only the start
+# after one that never got here shows the menu, for 2 s: two firmware variable writes per start that reaches the login
+# screen, one per start that does not. The one-shot is read and removed by whichever systemd-boot starts next, the USB
+# stick's too; nothing here writes the persistent LoaderConfigTimeout, which every systemd-boot on the computer would read.
+# Only on a system that starts through systemd-boot, and never in an older version started from the boot menu: the one-shot
+# then stays, and the next start shows the menu
 ConditionPathExists=/etc/kernel/cmdline
 ConditionKernelCommandLine=!systemd.volatile=overlay
 After=graphical.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bootctl set-timeout menu-hidden
-# it writes one of systemd-boot's EFI variables, nothing else
+ExecStart=/usr/bin/bootctl set-timeout-oneshot ""
+# it removes one of systemd-boot's EFI variables, nothing else
 ProtectHome=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes

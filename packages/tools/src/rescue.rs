@@ -317,7 +317,10 @@ impl Step {
             Step::Write(p, text) => format!("write {p}: {}", text.trim_end()),
             Step::Same(p, of) => format!("check that {p} is a copy of {of}"),
             Step::LoaderConf(p) => {
-                format!("write {p} as the install leaves it: timeout 2, editor no, the {} kernel's image by default", boot::MAIN_KERNEL)
+                format!(
+                    "write {p} as the install leaves it: the menu hidden, editor no, the {} kernel's image by default",
+                    boot::MAIN_KERNEL
+                )
             }
         }
     }
@@ -1500,7 +1503,7 @@ mod tests {
 
         fn loader_conf(&mut self, root: &str) -> Result<(), String> {
             let esp = boot::esp_in(&self.read_file(&format!("{root}/etc/fstab")));
-            self.write(&format!("{root}{esp}/loader/loader.conf"), b"timeout 2\n")
+            self.write(&format!("{root}{esp}/loader/loader.conf"), boot::loader_conf("labyrinth").as_bytes())
         }
     }
 
@@ -1792,7 +1795,7 @@ mod tests {
                 "    (or of its signed copy, systemd-bootx64.efi.signed, when the system has one)".into(),
                 inside(r"efibootmgr -q -c -d /dev/vda -p 1 -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'"),
                 "    (only when the firmware has no boot entry that starts systemd-boot from this EFI partition)".into(),
-                "    write /boot/loader/loader.conf as the install leaves it: timeout 2, editor no, the linux-cachyos kernel's image by default".into(),
+                "    write /boot/loader/loader.conf as the install leaves it: the menu hidden, editor no, the linux-cachyos kernel's image by default".into(),
                 "    (only when it is missing or empty)".into(),
                 "    copy /usr/lib/modules/VERSION/vmlinuz to /boot/vmlinuz-KERNEL".into(),
                 "    (only for a kernel whose copy in /boot is missing or is another kernel's)".into(),
@@ -1856,7 +1859,7 @@ mod tests {
             f.files.push((format!("{ROOT}/boot/vmlinuz-{base}"), String::new()));
         }
         let esp = boot::esp_in(fstab);
-        f.files.push((format!("{ROOT}{esp}/loader/loader.conf"), "timeout 2\n".into()));
+        f.files.push((format!("{ROOT}{esp}/loader/loader.conf"), boot::loader_conf("labyrinth")));
         f.files.push((format!("{ROOT}{esp}/loader/entries.srel"), "type1\n".into()));
         f
     }

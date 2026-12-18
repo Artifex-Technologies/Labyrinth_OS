@@ -3,23 +3,24 @@ Description=Labyrinth: the boot menu shows at the next start unless this one rea
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/INSTALLER.md#the-start-up-image
 # Runs in the start-up image only: the mkinitcpio hook labyrinth-boot-menu copies it from here (labyrinth-system-files, in a
 # folder mkinitcpio's pacman hook watches, so a new version of it builds the images again) to the image's own units and links
-# it into the image's initrd.target, on a system that starts through systemd-boot. labyrinth-boot-menu.service hides the menu
-# for the next start once a start reaches the login screen (systemd-boot's LoaderConfigTimeout); this removes that variable
-# early in every start, so a start that never gets that far leaves loader.conf's 2 s menu for the next one. Nothing is
-# written when the variable is not there (the start after one that did not reach the login screen). After a resume from
-# hibernation was tried: a resumed system passed the login screen before and keeps the menu hidden; on an encrypted disk with
-# hibernation that attempt waits for the password, so a start stopped at the password leaves the menu hidden. In an older
-# version started from the menu it runs too, so the start after it shows the menu. It never stops or holds up a start:
+# it into the image's initrd.target, on a system that starts through systemd-boot. loader.conf hides the menu; early in every
+# start this sets systemd-boot's one-shot timeout to 2 s, and labyrinth-boot-menu.service removes it again once the start
+# reaches the login screen, so a start that never gets that far leaves it for the next one, which shows the menu for 2 s.
+# systemd-boot removed any earlier one-shot when this start began, so this is one write per start. Never the persistent
+# LoaderConfigTimeout, which every systemd-boot on the computer would read. After a resume from hibernation was tried: a
+# resumed system never gets here and writes nothing. Without hibernation there is no such attempt, so on an encrypted disk
+# this runs before the password prompt, and a start stopped at the password shows the menu at the next one; with hibernation
+# the attempt waits for the password, and a start stopped there leaves the menu hidden. In an older version started from the
+# menu it runs too, and the late unit does not, so the start after it shows the menu. It never stops or holds up a start:
 # nothing requires it, it waits for no device of its own (systemd mounts the firmware's variables before any unit), its
 # failure is ignored and its time is capped. bootctl needs neither the EFI partition nor anything else of the system for this
 DefaultDependencies=no
 ConditionPathExists=/etc/initrd-release
-ConditionPathExists=/sys/firmware/efi/efivars/LoaderConfigTimeout-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 After=sys-firmware-efi-efivars.mount systemd-hibernate-resume.service
 Before=initrd.target shutdown.target
 Conflicts=shutdown.target
 
 [Service]
 Type=oneshot
-ExecStart=-/usr/bin/bootctl set-timeout ""
+ExecStart=-/usr/bin/bootctl set-timeout-oneshot 2
 TimeoutSec=10s
