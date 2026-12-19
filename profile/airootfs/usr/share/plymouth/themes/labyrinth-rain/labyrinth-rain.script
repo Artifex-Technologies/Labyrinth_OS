@@ -47,7 +47,11 @@ fun refresh () {
 }
 Plymouth.SetRefreshFunction(refresh);
 
-# ---- a password (an encrypted disk) or a question: shown under the logo
+# ---- a password (an encrypted disk) or a question under the logo, and Plymouth's messages at the bottom
+# A name first set inside a function belongs to that call: Plymouth's script engine looks a name up in the call's own names,
+# then in `this`, then in the globals, and makes a new name of the call's own when none has it. The call's names go when it
+# returns, and a sprite nothing holds any more leaves the screen. So what must stay on the screen after a callback returns
+# is kept under `global.`.
 fun text_sprite (s, y) {
   t = Image.Text(s, 0.92, 0.89, 1.0);
   sp = Sprite(t);
@@ -57,28 +61,42 @@ fun text_sprite (s, y) {
   return sp;
 }
 
+# the prompt, and the answer so far with a cursor after it; each call replaces the last one's text
+fun ask_question (prompt, entry) {
+  if (prompt)
+    global.question.sprite = text_sprite(prompt, H / 2 + 150);
+  else
+    global.question.sprite = NULL;
+  global.answer.sprite = text_sprite(entry + "_", H / 2 + 180);
+}
+Plymouth.SetDisplayQuestionFunction(ask_question);
+
+# a password shows one bullet per typed key, never the keys
 fun ask_password (prompt, bullets) {
   stars = "";
   for (i = 0; i < bullets; i++)
     stars += "*";
-  question.sprite = text_sprite(prompt, H / 2 + 150);
-  answer.sprite = text_sprite(stars + "_", H / 2 + 180);
+  ask_question(prompt, stars);
 }
 Plymouth.SetDisplayPasswordFunction(ask_password);
 
-fun ask_question (prompt, entry) {
-  question.sprite = text_sprite(prompt, H / 2 + 150);
-  answer.sprite = text_sprite(entry + "_", H / 2 + 180);
-}
-Plymouth.SetDisplayQuestionFunction(ask_question);
-
 fun normal () {
-  question.sprite = NULL;
-  answer.sprite = NULL;
+  global.question.sprite = NULL;
+  global.answer.sprite = NULL;
 }
 Plymouth.SetDisplayNormalFunction(normal);
 
+# one message at a time: a new one replaces the last, and it goes when Plymouth hides it
 fun message (text) {
-  msg.sprite = text_sprite(text, H - 60);
+  global.msg.text = text;
+  global.msg.sprite = text_sprite(text, H - 60);
 }
-Plymouth.SetMessageFunction(message);
+Plymouth.SetDisplayMessageFunction(message);
+
+fun hide_message (text) {
+  if (global.msg.text == text) {
+    global.msg.text = NULL;
+    global.msg.sprite = NULL;
+  }
+}
+Plymouth.SetHideMessageFunction(hide_message);
