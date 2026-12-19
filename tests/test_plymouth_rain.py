@@ -21,9 +21,9 @@ TARGET = re.compile(r"(?<![\w.\]])(?:(global|local|this)\s*\.\s*)?(" + NAME + r"
                     r"\s*(?<![=!<>])(=(?!=)|\+=|-=|\*=|/=|%=|\|=)")
 
 
-def code_only(text):
+def code_only(text, keep_strings=False):
     """The script as Plymouth's scanner reads it (script-scan.c): # and // comments to the end of the line and nested /* */
-    comments become spaces, the inside of "..." strings becomes x; offsets and line breaks stay."""
+    comments become spaces, the inside of "..." strings becomes x (unless keep_strings); offsets and line breaks stay."""
     out, i, n = list(text), 0, len(text)
     while i < n:
         c, nxt = text[i], text[i + 1] if i + 1 < n else ""
@@ -48,14 +48,11 @@ def code_only(text):
                     out[i] = " " if text[i] != "\n" else "\n"
                     i += 1
         elif c == '"':
-            i += 1
+            start = i = i + 1
             while i < n and text[i] != '"':
-                if text[i] == "\\":
-                    out[i] = "x"
-                    i += 1
-                if i < n and text[i] != "\n":
-                    out[i] = "x"
-                i += 1
+                i += 2 if text[i] == "\\" else 1
+            if not keep_strings:
+                out[start:i] = ["x" if ch != "\n" else ch for ch in text[start:i]]
             i += 1
         else:
             i += 1
@@ -95,19 +92,27 @@ class Script:
 
     def __init__(self, text):
         self.code = code_only(text)
+        self.strings = code_only(text, keep_strings=True)
         self.functions = {}  # name: (parameters, body)
+        self.bodies = {}  # name: where its body is in code and strings
         spans, i = [], 0
         head = re.compile(r"\bfun\s+(" + NAME + r")\s*\(([^)]*)\)\s*\{")
         while (m := head.search(self.code, i)):
             end = closing(self.code, m.end() - 1, "{", "}")
             params = [p.strip() for p in m.group(2).split(",") if p.strip()]
             self.functions[m.group(1)] = (params, self.code[m.end():end - 1])
+            self.bodies[m.group(1)] = (m.end(), end - 1)
             spans.append((m.start(), end))
             i = end
         self.top = "".join(self.code[a:b] for a, b in zip([0] + [e for _, e in spans], [s for s, _ in spans] + [len(self.code)]))
         self.top_names = {m.group(2) for m in TARGET.finditer(self.top) if not m.group(1)}
         self.callbacks = dict(re.findall(r"\bPlymouth\s*\.\s*Set(\w+)Function\s*\(\s*(" + NAME + r")\s*\)", self.top))
         self.makers = self._sprite_makers()
+
+    def with_strings(self, name):
+        """A function's body with its strings as written (comments still blanked)."""
+        start, end = self.bodies[name]
+        return self.strings[start:end]
 
     def assignments(self, body):
         """(prefix, first name, the rest of the target, right-hand side) of each assignment in body."""
@@ -141,7 +146,10 @@ class Script:
         lost = []
         for name, (params, body) in self.functions.items():
             for prefix, first, rest, rhs in self.assignments(body):
-                if not self.makes_sprite(rhs, self.makers) or prefix in ("global", "this"):
+                # this. is no keeper: Plymouth calls a callback with no object, so the call gets its own reference to the
+                # top level's empty `this`, and a member set there makes a hash only that reference holds (script.c,
+                # script_state_init_sub; script-execute.c, script_evaluate_hash), gone when the call returns
+                if not self.makes_sprite(rhs, self.makers) or prefix == "global":
                     continue
                 if prefix is None and (first in params or first in self.top_names):
                     continue
@@ -196,6 +204,7 @@ class TheChecker(unittest.TestCase):
         self.assertEqual(self.lost("fun ask () { local.s = Sprite(); }"), [("ask", "local.s")])
         self.assertEqual(self.lost("fun mk () { sp = Sprite(); return sp; }\nfun ask () { m[0].sprite = mk(); }"),
                          [("ask", "m[0].sprite")])
+        self.assertEqual(self.lost("fun ask () { this.s = Sprite(); }"), [("ask", "this.s")])
 
     def test_global_top_level_returned_and_handed_on_sprites_are_kept(self):
         self.assertEqual(self.lost("fun ask () { global.question.sprite = Sprite(); }"), [])
@@ -203,7 +212,7 @@ class TheChecker(unittest.TestCase):
         self.assertEqual(self.lost("fun mk () { sp = Sprite(); return sp; }\nfun ask () { global.a = mk(); }"), [])
         # the stock script theme's dialog: locals filled, then kept as global.dialog
         self.assertEqual(self.lost("fun setup () { local.box; box.sprite = Sprite(); global.dialog.box = box; }"), [])
-        self.assertEqual(self.lost("fun ask (o) { o.sprite = Sprite(); this.s = Sprite(); }"), [])
+        self.assertEqual(self.lost("fun ask (o) { o.sprite = Sprite(); }"), [])
 
     def test_comments_and_strings_are_not_code(self):
         self.assertEqual(self.lost('fun ask () {\n  # question.sprite = Sprite();\n  /* a = Sprite(); */ t = "b = Sprite();";\n}'), [])
@@ -236,11 +245,37 @@ class LabyrinthRain(unittest.TestCase):
         self.assertEqual(shown, {"global.question.sprite", "global.answer.sprite"})
         self.assertLessEqual(shown, self.script.cleared("DisplayNormal"), "back to normal takes the prompt away")
 
+    def test_a_password_shows_one_bullet_per_typed_key(self):
+        # the answer line starts empty, gets one "*" for each key Plymouth counts, and is handed on to be drawn
+        name = self.script.callbacks["DisplayPassword"]
+        bullets = self.script.functions[name][0][1]
+        body = self.script.with_strings(name)
+        loop = re.search(r"\bfor\s*\(\s*(" + NAME + r")\s*=\s*0\s*;\s*\1\s*<\s*" + bullets + r"\s*;\s*\1\s*\+\+\s*\)\s*\{?\s*("
+                         + NAME + r')\s*\+=\s*"\*"\s*;', body)
+        self.assertTrue(loop, "a loop adds one * per bullet")
+        stars = loop.group(2)
+        self.assertRegex(body[:loop.start()], r"(?<![\w.])" + stars + r'\s*=\s*""\s*;', "the bullets start from none")
+        self.assertRegex(body[loop.end():], NAME + r"\s*\([^;]*(?<![\w.])" + stars + r"(?!\w)[^;]*\)\s*;",
+                         "the bullets are handed on to be drawn")
+
     def test_a_message_replaces_the_last_and_goes_when_hidden(self):
         message = "DisplayMessage" if "DisplayMessage" in self.script.callbacks else "Message"
         shown = self.script.kept_sprites(message)
         self.assertEqual(shown, {"global.msg.sprite"}, "one place, so a new message replaces the last")
         self.assertLessEqual(shown, self.script.cleared("HideMessage"))
+
+    def test_hiding_a_message_takes_away_only_that_one(self):
+        # plymouthd hides one text at a time (daemon/plymouthd-messages.c), so the hide callback compares it with the text
+        # on the screen
+        message = "DisplayMessage" if "DisplayMessage" in self.script.callbacks else "Message"
+        (text,), body = self.script.functions[self.script.callbacks[message]]
+        kept = [first + rest for prefix, first, rest, rhs in self.script.assignments(body) if rhs.strip() == text
+                and (prefix == "global" or (prefix is None and first in self.script.top_names))]
+        self.assertEqual(len(kept), 1, "the message callback keeps the text it shows")
+        place = r"(?:global\s*\.\s*)?" + r"\s*\.\s*".join(map(re.escape, kept[0].split(".")))
+        (hidden,), body = self.script.functions[self.script.callbacks["HideMessage"]]
+        self.assertRegex(body, r"\bif\s*\(\s*(?:" + place + r"\s*==\s*" + hidden + "|" + hidden + r"\s*==\s*" + place
+                         + r")\s*\)", "the hide callback compares the text with the one shown")
 
 
 if __name__ == "__main__":
