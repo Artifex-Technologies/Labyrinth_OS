@@ -1,5 +1,6 @@
 #%PAM-1.0
-# greetd's login: the keyring is unlocked with the password typed at sign-in.
+# greetd's login: the keyring is unlocked with the password typed at sign-in. The login screen's own account (greeter)
+# has its own service without the keyring: greetd-greeter.
 
 auth        include     system-login
 -auth       optional    pam_gnome_keyring.so
