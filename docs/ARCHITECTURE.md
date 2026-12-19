@@ -35,7 +35,9 @@
 
 Yggdrasil, the desktop, is developed in its own repository
 ([Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)) and runs on its own compositor (on
-Smithay). The login screen is Yggdrasil's greeter in greetd. Labyrinth installs the desktop's packages from `[labyrinth]`
+Smithay). The login screen is Yggdrasil's greeter in greetd: the greeter account runs under its own PAM service
+(`/etc/pam.d/greetd-greeter`, no keyring and no password), a sign-in under greetd's (`/etc/pam.d/greetd`), which unlocks the
+login keyring with the password. Labyrinth installs the desktop's packages from `[labyrinth]`
 and plugs its own parts (Heimdall, Sarina, the installer's steps, the distress password, the report a problem form) in
 through integration files in `/usr/share/yggdrasil/integrations` ([YGGDRASIL.md](YGGDRASIL.md)).
 
