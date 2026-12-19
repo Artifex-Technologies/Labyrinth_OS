@@ -7,7 +7,10 @@ ConditionPathExists=/etc/kernel/cmdline
 ConditionKernelCommandLine=!systemd.volatile=overlay
 
 [Path]
-# a snapshot made or deleted (a folder in /.snapshots); the keeper waits for one snapper is still making
+# a folder in /.snapshots made or removed, also by other hands than snapper's (a snapshot's folder removed by hand); the
+# keeper waits for a snapshot snapper is still making. snapper itself starts the service after each snapshot it makes,
+# changes or deletes (its plugin folder holds the keeper, /usr/lib/snapper/plugins/50-labyrinth-boot-keeper): deleting the
+# newest snapshot keeps its folder (snapper's UNIQUE_NUMBERS), which changes nothing here
 PathChanged=/.snapshots
 Unit=labyrinth-boot-keeper.service
 

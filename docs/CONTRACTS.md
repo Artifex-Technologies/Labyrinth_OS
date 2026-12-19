@@ -156,9 +156,12 @@ tell the other side.
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
   by their `sort-key` and the files their `uki` lines name, and checks the presets.
 - **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`; on a system, from `labyrinth-tools`:
-  `/usr/bin/labyrinth-boot-keeper`, `/usr/lib/systemd/system/labyrinth-boot-keeper.path` (`PathChanged=/.snapshots`, in
-  `paths.target.wants`) with `labyrinth-boot-keeper.service` (`sync`), `labyrinth-boot-guard.service` (`guard`, in
-  `sysinit.target.wants`, only with `systemd.volatile=overlay`), `/usr/lib/systemd/system-generators/labyrinth-boot-generator`,
+  `/usr/bin/labyrinth-boot-keeper`, `labyrinth-boot-keeper.service` (`sync`) started by
+  `/usr/lib/snapper/plugins/50-labyrinth-boot-keeper` (a link to the program: snapper runs it after every snapshot it makes,
+  changes or deletes, and under that name it only starts the service, without waiting, and exits 0) and by
+  `/usr/lib/systemd/system/labyrinth-boot-keeper.path` (`PathChanged=/.snapshots`, in `paths.target.wants`),
+  `labyrinth-boot-guard.service` (`guard`, in `sysinit.target.wants`, only with `systemd.volatile=overlay`),
+  `/usr/lib/systemd/system-generators/labyrinth-boot-generator`,
   `/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook` (`preset`) and
   `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction); their sources in
   `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its

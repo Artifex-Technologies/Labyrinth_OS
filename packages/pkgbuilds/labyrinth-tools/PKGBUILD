@@ -8,11 +8,11 @@
 # labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook), labyrinth-fwupd-secure-boot (fwupd's
 # EFI program signed with the Secure Boot keys, run by two pacman hooks, once fwupd-efi's program is installed and before it is removed)
 # and labyrinth-boot-keeper with labyrinth-boot-generator (the boot menu's older versions on systemd-boot, the kernels' unified
-# kernel image presets, and no package transaction while a rollback waits for the restart; run by a path unit and two pacman
-# hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's one-shot timeout removed by each start
-# that reaches the login screen, so the next start hides the menu as loader.conf says; labyrinth-install-bootfinish enables
-# it; the unit that sets that timeout to 2 s early in every start is labyrinth-system-files', beside the mkinitcpio hook that
-# puts it in the start-up image).
+# kernel image presets, and no package transaction while a rollback waits for the restart; run by snapper as its plugin, a path
+# unit and two pacman hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's one-shot timeout
+# removed by each start that reaches the login screen, so the next start hides the menu as loader.conf says;
+# labyrinth-install-bootfinish enables it; the unit that sets that timeout to 2 s early in every start is
+# labyrinth-system-files', beside the mkinitcpio hook that puts it in the start-up image).
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1
@@ -94,6 +94,10 @@ package() {
   install -dm755 "$pkgdir/usr/lib/systemd/system/paths.target.wants" "$pkgdir/usr/lib/systemd/system/sysinit.target.wants"
   ln -s ../labyrinth-boot-keeper.path "$pkgdir/usr/lib/systemd/system/paths.target.wants/labyrinth-boot-keeper.path"
   ln -s ../labyrinth-boot-guard.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-boot-guard.service"
+  # snapper runs the programs in its plugin folder after every snapshot it makes, changes or deletes: under this name the
+  # keeper only starts its service, without waiting (deleting the newest snapshot changes nothing the path unit sees)
+  install -dm755 "$pkgdir/usr/lib/snapper/plugins"
+  ln -s ../../../bin/labyrinth-boot-keeper "$pkgdir/usr/lib/snapper/plugins/50-labyrinth-boot-keeper"
   install -Dm644 "$_src/hooks/labyrinth-bluetooth-privacy.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-bluetooth-privacy.hook"
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot.hook"
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot-remove.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot-remove.hook"

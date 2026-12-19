@@ -14,15 +14,25 @@
 //! that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o` when sbctl's keys are there, and with them it is
 //! never written unsigned (one made before the keys were there is built again, signed); it is written beside its place and
 //! renamed there, and the entry is written last. Entries of this system's that are no longer wanted go (the entry first,
-//! then its file), and so does one whose UKI is not the one its snapshot gives now, which is then built again: snapper gives
-//! a new snapshot the number after the highest there is, so a deleted snapshot's number can come back with another system in
-//! it. Files under /boot/snapshots that no entry names (by any of its file lines) go too. A file is built only when /boot
-//! keeps room afterwards for one more of the system's own UKIs, so that the next kernel update still fits. A folder
+//! then its file), and so does one whose UKI is not the one its snapshot gives now, which is then built again: an earlier
+//! keeper built it differently, or its number is another snapshot's now. snapper numbers a new snapshot after the highest
+//! number among its snapshots and the folders in /.snapshots, and with UNIQUE_NUMBERS (on in snapper's default
+//! configuration, which the install uses) it keeps the folder of the highest-numbered snapshot it deletes, emptied, until it
+//! makes the next one, so a number never comes back; it does when that setting is off or such a folder was removed by hand.
+//! Files under /boot/snapshots that no entry names (by any of its file lines) go too. A file is built only when /boot keeps
+//! room afterwards for one more of the system's own UKIs, so that the next kernel update still fits. A folder
 //! /boot/rollback/<name> (a rollback keeps the files it replaced there) goes once the subvolume of that name is gone, before
-//! that room is reckoned; when it is too little, the keeper says how much such folders still hold. A path unit runs `sync`
-//! when /.snapshots changes; it waits for a snapshot snapper is still making, and goes over the snapshots again while they
-//! changed during its run (made, deleted, or made again under a number), because the path unit does not see what happens
-//! while the program runs. Without /.snapshots it leaves the entries as they are: a rollback (or its undo) moves the
+//! that room is reckoned; when it is too little, the keeper says how much such folders still hold.
+//!
+//! Two things start `sync` (labyrinth-boot-keeper.service). snapper runs the programs in its plugin folder after every
+//! snapshot it makes, changes or deletes, the hourly ones and its clean-up's included, and the package links this program
+//! there (`PLUGIN`): under that name it asks systemd to start the service, without waiting, and exits 0 (`plugin`). That
+//! covers the newest snapshot deleted, which changes no entry of /.snapshots (its folder stays, see above). A path unit
+//! starts it when an entry of /.snapshots changes, also when snapper is not the one that changed it (a snapshot's folder
+//! removed by hand). `sync` waits for a snapshot snapper is still making (a folder made less than a minute ago without its
+//! info.xml or subvolume; a folder kept after a delete is as old as its snapshot), and goes over the snapshots again while
+//! they changed during its run (made, deleted, or made again under a number): systemd merges a start asked for while the
+//! service runs into that run. Without /.snapshots it leaves the entries as they are: a rollback (or its undo) moves the
 //! collection out of the running system into the one that starts next and runs the keeper in that one, and the path unit
 //! starts the running system's keeper too.
 //!
@@ -57,7 +67,7 @@ use crate::rollback::{local_time, xml};
 use crate::sh::{self, Io};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant, SystemTime};
@@ -71,7 +81,7 @@ const ENTRIES: &str = "/boot/loader/entries";
 const FILES: &str = "/boot/snapshots";
 /// How many snapshots from before an update get an entry
 const KEEP: usize = 2;
-/// A snapshot folder younger than this without its info.xml or subvolume is one snapper is still making
+/// A snapshot folder made less than this ago without its info.xml or subvolume is one snapper is still making
 const YOUNG: Duration = Duration::from_secs(60);
 /// The longest a title's description may be (characters)
 const TITLE_LEN: usize = 60;
@@ -133,7 +143,10 @@ pub fn snapshots(dir: &str, now: SystemTime) -> Vec<Snap> {
         let Some(n) = name.parse::<u64>().ok().filter(|_| sh::digits(&name)) else { continue };
         let folder = format!("{dir}/{name}");
         let info = format!("{folder}/info.xml");
-        let young = fs::metadata(&folder).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() < YOUNG);
+        // when the folder was made (its birth time; its last change on a file system that keeps none): a delete changes the
+        // folder snapper keeps but makes it no younger, so the keeper does not wait for it as for one being made
+        let made = fs::metadata(&folder).and_then(|m| m.created().or_else(|_| m.modified()));
+        let young = made.is_ok_and(|t| now.duration_since(t).unwrap_or_default() < YOUNG);
         out.push(Snap {
             n,
             kind: xml(&info, "type"),
@@ -467,7 +480,8 @@ impl Keeper<'_> {
             Ok(id) => id,
             Err(e) => return self.say(format!("the system's ID cannot be read: {e}")),
         };
-        // one keeper at a time (the path unit and the finishing step or a rollback may start one each)
+        // one keeper at a time (the service, which snapper's plugin and the path unit start, and the finishing step or a
+        // rollback may start one each)
         let lock = match fs::File::open(self.p(boot::BOOT)) {
             Ok(f) => f,
             Err(e) => return self.say(format!("/boot: {e}")),
@@ -798,9 +812,61 @@ fn hold() -> i32 {
     code
 }
 
+// ---- snapper's plugin
+
+/// Where the package links this program for snapper (0.13.2), which runs every program in that folder whose name starts with
+/// a digit, in the order of their names, before and after each change it makes, and waits for each. It does so in snapperd
+/// for its D-Bus clients (the snapper command, snap-pac, the hourly snapshot and the clean-up) and in snapper itself with
+/// `--no-dbus`. Under this name the program is `plugin`.
+pub const PLUGIN: &str = "/usr/lib/snapper/plugins/50-labyrinth-boot-keeper";
+/// The service that runs `sync`
+pub const SERVICE: &str = "labyrinth-boot-keeper.service";
+/// snapper's actions after which the menu may have to change, each run once the change is on the disk: a snapshot made, its
+/// description changed (an entry's title), a snapshot deleted. The deprecated names without `-post` run at the same moments
+/// and are left to these.
+const PLUGIN_ACTIONS: [&str; 3] = ["create-snapshot-post", "modify-snapshot-post", "delete-snapshot-post"];
+
+/// What snapper's call of the plugin with ARGS asks for (the action, the configuration's subvolume, its file system and the
+/// snapshot's number; snapper may add more): systemd starting the keeper's service, without waiting for it, after a snapshot
+/// of the root's btrfs was made, changed or deleted; nothing for any other action or configuration.
+pub fn plugin_command(args: &[String]) -> Option<[&'static str; 5]> {
+    match args {
+        [action, subvolume, fs, ..] if PLUGIN_ACTIONS.contains(&action.as_str()) && subvolume == "/" && fs == "btrfs" => {
+            Some(["systemctl", "start", "--no-block", "--no-ask-password", SERVICE])
+        }
+        _ => None,
+    }
+}
+
+/// snapper's plugin: ARGS as snapper gives them (after the program's name), START runs a command and gives its exit code.
+/// Always 0: snapper makes or deletes the snapshot whatever a plugin returns, but any other code makes its command fail and
+/// say so. The service's own conditions decide whether the keeper runs (on systemd-boot only, never in an older version).
+pub fn plugin(args: &[String], start: &mut dyn FnMut(&[&str]) -> i32) -> i32 {
+    if let Some(argv) = plugin_command(args) {
+        let code = start(&argv);
+        if code != 0 {
+            // snapper keeps what a plugin says in its log; never eprintln!, which ends the program when snapper's end is gone
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PROG}: `{}` failed (exit code {code}): the boot menu follows the snapshots at the keeper's next run",
+                argv.join(" ")
+            );
+        }
+    }
+    0
+}
+
+/// Whether the program was started as snapper's plugin: by the name of `PLUGIN` (snapper gives its whole path).
+fn as_plugin(arg0: &str) -> bool {
+    arg0.rsplit('/').next() == PLUGIN.rsplit('/').next()
+}
+
 /// ARGS as the program got them (its own name first).
 pub fn main(args: &[String]) -> i32 {
     sh::set_prog(PROG);
+    if args.first().is_some_and(|a| as_plugin(a)) {
+        return plugin(&args[1..], &mut |argv| sh::run(argv, Io::Inherit, Io::Inherit));
+    }
     match args.get(1..).unwrap_or_default() {
         [c] if c == "sync" => sync(),
         [c] if c == "preset" => preset(),
