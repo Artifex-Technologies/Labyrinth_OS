@@ -151,7 +151,7 @@ as label-freetype asks, and the drop-in) and `tests/test_install_system.py` (the
 - `cargo test` in `packages/tools`, on made-up systems: the clean-up, the last checks (with unified kernel images built from
   a test stub: the drop-ins, the one rebuild and its check, the default), the keeper, the rollback's boot files, the rescue's
   repair and the hardware setup. `tests/test_boot_keeper.py` checks the units of the keeper and of the boot menu, the pacman
-  hook and the package's lines.
+  hook, the package's lines and the keeper's link in snapper's plugin folder.
 - An unattended install in a virtual machine: `scripts/vm/run-iso.sh` with a plan (Yggdrasil's INSTALLER.md, "An unattended
   install in a virtual machine").
 

@@ -18,7 +18,8 @@
 //!    (mkinitcpio's sbctl hook signs each UKI when the Secure Boot keys are there); a failed build, a UKI whose command line is
 //!    not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal;
 //! 6. snapshots: snapper's configuration for /, the fresh-install snapshot and the timers, then `labyrinth-boot-keeper sync`,
-//!    which gives the fresh-install snapshot its entry in the boot menu (nothing in the install starts the keeper's path unit).
+//!    which gives the fresh-install snapshot its entry in the boot menu (in the installer's chroot neither the keeper's path
+//!    unit nor snapper's plugin starts it: systemctl ignores a start there).
 //!
 //! Steps 2, 4 and 6 and the drop-in, memtest's entry and the one-shot timeout of step 3 may fail with a warning only. The programs
 //! (systemctl, pacman, findmnt, btrfs, snapper, mkinitcpio, labyrinth-boot-keeper, bootctl) are started with their arguments;
@@ -362,8 +363,8 @@ pub fn last_steps(root: &str, hibernate: &mut dyn FnMut() -> Result<(), ()>, run
             return 1;
         }
     }
-    // 6. snapshots, then the boot menu's older versions: the fresh-install snapshot's entry (the path unit on /.snapshots does
-    // not run in the installer's chroot)
+    // 6. snapshots, then the boot menu's older versions: the fresh-install snapshot's entry (in the installer's chroot the path
+    // unit on /.snapshots does not run, and systemctl ignores the start snapper's plugin asks for)
     snapshots(run);
     let (code, said) = run(&["labyrinth-boot-keeper", "sync"]);
     for l in String::from_utf8_lossy(&said).lines() {
