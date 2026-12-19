@@ -10,5 +10,9 @@ labyrinth-boot-keeper: the boot menu's older versions on a system that starts th
   labyrinth-boot-keeper hold     exit code 1 while a rollback or its undo waits for the restart, so the pacman hook stops
                                  every package transaction until then (the running system and the next share /boot)
 
+labyrinth-boot-keeper.service runs sync: its path unit starts it when /.snapshots changes, and snapper starts this program
+as its plugin (/usr/lib/snapper/plugins/50-labyrinth-boot-keeper, a link to it) after every snapshot it makes, changes or
+deletes; under that name it only starts the service, without waiting, and always exits 0.
+
 On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
 menu, sync and preset change nothing. Run as root.

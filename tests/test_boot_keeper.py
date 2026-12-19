@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
-path unit on /.snapshots and its service, the hibernation guard, the generator, the pacman hook that writes a kernel's unified
+path unit on /.snapshots and its service, the program's link in snapper's plugin folder that starts the service too (LAB-169),
+the hibernation guard, the generator, the pacman hook that writes a kernel's unified
 kernel image preset before mkinitcpio's own hook, the one that holds every package transaction while a rollback waits for the
 restart, and the tmpfiles.d line of the image folder; and the boot menu's two units (LAB-132, LAB-154), around loader.conf's
 hidden menu: the one in the start-up image that sets systemd-boot's one-shot timeout to 2 s early in every start
@@ -27,6 +28,10 @@ HOOK = "80-labyrinth-uki-preset.hook"
 HOLD = "00-labyrinth-rollback-hold.hook"
 RECIPE = ROOT / "packages" / "pkgbuilds" / "labyrinth-tools" / "PKGBUILD"
 KEEPER = ("labyrinth-boot-keeper.path", "labyrinth-boot-keeper.service")
+# snapper (0.13.2: SnapperDefines.h, PluginsImpl.cc) runs every program in this folder whose name starts with a digit, before
+# and after each change; the keeper's link there starts its service after a snapshot is made, changed or deleted
+PLUGINS = "/usr/lib/snapper/plugins"
+PLUGIN = PLUGINS + "/50-labyrinth-boot-keeper"
 GUARD = "labyrinth-boot-guard.service"
 MENU = "labyrinth-boot-menu.service"
 # the boot menu's early half, in the start-up image (the hook labyrinth-boot-menu adds it). labyrinth-system-files ships it,
@@ -239,6 +244,33 @@ class ThePackage(unittest.TestCase):
         self.assertNotIn(f".wants/{EARLY}", self.recipe, "only the start-up image wants it (the hook labyrinth-boot-menu)")
         for hook in (HOOK, HOLD):
             self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
+
+    def test_snapper_starts_the_keeper_through_its_link_in_the_plugin_folder(self):
+        """Deleting the newest snapshot changes no entry of /.snapshots (snapper keeps its folder, UNIQUE_NUMBERS), so the path
+        unit never sees it (the 2026-12-18 VM run): snapper's plugin folder holds the keeper, which under that name starts its
+        service after every snapshot made, changed or deleted (boot_keeper.rs' PLUGIN and `plugin`, whose Rust tests check
+        the calls). The recipe's package() is run into a folder here, with stand-ins for the built programs: the link is in
+        the package and leads to the installed program."""
+        name = PLUGIN.rpartition("/")[2]
+        self.assertTrue(name[:1].isdigit(), "snapper runs only the names that start with a digit")
+        self.assertIn(f'pub const PLUGIN: &str = "{PLUGIN}";', (TOOLS / "src" / "boot_keeper.rs").read_text(encoding="utf-8"))
+        bins = re.findall(r'^\[\[bin\]\]\nname = "([^"]+)"', (TOOLS / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+        self.assertIn("labyrinth-boot-keeper", bins)
+        package = re.search(r"^package\(\) \{\n.*?^\}\n", self.recipe, re.M | re.S)
+        self.assertTrue(package, "the recipe's package()")
+        with tempfile.TemporaryDirectory() as tmp:
+            src, pkg = Path(tmp) / "src", Path(tmp) / "pkg"
+            (src / "target" / "release").mkdir(parents=True)
+            for b in bins:
+                (src / "target" / "release" / b).write_text(b, encoding="utf-8")
+            subprocess.run(["bash", "-ec", package.group(0) + "package\n"], check=True, timeout=60,
+                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS)))
+            link = pkg / PLUGIN.lstrip("/")
+            self.assertTrue(link.is_symlink(), "a link, so the plugin is always the installed program")
+            self.assertFalse(os.path.isabs(os.readlink(link)), "relative, as the package's other links")
+            self.assertEqual(link.resolve(), (pkg / "usr" / "bin" / "labyrinth-boot-keeper").resolve())
+            self.assertEqual(link.read_text(encoding="utf-8"), "labyrinth-boot-keeper")
+            self.assertEqual(sorted(p.name for p in (pkg / PLUGINS.lstrip("/")).iterdir()), [name], "nothing else for snapper")
 
     def test_a_change_to_the_early_unit_builds_every_start_up_image_again(self):
         """Each start-up image carries a copy of the early unit, so a new version of it must make mkinitcpio build them again:
