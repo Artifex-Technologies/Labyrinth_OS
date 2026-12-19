@@ -12,8 +12,9 @@ account     include     system-login
 
 password    required    pam_deny.so
 
-# system-login's session without what serves a person (the keyring, lastlog, the message of the day, mail, systemd-homed):
-# pam_systemd gives the greeter its logind session (class greeter) on the seat, which cage needs
+# system-login's session, in its order, without what serves a person (lastlog, the message of the day, mail, systemd-homed)
+# and, unlike greetd's service, no keyring: pam_systemd gives the greeter its logind session (class greeter) on the seat,
+# which cage needs
 session     optional    pam_loginuid.so
 session     optional    pam_keyinit.so      force revoke
 session     required    pam_limits.so

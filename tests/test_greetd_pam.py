@@ -62,16 +62,19 @@ class GreeterService(unittest.TestCase):
         self.assertEqual([l for l in lines if l[0] == "password"], [("password", "required", "pam_deny.so", [])])
 
     def test_the_greeter_keeps_its_session(self):
-        # pam_systemd: the greeter's logind session (class greeter) on the seat, which cage needs; pam_limits: every
-        # session's limits (limits.d/20-labyrinth-nice.conf); pam_env: /etc/environment for cage
-        session = [l for l in rules(GREETER) if l[0] == "session"]
-        self.assertEqual([l for l in session if l[1] in ("include", "substack")], [],
-                         "its own list: system-login's session brings lastlog2, motd, mail and systemd-homed")
-        session = [l[2] for l in session]
-        for module in ("pam_systemd.so", "pam_limits.so", "pam_unix.so", "pam_env.so", "pam_loginuid.so", "pam_keyinit.so"):
-            self.assertIn(module, session)
-        for module in ("pam_lastlog2.so", "pam_motd.so", "pam_mail.so", "pam_systemd_home.so"):
-            self.assertNotIn(module, session, "only a person's sign-in needs it")
+        # system-login's session in its order, without what only a person's sign-in needs (lastlog2, motd, mail,
+        # systemd-homed; an include would bring them back). pam_systemd: the greeter's logind session (class greeter) on
+        # the seat, which cage needs; pam_limits: every session's limits (limits.d/20-labyrinth-nice.conf); pam_env:
+        # /etc/environment for cage. The whole list, so that no line that could refuse the session (and with it the login
+        # screen) slips in
+        session = [l[1:] for l in rules(GREETER) if l[0] == "session"]
+        self.assertEqual(session, [("optional", "pam_loginuid.so", []),
+                                   ("optional", "pam_keyinit.so", ["force", "revoke"]),
+                                   ("required", "pam_limits.so", []),
+                                   ("required", "pam_unix.so", []),
+                                   ("optional", "pam_umask.so", []),
+                                   ("optional", "pam_systemd.so", []),
+                                   ("required", "pam_env.so", [])])
 
     def test_an_update_brings_it_to_every_install(self):
         # greetd ships no greetd-greeter, so labyrinth-system-files owns it
