@@ -30,11 +30,12 @@ fc=$root/usr/bin/fc-match
 check "an image with label-freetype gets an fc-match the image's shell runs" \
   "((s == 0)) && [[ -f $fc && ! -L $fc && \$(stat -c %a $fc) == 755 && \$(head -n1 $fc) == '#!/bin/sh' ]]"
 # asked as label-freetype asks (popen: sh -c), each of its four questions: an empty answer is what sends it to the fonts
-# plymouth's hook copied, and nothing on stderr is what keeps the journal clean
+# plymouth's hook copied (not even a newline, which label-freetype would take for a font's path, and draw no text), and
+# nothing on stderr is what keeps the journal clean. The status goes after the answer, so that $( ) trims no lone newline.
 quiet=1
 for q in '' ' :weight=bold' ' monospace' ' monospace:weight=bold'; do
-  out=$(sh -c "$fc -f %{file}$q" 2>&1); rc=$?
-  [[ -z $out && $rc == 0 ]] || { quiet=0; echo "      '$q': status $rc, printed '$out'"; }
+  out=$(sh -c "$fc -f %{file}$q" 2>&1; echo "status $?")
+  [[ $out == 'status 0' ]] || { quiet=0; echo "      '$q': $(printf %q "$out")"; }
 done
 check "asked for each face as label-freetype asks, it answers nothing, prints nothing and succeeds" "((quiet))"
 
