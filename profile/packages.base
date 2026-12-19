@@ -166,9 +166,9 @@ yggdrasil-polkit
 yggdrasil-portal
 yggdrasil-agora
 yggdrasil-calculator
-# Notes: plain text and Markdown in tabs, every tab kept on disk as it is typed (Windows 11's Notepad's layout); Markdown files
-# open formatted, Ctrl+E shows the source
-yggdrasil-notes
+# Saga (Notes in the menus, from its own repository): plain text and Markdown in tabs, every tab kept on disk as it is typed
+# (Windows 11's Notepad's layout); Markdown files open formatted, Ctrl+E shows the source
+saga-git
 yggdrasil-taskmanager
 # Event Viewer: the journal, kernel, sign-in and sudo events and the package log, in Windows' Event Viewer's layout (Settings >
 # System > Tools, the start menu, Minos's menu)
