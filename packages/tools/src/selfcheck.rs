@@ -250,14 +250,56 @@ pub fn login_screen_problem(display_manager: &str, greetd_config: &str) -> Optio
     None
 }
 
-/// The login screen's programs (package yggdrasil-lock), each with the name the check gives it: the greeter, and what greetd's
-/// config runs to start it in cage with the system's keyboard layout (profile/airootfs/etc/greetd/config.toml).
-const GREETER_PROGRAMS: [(&str, &str); 2] =
-    [("/usr/bin/yggdrasil-greeter", "yggdrasil-greeter"), ("/usr/lib/yggdrasil/greeter-cage", "/usr/lib/yggdrasil/greeter-cage")];
+/// What greetd's config runs to start the greeter in cage with the system's keyboard layout (package yggdrasil-lock;
+/// profile/airootfs/etc/greetd/config.toml since YGG-493).
+const GREETER_CAGE: &str = "/usr/lib/yggdrasil/greeter-cage";
 
-/// The first of the login screen's programs that is not there (`exists` asks), as the check's detail; None when both are.
-pub fn missing_greeter_program(exists: impl Fn(&str) -> bool) -> Option<String> {
-    GREETER_PROGRAMS.iter().find(|(path, _)| !exists(path)).map(|(_, name)| format!("{name} is not installed (package yggdrasil-lock)"))
+/// The command of greetd's config's `[default_session]` table (what greetd runs for the login screen), its escapes left as
+/// written, or None: the table's `command = "..."` (or `'...'`) line, as greetd's configs write it.
+fn default_session_command(conf: &str) -> Option<&str> {
+    let mut table = "";
+    for line in conf.lines() {
+        let line = line.trim();
+        if let Some(header) = line.strip_prefix('[') {
+            table = header.split(']').next().unwrap_or("").trim();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if table != "default_session" || key.trim() != "command" {
+            continue;
+        }
+        let value = value.trim_start();
+        if let Some(literal) = value.strip_prefix('\'') {
+            return literal.split_once('\'').map(|(s, _)| s);
+        }
+        let basic = value.strip_prefix('"')?;
+        let mut escaped = false;
+        for (i, c) in basic.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => return Some(&basic[..i]),
+                _ => {}
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// The login screen's program that is not installed (`exists` asks), as the check's detail; None when none is missing. The
+/// greeter always; greeter-cage only when `greetd_config` (the text of /etc/greetd/config.toml) starts the login screen with
+/// it. That file is not packaged (profile/not-packaged.txt): a system installed before YGG-493 keeps its
+/// `cage -s -- /usr/bin/yggdrasil-greeter`, which needs only the greeter, whether or not its yggdrasil-lock has greeter-cage yet.
+pub fn missing_greeter_program(greetd_config: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let missing = if !exists("/usr/bin/yggdrasil-greeter") {
+        "yggdrasil-greeter"
+    } else if default_session_command(greetd_config).is_some_and(|c| c.contains(GREETER_CAGE)) && !exists(GREETER_CAGE) {
+        GREETER_CAGE
+    } else {
+        return None;
+    };
+    Some(format!("{missing} is not installed (package yggdrasil-lock)"))
 }
 
 /// The checks in order: (status, name, detail).
@@ -322,7 +364,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         Err(py::ReadError::Os(_)) => String::new(),
         Err(e) => return Err(Crash(e.message("/etc/greetd/config.toml"))),
     };
-    let bad = login_screen_problem(&dm, &conf).or_else(|| missing_greeter_program(|p| py::exists(p)));
+    let bad = login_screen_problem(&dm, &conf).or_else(|| missing_greeter_program(&conf, |p| py::exists(p)));
     match &bad {
         Some(b) => add(fail, "login screen", b),
         None => add(ok, "login screen", "greetd"),
@@ -549,15 +591,48 @@ mod tests {
         assert!(login_screen_problem("/usr/lib/systemd/system/greetd.service", "vt = 7\n").unwrap().contains("no greeter"));
     }
 
+    /// greetd's config as the ISO writes it since YGG-493 (profile/airootfs/etc/greetd/config.toml), shortened.
+    const THROUGH_GREETER_CAGE: &str = "[terminal]\nvt = 7\n\n[default_session]\n# what greeter-cage does\ncommand = \"sh -c 'printf \
+        \\\"\\\\033[2J\\\"; /usr/lib/yggdrasil/greeter-cage >/dev/null 2>&1; s=$?; exit $s'\"\nuser = \"greeter\"\n";
+    /// The same from before YGG-493, as installs keep it (the file is not packaged).
+    const CAGE_ITSELF: &str = "[terminal]\nvt = 7\n\n[default_session]\ncommand = \"sh -c 'printf \\\"\\\\033[2J\\\"; cage -s -- \
+        /usr/bin/yggdrasil-greeter >/dev/null 2>&1; s=$?; exit $s'\"\nuser = \"greeter\"\n";
+
     #[test]
     fn the_login_screens_programs() {
-        assert_eq!(missing_greeter_program(|_| true), None);
-        assert_eq!(missing_greeter_program(|_| false).unwrap(), "yggdrasil-greeter is not installed (package yggdrasil-lock)");
-        // greetd's config runs greeter-cage: a yggdrasil-lock from before it has the greeter and no way to start it
+        let no_greeter_cage = |p: &str| p != "/usr/lib/yggdrasil/greeter-cage";
+        // the config starts the greeter through greeter-cage: a yggdrasil-lock from before it has the greeter and no way to start it
         assert_eq!(
-            missing_greeter_program(|p| p != "/usr/lib/yggdrasil/greeter-cage").unwrap(),
+            missing_greeter_program(THROUGH_GREETER_CAGE, no_greeter_cage).unwrap(),
             "/usr/lib/yggdrasil/greeter-cage is not installed (package yggdrasil-lock)"
         );
+        // an install's own config from before YGG-493 starts cage itself and needs only the greeter
+        assert_eq!(missing_greeter_program(CAGE_ITSELF, no_greeter_cage), None);
+        assert_eq!(missing_greeter_program(THROUGH_GREETER_CAGE, |_| true), None);
+        assert_eq!(missing_greeter_program(CAGE_ITSELF, |_| true), None);
+        // the greeter is always needed
+        for conf in [THROUGH_GREETER_CAGE, CAGE_ITSELF, ""] {
+            assert_eq!(
+                missing_greeter_program(conf, |p| p != "/usr/bin/yggdrasil-greeter").unwrap(),
+                "yggdrasil-greeter is not installed (package yggdrasil-lock)"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_sessions_command() {
+        // to its closing quote, not an escaped one inside it
+        let command = "sh -c 'printf \\\"\\\\033[2J\\\"; /usr/lib/yggdrasil/greeter-cage >/dev/null 2>&1; s=$?; exit $s'";
+        assert_eq!(default_session_command(THROUGH_GREETER_CAGE), Some(command));
+        assert!(default_session_command(CAGE_ITSELF).unwrap().contains("; cage -s -- /usr/bin/yggdrasil-greeter >"));
+        assert_eq!(default_session_command("[default_session]\ncommand='a \"b\"' # c\n"), Some("a \"b\""));
+        // only that table's command: not a comment that names greeter-cage, not the live medium's [initial_session]
+        let conf = "[default_session]\n# command = \"/usr/lib/yggdrasil/greeter-cage\"\ncommand = \"cage -s -- x\"\n\
+                    [initial_session]\ncommand = \"/usr/lib/yggdrasil/greeter-cage\"\n";
+        assert_eq!(default_session_command(conf), Some("cage -s -- x"));
+        assert_eq!(default_session_command("[initial_session]\ncommand = \"x\"\n"), None);
+        assert_eq!(default_session_command("command = \"x\"\n[default_session]\nuser = \"greeter\"\n"), None);
+        assert_eq!(default_session_command("[default_session]\ncommand = \"x\n"), None, "no closing quote");
     }
 
     #[test]
