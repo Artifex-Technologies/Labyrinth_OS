@@ -130,6 +130,17 @@ every later start over `loader.conf`, in every systemd-boot on the computer, unt
 mkinitcpio's pacman hook, the install's one-shot, and that nothing writes the persistent variable) and
 `tests/test_install_system.py` (the drop-in with mkinitcpio's own settings).
 
+A fifth, `/etc/mkinitcpio.conf.d/labyrinth-plymouth-font.conf`, appends the hook **`labyrinth-plymouth-font`** to every
+image's list, after plymouth's wherever that is (Settings' boot screen places plymouth after `kms`). The boot screen draws its
+text (the password prompt, its dots at every key, a message) with Plymouth's label-freetype, the only text plugin plymouth's
+own hook puts in the image, and label-freetype asks `/usr/bin/fc-match` for a font through the image's shell, twice per
+text, before it takes the font that hook copied to `/usr/share/fonts/Plymouth.ttf`. The image has no fontconfig, so each ask
+logged `sh: /usr/bin/fc-match: not found`. The hook writes an `fc-match` there that answers nothing: label-freetype takes the
+same font, the text looks the same, and the journal stays clean. It adds one 190-byte script and only to an image that has
+label-freetype and neither label-pango nor another fc-match; an image without Plymouth, the live medium's among them, stays
+as it is. The two short-lived shells per text stay: only label-pango asks no shell, and it needs pango, cairo, glib and
+fontconfig, about 6 MB more in every compressed image. `tests/test_plymouth_font_hook.sh`.
+
 ## How it is tested
 
 - `tests/test_install_system.py`: Labyrinth's installer settings, lists and image files; with
