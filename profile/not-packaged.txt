@@ -26,7 +26,8 @@
 # the boot menu's Rescue entries: labyrinth-rescue on the first console
 /etc/systemd/system/labyrinth-rescue.service
 
-# archiso's keyring unit: on the medium, and an installed system's safety net when its keyring is missing
+# archiso's keyring unit: makes the medium's keyring at each start, and an installed system's at its first start when
+# the installer made none
 /etc/systemd/system/pacman-init.service
 
 # each machine writes its own (the installer, labyrinth-install-cleanup, labyrinth-tools' scriptlet)
