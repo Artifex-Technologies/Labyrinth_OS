@@ -6,9 +6,12 @@
 vt = 7
 
 [default_session]
-# the console is cleared before the login screen and again right after it (and what cage prints goes nowhere), so between
+# /usr/lib/yggdrasil/greeter-cage (package yggdrasil-lock) gives cage the system's keyboard layout, the one the installer and
+# Settings write (/etc/X11/xorg.conf.d/00-keyboard.conf, else /etc/vconsole.conf), and becomes
+# `cage -s -- /usr/bin/yggdrasil-greeter`: the password is typed with the layout of the disk prompt and the desktop.
+# The console is cleared before the login screen and again right after it (and what cage prints goes nowhere), so between
 # signing in and the desktop there is no text from it on the screen
-command = "sh -c 'printf \"\\033[2J\\033[3J\\033[H\\033[?25l\"; cage -s -- /usr/bin/yggdrasil-greeter >/dev/null 2>&1; s=$?; printf \"\\033[2J\\033[3J\\033[H\\033[?25l\"; exit $s'"
+command = "sh -c 'printf \"\\033[2J\\033[3J\\033[H\\033[?25l\"; /usr/lib/yggdrasil/greeter-cage >/dev/null 2>&1; s=$?; printf \"\\033[2J\\033[3J\\033[H\\033[?25l\"; exit $s'"
 user = "greeter"
 # the greeter's own PAM service (/etc/pam.d/greetd-greeter: no keyring); a sign-in uses greetd's (/etc/pam.d/greetd)
 service = "greetd-greeter"

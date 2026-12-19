@@ -250,6 +250,16 @@ pub fn login_screen_problem(display_manager: &str, greetd_config: &str) -> Optio
     None
 }
 
+/// The login screen's programs (package yggdrasil-lock), each with the name the check gives it: the greeter, and what greetd's
+/// config runs to start it in cage with the system's keyboard layout (profile/airootfs/etc/greetd/config.toml).
+const GREETER_PROGRAMS: [(&str, &str); 2] =
+    [("/usr/bin/yggdrasil-greeter", "yggdrasil-greeter"), ("/usr/lib/yggdrasil/greeter-cage", "/usr/lib/yggdrasil/greeter-cage")];
+
+/// The first of the login screen's programs that is not there (`exists` asks), as the check's detail; None when both are.
+pub fn missing_greeter_program(exists: impl Fn(&str) -> bool) -> Option<String> {
+    GREETER_PROGRAMS.iter().find(|(path, _)| !exists(path)).map(|(_, name)| format!("{name} is not installed (package yggdrasil-lock)"))
+}
+
 /// The checks in order: (status, name, detail).
 pub fn checks() -> R<Vec<(Status, String, String)>> {
     let (ok, warn, fail) = (Status::Ok, Status::Warn, Status::Fail);
@@ -312,10 +322,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         Err(py::ReadError::Os(_)) => String::new(),
         Err(e) => return Err(Crash(e.message("/etc/greetd/config.toml"))),
     };
-    let mut bad = login_screen_problem(&dm, &conf);
-    if bad.is_none() && !py::exists("/usr/bin/yggdrasil-greeter") {
-        bad = Some("yggdrasil-greeter is not installed (package yggdrasil-lock)".into());
-    }
+    let bad = login_screen_problem(&dm, &conf).or_else(|| missing_greeter_program(|p| py::exists(p)));
     match &bad {
         Some(b) => add(fail, "login screen", b),
         None => add(ok, "login screen", "greetd"),
@@ -535,11 +542,22 @@ mod tests {
 
     #[test]
     fn login_screen() {
-        let conf = "vt = 7\n[default_session]\ncommand = \"cage -s -- /usr/bin/yggdrasil-greeter\"\nuser = \"greeter\"\n";
+        let conf = "vt = 7\n[default_session]\ncommand = \"/usr/lib/yggdrasil/greeter-cage\"\nuser = \"greeter\"\n";
         assert_eq!(login_screen_problem("/usr/lib/systemd/system/greetd.service", conf), None);
         assert!(login_screen_problem("", conf).unwrap().contains("enable"));
         assert!(login_screen_problem("/usr/lib/systemd/system/lightdm.service", conf).unwrap().contains("lightdm.service"));
         assert!(login_screen_problem("/usr/lib/systemd/system/greetd.service", "vt = 7\n").unwrap().contains("no greeter"));
+    }
+
+    #[test]
+    fn the_login_screens_programs() {
+        assert_eq!(missing_greeter_program(|_| true), None);
+        assert_eq!(missing_greeter_program(|_| false).unwrap(), "yggdrasil-greeter is not installed (package yggdrasil-lock)");
+        // greetd's config runs greeter-cage: a yggdrasil-lock from before it has the greeter and no way to start it
+        assert_eq!(
+            missing_greeter_program(|p| p != "/usr/lib/yggdrasil/greeter-cage").unwrap(),
+            "/usr/lib/yggdrasil/greeter-cage is not installed (package yggdrasil-lock)"
+        );
     }
 
     #[test]

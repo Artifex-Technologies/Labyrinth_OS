@@ -113,8 +113,9 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   install to take 2 seconds on this computer with up to 1 GiB of memory, so every guess at a stolen disk's password costs that
   memory and time. Details: "The encrypted disk's key slots" in
   [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
-- Then Yggdrasil's login screen. A fresh install starts with the kernel's own quiet text; the boot screen's animation comes
-  once it is switched on in Settings > Appearance > Boot screen.
+- Then Yggdrasil's login screen, which types with the same keyboard layout (a layout changed later in Settings >
+  Peripherals > Keyboard reaches it the next time it starts). A fresh install starts with the kernel's own quiet text; the
+  boot screen's animation comes once it is switched on in Settings > Appearance > Boot screen.
 
 - At the first login, the parts ticked on the Optional software page that were not on the stick are installed, online. Notifications
   say what is happening, and the password box asks once. Without a network they are installed as soon as the computer comes
