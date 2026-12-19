@@ -8,11 +8,11 @@
 # labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook), labyrinth-fwupd-secure-boot (fwupd's
 # EFI program signed with the Secure Boot keys, run by two pacman hooks, once fwupd-efi's program is installed and before it is removed)
 # and labyrinth-boot-keeper with labyrinth-boot-generator (the boot menu's older versions on systemd-boot, the kernels' unified
-# kernel image presets, and no package transaction while a rollback waits for the restart; run by snapper as its plugin, a
-# path unit and two pacman hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's one-shot timeout removed by each start
-# that reaches the login screen, so the next start hides the menu as loader.conf says; labyrinth-install-bootfinish enables
-# it; the unit that sets that timeout to 2 s early in every start is labyrinth-system-files', beside the mkinitcpio hook that
-# puts it in the start-up image).
+# kernel image presets, and no package transaction while a rollback waits for the restart; run by snapper as its plugin, a path
+# unit and two pacman hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's one-shot timeout
+# removed by each start that reaches the login screen, so the next start hides the menu as loader.conf says;
+# labyrinth-install-bootfinish enables it; the unit that sets that timeout to 2 s early in every start is
+# labyrinth-system-files', beside the mkinitcpio hook that puts it in the start-up image).
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
 path unit on /.snapshots and its service, the program's link in snapper's plugin folder that starts the service too (LAB-169),
-the hibernation guard, the generator, the pacman hook that writes a kernel's unified
-kernel image preset before mkinitcpio's own hook, the one that holds every package transaction while a rollback waits for the
-restart, and the tmpfiles.d line of the image folder; and the boot menu's two units (LAB-132, LAB-154), around loader.conf's
-hidden menu: the one in the start-up image that sets systemd-boot's one-shot timeout to 2 s early in every start
-(labyrinth-system-files ships it beside the mkinitcpio hook that puts it there, tests/test_boot_menu_hook.sh), and the one that
-removes it once a start reaches the login screen, which labyrinth-install-bootfinish enables; nothing writes the persistent
-timeout, which every systemd-boot on the computer reads. All of them act only on a system that starts through systemd-boot
-(/etc/kernel/cmdline), so a system on GRUB gets nothing new. Reads the files; the units are checked with systemd-analyze when
-it is there. Run: python tests/test_boot_keeper.py"""
+the hibernation guard, the generator, the pacman hook that writes a kernel's unified kernel image preset before mkinitcpio's
+own hook, the one that holds every package transaction while a rollback waits for the restart, and the tmpfiles.d line of the
+image folder; and the boot menu's two units (LAB-132, LAB-154), around loader.conf's hidden menu: the one in the start-up image
+that sets systemd-boot's one-shot timeout to 2 s early in every start (labyrinth-system-files ships it beside the mkinitcpio
+hook that puts it there, tests/test_boot_menu_hook.sh), and the one that removes it once a start reaches the login screen,
+which labyrinth-install-bootfinish enables; nothing writes the persistent timeout, which every systemd-boot on the computer
+reads. All of them act only on a system that starts through systemd-boot (/etc/kernel/cmdline), so a system on GRUB gets
+nothing new. Reads the files; the units are checked with systemd-analyze when it is there.
+Run: python tests/test_boot_keeper.py"""
 
 import fnmatch
 import os
