@@ -1,7 +1,8 @@
 [Unit]
 Description=Initialize the pacman keyring
-# Runs only when there is no keyring yet: on the live medium, and as a safety net on an installed
-# system if the installer's own initialisation (labyrinth-install-cleanup) did not happen.
+# Runs only when there is no keyring yet. The image carries none, so this makes the live medium's at each start and an
+# installed system's at its first start: labyrinth-install-cleanup makes none, and Yggdrasil's installer puts one in
+# the new system only when a chosen browser must come from the repositories (then this unit finds it and skips).
 ConditionPathExists=!/etc/pacman.d/gnupg/pubring.gpg
 After=systemd-random-seed.service
 Before=network-online.target
