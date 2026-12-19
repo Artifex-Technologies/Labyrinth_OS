@@ -102,7 +102,8 @@ These need a built ISO, a VM or real hardware:
      the menu.
   3. On an encrypted disk the start-up image asks for the password once, in the keyboard layout chosen in the installer;
      `cryptsetup luksDump` lists one key slot, and `lsinitcpio -l /var/lib/labyrinth/boot/initramfs-linux-cachyos.img`
-     (the start-up image inside the unified one) lists `etc/crypttab` and no key file.
+     (the start-up image inside the unified one) lists `etc/crypttab` and no key file. The login screen takes the same
+     layout: with one other than US, a password with y, z or '-' typed at that layout's keys signs in.
   4. A kernel update rebuilds both images (signed, with Secure Boot set up), and snap-pac's `pre` snapshot gets an entry per
      kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
      newest pre/post pair removes its entries and `/boot/snapshots/<n>` with no other step. An older version starts with its own

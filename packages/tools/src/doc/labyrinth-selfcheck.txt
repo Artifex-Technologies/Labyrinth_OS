@@ -21,7 +21,8 @@ What it looks at (read-only, nothing is changed):
   * AppArmor is on (the kernel word lsm=...,apparmor,...), and how many profiles are loaded in enforce and in complain mode;
     a profile in enforce mode that is not on Labyrinth's list of enforcing profiles (empty) is a warning
   * the compositor reports the screen(s), and the panel is running
-  * greetd is the login screen and its greeter is installed
+  * greetd is the login screen and its greeter is installed, and /usr/lib/yggdrasil/greeter-cage too when greetd's config
+    starts the greeter with it
   * who owns the notification service (should be the Labyrinth panel)
   * Labyrinth's services (Ollama, Limbo, Heimdall, Sarina, per-app network and power limits) and failed units
   * Heimdall answers, and its file-integrity watch covers the binaries installed from the AUR
