@@ -717,9 +717,9 @@ fn unmount_root(st: &mut St) {
 }
 
 /// The boot partition at ROOT/boot locked as labyrinth-boot-keeper locks it (flock on its top folder; both mounts of the
-/// partition share it), so that the running system's keeper, which its path unit may start at any snapshot, never removes or
-/// adds files while the boot files are made and put in place. When the keeper has it, this waits for it. Err: why not, also
-/// when the run was stopped while it waited.
+/// partition share it), so that the running system's keeper, which snapper or its path unit may start at any snapshot, never
+/// removes or adds files while the boot files are made and put in place. When the keeper has it, this waits for it. Err: why
+/// not, also when the run was stopped while it waited.
 fn lock_boot(ops: &dyn Ops, root: &str) -> Result<fs::File, String> {
     use std::os::fd::AsRawFd;
     let dir = at(root, boot::BOOT);

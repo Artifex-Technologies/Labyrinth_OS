@@ -1,6 +1,9 @@
 [Unit]
 Description=Labyrinth: the boot menu's older versions follow the snapshots
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# started by labyrinth-boot-keeper.path and by snapper's plugin (labyrinth-boot-keeper under the name
+# /usr/lib/snapper/plugins/50-labyrinth-boot-keeper, which only asks for this start, without waiting): these conditions
+# decide whether it runs
 ConditionPathExists=/etc/kernel/cmdline
 ConditionKernelCommandLine=!systemd.volatile=overlay
 RequiresMountsFor=/boot /.snapshots

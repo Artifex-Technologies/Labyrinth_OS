@@ -704,3 +704,134 @@ fn a_rollback_waiting_for_the_restart_holds_every_package_transaction() {
          images over those of the system that starts next"
     );
 }
+
+/// Snapshot N deleted as snapper 0.13.2 deletes the highest-numbered one with UNIQUE_NUMBERS (Snapshot.cc:846-880): its
+/// subvolume goes, then its info.xml, and its folder stays.
+fn delete_keeping_the_folder(root: &str, n: u64) {
+    let dir = at(root, &format!("/.snapshots/{n}"));
+    fs::remove_dir_all(format!("{dir}/snapshot")).unwrap();
+    fs::remove_file(format!("{dir}/info.xml")).unwrap();
+}
+
+fn names(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_newest_pair_deleted_takes_its_entries_although_its_folders_stay() {
+    let t = TempDir::new();
+    let root = system(
+        &t,
+        &[(1, "single", boot::FRESH_INSTALL), (3, "pre", "pacman -Syu"), (4, "post", ""), (5, "pre", "pacman -S x"), (6, "post", "")],
+    );
+    keeper(&root, None, &plenty, &none).sync();
+    assert!(entries(&root).contains(&"snapshots/5/linux-cachyos.efi".to_string()));
+    // `snapper -c root delete 6 5`: 6 is the highest, then 5 is, so both folders stay, emptied, and /.snapshots itself (what
+    // the path unit watches) has the same entries as before
+    let before = names(&at(&root, "/.snapshots"));
+    delete_keeping_the_folder(&root, 6);
+    delete_keeping_the_folder(&root, 5);
+    assert_eq!(names(&at(&root, "/.snapshots")), before);
+    let mut k = keeper(&root, None, &plenty, &none);
+    k.sync();
+    let now = entries(&root);
+    assert!(!now.iter().any(|f| f.contains("-5-") || f.starts_with("snapshots/5/")), "{now:?}");
+    assert!(!Path::new(&at(&root, "/boot/snapshots/5")).exists(), "its folder too");
+    assert!(k.said.contains(&"removed the entry snapshot-5-linux-cachyos.conf".to_string()), "{:?}", k.said);
+    // the fresh-install snapshot fills in beside 3
+    for n in [1, 3] {
+        assert!(now.contains(&format!("loader/entries/snapshot-{n}-linux-cachyos.conf")), "{now:?}");
+    }
+}
+
+#[test]
+fn a_snapshot_folder_is_young_by_when_it_was_made() {
+    let t = TempDir::new();
+    let dir = t.p("snapshots");
+    let folder = format!("{dir}/6");
+    fs::create_dir_all(&folder).unwrap();
+    let Ok(made) = fs::metadata(&folder).unwrap().created() else {
+        return eprintln!("skipped: this file system keeps no birth time");
+    };
+    // snapper is making snapshot 6: its folder, empty for now, a second old
+    let s = &snapshots(&dir, made + Duration::from_secs(1))[0];
+    assert!(!s.complete && s.young, "{s:?}");
+    // snapper deleted it, the newest snapshot, two minutes after it made it: the folder kept, emptied a second ago (its last
+    // change). The keeper does not wait for it as for one being made
+    fs::File::open(&folder).unwrap().set_modified(made + Duration::from_secs(119)).unwrap();
+    let s = &snapshots(&dir, made + Duration::from_secs(120))[0];
+    assert!(!s.complete && !s.young, "{s:?}");
+}
+
+/// What `plugin` does for snapper's call with ARGS when systemctl exits with CODE: its exit code and the commands it ran.
+fn plugin_calls(args: &[&str], code: i32) -> (i32, Vec<String>) {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut ran = vec![];
+    let exit = plugin(&args, &mut |argv| {
+        ran.push(argv.join(" "));
+        code
+    });
+    (exit, ran)
+}
+
+const START: &str = "systemctl start --no-block --no-ask-password labyrinth-boot-keeper.service";
+
+#[test]
+fn snapper_s_plugin_starts_the_keeper_once_a_snapshot_of_the_root_is_made_changed_or_deleted() {
+    // snapper 0.13.2's calls after each change (PluginsImpl.cc): the action, the configuration's subvolume, its file system,
+    // the snapshot's number
+    for action in ["create-snapshot-post", "modify-snapshot-post", "delete-snapshot-post"] {
+        assert_eq!(plugin_calls(&[action, "/", "btrfs", "4"], 0), (0, vec![START.to_string()]), "{action}");
+        // with more arguments, as a later snapper may give
+        assert_eq!(plugin_calls(&[action, "/", "btrfs", "4", "x"], 0), (0, vec![START.to_string()]), "{action}");
+    }
+}
+
+#[test]
+fn snapper_s_plugin_starts_nothing_for_its_other_calls_and_never_fails_snapper() {
+    for args in [
+        // before a change, and the deprecated names snapper runs at the same moments as the -post ones
+        &["create-snapshot-pre", "/", "btrfs", "5"][..],
+        &["create-snapshot", "/", "btrfs", "5"],
+        &["modify-snapshot-pre", "/", "btrfs", "5"],
+        &["modify-snapshot", "/", "btrfs", "5"],
+        &["delete-snapshot-pre", "/", "btrfs", "5"],
+        &["delete-snapshot", "/", "btrfs", "5"],
+        // what changes no entry of the menu
+        &["set-read-only-pre", "/", "btrfs", "5"],
+        &["set-read-only-post", "/", "btrfs", "5"],
+        &["set-default-snapshot-post", "/", "btrfs", "5"],
+        &["rollback-post", "/", "btrfs", "4", "5"],
+        &["create-config-post", "/", "btrfs"],
+        &["delete-config-pre", "/", "btrfs"],
+        // another configuration's snapshot, or a root that is not btrfs
+        &["delete-snapshot-post", "/home", "btrfs", "5"],
+        &["delete-snapshot-post", "/", "ext4", "5"],
+        &["delete-snapshot-post", "/", "lvm(xfs)", "5"],
+        // too few arguments, or none
+        &["delete-snapshot-post", "/"],
+        &[],
+    ] {
+        assert_eq!(plugin_calls(args, 0), (0, vec![]), "{args:?}");
+    }
+    // systemctl failing (no systemd to ask, a missing unit) or missing never makes snapper's command fail
+    for code in [1, 5, 127] {
+        assert_eq!(plugin_calls(&["delete-snapshot-post", "/", "btrfs", "4"], code), (0, vec![START.to_string()]), "{code}");
+    }
+}
+
+#[test]
+fn the_program_is_snapper_s_plugin_by_the_name_of_its_link() {
+    // snapper runs the programs in this folder whose names start with a digit (SnapperDefines.h, PluginsImpl.cc)
+    let name = PLUGIN.strip_prefix("/usr/lib/snapper/plugins/").unwrap();
+    assert!(name.starts_with(|c: char| c.is_ascii_digit()) && !name.contains('/'), "{name}");
+    assert!(as_plugin(PLUGIN) && as_plugin(name));
+    assert!(!as_plugin("/usr/bin/labyrinth-boot-keeper") && !as_plugin("labyrinth-boot-keeper"));
+    // only calls that start nothing: the others would ask this computer's systemd
+    let call = |arg0: &str, rest: &[&str]| main(&[arg0].iter().chain(rest).map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(call(PLUGIN, &["delete-snapshot-pre", "/", "btrfs", "4"]), 0);
+    assert_eq!(call(PLUGIN, &[]), 0, "a call snapper may make is never a usage error");
+    assert_eq!(call("/usr/bin/labyrinth-boot-keeper", &["delete-snapshot-pre", "/", "btrfs", "4"]), 2, "by its own name: usage");
+}

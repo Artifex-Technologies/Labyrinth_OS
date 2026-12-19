@@ -1,0 +1,54 @@
+//! labyrinth-boot-keeper as snapper's plugin (LAB-169): the built program started through a link with the name the package
+//! gives it in snapper's plugin folder, by its whole path as snapper starts it, with a stand-in for systemctl that writes down
+//! what it was asked. Only the stand-ins are on the search path, so this computer's systemd is never asked.
+mod common;
+use common::*;
+
+const KEEPER: &str = env!("CARGO_BIN_EXE_labyrinth-boot-keeper");
+/// The link's name in snapper's plugin folder (boot_keeper.rs' PLUGIN)
+const NAME: &str = "50-labyrinth-boot-keeper";
+const START: &str = "systemctl start --no-block --no-ask-password labyrinth-boot-keeper.service";
+
+/// snapper's call ARGS of the plugin, with systemctl exiting with EXIT (None: no systemctl on the search path): the
+/// plugin's exit code, the commands it ran, and what it said on standard error.
+fn call(args: &[&str], exit: Option<i32>) -> (i32, Vec<String>, String) {
+    let d = TempDir::new();
+    let bin = d.p("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = d.p("calls");
+    if let Some(exit) = exit {
+        stub(&bin, "systemctl", &format!("echo \"systemctl $*\" >> {calls}\nexit {exit}"));
+    }
+    let plugins = d.p("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let link = format!("{plugins}/{NAME}");
+    std::os::unix::fs::symlink(KEEPER, &link).unwrap();
+    // snapper passes its own environment with LC_ALL=C; PATH is set, so nothing outside the stand-ins' folder is searched
+    let o = run(&link, args, &[("PATH".into(), bin), ("LC_ALL".into(), "C".into())]);
+    (code(&o), read(&calls).lines().map(String::from).collect(), err(&o))
+}
+
+#[test]
+fn snapper_s_call_through_the_link_starts_the_keeper_s_service() {
+    for action in ["create-snapshot-post", "modify-snapshot-post", "delete-snapshot-post"] {
+        let (exit, ran, said) = call(&[action, "/", "btrfs", "4"], Some(0));
+        assert_eq!((exit, ran), (0, vec![START.to_string()]), "{action}: {said}");
+    }
+    // before a change, or another configuration: nothing
+    for args in [&["delete-snapshot-pre", "/", "btrfs", "4"][..], &["delete-snapshot-post", "/home", "btrfs", "4"]] {
+        let (exit, ran, said) = call(args, Some(0));
+        assert_eq!((exit, ran), (0, vec![]), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn snapper_s_command_never_fails_for_the_plugin() {
+    // systemd refused the start (a masked unit, no systemd to ask): snapper keeps the reason in its log
+    let (exit, ran, said) = call(&["delete-snapshot-post", "/", "btrfs", "4"], Some(1));
+    assert_eq!((exit, ran), (0, vec![START.to_string()]));
+    assert!(said.contains("failed (exit code 1)"), "{said}");
+    // no systemctl at all
+    let (exit, ran, said) = call(&["delete-snapshot-post", "/", "btrfs", "4"], None);
+    assert_eq!((exit, ran), (0, vec![]));
+    assert!(said.contains("systemctl: command not found"), "{said}");
+}

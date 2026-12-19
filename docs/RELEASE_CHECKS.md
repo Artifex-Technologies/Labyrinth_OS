@@ -104,7 +104,8 @@ These need a built ISO, a VM or real hardware:
      `cryptsetup luksDump` lists one key slot, and `lsinitcpio -l /var/lib/labyrinth/boot/initramfs-linux-cachyos.img`
      (the start-up image inside the unified one) lists `etc/crypttab` and no key file.
   4. A kernel update rebuilds both images (signed, with Secure Boot set up), and snap-pac's `pre` snapshot gets an entry per
-     kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. An older version starts with its own
+     kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
+     newest pre/post pair removes its entries and `/boot/snapshots/<n>` with no other step. An older version starts with its own
      kernel and modules, its root read-only under an overlay.
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
      and again after `labyrinth-rollback undo`, `/boot/vmlinuz-<kernel>` is each time the running system's kernel, and `undo`
