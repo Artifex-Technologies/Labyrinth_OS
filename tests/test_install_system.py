@@ -630,6 +630,8 @@ fi
 VOLATILE = "labyrinth-snapshot-volatile.conf"
 # LAB-154: the boot menu's hook in the start-up image, on a system that starts through systemd-boot (tests/test_boot_menu_hook.sh)
 BOOT_MENU = "labyrinth-boot-menu.conf"
+# LAB-174: the hook that keeps the boot screen's text from logging fc-match errors, in every image (tests/test_plymouth_font_hook.sh)
+PLYMOUTH_FONT = "labyrinth-plymouth-font.conf"
 
 
 class SystemdBoot(unittest.TestCase):
@@ -764,6 +766,33 @@ echo "$? ${HOOKS[*]}"
                 self.assertEqual([h for h in hooks if h != "labyrinth-boot-menu"], self.resolve(without)[1], "nothing else changed")
                 self.assertEqual(self.resolve(grub), self.resolve(without), "on GRUB the image stays as it was")
                 self.assertEqual("sd-encrypt" in hooks, encrypted)
+
+    def test_every_image_gets_the_plymouth_font_hook_after_plymouth_and_keeps_its_hooks(self):
+        """LAB-174: appended to every image's list, once, so that it runs after plymouth's wherever that is; nothing else
+        changes. The hook itself adds nothing to an image without Plymouth (tests/test_plymouth_font_hook.sh)."""
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        for path in ("/etc/mkinitcpio.conf.d/" + PLYMOUTH_FONT, "/usr/lib/initcpio/install/labyrinth-plymouth-font"):
+            self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
+        boot_screen = MKINITCPIO_CONF.replace(" kms ", " kms plymouth ")
+        self.assertNotEqual(boot_screen, MKINITCPIO_CONF)
+        for encrypted in (True, False):
+            with self.subTest(encrypted=encrypted):
+                drop_ins = self.image_drop_ins()
+                self.assertIn(PLYMOUTH_FONT, drop_ins)
+                if encrypted:
+                    drop_ins["labyrinth-encrypt.conf"] = ENCRYPT_DROP_IN
+                without = {n: t for n, t in drop_ins.items() if n != PLYMOUTH_FONT}
+                for main in (MKINITCPIO_CONF, boot_screen):
+                    status, hooks = self.resolve(drop_ins, main)
+                    self.assertEqual(status, 0)
+                    self.assertEqual(hooks.count("labyrinth-plymouth-font"), 1)
+                    self.assertEqual([h for h in hooks if h != "labyrinth-plymouth-font"], self.resolve(without, main)[1],
+                                     "nothing else changed")
+                    self.assertEqual("sd-encrypt" in hooks, encrypted)
+                    if "plymouth" in hooks:
+                        self.assertLess(hooks.index("plymouth"), hooks.index("labyrinth-plymouth-font"))
+                self.assertIn("plymouth", self.resolve(drop_ins, boot_screen)[1])
 
     def test_other_images_are_left_alone(self):
         volatile = self.read("profile", "airootfs", "etc", "mkinitcpio.conf.d", VOLATILE)

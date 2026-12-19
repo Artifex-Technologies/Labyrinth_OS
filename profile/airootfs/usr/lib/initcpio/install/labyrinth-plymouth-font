@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# labyrinth-plymouth-font: a quiet fc-match in the start-up image, for the boot screen's text. plymouth's own hook puts
+# label-freetype in the image and not label-pango (which needs pango, cairo, glib and fontconfig), and label-freetype runs
+# /usr/bin/fc-match through the image's shell for its font every time the boot screen draws a text, twice (the regular face
+# and the bold one): for the password prompt, at every key. The image has no fc-match, so each time logged
+# "sh: /usr/bin/fc-match: not found", and with no answer label-freetype took the font that hook copied to
+# /usr/share/fonts/Plymouth.ttf. This puts a script in fc-match's place that answers nothing: label-freetype takes that same
+# font, without the error, so the boot screen draws as it did. Only in an image that holds label-freetype and neither
+# label-pango (tried first, it asks no fc-match) nor an fc-match of another hook's. Appended to every image's hooks by
+# /etc/mkinitcpio.conf.d/labyrinth-plymouth-font.conf, so that it runs after plymouth's wherever that one is in the list.
+
+build() {
+    local plugins=$BUILDROOT/usr/lib/plymouth fc=$BUILDROOT/usr/bin/fc-match
+    [[ -e $plugins/label-freetype.so && ! -e $plugins/label-pango.so && ! -e $fc && ! -L $fc ]] || return 0
+    printf '%s\n' '#!/bin/sh' \
+        '# labyrinth-plymouth-font: no fontconfig in the start-up image. Plymouth asks this for a font and, with no answer,' \
+        '# draws its text with the ones its hook put in /usr/share/fonts.' >"$fc" && chmod 755 "$fc"
+}
+
+help() {
+    cat <<HELPEOF
+Puts an fc-match that answers nothing in an image with Plymouth's label-freetype, so that the boot screen draws its text with
+the font plymouth's hook copied, without logging "sh: /usr/bin/fc-match: not found" for every text it draws.
+HELPEOF
+}

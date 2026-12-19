@@ -19,8 +19,9 @@ scriptlets.
 | `profile/profiledef.sh` | bash | archiso's format |
 | `profile/airootfs/etc/profile.d/labyrinth-path.sh` | sh | read by every login shell |
 | Pacman hooks (`60-labyrinth-nosuid-*.hook`, `61-labyrinth-proton-perms.hook`, labyrinth-tools' `labyrinth-bluetooth-privacy.hook`, `labyrinth-fwupd-secure-boot.hook`, `labyrinth-fwupd-secure-boot-remove.hook`, `80-labyrinth-uki-preset.hook` and `00-labyrinth-rollback-hold.hook`) | pacman's format | each names one program by argv (`chmod`, `labyrinth-bluetooth-privacy`, `labyrinth-fwupd-secure-boot --remove`, `labyrinth-boot-keeper preset`, `labyrinth-boot-keeper hold`); no shell |
-| The mkinitcpio hooks (`profile/airootfs/usr/lib/initcpio/install/labyrinth-gpu-firmware`, `labyrinth-kms`, `labyrinth-boot-menu`) | bash | mkinitcpio sources its hooks |
-| The mkinitcpio settings that add or swap a hook (`profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-gpu-firmware.conf`, `zz-labyrinth-kms.conf`, `labyrinth-snapshot-volatile.conf`, `labyrinth-boot-menu.conf`) | bash | mkinitcpio sources its settings; each looks at `HOOKS` first |
+| The mkinitcpio hooks (`profile/airootfs/usr/lib/initcpio/install/labyrinth-gpu-firmware`, `labyrinth-kms`, `labyrinth-boot-menu`, `labyrinth-plymouth-font`) | bash | mkinitcpio sources its hooks |
+| The quiet `fc-match` that `labyrinth-plymouth-font` writes into the start-up image | sh (a shebang and two comment lines) | Plymouth's label-freetype runs it through the image's busybox shell (`popen`); a program of our own would add a binary to every image for no gain |
+| The mkinitcpio settings that add or swap a hook (`profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-gpu-firmware.conf`, `zz-labyrinth-kms.conf`, `labyrinth-snapshot-volatile.conf`, `labyrinth-boot-menu.conf`, `labyrinth-plymouth-font.conf`) | bash | mkinitcpio sources its settings; each looks at `HOOKS` first |
 | Command lines a person writes: the distress password's "Run commands" | sh | the shell is the feature; everything the computer itself supplies goes by argv |
 | `scripts/windows/Reset-UsbDrive.ps1` and `.cmd` | PowerShell | runs on Windows, to reset a USB stick |
 
