@@ -139,7 +139,8 @@ logged `sh: /usr/bin/fc-match: not found`. The hook writes an `fc-match` there t
 same font, the text looks the same, and the journal stays clean. It adds one 190-byte script and only to an image that has
 label-freetype and neither label-pango nor another fc-match; an image without Plymouth, the live medium's among them, stays
 as it is. The two short-lived shells per text stay: only label-pango asks no shell, and it needs pango, cairo, glib and
-fontconfig, about 6 MB more in every compressed image. `tests/test_plymouth_font_hook.sh`.
+fontconfig, about 6 MB more in every compressed image. `tests/test_plymouth_font_hook.sh` (the hook, its `fc-match` asked
+as label-freetype asks, and the drop-in) and `tests/test_install_system.py` (the drop-in with mkinitcpio's own settings).
 
 ## How it is tested
 
