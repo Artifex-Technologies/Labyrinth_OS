@@ -1308,8 +1308,10 @@
    "category": "Develop",
    "subcategory": "Containers & VMs",
    "source": {
-    "type": "component",
-    "id": "virtualization"
+    "type": "pacman",
+    "packages": [
+     "virt-manager"
+    ]
    },
    "icon": "virt-manager",
    "reviewed": true,
@@ -1478,8 +1480,10 @@
    "category": "Security",
    "subcategory": "Protection",
    "source": {
-    "type": "component",
-    "id": "limbo"
+    "type": "pacman",
+    "packages": [
+     "limbo-git"
+    ]
    },
    "icon": "limbo",
    "reviewed": true,

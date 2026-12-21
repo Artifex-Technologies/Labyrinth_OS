@@ -25,7 +25,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **Sarina** | A local AI assistant that lives on your computer; nothing leaves it ([repository](https://github.com/Artifex-Technologies/Sarina)) | `sarina` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-assistant.png" width="320" alt="Settings > Sarina"> |
 | **Sarina window** | Sarina's own window: the conversation, approval cards, past conversations, memory review and tiers; an add-on of Sarina, listed on her page only while Sarina is installed ([repository](https://github.com/Artifex-Technologies/Yggdrasil)) | `yggdrasil-sarina` | |
 | **Heimdall** | The security watcher, with or without Sarina ([repository](https://github.com/Artifex-Technologies/Heimdall)) | `heimdall` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-security.png" width="320" alt="Settings > Security: Heimdall's state at the top, Limbo under Sandboxes"> |
-| **Limbo** | Disposable virtual machines for untrusted apps and files ([repository](https://github.com/Artifex-Technologies/Limbo)) | `limbo` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-security.png" width="320" alt="Settings > Security: Heimdall's state at the top, Limbo under Sandboxes"> |
+| **Limbo** | Disposable virtual machines for untrusted apps and files; on every install, so Agora shows it as included ([repository](https://github.com/Artifex-Technologies/Limbo)) | `limbo-git` | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-security.png" width="320" alt="Settings > Security: Heimdall's state at the top, Limbo under Sandboxes"> |
 | **Notes** | Saga: plain text and Markdown in tabs, kept as you type; Markdown files formatted, Ctrl+E for the source | `saga-git` | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Saga/main/docs/screenshots/notes.png" width="320" alt="Notes"> |
 | **2048** | Slide, merge, reach 2048 | `game-2048` (component) |  |
 | **Sudoku** | Classic puzzles and a survival challenge | `sudoku` (component) |  |
@@ -87,7 +87,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **GitHub CLI** | GitHub from the terminal | `github-cli` |
 | **Docker** | Containers | `docker` `docker-compose` |
 | **Podman** | Containers without a daemon | `podman` |
-| **Virtual Machine Manager** | Virtual machines | `virtualization` (component) |
+| **Virtual Machine Manager** | Virtual machines | `virt-manager` |
 | **Local AI models** | Run AI on your computer | `local-ai` (component) |
 | **Claude** | Anthropic's assistant: Chat, Cowork and Code | `claude-desktop` (AUR) |
 

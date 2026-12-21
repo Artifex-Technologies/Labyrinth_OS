@@ -144,6 +144,12 @@ foomatic-db
 foomatic-db-engine
 labyrinth-tools
 labyrinth-distress
+qemu-desktop
+libvirt
+edk2-ovmf
+dnsmasq
+nftables
+limbo-git
 # component: steam
 steam
 lib32-vulkan-icd-loader
@@ -165,14 +171,6 @@ brltty
 # component: creative
 darktable
 obs-studio
-# component: virtualization
-qemu-desktop
-libvirt
-edk2-ovmf
-dnsmasq
-nftables
-# component: limbo
-limbo-git
 # component: containers
 podman
 distrobox

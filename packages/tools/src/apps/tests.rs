@@ -44,10 +44,10 @@ fn unknown_preset_member_is_rejected() {
 fn pkgbuild_component_uses_makepkg_when_no_repository_has_it() {
     let _g = env_lock();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&["limbo".to_string()], &m, &[], &|_| false, false).unwrap();
+    let steps = plan_install(&["kairos".to_string()], &m, &[], &|_| false, false).unwrap();
     let built: Vec<&Vec<String>> = steps.iter().filter(|s| s.2.is_some()).map(|s| &s.1).collect();
     assert_eq!(built, vec![&vec!["makepkg".to_string(), "-si".to_string()]]);
-    assert_eq!(steps[1].2.as_deref(), Some("limbo-git"));
+    assert_eq!(steps[1].2.as_deref(), Some("kairos-git"));
     assert!(steps[0].1.contains(&"base-devel".to_string()), "the build tools first: {:?}", steps[0].1);
 }
 
@@ -55,24 +55,24 @@ fn pkgbuild_component_uses_makepkg_when_no_repository_has_it() {
 fn pkgbuild_component_comes_from_the_repository_and_updates_there() {
     let _g = env_lock();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&["limbo".to_string()], &m, &["limbo-git".to_string()], &|n| n == "limbo-git", false).unwrap();
+    let steps = plan_install(&["kairos".to_string()], &m, &["kairos-git".to_string()], &|n| n == "kairos-git", false).unwrap();
     assert!(!steps.iter().any(|s| s.2.is_some()), "nothing is built on this machine");
     let pacman: Vec<&Vec<String>> = steps.iter().map(|s| &s.1).filter(|a| a.contains(&"pacman".to_string())).collect();
     assert_eq!(pacman.len(), 1);
     assert!(pacman[0].contains(&"--needed".to_string()));
-    assert!(pacman[0].contains(&"limbo-git".to_string()));
+    assert!(pacman[0].contains(&"kairos-git".to_string()));
 }
 
 #[test]
 fn a_fresh_install_fetches_the_package_lists_and_takes_builds_from_the_repository() {
     let _g = env_lock();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&["limbo".to_string(), "obsidian".to_string()], &m, &[], &|_| false, true).unwrap();
+    let steps = plan_install(&["kairos".to_string(), "obsidian".to_string()], &m, &[], &|_| false, true).unwrap();
     assert!(!steps.iter().any(|s| s.2.is_some()));
     let pacman: Vec<&Vec<String>> = steps.iter().map(|s| &s.1).filter(|a| a.contains(&"pacman".to_string())).collect();
     assert_eq!(pacman.len(), 1);
     assert!(pacman[0].contains(&"-Syu".to_string()));
-    assert!(pacman[0].contains(&"limbo-git".to_string()));
+    assert!(pacman[0].contains(&"kairos-git".to_string()));
     let d = TempDir::new();
     assert!(never_synced(Some(&d.p(""))));
     assert!(never_synced(Some(&d.p("missing"))));

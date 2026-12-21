@@ -27,8 +27,6 @@ the machine only when that cannot be reached.
 | `proton-authenticator` | Proton Authenticator, from the AUR's `proton-authenticator-bin`, and Yggdrasil's Authenticator window | The window reads the app's local vault read-only; nothing goes over the network |
 | `standard-notes` | Standard Notes, from the AUR's `standardnotes-bin` (the app's own release) | A Proton company; its own accounts |
 | `creative` | Darktable and OBS Studio | Krita, GIMP, Ardour and more are in Agora one by one |
-| `virtualization` | QEMU, libvirt, UEFI firmware, dnsmasq, nftables (for Limbo) | |
-| `limbo` | Limbo: Windows and Linux guest apps as sandboxed windows, with a firewall per guest | Needs `virtualization`; `limbo doctor` says what is missing |
 | `waydroid` | Waydroid: Android apps in their own windows | The Android image (about 1 GB) is downloaded from Waydroid's servers at setup |
 | `dev` | Node.js, npm, jq, the GitHub CLI, pip, fd, bubblewrap and socat: what Claude Code and most command-line development want (git is in the base system) | See [CLAUDE_CODE.md](CLAUDE_CODE.md); on in every preset except `minimal` |
 | `sarina` | Sarina, with the reverse-engineering tools (Java for Ghidra, Node for REA, bubblewrap) and eSpeak NG (the phonemes of Sarina's spoken replies, shared with the screen reader) | Optional; the installer offers Sarina |
@@ -63,11 +61,16 @@ them on ASUS computers and removes them on others (`labyrinth-hardware-setup`); 
 brings them back.
 
 **Presets:** `minimal` (nothing extra), `gaming` (steam, dev), `creative` (creative, obsidian, dev), `everything` (steam,
-weather, proton-pass, proton-vpn, accessibility, creative, virtualization, limbo, vscode, containers, flatpak, sarina, heimdall
-and dev; my own setup) and `full` (`everything` but Sarina: the release ISO for other people, where Sarina, the
+weather, proton-pass, proton-vpn, accessibility, creative, vscode, containers, flatpak, sarina, heimdall and dev; my own
+setup) and `full` (`everything` but Sarina: the release ISO for other people, where Sarina, the
 reverse-engineering tools and the local AI stay downloads). No preset carries `base-devel`: the first build (an AUR app in
 Agora, or a component built from its recipe by `labyrinth-apps`) installs it. Spotify is in no preset and Obsidian only in
 `creative`: neither is part of the OS, and Agora installs both.
+
+Limbo is not a component: it and its runtime (QEMU, libvirt, UEFI firmware, dnsmasq, nftables; about 236 MiB) are in
+the base system, on every install and in every preset, since the quarantine, risky files and apps, Settings > Security >
+Limbo and Heimdall's held-malware analysis depend on it. `limbo doctor` says what is missing. Only on other
+distributions is Limbo optional.
 
 ## Software that only lists Fedora or Debian
 
@@ -174,9 +177,7 @@ size once it is built.
 | `proton-vpn` | 802 MiB | 72 |
 | `accessibility` | 133 MiB | 34 |
 | `creative` | 815 MiB | 59 |
-| `virtualization` | 233 MiB | 80 |
 | `reverse-engineering` | 596 MiB | 13 |
-| `limbo` | 2.6 MiB | 1 |
 | `local-ai` | 6.1 GiB | 6 |
 | `containers` | 281 MiB | 14 |
 | `flatpak` | 103 MiB | 24 |

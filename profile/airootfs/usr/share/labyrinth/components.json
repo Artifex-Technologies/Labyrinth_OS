@@ -153,19 +153,6 @@
       ]
     },
     {
-      "id": "virtualization",
-      "name": "Virtual machines (Limbo)",
-      "description": "QEMU, libvirt, UEFI firmware, dnsmasq and nftables, which Limbo uses to run sandboxed guests.",
-      "proprietary": false,
-      "packages": [
-        "qemu-desktop",
-        "libvirt",
-        "edk2-ovmf",
-        "dnsmasq",
-        "nftables"
-      ]
-    },
-    {
       "id": "reverse-engineering",
       "name": "Reverse engineering (REA and Ghidra, sandboxed)",
       "description": "REA (MIT, an MCP/CLI for reverse engineering) with the NSA's Ghidra, run by labyrinth-rea inside a bubblewrap sandbox (no network, no home, read-only files), for Sarina's reverse_engineer tool and for you. Static analysis only; analysing, not running, drivers, firmware and suspicious files. The sarina component installs these too (Sarina's reverse_engineer tool); this component installs them without Sarina.",
@@ -177,14 +164,6 @@
         "bubblewrap"
       ],
       "notes": "Then run labyrinth-rea-setup once (downloads REA from npm, pinned, and Ghidra from GitHub with its hash checked; about 700 MB). Put files to examine in ~/Documents/Samples."
-    },
-    {
-      "id": "limbo",
-      "name": "Limbo (sandboxed apps and VMs)",
-      "description": "Limbo runs Windows and Linux guest apps as sandboxed windows with a firewall per guest, quarantine and reports. Built here with makepkg from the Limbo repository; needs the Virtual machines component for its runtime.",
-      "proprietary": false,
-      "pkgbuild": "limbo-git",
-      "notes": "Check what is missing with: limbo doctor. Then: sudo limbo plan or up with a manifest (examples are in /usr/share/doc/limbo-git/examples). Windows guests need your own Windows ISO and license."
     },
     {
       "id": "local-ai",
@@ -608,8 +587,6 @@
       "proton-vpn",
       "accessibility",
       "creative",
-      "virtualization",
-      "limbo",
       "vscode",
       "containers",
       "flatpak",
@@ -624,8 +601,6 @@
       "proton-vpn",
       "accessibility",
       "creative",
-      "virtualization",
-      "limbo",
       "vscode",
       "containers",
       "flatpak",
