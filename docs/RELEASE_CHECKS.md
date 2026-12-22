@@ -20,7 +20,7 @@ What it checks:
 
 ## On GitHub
 
-`.github/workflows/checks.yml` runs on every push and pull request, and weekly for the audit:
+`.github/workflows/checks.yml` runs on every pull request, on `main` after each merge, and weekly for the audit:
 
 - **quick**: `scripts/release-check.sh quick` in an Arch Linux container, with a Yggdrasil checkout beside it.
 - **rust**: for each crate, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo audit -D
@@ -38,7 +38,7 @@ exactly these advisories, by the RUSTSEC ids listed in `checks.yml`.
 ## Checks in the other repositories
 
 - **No analysis network reaches the home connection:** Limbo's `sh scripts/netns-sinkhole.sh` (no root; Limbo's CI runs it on
-  every push): a guest on `sinkhole` or `none` gets zero packets out; `internet-only` is the control that must leak.
+  every pull request): a guest on `sinkhole` or `none` gets zero packets out; `internet-only` is the control that must leak.
 - **Every data file has its licence and notice:** Heimdall's `NOTICE-ATTACK` (MITRE ATT&CK) is installed with it; the vendor
   lists come from Arch's hwdata.
 
