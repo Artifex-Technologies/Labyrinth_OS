@@ -38,6 +38,25 @@ class Catalog(unittest.TestCase):
             if a["source"]["type"] == "component":
                 self.assertIn(a["source"]["id"], known, a["id"])
 
+    def test_apps_shown_as_included_are_in_the_base_system(self):
+        # An entry marked "preinstalled" tells people it comes with Labyrinth OS and cannot be removed, so every package it
+        # names must be in packages.base: on every install and every preset. An optional component can't be that, and
+        # neither can an AUR build. (Limbo was "included" here for two months while it was still an optional component,
+        # which the smaller presets left out: LAB-177.)
+        base = set()
+        for line in open(os.path.join(ROOT, "profile", "packages.base"), encoding="utf-8"):
+            name = line.strip()
+            if name and not name.startswith("#"):
+                base.add(name)
+        included = [a for a in listed_in("labyrinth") if a.get("preinstalled")]
+        self.assertIn("limbo", {a["id"] for a in included})
+        for a in included:
+            src = a["source"]
+            self.assertEqual(src["type"], "pacman", f"{a['id']} is shown as included but comes from a {src['type']}")
+            self.assertTrue(src.get("packages"), a["id"])
+            for name in src["packages"]:
+                self.assertTrue(name in base, f"{a['id']} is shown as included but {name} is not in packages.base")
+
     def test_lykanos_only_apps_are_not_listed_in_labyrinth(self):
         lab, chy = listed_in("labyrinth"), listed_in("lykanos")
         self.assertFalse(any(a["id"] in ("ghidra", "wireshark") for a in lab))
