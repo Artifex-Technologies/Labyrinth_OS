@@ -363,6 +363,17 @@ pub fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// What a person types before one of our programs to run it as root. run0 comes with systemd (256 and later) and is on
+/// every install, 1.0, 1.1 and new ones; sudo is not (a 1.1 install has none until it takes labyrinth-sudo-rs, LAB-135).
+/// run0 tells the program who asked the way sudo does (SUDO_USER, SUDO_UID, SUDO_GID). The engineering agent's programs
+/// (labyrinth-agent-*) are the exception: they are built on sudo's rules and say sudo.
+pub const AS_ROOT: &str = "run0";
+
+/// "needs root: run it with run0", the one wording of every program a person starts by hand.
+pub fn needs_root() -> String {
+    format!("needs root: run it with {AS_ROOT}")
+}
+
 // ---- reading
 
 /// `$(cat P)` (errors to /dev/null): None when it cannot be read.
@@ -867,5 +878,42 @@ mod tests {
         for bad in ["", "-x", ".x", "1000", "a b", "a\nb", "ALL,x", "a:b", "%wheel", "m$", &"a".repeat(33)] {
             assert!(!account_name(bad), "{bad:?}");
         }
+    }
+
+    /// No program a person starts by hand tells them to use sudo, in what it prints or in its usage text (LAB-152): a
+    /// Labyrinth OS 1.1 install has none until it takes labyrinth-sudo-rs, and run0 is on all of them. The engineering
+    /// agent's programs are built on sudo's rules, so theirs may.
+    #[test]
+    fn what_needs_root_names_run0_never_sudo() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if entry.is_dir() {
+                    files(&entry, out);
+                } else if matches!(entry.extension().and_then(|e| e.to_str()), Some("rs" | "txt")) {
+                    out.push(entry);
+                }
+            }
+        }
+        assert_eq!(needs_root(), "needs root: run it with run0");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut all = Vec::new();
+        files(&src, &mut all);
+        let (mut read, mut told) = (0, Vec::new());
+        for file in all {
+            let name = file.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
+            // the agent's programs and their usage texts; this file, which says why
+            if name.starts_with("agent") || name.starts_with("doc/labyrinth-agent") || name == "sh.rs" {
+                continue;
+            }
+            read += 1;
+            for (n, line) in std::fs::read_to_string(&file).unwrap().lines().enumerate() {
+                let line = line.to_lowercase();
+                if line.contains("with sudo") || line.contains("sudo labyrinth-") {
+                    told.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(read > 40, "the sources were read: {read}");
+        assert!(told.is_empty(), "these tell a person to use sudo:\n{}", told.join("\n"));
     }
 }

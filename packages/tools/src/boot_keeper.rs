@@ -519,7 +519,7 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
     match session(root, cmdline) {
         Session::Grub => return (vec![], 0),
         Session::Older => return (vec!["this is an older version started from the boot menu: no preset is written".into()], 0),
-        Session::Main if !as_root => return (vec!["needs root: run it with sudo".into()], 1),
+        Session::Main if !as_root => return (vec![sh::needs_root()], 1),
         Session::Main => {}
     }
     let mut said = vec![];
@@ -759,7 +759,7 @@ fn sync() -> i32 {
         return 0;
     }
     if sh::euid() != 0 {
-        eprintln!("{PROG}: needs root: run it with sudo");
+        eprintln!("{PROG}: {}", sh::needs_root());
         return 1;
     }
     if !boot_mounted() {

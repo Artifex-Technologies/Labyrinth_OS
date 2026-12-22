@@ -132,11 +132,11 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   are loaded in complain mode (the apparmor package's profiles that would enforce load in complain mode,
   `/etc/apparmor.d/force-complain`); `journalctl -k -g 'apparmor="DENIED"'` finds nothing.
 - **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". After the first update (or any package installed or
-  removed) it also shows a `pre` and `post` pair around it, and `sudo labyrinth-rollback --dry-run last-update` names the `pre`
+  removed) it also shows a `pre` and `post` pair around it, and `run0 labyrinth-rollback --dry-run last-update` names the `pre`
   one. The boot menu's older versions are the two newest snapshots from before an update (the fresh install until there
   are two): each starts the system as it was then, with its own kernel, read-only, and what it changes in the system is gone
   at the next start (home folders, `/var/log` and `/var/cache` are the real ones). Settings > Restore points lists every
-  snapshot. To make an older version the system, start normally and run `sudo labyrinth-rollback N` ([RESCUE.md](RESCUE.md)).
+  snapshot. To make an older version the system, start normally and run `run0 labyrinth-rollback N` ([RESCUE.md](RESCUE.md)).
 - **Boot:** `bootctl status` names systemd-boot and whether Secure Boot is on; `bootctl list` marks
   `labyrinth-linux-cachyos.efi` as the default and lists the LTS kernel, the older versions and memtest86+.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose

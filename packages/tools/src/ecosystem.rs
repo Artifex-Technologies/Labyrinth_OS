@@ -158,7 +158,7 @@ pub fn main(args: &[String]) -> i32 {
         i += 1;
     }
     if sh::euid() != 0 {
-        eprintln!("run as root: sudo labyrinth-ecosystem-setup");
+        eprintln!("run as root: {} labyrinth-ecosystem-setup", sh::AS_ROOT);
         return 1;
     }
     if !model_ok(&model) {

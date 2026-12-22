@@ -1,5 +1,5 @@
 //! labyrinth-rescue: an installed Labyrinth OS put right from the Labyrinth USB stick when it no longer starts (LAB-12). The
-//! boot menu's Rescue entries start it on the first console (labyrinth-rescue.service, live medium only); `sudo labyrinth-rescue`
+//! boot menu's Rescue entries start it on the first console (labyrinth-rescue.service, live medium only); `run0 labyrinth-rescue`
 //! starts it in a terminal. A guided session in plain lines, which a screen reader reads as they come (nothing is drawn on the
 //! screen): it finds the installed system's partition and opens it when it is encrypted, shows the snapshots, repairs the boot
 //! loader as the installer installed it, rolls back to a snapshot and opens a shell inside the system. Every step is shown
@@ -627,7 +627,7 @@ impl Session<'_> {
             i += 1;
         }
         if !self.dry && !self.sys.is_root() {
-            return self.die("needs root: run it with sudo (--dry-run shows what it would do)");
+            return self.die(&format!("{} (--dry-run shows what it would do)", sh::needs_root()));
         }
         self.say("Labyrinth rescue: puts an installed Labyrinth OS right when it no longer starts.");
         if !self.dry {
