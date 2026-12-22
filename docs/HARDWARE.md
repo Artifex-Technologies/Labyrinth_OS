@@ -28,7 +28,7 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Secure Boot | **Off** to start the stick; for the install, off or in setup mode (keys cleared) | The stick is not signed for Secure Boot. The install sets it up from setup mode, with no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) ([INSTALLER.md](INSTALLER.md#secure-boot)); switch it on after the first start only when the install log said it was set up and the first start enrolled the keys ([FIRST_BOOT.md](FIRST_BOOT.md)). |
+| Secure Boot | **Off** | Neither the stick nor the installed system is signed with a key the firmware knows; the installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)). |
 | Intel AMT | **Disabled** | Remote management in the chipset that works below the operating system; nothing here uses it, and it is attack surface. |
 | Sleep state | Linux / s2idle (the default on this generation) | `cat /sys/power/mem_sleep` shows `[s2idle]`. |
 
@@ -60,7 +60,8 @@ every USB reader libfprint 1.94.100 supports (its udev hwdb, the "Known unsuppor
 SPI (some Elan ones) are not in that list; they are added from Agora.
 
 A fingerprint is only as safe as the system that checks it, so Settings > Users > Fingerprint lets a finger be added, and
-sudo take one, only while Secure Boot is on and the system disk is encrypted; until then the row says which is missing.
+sudo take one, only while Secure Boot is on and the system disk is encrypted; until then the row says which is missing. The
+installer does not set Secure Boot up for now, so the reader cannot be used yet.
 Removing fingers and turning sudo's use off always work.
 
 Installing fprintd changes nothing in PAM. **Use for sudo** (off until I turn it on, an administrator's password to change)
@@ -95,7 +96,6 @@ Wi-Fi & Network does the same afterwards. `tests/test_install_system.py` checks 
 
 ## Known limitations
 
-- A finger can be added only with Secure Boot on and the system disk encrypted. The install sets Secure Boot up only where the
-  computer allows it (setup mode, no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it); [INSTALLER.md](INSTALLER.md#secure-boot)), on encrypted and unencrypted
-  installs alike: where it was not set up, or the disk is not encrypted, the laptop's fingerprint reader cannot be used.
+- The laptop's fingerprint reader cannot be used yet: a finger can be added only with Secure Boot on and the system disk
+  encrypted, and the installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)).
 - The lock screen and password dialogs take the password only; a fingerprint works for sudo.
