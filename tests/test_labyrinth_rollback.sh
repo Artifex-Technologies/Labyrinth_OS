@@ -253,6 +253,56 @@ if grep -qF "The swap file stays" <<<"$out"; then fail "status still says the sw
 udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
 pass "a swap subvolume that cannot move: the rollback finishes, it and status say so, and the printed steps move it safely"
 
+# a snapshot collection that cannot move: snapshot 5 holds a folder with a file in it where .snapshots is. The new system could
+# not do without its snapshots, so the previous one is put back as it was, and the copy of the snapshot is gone.
+m=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); m=${m%.}
+[[ -d $m/@ ]] || fail "could not mount the image's top level"
+s=$m/@/.snapshots/5/snapshot
+mkdir "$m/@/.snapshots/5"
+info 5 "2026-10-27 10:00:00" "a file in .snapshots" >"$m/@/.snapshots/5/info.xml"
+$SUDO btrfs subvolume snapshot "$m/@" "$s" >/dev/null && $SUDO rmdir "$s/.snapshots" && $SUDO mkdir "$s/.snapshots" &&
+  $SUDO touch "$s/.snapshots/leftover" && echo snap5 | $SUDO tee "$s/etc/marker" >/dev/null ||
+  fail "snapshot 5 with a file in .snapshots"
+before=$(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback")
+sleep 1   # kept systems are named by the second
+if T 5 --yes >/dev/null 2>"$W/err"; then fail "a rollback went through whose snapshot collection cannot move"; fi
+grep -qF "the system was put back as it was" "$W/err" || fail "the snapshot collection cannot move: $(cat "$W/err")"
+[[ $(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback") == "$before" ]] ||
+  fail "the snapshot collection cannot move: the systems are not as they were: $(ls "$m")"
+for d in .snapshots swap; do
+  [[ $(stat -c %i "$m/@/$d") == 256 ]] || fail "the snapshot collection cannot move: $d is not a subvolume in @"
+done
+[[ -f $m/@/.snapshots/5/info.xml && $(offset "$m") == "$OFF" ]] ||
+  fail "the snapshot collection cannot move: the snapshots or the swap file's place changed"
+pass "a snapshot collection that cannot move: the previous system is put back as it was, with its snapshots and swap file"
+
+# what could not go back when a rollback failed stays in its copy, @labyrinth-rollback-next (made by hand here): status names it
+# and says that deleting the copy would delete it, the next rollback does not delete it, and the printed steps move it into @
+x=@labyrinth-rollback-next
+$SUDO btrfs subvolume snapshot "$m/@" "$m/$x" >/dev/null && $SUDO rmdir "$m/$x/.snapshots" "$m/$x/swap" &&
+  $SUDO mv -T "$m/@/swap" "$m/$x/swap" || fail "could not make $x"
+if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback went over a $x that holds the swap file"; fi
+grep -qF "could not be deleted; nothing was changed" "$W/err" && [[ -f $m/$x/swap/swapfile ]] ||
+  fail "a rollback while $x holds the swap file: $(cat "$W/err")"
+$SUDO mv -T "$m/@/.snapshots" "$m/$x/.snapshots" || fail "could not move the snapshot collection into $x"
+out=$(T status)
+grep -qF "The snapshot collection stays in $x/.snapshots." <<<"$out" && grep -qF "The swap file stays in $x/swap/swapfile." <<<"$out" &&
+  grep -qF "deleting $x would delete them all too" <<<"$out" && grep -qF "deleting $x would delete it too" <<<"$out" ||
+  fail "status does not say what $x holds: $out"
+steps=$(grep -E '^  (rmdir|mv) ' <<<"$out" | sed "s|/mnt/|$m/|g")
+$SUDO bash -c "$steps" 2>/dev/null || fail "the printed steps did not empty $x: $steps"
+for d in .snapshots swap; do
+  [[ $(stat -c %i "$m/@/$d") == 256 && ! -e $m/$x/$d ]] || fail "after the printed steps $d is not in @"
+done
+[[ $(offset "$m") == "$OFF" ]] || fail "after the printed steps: resume offset $(offset "$m"), was $OFF"
+out=$(T status)
+if grep -qF " stays in " <<<"$out"; then fail "status still says that something stays: $out"; fi
+sleep 1   # kept systems are named by the second
+T 1 --yes >/dev/null || fail "rollback after $x was emptied"
+[[ ! -e $m/$x && $(cat "$m/@/etc/marker") == snap1 ]] || fail "the emptied $x is still there, or snapshot 1 is not the system"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+pass "what stayed in $x: status names it, no rollback deletes it, and the printed steps move it into @"
+
 # ---- on systemd-boot. The boot files are on a vfat /boot outside the subvolumes: a rollback makes the next system's own (a
 # unified kernel image from its stub, kernel, start-up image, os-release and command line, and its kernel copy) inside it with
 # arch-chroot, keeps the ones they replace in /boot/rollback/<the system set aside>/, and its undo puts them back. A rollback

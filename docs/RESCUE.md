@@ -146,15 +146,23 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    where the swap file stays and how to move it by hand, and `labyrinth-rollback status` says it again. Until it is moved,
    the system starts without it and cannot hibernate. Deleting the kept system before that would delete the swap file too.
 
+   The copy of the snapshot is made as `@labyrinth-rollback-next` first and made ready under that name: pacman's lock out of
+   it, and on GRUB the current GRUB modules into it when GRUB was reinstalled after the snapshot. When one of these steps
+   fails, or Ctrl+C stops the run, nothing has changed. Only then, back to back, does the current system become
+   `@broken-DATE` and the copy `@`, and the snapshot collection moves in; when one of these fails, the previous system is put
+   back as it was. `undo` does the same, the system it puts back keeping its `@broken-DATE` name until then. When the note
+   that `labyrinth-rollback status` reads cannot be written (or removed by an undo), the run still finishes and says so. When
+   putting the previous system back fails too, see [below](#when-the-previous-system-could-not-be-put-back).
+
    On systemd-boot the kernels and start-up images are on `/boot`, outside the subvolumes, so a rollback also gives the system
-   that starts next its own boot files, before it becomes the system. The copy of the snapshot is made as
-   `@labyrinth-rollback-next` first, and nothing else changes while its boot files are made: for each kernel it holds, its
+   that starts next its own boot files, before it becomes the system. Nothing else changes while they are made and it
+   has a name of its own (`@labyrinth-rollback-next`, or `@broken-DATE` on an undo): for each kernel it holds, its
    unified kernel image, built from its own kernel, start-up image, os-release and command line, and its kernel's copy in
    `/boot`. This runs inside the copy (`arch-chroot`, with the boot partition its `/etc/fstab` names mounted at its `/boot`),
    and when it has sbctl's keys each image is signed with them (`sbctl sign -o`), from the stick too, never with the keys of
    the system the rollback runs on. Meanwhile `/boot` is locked against `labyrinth-boot-keeper`: when the keeper is changing
    the menu, the rollback says so and waits for it. Only when the boot files are all made do the rest follow, back to back:
-   the current system becomes `@broken-DATE` and the copy `@`, the snapshot collection moves in, the file system is written
+   the copy becomes `@` as above, the file system is written
    out to the disk, and the boot files take their places. The files they replace, and those of kernels the snapshot does not
    hold, go to `/boot/rollback/@broken-DATE/`; `labyrinth-boot-keeper sync`, in the same chroot, then makes the menu's older
    versions match the snapshots. `undo` does the same the other way, the system it puts back keeping its `@broken-DATE` name
@@ -165,8 +173,12 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    fits; otherwise nothing is changed, and the refusal says how much the folders in `/boot/rollback` hold. Temporary files
    that an earlier run cut short left on `/boot`, and a `@labyrinth-rollback-next` it left, are removed first. When making or
    signing the boot files fails, nothing has changed (the copy is deleted) and the command says so; when putting them in
-   place fails, the previous system is put back as it was. It never leaves a system whose kernel is not its own, or an
-   unsigned image where the system signs them. After the "yes", Ctrl+C, a closed terminal or a kill does not end it midway:
+   place fails, the previous system is put back as it was. When `/boot` itself cannot be put back then, it holds part of the
+   new files: the systems stay as they are, the other steps are done (the keeper alone does not run), and the command says so
+   and ends with exit code 1. After a rollback, `labyrinth-rollback undo` before the restart makes the boot files fit again;
+   after the restart, and after an undo, the repair (step 4) does. The images that an undo could not put in place stay in
+   `/boot/rollback/@rolled-back-DATE/@broken-DATE/` until that kept system is deleted. It never leaves an unsigned image
+   where the system signs them. After the "yes", Ctrl+C, a closed terminal or a kill does not end it midway:
    before the renames it stops with nothing changed, and once they have begun the run finishes. A power cut between the
    renames and the boot files in place can leave the new system with the previous one's boot files: the repair (step 4)
    builds its own again, and `labyrinth-rollback undo` puts the previous system back with its own. A rollback to a snapshot
@@ -205,7 +217,38 @@ It names the partition (`Partition: ...`) and the systems kept. With that partit
 The last line removes `/boot/rollback/@broken-DATE` now that its subvolume is gone, and says so ("removed
 /boot/rollback/@broken-DATE: the subvolume @broken-DATE is gone"); on GRUB there is no such folder, and it does nothing.
 Without it the folder goes at the keeper's next run, which the next snapshot starts. When `labyrinth-rollback status` says the
-swap file stayed in the kept system, move it out first, as it says: deleting the kept system would delete it too.
+swap file or the snapshot collection stayed in the kept system, move it out first, as it says: deleting the kept system would
+delete it too.
+
+## When the previous system could not be put back
+
+A rollback or an undo that fails puts the previous system back. Should that fail too (a damaged disk, say), it says which
+subvolume is the previous system and which parts stayed where, and after a rollback `labyrinth-rollback status` says that `@`
+was made by it. On GRUB the system that is `@` then starts as it is; on systemd-boot `/boot` still holds the previous system's
+boot files, so put that system back by hand, or repair the boot loader (step 4) for the one that is `@`. By hand, from the
+stick or the running system, with the partition and the names the command gave (`SYSTEM`: the previous system):
+
+    run0 mount -o subvolid=5 PARTITION /mnt
+    run0 mv -T /mnt/@ /mnt/@set-aside
+    run0 mv -T /mnt/SYSTEM /mnt/@
+
+When there is no `@`, leave out the second line. The snapshot collection and the swap file belong in the `@` that starts: when
+`/mnt/@/.snapshots` or `/mnt/@/swap` is missing or an empty folder, move the real one there, never a copy of it. After the
+lines above it is in `@set-aside`. When the previous system was put back but one of the two could not go with it, it is in
+`@labyrinth-rollback-next`, the rollback's own copy (after an undo, in the `@broken-DATE` it tried to put back). The command
+says which, and `labyrinth-rollback status` says it again with the commands to paste. With that name for `PLACE` (leave out
+the first line when `/mnt` is still mounted from the lines above):
+
+    run0 mount -o subvolid=5 PARTITION /mnt
+    run0 rmdir /mnt/@/.snapshots
+    run0 mv -T /mnt/PLACE/.snapshots /mnt/@/.snapshots
+    run0 rmdir /mnt/@/swap
+    run0 mv -T /mnt/PLACE/swap /mnt/@/swap
+    run0 umount /mnt
+
+`rmdir` says so when there is no folder, and that is fine. When it or `mv` says that a folder is not empty, look at it first.
+Until both are in `@`, do not delete that subvolume, `@labyrinth-rollback-next` neither: every snapshot, or the swap file,
+would go with it. Once they are out of `@labyrinth-rollback-next`, the next rollback deletes it.
 
 ## What it never does
 
@@ -249,12 +292,15 @@ kept by an earlier rollback or of another kernel, the temporary files of a run c
 and a failed rename undone or left when it cannot be undone. `rollback.rs`'s tests run its systemd-boot half on plain folders
 with a stand-in for btrfs, mount and sbctl: a rollback whose boot files are all made before the copy becomes the system,
 nothing changed after a failed signing or a stop at each point before the renames, the previous system put back after a
-failed rename on `/boot` or a snapshot collection that cannot move in, an undo and its failures, the copy left by a run cut
-short, a btrfs that says it failed when it did not, the keeper's lock waited for, the refusals, and on both loaders a
+failed rename on `/boot`, `/boot` left half changed (the other steps done, exit code 1, an undo's images kept), an undo and its
+failures, on both loaders each step of the switch failing in turn and putting the previous system back failing too, no rename
+on `/boot` without its lock, GRUB's modules that cannot be copied, a swap file that stays behind, a note that cannot be
+written, the copy left by a run cut short, a btrfs that says it failed when it did not, the keeper's lock waited for, the refusals, and on both loaders a
 snapshot's pacman lock left out of the new system (nothing changed when it cannot be removed). The keeper's tests
 remove a `/boot/rollback` folder whose subvolume is gone, and refuse every package transaction while a rollback waits for the
 restart. `tests/test_labyrinth_rollback.sh` (root only: release-check runs it
-with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs image, and on systemd-boot with a FAT `/boot` image.
+with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs image, a snapshot collection that cannot move included, and
+on systemd-boot with a FAT `/boot` image.
 `tests/test_boot_entries.sh` checks the Rescue entries, their unit and that the program is built and installed. What only a
 built ISO in a VM shows is in [RELEASE_CHECKS.md](RELEASE_CHECKS.md).
 
