@@ -46,6 +46,9 @@ kernel images built by its own PE writer (`src/boot/pe.rs`: systemd's stub with 
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
 beside their place, synced and renamed into it.
 
+`src/hibernation.rs` is what the rescue and the rollback share: whether a hibernated system's image waits in its swap, looked
+for before either mounts the system read-write, and the image discarded on purpose.
+
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is
 labyrinth-system-files', beside its mkinitcpio hook), the hook and the package lines; `tests/test_boot_menu_hook.sh` the

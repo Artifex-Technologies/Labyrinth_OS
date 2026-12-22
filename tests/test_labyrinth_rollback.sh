@@ -38,12 +38,14 @@ info() { printf '<?xml version="1.0"?>\n<snapshot>\n  <type>%s</type>\n  <num>%s
 R=$W/root
 mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@/.snapshots" "$R/@/swap"
 echo current >"$R/@/etc/marker"
+echo "/swap/swapfile none swap defaults,pri=1 0 0" >"$R/@/etc/fstab"   # where a hibernated system's image is looked for
 echo grub-now >"$R/@/boot/grub/x86_64-efi/normal.mod"
 echo "Sarina lives here" >"$R/@home/user/vault.md"
 for n in 1 2; do
   s=$R/@/.snapshots/$n/snapshot
   mkdir -p "$s/etc" "$s/boot/grub/x86_64-efi" "$s/.snapshots" "$s/swap"
   echo "snap$n" >"$R/@/.snapshots/$n/snapshot/etc/marker"
+  cp "$R/@/etc/fstab" "$s/etc/"
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
 echo grub-old >"$R/@/.snapshots/2/snapshot/boot/grub/x86_64-efi/normal.mod"   # grub-install ran after snapshot 2
@@ -141,6 +143,41 @@ check_undone() {
 look check_undone || fail "after undo"
 pass "undo puts the previous system back, keeps the rolled-back one aside"
 pass "undo: the swap subvolume moved back into @, swapon takes its file, and the resume offset is the same"
+
+# a hibernated system. Its file system was in use, so its log holds what was written last, which a plain read-only mount would
+# write into the file system: the image is replaced by a copy made while it was mounted. The hibernation's signature is written
+# into the swap file's first page as the kernel writes it, straight to the device. A rollback refuses and changes no byte of the
+# image, its read-only looks included; a discard changes the ten bytes of the signature and no other.
+m=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); m=${m%.}
+echo "written last" >"$m/@home/user/last.md" && sync "$m/@home/user/last.md" && cp --sparse=always "$W/disk.img" "$W/in-use.img" ||
+  fail "could not copy the image in use"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+udisksctl loop-delete --no-user-interaction -b "$LOOP" >/dev/null
+mv "$W/in-use.img" "$W/disk.img"
+[[ $(btrfs inspect-internal dump-super "$W/disk.img" | awk '$1 == "log_root" { print $2 }') != 0 ]] || fail "the image in use has no log"
+LOOP=$(udisksctl loop-setup --no-user-interaction -f "$W/disk.img" | grep -o '/dev/loop[0-9]*')
+[[ -b $LOOP ]] || fail "no loop device for the image in use"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null 2>&1 || true   # in case something mounted it
+page=$(getconf PAGESIZE)
+sig=$((OFF * page + page - 10))
+printf 'SWAPSPACE2S1SUSPEND\0' | $SUDO dd of="$LOOP" bs=1 seek=$((sig - 10)) conv=notrunc,fsync status=none
+cp --sparse=always "$W/disk.img" "$W/hibernated.img"
+if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback of a hibernated system went through"; fi
+grep -qF "is hibernated: the swap file /swap/swapfile" "$W/err" && grep -qF "discard-hibernation" "$W/err" ||
+  fail "a hibernated system: $(cat "$W/err")"
+T list >/dev/null || fail "list of a hibernated system"
+sync "$W/disk.img"
+cmp -s "$W/hibernated.img" "$W/disk.img" || fail "looking at a hibernated system changed its disk"
+T discard-hibernation --yes >/dev/null || fail "discard-hibernation"
+sync "$W/disk.img"
+changed=$({ cmp -l "$W/hibernated.img" "$W/disk.img" || true; } | awk -v s="$sig" '$1 <= s || $1 > s + 10 { print "byte " $1 - 1 }')
+[[ -z $changed ]] || fail "discarding the image changed more than its signature: $(head -3 <<<"$changed")"
+rm "$W/hibernated.img"
+look check_swap || fail "the swap file after the discard"
+look bash -c '[[ $(cat "$0/@home/user/last.md") == "written last" ]]' || fail "what was written last is gone after the discard"
+out=$(T discard-hibernation --yes)
+grep -qF "is not hibernated" <<<"$out" || fail "discard-hibernation with no image: $out"
+pass "a hibernated system: a rollback refuses and changes nothing, and discarding the image changes only its signature"
 
 # a rollback while @ is in use (mounted), as when it is run from the running system
 m2=$(udisksctl mount --no-user-interaction -b "$LOOP" -o subvol=@ 2>/dev/null | sed -n 's/.* at \(.*\)$/\1/p') || true

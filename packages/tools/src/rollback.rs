@@ -31,6 +31,9 @@
 //! subvolumes, never from its exit code alone; a write to a terminal that is gone never stops it. What it does through programs (btrfs,
 //! mount, sbctl) and the renames go through `Ops`, so the tests run both loaders' halves on folders.
 //!
+//! Before the partition is mounted read-write, a hibernated system's image is looked for (hibernation.rs, LAB-146): while one
+//! waits, or when that cannot be checked, the command refuses and says what to do.
+//!
 //! mount, umount, btrfs, findmnt, lsblk, logger, cp and arch-chroot are still those programs (each started with its
 //! arguments, never through a shell); the rest is done here: reading snapper's info.xml (the script's sed), the snapshot list's
 //! order (ls | grep | sort -n), comparing GRUB's modules (diff -rq), the renames (mv), the log lines (date) and sync.
@@ -50,6 +53,7 @@
 //! with exit code 2 (sed's failure reached `set -e` through pipefail); its date and description are unknown now, as in `list`.
 
 use crate::boot::{self, at, Loader};
+use crate::hibernation::{self, Found, Looked};
 use crate::sh::{self, Io};
 use std::fs;
 use std::io::Write;
@@ -69,6 +73,8 @@ struct St {
     device: String,
     dry: bool,
     yes: bool,
+    /// --swap-unchecked: go on although it cannot be checked whether the system is hibernated
+    unchecked: bool,
     cmd: String,
     arg: String,
     top: String,
@@ -123,6 +129,8 @@ trait Ops {
     fn interrupted(&self) -> bool;
     /// A line in the log (on @log, so it survives the rollback) and the journal.
     fn note(&mut self, msg: &str);
+    /// Whether the system on the btrfs DEV is hibernated (`hibernation::look`).
+    fn hibernated(&mut self, dev: &str) -> Looked;
 }
 
 impl Default for Box<dyn Ops> {
@@ -198,8 +206,9 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
             _ if a.starts_with("--device=") => st.device = a["--device=".len()..].to_string(),
             "--dry-run" => st.dry = true,
             "--yes" | "-y" => st.yes = true,
+            "--swap-unchecked" => st.unchecked = true,
             "-h" | "--help" => return usage(0),
-            "list" | "status" | "undo" | "last-update" => {
+            "list" | "status" | "undo" | "last-update" | "discard-hibernation" => {
                 if !st.cmd.is_empty() {
                     return usage(2);
                 }
@@ -225,6 +234,7 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
         "list" => list(st),
         "status" => status(st),
         "rollback" => rollback(st),
+        "discard-hibernation" => discard_hibernation(st),
         "last-update" => {
             st.arg = before_last_update(st)?;
             rollback(st)
@@ -242,7 +252,7 @@ fn has_layout(dev: &str) -> bool {
         Err(_) => return false,
     };
     let mut ok = false;
-    if sh::run(&["mount", "-o", "ro,subvolid=5", dev, &m], Io::Inherit, Io::Null) == 0 {
+    if sh::run(&["mount", "-o", &format!("{},subvolid=5", hibernation::read_only(dev)), dev, &m], Io::Inherit, Io::Null) == 0 {
         ok = sh::is_dir(&format!("{m}/@/.snapshots"));
         sh::status(&["umount", &m]);
     }
@@ -285,14 +295,53 @@ fn find_device() -> Res<String> {
     Ok(found.remove(0))
 }
 
-/// The partition's top level (subvolid=5) mounted at a new folder in /run, read-only or not.
-fn mount_top(st: &mut St, how: &str) -> Res<()> {
+/// The partition named with --device, else the one found.
+fn device(st: &mut St) -> Res<()> {
     if st.device.is_empty() {
         st.device = find_device()?;
     }
     if !sh::is_block(&st.device) {
         return die(&format!("{} is not a disk partition", st.device));
     }
+    Ok(())
+}
+
+/// Before the partition is mounted read-write: the command stops when the system on it is hibernated (`hibernation::refusal`),
+/// and when that cannot be checked, unless --swap-unchecked was given or the partition is mounted read-write already (the
+/// running system's own: this mount is not the first to change it). Both ways it says why it could not be checked.
+fn awake(st: &mut St) -> Res<()> {
+    let Looked { found, in_use } = st.ops.hibernated(&st.device);
+    match found {
+        Found::Nothing => Ok(()),
+        Found::Image(area, _) => die(&format!("{}; nothing was changed", hibernation::refusal(&st.device, &area, in_use))),
+        Found::Unknown(why) => {
+            let why = hibernation::unknown(&st.device, &why);
+            if st.unchecked || in_use {
+                warn(&format!("{why}; going on"));
+                return Ok(());
+            }
+            die(&format!(
+                "{why}. When you know that it was shut down and not hibernated, add --swap-unchecked to go on; nothing was changed"
+            ))
+        }
+    }
+}
+
+/// The top level of the partition (`device`) mounted, `open_top`.
+fn mount_top(st: &mut St, how: &str) -> Res<()> {
+    device(st)?;
+    open_top(st, how)
+}
+
+/// The partition's top level (subvolid=5) mounted at a new folder in /run: read-only ("ro") or, with any other options, only
+/// once `awake` lets it.
+fn open_top(st: &mut St, how: &str) -> Res<()> {
+    let how = if how == "ro" {
+        hibernation::read_only(&st.device)
+    } else {
+        awake(st)?;
+        how
+    };
     st.top = match sh::mkdtemp("/run/labyrinth-rollback.XXXXXX") {
         Ok(t) => t,
         Err(e) => return die(&format!("could not make a folder in /run: {e}")),
@@ -758,6 +807,10 @@ impl Ops for Real {
         let _ = sh::append(LOG, format!("{} {msg}\n", sh::date("%Y-%m-%d %H:%M:%S")).as_bytes());
         sh::run(&["logger", "-t", "labyrinth-rollback", "-p", "user.warning", "--", msg], Io::Inherit, Io::Null);
     }
+
+    fn hibernated(&mut self, dev: &str) -> Looked {
+        hibernation::look(dev)
+    }
 }
 
 /// The chroot of the system that starts next undone (`Ops::unmount`), its boot partition's lock first.
@@ -1072,6 +1125,35 @@ fn keeper_sync(st: &mut St) {
 }
 
 // ---- the commands
+
+/// `discard-hibernation`: the image of a hibernated system discarded on purpose (`hibernation::discard`), after a yes.
+fn discard_hibernation(st: &mut St) -> Res<()> {
+    device(st)?;
+    let area = match st.ops.hibernated(&st.device).found {
+        Found::Image(area, _) => area,
+        Found::Nothing => {
+            say(&format!("The system on {} is not hibernated: there is no image to discard.", st.device));
+            return Ok(());
+        }
+        Found::Unknown(why) => return die(&format!("{}; nothing was changed", hibernation::unknown(&st.device, &why))),
+    };
+    say(&format!("The system on {} is hibernated: {area} holds what was open when it was.", st.device));
+    say("Discarding the image writes the swap signature back and changes nothing else. What was open and not saved is lost, and");
+    say("the next start is a normal one, as after a power cut.");
+    if st.dry {
+        say("Dry run: nothing was changed.");
+        return Ok(());
+    }
+    confirm(st, "This cannot be undone.")?;
+    match hibernation::discard(&st.device) {
+        Ok(area) => {
+            st.ops.note(&format!("discarded the hibernated system's image in {area} on {}", st.device));
+            say("Done: the image is discarded.");
+            Ok(())
+        }
+        Err(e) => die(&format!("the image could not be discarded: {e}")),
+    }
+}
 
 /// The snapshots in a snapshot collection, by number.
 fn numbers(dir: &str) -> Vec<String> {
@@ -1535,6 +1617,7 @@ mod tests {
         stop_at: usize,
         asked: Cell<usize>,
         mounted: Option<fs::File>,
+        hibernated: Looked,
         seen: Rc<Seen>,
     }
 
@@ -1637,6 +1720,11 @@ mod tests {
 
         fn note(&mut self, msg: &str) {
             self.log(format!("note {msg}"));
+        }
+
+        fn hibernated(&mut self, dev: &str) -> Looked {
+            self.log(format!("hibernated {dev}"));
+            self.hibernated.clone()
         }
     }
 
@@ -2423,6 +2511,34 @@ mod tests {
         let log = seen.log.borrow();
         assert!(log[0].starts_with("note could not write ") && log[0].contains("does not say"), "{log:?}");
         assert!(log[1].starts_with("note could not remove ") && log[1].contains("still says"), "{log:?}");
+    }
+
+    #[test]
+    fn nothing_is_mounted_read_write_while_an_image_waits_or_cannot_be_ruled_out() {
+        let image = || Found::Image("the swap file /swap/swapfile".into(), hibernation::Place::File("/x".into()));
+        let unknown = || Found::Unknown("the swap file cannot be read".into());
+        // (what is found, the partition is mounted read-write already, --swap-unchecked): may it go on
+        for (found, in_use, unchecked, goes_on) in [
+            (Found::Nothing, false, false, true),
+            (image(), false, false, false),
+            (image(), true, true, false),
+            (unknown(), false, false, false),
+            (unknown(), false, true, true),
+            (unknown(), true, false, true),
+        ] {
+            let ops = Box::new(Fake { hibernated: Looked { found: found.clone(), in_use }, ..Fake::default() });
+            let mut st = St { device: "/dev/test".into(), unchecked, ops, ..St::default() };
+            assert_eq!(awake(&mut st).is_ok(), goes_on, "{found:?} {in_use} {unchecked}");
+        }
+        // the mount asks first, whatever its options but a plain "ro", and makes nothing when it is refused
+        for how in ["rw", "rw ", "rw,noatime", "noatime", "ro,remount,rw", ""] {
+            let fake = Fake { hibernated: Looked { found: image(), in_use: false }, ..Fake::default() };
+            let seen = fake.seen.clone();
+            let mut st = St { device: "/dev/test".into(), ops: Box::new(fake), ..St::default() };
+            assert_eq!(open_top(&mut st, how), Err(1));
+            assert_eq!(*seen.log.borrow(), ["hibernated /dev/test"], "{how:?}");
+            assert!(st.top.is_empty() && !st.mounted, "{how:?}");
+        }
     }
 
     #[test]
