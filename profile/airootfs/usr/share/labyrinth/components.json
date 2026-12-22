@@ -327,13 +327,13 @@
     {
       "id": "fingerprint",
       "name": "Fingerprint reader (fprintd)",
-      "description": "fprintd and libfprint: enrol your fingers in Settings > Users. Enrolling waits until Secure Boot is on and the system disk is encrypted (a fingerprint is only as safe as the system that checks it); using a finger for sudo is off until you turn it on there; the lock screen, password boxes and login screen do not take a finger.",
+      "description": "fprintd and libfprint: enrol your fingers in Settings > Users. A finger can be added only where the installer set Secure Boot up and encrypted the disk (a fingerprint is only as safe as the system that checks it), and the installer does not set Secure Boot up for now, so on new installs the reader cannot be used yet; using a finger for sudo is off until you turn it on there; the lock screen, password boxes and login screen do not take a finger.",
       "proprietary": false,
       "packages": [
         "fprintd",
         "libfprint"
       ],
-      "notes": "Settings > Users > Fingerprint: greyed out until Secure Boot and disk encryption are on; then add a finger, and turn on \"Use for sudo\" if you want it. Nothing in PAM changes until you do."
+      "notes": "Settings > Users > Fingerprint says whether a finger can be added on this system; then turn on \"Use for sudo\" if you want it. Nothing in PAM changes until you do."
     },
     {
       "id": "firmware-updates",

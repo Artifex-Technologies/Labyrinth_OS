@@ -49,20 +49,19 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 | Touchscreen and pen | Mapped to the built-in screen (Wacom HID digitiser), so an external monitor does not stretch them | Yggdrasil (compositor) |
 | Tablet mode and rotation | Folding the screen back flips the tablet-mode switch (thinkpad_acpi's "ThinkPad Extra Buttons"); `/usr/lib/yggdrasil/tablet` then turns the screen with the accelerometer (iio-sensor-proxy, on the ISO), the touchscreen and pen with it, and shows the on-screen keyboard while no keyboard is plugged in. Settings > Displays > Tablet mode: Lock rotation, On-screen keyboard. | Yggdrasil |
 | On-screen keyboard | wvkbd from the AUR | component `on-screen-keyboard`, ticked when the computer has a tablet-mode switch |
-| Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (below) | component `fingerprint`, ticked when a reader libfprint supports is plugged in |
+| Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (below) | component `fingerprint`, from Agora |
 | Firmware updates | fwupd, not on the ISO: the installer offers it under Devices, ticked on a laptop, with a Thunderbolt controller, or with a fingerprint reader fwupd updates; Agora has it too. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. Settings > General > Software Update > Firmware lists the updates and installs one at a time (no restart by itself); Refresh fetches LVFS's list, only when pressed. | component `firmware-updates` |
 
 ### The fingerprint reader
 
 The X1 Yoga Gen 8's reader is a USB device from Synaptics (`06cb`) or Goodix (`27c6`). Both vendors also make readers
-libfprint cannot drive, so the installer ticks the component by the exact device: the list in `installer-extras.json` is
-every USB reader libfprint 1.94.100 supports (its udev hwdb, the "Known unsupported devices" section left out). Readers on
-SPI (some Elan ones) are not in that list; they are added from Agora.
+libfprint cannot drive.
 
 A fingerprint is only as safe as the system that checks it, so Settings > Users > Fingerprint lets a finger be added, and
 sudo take one, only while Secure Boot is on and the system disk is encrypted; until then the row says which is missing. The
-installer does not set Secure Boot up for now, so the reader cannot be used yet.
-Removing fingers and turning sudo's use off always work.
+installer does not set Secure Boot up for now, so the reader cannot be used yet: Settings says that instead, and the installer
+does not offer the component, which stays in Agora (`tests/test_install_system.py` keeps the two together). Removing fingers
+and turning sudo's use off always work.
 
 Installing fprintd changes nothing in PAM. **Use for sudo** (off until I turn it on, an administrator's password to change)
 adds exactly two lines at the top of `/etc/pam.d/sudo` (a marker and `auth sufficient pam_fprintd.so`) through a root

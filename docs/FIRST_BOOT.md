@@ -85,9 +85,9 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
    - **Your account:** your name, the account name, the computer's name, the password twice.
    - **Browsers:** Vivaldi is on the medium; tick others (Firefox, Brave, LibreWolf ...) and pick the default.
    - **Optional software:** Sarina and Heimdall, Steam, device software (Logitech, gaming mice, Razer, Corsair, Xbox
-     controllers, HP printers, firmware updates), a laptop's fingerprint reader, cooling and on-screen keyboard, and the screen
-     reader. An entry is ticked already when it fits this computer (such a device plugged in, a laptop, the medium carrying it);
-     the screen reader is ticked when the stick was started with speech. See [COMPONENTS.md](COMPONENTS.md).
+     controllers, HP printers, firmware updates), a laptop's cooling and on-screen keyboard, and the screen reader. An entry is
+     ticked already when it fits this computer (such a device plugged in, a laptop, the medium carrying it); the screen reader is
+     ticked when the stick was started with speech. See [COMPONENTS.md](COMPONENTS.md).
    - **Summary:** every choice on one page; **Install** finishes the work.
 3. **Installing** shows each step. When it says it is done, press **Restart now** and remove the stick.
 
