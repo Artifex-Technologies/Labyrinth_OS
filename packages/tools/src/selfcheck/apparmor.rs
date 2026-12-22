@@ -30,7 +30,7 @@ fn menuentry(line: &[u8]) -> bool {
 pub const APPARMOR_WORD: &str = "lsm=landlock,lockdown,yama,integrity,apparmor,bpf";
 
 /// The command that puts it on an installed system's kernel command line.
-pub const FIX: &str = "sudo labyrinth-selfcheck --fix-apparmor";
+pub const FIX: &str = "run0 labyrinth-selfcheck --fix-apparmor";
 
 /// The fix's drop-in on systemd-boot, in /etc/cmdline.d.
 pub const DROP_IN: &str = "labyrinth-apparmor.conf";
@@ -446,7 +446,7 @@ mod tests {
             apparmor(&d.p("")),
             (
                 Status::Warn,
-                "off: sudo labyrinth-selfcheck --fix-apparmor puts lsm=landlock,lockdown,yama,integrity,apparmor,bpf on the \
+                "off: run0 labyrinth-selfcheck --fix-apparmor puts lsm=landlock,lockdown,yama,integrity,apparmor,bpf on the \
                  kernel's command line; then restart"
                     .into()
             )

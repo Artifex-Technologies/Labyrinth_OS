@@ -505,7 +505,7 @@ fn a_new_kernel_gets_the_uki_preset_and_its_image_folder() {
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     let (said, code) = presets(&root, OLDER, true);
     assert_eq!((said[0].contains("older version"), code), (true, 0), "{said:?}");
-    assert_eq!(presets(&root, NORMAL, false), (vec!["needs root: run it with sudo".to_string()], 1));
+    assert_eq!(presets(&root, NORMAL, false), (vec!["needs root: run it with run0".to_string()], 1));
     assert_eq!(presets_dir(), ["linux-cachyos.preset"]);
     assert!(!Path::new(&at(&root, boot::IMAGES)).exists());
     let (said, code) = presets(&root, NORMAL, true);

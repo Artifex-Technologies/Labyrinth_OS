@@ -15,7 +15,7 @@ and the rescue repairs each the way it was installed.
 
 When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
 when they cannot be reached. An older version started from the menu is the system as the snapshot holds it, read-only: what
-changes in it is gone at the next start. To keep it, start normally and run `sudo labyrinth-rollback N` (or `last-update`)
+changes in it is gone at the next start. To keep it, start normally and run `run0 labyrinth-rollback N` (or `last-update`)
 there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
 is read-only.
 
@@ -42,9 +42,9 @@ prompt. When a session ends it waits for Enter, then starts again; Ctrl+Alt+Dele
 
 From the live desktop (the stick's normal entries) the same rescue runs in a terminal (Super+Return):
 
-    sudo labyrinth-rescue
+    run0 labyrinth-rescue
 
-`sudo labyrinth-rescue --dry-run` prints the commands of every step and runs none of them (it only lists the disks with
+`run0 labyrinth-rescue --dry-run` prints the commands of every step and runs none of them (it only lists the disks with
 `lsblk`); it shows the repair for both boot loaders, since it mounts nothing and cannot tell which the system has.
 `--device DEV` names the installed system's partition when the rescue should not look for it.
 
@@ -178,14 +178,14 @@ each is the way back until it is deleted. On systemd-boot each also has a folder
 started with (up to about 75 MB per kernel), and `/boot` is small: delete the two together once the system works. On the
 installed system, started normally:
 
-    sudo labyrinth-rollback status
+    run0 labyrinth-rollback status
 
 It names the partition (`Partition: ...`) and the systems kept. With that partition and a kept system's name:
 
-    sudo mount -o subvolid=5 PARTITION /mnt
-    sudo btrfs subvolume delete /mnt/@broken-DATE
-    sudo umount /mnt
-    sudo labyrinth-boot-keeper sync
+    run0 mount -o subvolid=5 PARTITION /mnt
+    run0 btrfs subvolume delete /mnt/@broken-DATE
+    run0 umount /mnt
+    run0 labyrinth-boot-keeper sync
 
 The last line removes `/boot/rollback/@broken-DATE` now that its subvolume is gone, and says so ("removed
 /boot/rollback/@broken-DATE: the subvolume @broken-DATE is gone"); on GRUB there is no such folder, and it does nothing.

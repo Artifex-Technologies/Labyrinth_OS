@@ -205,7 +205,7 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
         return usage(2);
     }
     if sh::euid() != 0 {
-        return die("needs root: run it with sudo");
+        return die(&sh::needs_root());
     }
     match st.cmd.as_str() {
         "list" => list(st),

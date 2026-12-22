@@ -644,7 +644,10 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
             }
         }
         if py::geteuid() != 0 && !dry {
-            eprintln!("error: {cmd} is the administrator's part of install and remove: run it with sudo (or see it with --dry-run)");
+            eprintln!(
+                "error: {cmd} is the administrator's part of install and remove: run it with {} (or see it with --dry-run)",
+                crate::sh::AS_ROOT
+            );
             return Ok(2);
         }
         let steps = if cmd == "setup" {

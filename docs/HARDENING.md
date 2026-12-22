@@ -60,7 +60,7 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   `journalctl -k -g 'apparmor="ALLOWED"'` shows what a profile in complain mode would have refused.
 - **Checking it:** `labyrinth-selfcheck` says how many profiles are loaded in enforce and in complain mode, and warns about a
   profile in enforce mode that is not on its list of enforcing profiles (empty). On a system whose command line lacks the
-  word (one installed before the installer put it there), it says AppArmor is off, and `sudo labyrinth-selfcheck
+  word (one installed before the installer put it there), it says AppArmor is off, and `run0 labyrinth-selfcheck
   --fix-apparmor` adds it and says to restart. On systemd-boot the word goes into a file of its own,
   `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's alone), `mkinitcpio -P` builds the
   images again with it (signed by mkinitcpio's sbctl hook when the Secure Boot keys are there), and it checks that each image

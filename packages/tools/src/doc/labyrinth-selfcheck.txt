@@ -2,7 +2,7 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
 
   labyrinth-selfcheck            print a list of checks: ok, warn or FAIL, with what to do
   labyrinth-selfcheck --quiet    print only warnings and failures; exit status 1 on any FAIL, 2 on a warning
-  sudo labyrinth-selfcheck --fix-apparmor
+  run0 labyrinth-selfcheck --fix-apparmor
                                  the one option that changes something: AppArmor off on an install made before the
                                  installer put its kernel word on the kernel's command line. Adds lsm=landlock,lockdown,
                                  yama,integrity,apparmor,bpf (one word) and says to restart. On systemd-boot the word goes

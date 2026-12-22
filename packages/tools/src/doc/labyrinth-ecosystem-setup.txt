@@ -1,5 +1,5 @@
 # labyrinth-ecosystem-setup: wire up Ollama, Sarina, Heimdall and Limbo so they work together. Run as root:
-#   sudo labyrinth-ecosystem-setup [--model qwen3:8b] [--no-limbo-profile]
+#   run0 labyrinth-ecosystem-setup [--model qwen3:8b] [--no-limbo-profile]
 #
 # Idempotent: it creates what is missing and leaves what exists alone (your edited config files are never overwritten).
 # What it does, and why:
