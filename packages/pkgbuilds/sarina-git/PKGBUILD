@@ -32,6 +32,8 @@ optdepends=(
   'onnxruntime-cpu: the ML/voice helper; the voice service on the processor when the voice venv is missing'
 )
 makedepends=('cargo' 'git')
+# the recorded cases and the look at the installed build are Python; both need user namespaces
+checkdepends=('python')
 # ring (TLS for the Rust build's model clients) does not link from GCC's LTO objects
 options=('!lto')
 provides=('sarina')
@@ -73,15 +75,24 @@ build() {
 }
 
 check() {
+  # the spoken-question programs against their recorded answers (testdata/recorded; packaging/voice/tests/run.py), which need
+  # the crate's `testhook` feature: in a target folder of their own, so nothing package() installs is built with it
   cd "$srcdir/sarina/packaging/voice"
+  cargo test --locked --features testhook --target-dir "$srcdir/target-check"
+  # the voice service and the ML and voice helper, each against its recorded answers (no model and no sound device needed)
+  cd "$srcdir/sarina/packaging/voiced"
   cargo test --release --locked --target-dir "$srcdir/target"
   cd "$srcdir/sarina/packaging/helpers"
   cargo test --release --locked --target-dir "$srcdir/target"
-  # the Rust build as it starts: names, Heimdall's lock, every command, arguments that are not UTF-8 refused
+  # the core as it starts: its names, every command, arguments that are not UTF-8 refused (Heimdall's lock needs the feature:
+  # Sarina's own CI tests it)
   cd "$srcdir/sarina/rust"
   cargo test --release --locked --test sarina_rs --target-dir "$srcdir/target"
   # sarina-tone's parts against the answers the Go reference wrote (testdata/parity/tone.json)
   cargo test --release --locked --test parity_tone --target-dir "$srcdir/target"
+  # last, as the tests above may link it again: the sarina-rs package() installs has no test hook (neither variable's name is
+  # in it, and neither does anything)
+  python3 -I parity/shipped-build.py --rs "$srcdir/target/release/sarina-rs"
 }
 
 package() {
