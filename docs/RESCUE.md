@@ -57,7 +57,22 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
 2. **Open it**, when it is encrypted: `cryptsetup open PARTITION labyrinth-root`, the name the installed system gives it
    itself. cryptsetup asks for the disk password (the one typed at each start) on the console; a wrong one can be tried
    again. A partition that is open already is used as it is and left open.
-3. **Look at it, read-only**: `labyrinth-rollback --device DEV list` shows the snapshots (number, date, kind, description).
+3. **Look for a hibernated system.** Changing the files of a hibernated system damages its file system when it comes back, so
+   before any other step the rescue looks for the image hibernation leaves in the swap: in each swap file and partition that
+   the system's `/etc/fstab` names, and nowhere else (the installer's swap file is in it). It reads only, and it mounts the
+   disk read-only without replaying btrfs' log, which a plain read-only mount would write.
+   - **An image waits:** nothing else runs. Start the computer normally once, shut it down (not hibernate) and come back; or,
+     when it does not start, discard the image after a yes of its own. What was open and not saved is then lost, and the next
+     start is a normal one. Discarding puts the swap signature back, the ten bytes the kernel itself puts back when it
+     resumes, and writes nothing else.
+   - **It cannot be checked** (an encrypted swap that is not open, a swap file that is not in the system): the rescue says why,
+     and goes on only after a yes that the system was shut down.
+
+   `labyrinth-rollback` makes the same check before a rollback and an undo, on the installed system too, and refuses the same
+   way: `labyrinth-rollback discard-hibernation` discards the image, and `--swap-unchecked` goes on when the swap cannot be
+   checked. On the running system, whose file system is in use already, a swap that cannot be checked is only said.
+
+   **Then the snapshots, read-only**: `labyrinth-rollback --device DEV list` shows the snapshots (number, date, kind, description).
    When it cannot read them (not Labyrinth's layout, no snapshots), the session offers no rollback.
 4. **Repair the boot loader.** The rescue mounts the system (`@`) at `/run/labyrinth-rescue/root`, with its boot partitions
    as the system's `/etc/fstab` names them: `/boot`, and the EFI partition at `/boot`, at `/efi` beside a boot partition, or
@@ -205,6 +220,12 @@ swap file stayed in the kept system, move it out first, as it says: deleting the
 
 - UEFI only, like the installer: a computer that started the stick without UEFI, or a disk without an EFI partition, gets no
   repair of the boot loader (the shell still works).
+- A hibernated system's image is not found in a swap area that the system's `/etc/fstab` does not name, also when `resume=` on
+  its kernel's command line names that area: the rescue and `labyrinth-rollback` then take the system for shut down. systemd
+  notes the place in the firmware (the `HibernateLocation` variable), but every start of a system with the same `ID` clears that
+  note, the stick's too. Nor is an image found that a hibernation outside the kernel's own way (TuxOnIce) wrote. When
+  `/etc/fstab` mounts another subvolume on the folder of its swap file (the installer never does) and an older swap file lies
+  below it, the older one is looked at.
 - It looks for btrfs: a system installed by hand on ext4 or XFS has no snapshots, and the rescue does not find it by itself
   (`--device` neither, as it is not btrfs).
 - The repair never enrolls keys or turns Secure Boot on; the keys the installer enrolled stay in the firmware.
@@ -236,3 +257,8 @@ restart. `tests/test_labyrinth_rollback.sh` (root only: release-check runs it
 with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs image, and on systemd-boot with a FAT `/boot` image.
 `tests/test_boot_entries.sh` checks the Rescue entries, their unit and that the program is built and installed. What only a
 built ISO in a VM shows is in [RELEASE_CHECKS.md](RELEASE_CHECKS.md).
+
+`hibernation.rs`'s tests look for the image on made-up swap files and partitions: found in each, with pages of 4 to 64 KiB, a
+true reason for each swap that cannot be read, and a discard that changes the signature's ten bytes and no other. `rescue.rs`'s
+and `rollback.rs`'s tests show that nothing runs and nothing is mounted read-write before the check. The root test above does
+the same on a btrfs image: no byte of it changes while a rollback is refused.

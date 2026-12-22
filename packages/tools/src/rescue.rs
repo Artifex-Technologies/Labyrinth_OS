@@ -7,6 +7,9 @@
 //! included. `--dry-run` prints the commands and runs none (only lsblk, which reads). Its help is src/doc/labyrinth-rescue.txt,
 //! the guide docs/RESCUE.md.
 //!
+//! Before anything else, a hibernated system's image is looked for (hibernation.rs, LAB-146): while one waits, no step runs; the
+//! session says what to do and offers to discard it. When that cannot be checked, it says why and asks before it goes on.
+//!
 //! The snapshots and the rollback are labyrinth-rollback's own code (rollback.rs, called in this process with `--device`): its
 //! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes.
 //!
@@ -37,6 +40,7 @@
 //! fake.
 
 use crate::boot::{self, Loader};
+use crate::hibernation::{self, Found, Looked};
 use crate::sbctl;
 use crate::sh::{self, Io};
 use serde_json::Value;
@@ -466,6 +470,10 @@ pub trait Sys {
     fn same(&self, a: &str, b: &str) -> bool;
     /// loader.conf of the system at ROOT written as the install leaves it (`boot::write_loader_conf`)
     fn loader_conf(&mut self, root: &str) -> Result<(), String>;
+    /// whether the system on the btrfs DEV is hibernated (`hibernation::look`)
+    fn hibernated(&mut self, dev: &str) -> Looked;
+    /// its image discarded (`hibernation::discard`)
+    fn discard(&mut self, dev: &str) -> Result<String, String>;
 }
 
 // ---- the session
@@ -488,6 +496,8 @@ struct Session<'a> {
     device: String,
     devs: Vec<Dev>,
     undo: Vec<Undo>,
+    /// it could not be checked whether the system is hibernated, and the person said that it is not
+    unchecked: bool,
     reboot: bool,
 }
 
@@ -641,6 +651,7 @@ impl Session<'_> {
             return Ok(());
         }
         let dev = self.unlock(&t)?;
+        self.awake(&dev)?;
         self.say(&format!("Looking at {dev} (read-only): Labyrinth's layout and its snapshots."));
         let snapshots = self.rollback(&dev, &["list"])? == 0;
         if !snapshots {
@@ -730,6 +741,39 @@ impl Session<'_> {
         self.sys.read(&v(&["udevadm", "settle"]));
         self.devs = self.lsblk();
         Ok(format!("/dev/mapper/{MAPPER}"))
+    }
+
+    /// Before any step: the session goes on only when the system on DEV is not hibernated, once its image is discarded on
+    /// purpose, or, when that cannot be checked, once the person says that it was shut down.
+    fn awake(&mut self, dev: &str) -> Res<()> {
+        self.say(&format!("Looking for a hibernated system's image in its swap on {dev} (read-only)."));
+        let mut stopped = "stopped; nothing was changed";
+        loop {
+            let Looked { found, in_use } = self.sys.hibernated(dev);
+            self.check()?;
+            match found {
+                Found::Nothing => return Ok(()),
+                Found::Image(area, _) => {
+                    self.say(&format!("Stopped: {}.", hibernation::refusal(dev, &area, in_use)));
+                    if !self.yes("Discard the image now? What was open and not saved is lost, and this cannot be undone.")? {
+                        return self.die(stopped);
+                    }
+                    match self.sys.discard(dev) {
+                        Ok(area) => self.say(&format!("The image in {area} is discarded: the next start is a normal one.")),
+                        Err(e) => return self.die(&format!("the image could not be discarded: {e}")),
+                    }
+                    stopped = "stopped; the image is discarded, and nothing else was changed";
+                }
+                Found::Unknown(why) => {
+                    self.say(&format!("{}.", hibernation::unknown(dev, &why)));
+                    if !self.yes("Do you know that it was shut down, not hibernated, and want to go on?")? {
+                        return self.die(stopped);
+                    }
+                    self.unchecked = true;
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// The installed system (@) mounted at ROOT.
@@ -1018,7 +1062,11 @@ impl Session<'_> {
             if self.rollback(dev, &["--dry-run", &n])? != 0 {
                 continue;
             }
-            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? && self.rollback(dev, &["--yes", &n])? != 0 {
+            let mut go = vec!["--yes", &n];
+            if self.unchecked {
+                go.push("--swap-unchecked");
+            }
+            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? && self.rollback(dev, &go)? != 0 {
                 self.say("The rollback did not finish (see above).");
             }
             return Ok(());
@@ -1053,6 +1101,8 @@ impl Session<'_> {
             self.say("Open the encrypted partition (cryptsetup asks for the disk password):");
             self.show(&open_cmd(&t.part));
         }
+        self.say("Look for a hibernated system's image in its swap (read-only); while there is one, no step below runs until it is");
+        self.say("discarded, after a yes of its own.");
         self.say("Look at it (read-only): Labyrinth's layout and its snapshots:");
         self.show(&rollback_args(&dev, &["list"]));
         self.say("Repair the boot loader:");
@@ -1124,7 +1174,8 @@ impl Session<'_> {
 
 /// The session against `sys`: its exit code (0, 1, 2 for a usage error, 130 after Ctrl+C), after the clean-up.
 pub fn session(sys: &mut dyn Sys, args: &[String]) -> i32 {
-    let mut s = Session { sys, dry: false, console: false, device: String::new(), devs: vec![], undo: vec![], reboot: false };
+    let mut s =
+        Session { sys, dry: false, console: false, device: String::new(), devs: vec![], undo: vec![], unchecked: false, reboot: false };
     let code = match s.run(args) {
         Ok(()) => 0,
         Err(c) => c,
@@ -1275,6 +1326,14 @@ impl Sys for Real {
     fn loader_conf(&mut self, root: &str) -> Result<(), String> {
         boot::write_loader_conf(root).map(|_| ()).map_err(|e| format!("loader.conf: {e}"))
     }
+
+    fn hibernated(&mut self, dev: &str) -> Looked {
+        hibernation::look(dev)
+    }
+
+    fn discard(&mut self, dev: &str) -> Result<String, String> {
+        hibernation::discard(dev)
+    }
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -1345,6 +1404,9 @@ mod tests {
         efibootmgr: String,
         /// the kernels installed in the system: (package base, version)
         kernels: Vec<(String, String)>,
+        /// what is found of a hibernated system, one after the other (then nothing), and whether its image can be discarded
+        hibernated: VecDeque<Looked>,
+        discard_fails: bool,
         /// files that are not the same as the one they are compared with
         differ: Vec<String>,
         /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
@@ -1505,6 +1567,19 @@ mod tests {
             let esp = boot::esp_in(&self.read_file(&format!("{root}/etc/fstab")));
             self.write(&format!("{root}{esp}/loader/loader.conf"), boot::loader_conf("labyrinth").as_bytes())
         }
+
+        fn hibernated(&mut self, dev: &str) -> Looked {
+            self.log.push(format!("read: hibernated {dev}"));
+            self.hibernated.pop_front().unwrap_or_default()
+        }
+
+        fn discard(&mut self, dev: &str) -> Result<String, String> {
+            self.log.push(format!("discard {dev}"));
+            if self.discard_fails {
+                return Err("no room".into());
+            }
+            Ok("the swap file /swap/swapfile".into())
+        }
     }
 
     fn go(f: &mut Fake, args: &[&str]) -> i32 {
@@ -1527,6 +1602,7 @@ mod tests {
     const RMDIRS: [&str; 2] = ["rmdir /run/labyrinth-rescue/root", "rmdir /run/labyrinth-rescue"];
     const OPEN: &str = "run: cryptsetup open /dev/vda2 labyrinth-root";
     const CLOSE: &str = "run: cryptsetup close labyrinth-root";
+    const LOOK: &str = "read: hibernated /dev/mapper/labyrinth-root";
     const LIST: &str = "rollback: labyrinth-rollback --device /dev/mapper/labyrinth-root list";
 
     fn seq(parts: &[&[&str]]) -> Vec<String> {
@@ -1615,7 +1691,7 @@ mod tests {
             f.log,
             seq(&[
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LIST],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
                 &DIRS,
                 &[MNT, ESP_MNT, INSTALL, FALLBACK, MENU, UMNT_ESP, UMNT],
                 &RMDIRS,
@@ -1890,7 +1966,7 @@ mod tests {
             f.log,
             seq(&[
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LIST],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
                 &DIRS,
                 &[MNT, BOOT_MNT, EFIBOOTMGR, BOOTCTL, ENTRY],
                 &["write /run/labyrinth-rescue/root/boot/loader/loader.conf"],
@@ -2213,5 +2289,68 @@ mod tests {
         assert_eq!(go(&mut f, &["--device"]), 2);
         assert_eq!(go(&mut f, &["--help"]), 0);
         assert!(f.log.is_empty());
+    }
+
+    // ---- a hibernated system (LAB-146)
+
+    fn image() -> Looked {
+        let place = hibernation::Place::File("/x".into());
+        Looked { found: Found::Image("the swap file /swap/swapfile".into(), place), in_use: false }
+    }
+
+    #[test]
+    fn a_hibernated_system_is_left_alone_until_its_image_is_discarded_on_purpose() {
+        // no: nothing runs but the opening and the closing
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", ""]);
+        f.hibernated = [image()].into();
+        assert_eq!(go(&mut f, &[]), 1);
+        assert_eq!(f.acts(), [OPEN, CLOSE]);
+        assert!(f.said("Start the computer normally once and shut it down") && f.said("nothing was changed"), "{:#?}", f.out);
+        // yes: discarded, looked at again, and then the session goes on
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no", "no", "no", "no"]);
+        f.hibernated = [image()].into();
+        assert_eq!(go(&mut f, &[]), 0);
+        assert_eq!(f.acts(), [OPEN, "discard /dev/mapper/labyrinth-root", LIST, CLOSE]);
+        assert_eq!(f.log.iter().filter(|l| *l == LOOK).count(), 2);
+        // it could not be: nothing else runs
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes"]);
+        f.hibernated = [image()].into();
+        f.discard_fails = true;
+        assert_eq!(go(&mut f, &[]), 1);
+        assert_eq!(f.acts(), [OPEN, "discard /dev/mapper/labyrinth-root", CLOSE]);
+    }
+
+    fn unknown() -> Looked {
+        Looked { found: Found::Unknown("the swap partition UUID=5a is encrypted".into()), in_use: false }
+    }
+
+    #[test]
+    fn a_no_after_a_discard_never_says_that_nothing_was_changed() {
+        // the second look finds a swap that cannot be checked, or an image in another one
+        for second in [unknown(), image()] {
+            let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no"]);
+            f.hibernated = [image(), second].into();
+            assert_eq!(go(&mut f, &[]), 1);
+            assert_eq!(f.acts(), [OPEN, "discard /dev/mapper/labyrinth-root", CLOSE]);
+            assert!(f.said("the image is discarded, and nothing else was changed") && !f.said("nothing was changed"), "{:#?}", f.out);
+        }
+    }
+
+    #[test]
+    fn a_swap_that_cannot_be_checked_is_said_and_asked_about() {
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no"]);
+        f.hibernated = [unknown()].into();
+        assert_eq!(go(&mut f, &[]), 1);
+        assert_eq!(f.acts(), [OPEN, CLOSE]);
+        assert!(f.said("cannot be checked: the swap partition UUID=5a is encrypted"), "{:#?}", f.out);
+        // it was shut down: the session goes on, and the rollback is told
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no", "yes", "7", "yes", "no", "no"]);
+        f.hibernated = [unknown()].into();
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(
+            f.acts().contains(&"rollback: labyrinth-rollback --device /dev/mapper/labyrinth-root --yes 7 --swap-unchecked"),
+            "{:#?}",
+            f.log
+        );
     }
 }
