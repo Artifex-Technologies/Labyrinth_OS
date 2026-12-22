@@ -29,7 +29,7 @@ The ISO (root, about 15 GB; the owner runs it): `labyrinth-publish-repo build` i
 refuses root; `LABYRINTH_UNSIGNED=1` without the signing key; docs/PACKAGE_REPO.md), then `sudo scripts/build.sh`; `scripts/vm` boots it. What only that run can
 check is in [docs/RELEASE_CHECKS.md](docs/RELEASE_CHECKS.md).
 
-CI (`.github/workflows/checks.yml`, every push and pull request): `release-check.sh quick` against a pinned Yggdrasil
+CI (`.github/workflows/checks.yml`, every pull request, and `main` after each merge): `release-check.sh quick` against a pinned Yggdrasil
 checkout, and for every crate in `packages/` fmt, clippy `-D warnings`, the tests and `cargo audit`, then the Python and
 shell tests of labyrinth-tools' programs on that debug build. Watch it by the full commit hash (`gh run list --commit SHA`).
 
