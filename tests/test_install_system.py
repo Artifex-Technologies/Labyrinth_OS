@@ -49,9 +49,8 @@ class TheIntegrationFile(unittest.TestCase):
         for key in ("browsers", "extras", "components"):
             self.assertTrue(os.path.isfile(AIROOTFS + c[key]), f"{key}: {c[key]} is on the medium")
         self.assertIn("nvidia_drm.modeset=1", c["kernel_options"].split())
-        # Secure Boot is set up by the install (YGG-296): linux-cachyos does not lock the kernel down under it, so no lockdown=
-        # word (lsm=...,lockdown,... is the list of security modules, a different word)
-        self.assertEqual(c["secure_boot"], "yes")
+        # linux-cachyos does not lock the kernel down under Secure Boot (YGG-296), so no lockdown= word (lsm=...,lockdown,... is
+        # the list of security modules, a different word); the Secure Boot switch has its own tests below
         self.assertEqual([w for w in c["kernel_options"].split() if w.startswith("lockdown=")], [], "no lockdown= word")
         # LAB-164: splash is the boot screen's own (Settings > Appearance > Boot screen writes it into
         # /etc/cmdline.d/yggdrasil-bootscreen.conf, YGG-453). mkinitcpio's drop-ins only add words, so with splash in
@@ -78,6 +77,22 @@ class TheIntegrationFile(unittest.TestCase):
             self.assertFalse(os.path.lexists(os.path.join(AIROOTFS, rel)), rel + " is not in the image")
         packages = open(os.path.join(ROOT, "profile", "packages.base")).read().split()
         self.assertIn("sbctl", packages)
+
+    def test_the_secure_boot_switch_is_off(self):
+        # YGG-509: one line, and exactly the `no` that Yggdrasil's tests/secure_boot.rs installs with
+        # (on_systemd_boot_the_os_s_one_line_decides_it: nothing set up, nothing said, no key; with yes everything)
+        with open(CONF, encoding="utf-8") as f:
+            self.assertEqual([l for l in f if re.match(r"\s*secure_boot\b", l)], ["secure_boot = no\n"])
+
+    def test_the_documented_command_switches_secure_boot_on_and_changes_nothing_else(self):
+        # the other state: what a test install runs in the live system (docs/RELEASE_CHECKS.md, "Secure Boot set-up")
+        with open(os.path.join(ROOT, "docs", "RELEASE_CHECKS.md"), encoding="utf-8") as f:
+            found = re.findall(r"^\s*sudo (sed -i '[^'\n]*secure_boot[^'\n]*') (/\S+)$", f.read(), re.M)
+        self.assertEqual([path for _, path in found], [CONF.removeprefix(AIROOTFS)])
+        with tempfile.TemporaryDirectory() as d:
+            copy = shutil.copy(CONF, d)
+            subprocess.run(shlex.split(found[0][0]) + [copy], check=True)
+            self.assertEqual(conf_values(copy), dict(conf_values(), secure_boot="yes"))
 
     def test_the_first_login_list_is_where_labyrinth_first_components_reads_it(self):
         first = open(FIRST).read()

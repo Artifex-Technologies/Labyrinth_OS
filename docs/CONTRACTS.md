@@ -57,10 +57,11 @@ tell the other side.
 - **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files`, so updates
   bring a changed file. The installer's file stays on the live medium only. It names `memtest86+-efi` in
   `boot_files_from_medium` (the package's .efi files copied from the medium's /boot into the installed system's, checked
-  against its record), which needs Yggdrasil `803a087` or later. It says `boot_loader = systemd-boot` and `secure_boot = yes`:
+  against its record), which needs Yggdrasil `803a087` or later. It says `boot_loader = systemd-boot`:
   the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
   installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
-  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot.
+  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = no`, so the install sets no
+  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)).
 
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
