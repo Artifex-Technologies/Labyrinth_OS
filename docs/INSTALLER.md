@@ -165,8 +165,9 @@ lost or stolen while switched off keeps its data. What stays open is somebody wh
 computer back, and so catches the password at the next start ([HARDENING.md](HARDENING.md#known-limitations)).
 
 The switch is one line in `labyrinth-installer.conf`, `secure_boot = no`: the installer's window and its log then say nothing
-of a set-up, and no key is made. The rest of this section is what `yes` does, which today only a test install uses
-([RELEASE_CHECKS.md](RELEASE_CHECKS.md), "Secure Boot set-up").
+of a set-up, and no key is made. The Optional software page has no fingerprint reader either: its entry is out of
+`installer-extras.json` until the line here says `yes` for good. The rest of this section is what `yes` does, which today only a
+test install uses ([RELEASE_CHECKS.md](RELEASE_CHECKS.md), "Secure Boot set-up").
 
 With `yes`, the install sets Secure Boot up where the computer allows it (what the install program does is in Yggdrasil's
 INSTALLER.md, "Secure Boot"): its own keys made with sbctl, Microsoft's kept in the firmware, and everything the firmware
@@ -222,7 +223,7 @@ The image carries `sbctl` and no keys of its own: every install makes its own. `
 - systemd-boot lists Windows only when Windows' boot manager is on its EFI partition. A Windows on another disk starts from
   the firmware's own boot menu (F12 on Dell, F11 or F8 on many others).
 - The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([HARDWARE.md](HARDWARE.md)), so
-  for now it cannot be used.
+  for now it cannot be used, and the Optional software page does not offer it.
 - After an install from the stick's "run from memory" entry the boot menu has no memory tester: that medium is not mounted,
   so memtest86+'s files are not copied from it, and only the install writes the menu's entry for them. The package's next
   update (or `sudo pacman -S memtest86+-efi`) brings the files, but no entry.

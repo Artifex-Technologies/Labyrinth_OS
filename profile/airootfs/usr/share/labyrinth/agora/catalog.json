@@ -1981,7 +1981,7 @@
    "id": "fingerprint",
    "name": "Fingerprint reader",
    "subtitle": "Enrol fingers, sudo with a finger",
-   "description": "fprintd and libfprint for the fingerprint readers of most laptops (Synaptics, Goodix, Elan, FPC and others). Enrol in Settings > Users once Secure Boot is on and the system disk is encrypted; using a finger for sudo is a switch there, off until you turn it on.",
+   "description": "fprintd and libfprint for the fingerprint readers of most laptops (Synaptics, Goodix, Elan, FPC and others). A finger can be added in Settings > Users only where the installer set Secure Boot up and encrypted the disk. The installer does not set Secure Boot up for now, so on new installs the reader cannot be used yet. Using a finger for sudo is a switch there, off until you turn it on.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
