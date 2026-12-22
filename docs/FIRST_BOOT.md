@@ -31,7 +31,9 @@ which.
 ## 2. Firmware (BIOS) settings
 
 - **Boot mode: UEFI** (not Legacy or CSM). The installer needs UEFI.
-- **Secure Boot: off for the stick** (it is not signed for it). The installer sets Secure Boot up when the firmware is in setup mode (clear its Secure Boot keys first) and there is no other system's boot loader on the EFI partition (Windows' `Microsoft` folder is fine; a PC maker's folder such as `EFI/HP`, `EFI/Dell` or `EFI/Lenovo` counts as another system, and the install log names the folder that stopped it) (the full list: Yggdrasil's INSTALLER.md, "Secure Boot"). Systems on other disks are not checked: those Microsoft did not sign stop starting once Secure Boot is on. It does this on encrypted and unencrypted installs alike. The installed system's `/var/log/installer.log` says whether it did: look for the line `Secure Boot: keys made and N boot files signed` (the earlier line `INFO Secure Boot is set up` alone is not enough, since signing can still fail after it). Switch Secure Boot on after the first start only when that line is there and the first start enrolled the keys (`journalctl -u yggdrasil-secure-boot-enroll` says so, and `sbctl status` shows Setup Mode disabled); otherwise leave it off, since the firmware's factory keys refuse this systemd-boot. If it was not set up after you cleared the keys (the install declined, or the enrollment failed), restore the firmware's factory keys ("restore factory keys" or "install default keys") and leave Secure Boot off. With Windows on the computer, save its BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it. On some firmware, clearing the keys also empties the revocation list (dbx), which the install does not restore ([INSTALLER.md](INSTALLER.md#secure-boot)).
+- **Secure Boot: off**, for the stick and for the installed system. Neither is signed with a key the firmware knows, and the
+  installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)). With Windows on the computer, save its
+  BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it.
 - **Storage: AHCI.** Some PCs (Dell's often) ship with "RAID On", under which Linux cannot see an M.2 drive. Changing it stops an
   existing Windows on that machine from booting, so only change it on a disk you will erase.
 
@@ -123,7 +125,7 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
 
 ## 6. What to check
 
-- `systemctl is-system-running` says `running`; `systemctl --failed` lists nothing. A failed `yggdrasil-secure-boot-enroll.service` means the Secure Boot keys were not enrolled: leave Secure Boot off, and restore the firmware's factory keys ("restore factory keys" or "install default keys") as section 2 says, so that the firmware is not left in setup mode.
+- `systemctl is-system-running` says `running`; `systemctl --failed` lists nothing.
 - No live leftovers: `ls /etc/sudoers.d` has no `00-live-nopasswd`, `/etc/greetd` has no `live.toml`, and there is no `live` user.
 - **sudo:** `sudo --version` says sudo-rs, `sudo -v` takes your password, and `pacman -Q sudo` names labyrinth-sudo-rs.
 - **coreutils:** `ls --version` says uutils coreutils, `pacman -Q coreutils` names labyrinth-coreutils-rs, and `pkexec /usr/bin/true` takes your password and ends without an error (Settings asks for passwords that way).
@@ -137,7 +139,7 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   are two): each starts the system as it was then, with its own kernel, read-only, and what it changes in the system is gone
   at the next start (home folders, `/var/log` and `/var/cache` are the real ones). Settings > Restore points lists every
   snapshot. To make an older version the system, start normally and run `run0 labyrinth-rollback N` ([RESCUE.md](RESCUE.md)).
-- **Boot:** `bootctl status` names systemd-boot and whether Secure Boot is on; `bootctl list` marks
+- **Boot:** `bootctl status` names systemd-boot and says Secure Boot is disabled; `bootctl list` marks
   `labyrinth-linux-cachyos.efi` as the default and lists the LTS kernel, the older versions and memtest86+.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
   Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows. An older

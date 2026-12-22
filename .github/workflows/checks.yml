@@ -63,7 +63,7 @@ jobs:
         run: |
           # pinned: Yggdrasil's merge of YGG-482 (PR #81), the systemd-boot install (YGG-443, YGG-452, YGG-454, YGG-455): the
           # install program's tests for an OS's own files (its settings, browsers, optional parts and base list) and its reading
-          # of secure_boot = yes and boot_loader = systemd-boot in labyrinth-installer.conf
+          # of secure_boot and boot_loader = systemd-boot in labyrinth-installer.conf
           git init --quiet /tmp/Yggdrasil
           git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git d4486b63ccfc8f4bcd0e447a9ca09c95626b3481
           git -C /tmp/Yggdrasil checkout --quiet FETCH_HEAD
