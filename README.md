@@ -81,7 +81,7 @@ The rest comes from the internet when it is wanted:
   stick as the rescue medium
 - [HARDWARE.md](docs/HARDWARE.md): the machines it is tested on
 - [PACKAGE_REPO.md](docs/PACKAGE_REPO.md), [VERSIONING.md](docs/VERSIONING.md), [RELEASE_CHECKS.md](docs/RELEASE_CHECKS.md):
-  publishing, versions, and how it is tested (every push runs the quick release check and every Rust crate's format, lints,
+  publishing, versions, and how it is tested (every pull request runs the quick release check and every Rust crate's format, lints,
   tests and audit)
 - [HARDENING.md](docs/HARDENING.md), [PRIVACY_PACK.md](docs/PRIVACY_PACK.md), [LOCATION_SOUNDS.md](docs/LOCATION_SOUNDS.md),
   [DISTRESS_PASSWORD.md](docs/DISTRESS_PASSWORD.md), [PHONE_HOME.md](docs/PHONE_HOME.md): security and privacy

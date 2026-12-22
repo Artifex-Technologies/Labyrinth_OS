@@ -126,7 +126,7 @@ critical.
 
 ## How it is tested
 
-`cargo test` in `packages/tools`, which CI's `checks` workflow runs on every push:
+`cargo test` in `packages/tools`, which CI's `checks` workflow runs on every pull request:
 
 - `src/agent/tests.rs`: the gate's decisions (`decide`) on a made-up system, for every action and its refusals; each
   result is checked against an allow-list of its own (`src/agent/audit.rs`). The fuzz target `fuzz/fuzz_targets/agent_args.rs`

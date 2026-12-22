@@ -1,8 +1,9 @@
-# Runs the checks that need no root and no hardware, on every push and pull request; a tool a check needs goes on the job's
-# pacman line.
+# Runs the checks that need no root and no hardware, on every pull request and on main after each
+# merge; a tool a check needs goes on the job's pacman line.
 name: checks
 on:
   push:
+    branches: [main] # a pull request's branch is tested by pull_request alone, not twice
   pull_request:
   schedule:
     - cron: "53 5 * * 1" # the audit weekly, for advisories published after the last change; the pinned releases (job pins)
