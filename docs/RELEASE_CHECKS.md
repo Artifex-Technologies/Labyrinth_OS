@@ -121,7 +121,15 @@ These need a built ISO, a VM or real hardware:
 
 - **Secure Boot set-up**, in a VM, once with an encrypted disk and once without. Not while a build runs, and never with a
   real TPM. systemd-boot needs no TPM for it, so one run is without `TPM=1`. Every start of the VM, in this order, with
-  `SECBOOT=1` (and `TPM=1` or not, the same each time):
+  `SECBOOT=1` (and `TPM=1` or not, the same each time). The image leaves the set-up out, so in step 2 it is switched on in the
+  live system, before the installer opens:
+
+  ```sh
+  sudo sed -i 's/^secure_boot = no$/secure_boot = yes/' /usr/share/yggdrasil/integrations/labyrinth-installer.conf
+  ```
+
+  Without that line the same VM shows the other state: neither the installer's Summary nor the install's log says anything of a
+  set-up, there is no `/var/lib/sbctl/keys` on the installed system, and the firmware stays in setup mode.
   1. `scripts/vm/run-iso.sh new` makes fresh variables (setup mode) and a fresh software TPM.
   2. `scripts/vm/run-iso.sh iso` for the install. On the live system before the install, none of `/var/lib/sbctl/keys`,
      `/etc/sbctl/sbctl.conf` and `/usr/share/secureboot` exists (the repository test checks `profile/airootfs`;
