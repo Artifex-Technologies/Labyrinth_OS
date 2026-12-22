@@ -42,7 +42,7 @@ stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pyc
 `src/boot.rs` holds what the boot programs (the keeper, the finishing step, the rollback, the rescue and `--fix-apparmor`)
 share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
 mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines, the unified kernel image preset, and unified
-kernel images built by its own PE writer (`src/boot/pe.rs`: systemd's stub with the sections after it, laid out as ukify
+kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
 beside their place, synced and renamed into it.
 

@@ -407,6 +407,33 @@ fn signed_with_the_keys_or_not_at_all() {
     assert_eq!(k.said, Vec::<String>::new());
 }
 
+/// The stub is this system's own: a snapshot from before labyrinth-boot-stub was installed has its entries all the same, and
+/// once the stub changes, the older versions' images are built again with it, signed.
+#[test]
+fn an_older_version_starts_with_this_system_s_stub() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    fs::remove_file(at(&root, "/.snapshots/3/snapshot/usr/lib/initcpio/labyrinth/linuxx64.efi.stub")).unwrap();
+    let sign = |i: &str, o: &str| -> Result<(), String> {
+        let mut b = fs::read(i).map_err(|e| e.to_string())?;
+        crate::boot::pe::tests::sign(&mut b);
+        fs::write(o, b).map_err(|e| e.to_string())
+    };
+    keeper(&root, Some(&sign), &plenty, &none).sync();
+    let (made, file) = (entries(&root), at(&root, "/boot/snapshots/3/linux-cachyos.efi"));
+    assert!(made.iter().any(|e| e.contains("snapshot-3-linux-cachyos.conf")), "{made:?}");
+    // a byte of the old program's header that nothing reads
+    let mut stub = boot::pe::tests::stub();
+    assert_eq!(fs::read(&file).unwrap()[0x30], stub[0x30]);
+    stub[0x30] ^= 0xff;
+    put(&root, boot::STUB, &stub);
+    let mut k = keeper(&root, Some(&sign), &plenty, &none);
+    k.sync();
+    let image = fs::read(&file).unwrap();
+    assert!(image[0x30] == stub[0x30] && boot::pe::signed(&image), "{:?}", k.said);
+    assert_eq!(entries(&root), made);
+}
+
 #[test]
 fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     let t = TempDir::new();

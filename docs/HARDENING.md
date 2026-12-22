@@ -37,9 +37,34 @@ machines keep working.
 
 systemd-boot's `loader.conf` says `editor no`: nobody at the keyboard can change a start's kernel command line from the menu
 (`init=/bin/sh` would be a root shell without a password). Under Secure Boot the command line is inside each signed unified
-kernel image, and the image's stub ignores options a menu entry passes. An older version from the menu starts with its root
-read-only under a layer in memory, and `/boot` and `/efi` mounted read-only (`labyrinth-boot-generator`), so it cannot change
-the system's boot files ([RESCUE.md](RESCUE.md)).
+kernel image, and the image's stub ignores options a menu entry passes, and takes no start-up image, credentials or add-ons
+from the boot partition (next section). An older version from the menu starts with its root read-only under a layer in
+memory, and `/boot` and `/efi` mounted read-only (`labyrinth-boot-generator`), so it cannot change the system's boot files
+([RESCUE.md](RESCUE.md)).
+
+## The start
+
+`/boot` is not encrypted, so anyone who holds the disk can change what is on it. Under Secure Boot the firmware checks the
+signature of each unified kernel image, and so of the kernel, the start-up image and the command line inside it. systemd's stub,
+the small program at the start of such an image, then also takes things from outside the image that no signature covers: a
+start-up image that a menu entry names, credentials and extension images from the boot partition, a command line word from the
+board's SMBIOS strings, and add-ons signed with any key the firmware trusts, Microsoft's too. With them someone could run a
+program of their own behind my signature, before the disk is unlocked.
+
+So the images here are built with a stub of my own, `labyrinth-boot-stub`: systemd's, with a small patch that leaves all of
+that out (the SMBIOS word only while Secure Boot is on; with Secure Boot off nothing is checked anyway). `bootctl status`
+names it under `Current Stub` (`...-labyrinth`). It is built from the systemd release Arch ships, and
+`scripts/vm/boot-stub.sh` shows in a virtual machine that systemd's stub takes each of these and mine none. When the stub is
+updated, the images are built again in the same update, and the older versions' images the next time the keeper runs.
+
+That closes the way through the stub, not every way past the start. The system in the start-up image still reads credentials
+from the board's SMBIOS strings and a hibernation image, and opens a disk without knowing whether it is this install's own
+([Known limitations](#known-limitations)). The stub itself still adds a `console=` word when the firmware has a serial or
+VirtIO console, from a fixed list.
+
+A test install from before this package keeps building its images with systemd's stub, because its presets do not name this
+one: it has to be installed again, with new keys, since an image signed before stays startable while its key is in the
+firmware.
 
 ## The firewall
 
@@ -91,4 +116,9 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
 - Nothing of Labyrinth's own is confined by an AppArmor profile; the profiles loaded are the package's, in complain mode where
   they would enforce.
 - Secure Boot is not set up for now, and has to stay off ([INSTALLER.md](INSTALLER.md#secure-boot)): whoever can write to the boot
-  partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install that sets it up, it checks what the firmware starts (systemd-boot, the unified kernel images with their start-up images and command lines, memtest), not the files the system reads after that: on an unencrypted disk, anyone who holds the disk can change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down under it, and module signing is not enforced.
+  partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install that sets it up, it
+  checks the program files the firmware starts (systemd-boot, the unified kernel images with the start-up image and command line
+  inside them, memtest), not what the system reads after that: a hibernation image, credentials in the board's SMBIOS strings,
+  whether the disk that opens is this install's own, and the system's files. On an unencrypted disk, anyone who holds the disk can
+  change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down under it, and
+  module signing is not enforced.

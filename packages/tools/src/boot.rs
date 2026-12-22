@@ -6,7 +6,8 @@
 //! its own /etc/cmdline.d/<owner>.conf, and mkinitcpio puts both into each unified kernel image (UKI) it builds from the
 //! presets (`cmdline`). A preset written here (`uki_preset`) keeps the start-up image inside the root subvolume, in
 //! /var/lib/labyrinth/boot, so that every snapshot holds the image that belongs to its kernel, and pins mkinitcpio to its own
-//! builder (`--no-ukify`). The keeper builds a snapshot's UKI itself from that snapshot's files (`Uki`, with the PE writer in
+//! builder (`--no-ukify`) and to labyrinth-boot-stub's stub (`STUB`). The keeper builds a snapshot's UKI itself from that
+//! snapshot's files and the running system's stub (`Uki`, with the PE writer in
 //! boot/pe.rs: no binutils at run time), signs it when sbctl's keys are there (`sign`: `sbctl sign -o`, never `-s`, so the
 //! file never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does), and
 //! writes every file whole (`write_synced`, `place`, `stage`). The menu's settings are one file on the EFI
@@ -32,8 +33,13 @@ pub const CMDLINE_D: &str = "/etc/cmdline.d";
 pub const IMAGES: &str = "/var/lib/labyrinth/boot";
 /// mkinitcpio's presets.
 pub const PRESETS: &str = "/etc/mkinitcpio.d";
-/// systemd's EFI stub, the start of every UKI.
-pub const STUB: &str = "/usr/lib/systemd/boot/efi/linuxx64.efi.stub";
+/// The EFI stub, the start of every UKI: systemd's, built by labyrinth-boot-stub with a patch that leaves out what it takes from
+/// outside the signed image (a start-up image a menu entry names, credentials, extension images and add-ons from the EFI
+/// partition). It is under /usr/lib/initcpio so that mkinitcpio's pacman hook builds the images again when it changes.
+pub const STUB: &str = "/usr/lib/initcpio/labyrinth/linuxx64.efi.stub";
+/// systemd's own, which the tests build with where it is installed.
+#[cfg(test)]
+pub const SYSTEMD_STUB: &str = "/usr/lib/systemd/boot/efi/linuxx64.efi.stub";
 /// $BOOT, where the UKIs and the menu's entries are (the EFI partition, or the boot partition beside it).
 pub const BOOT: &str = "/boot";
 /// The installed system as it was at the end of the install: labyrinth-install-bootfinish's snapshot.
@@ -316,7 +322,8 @@ pub fn kernel_copy(base: &str) -> String {
 }
 
 /// The preset of kernel BASE on a system with the ID: its UKI (`main_uki`), its start-up image inside the root subvolume,
-/// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey), the kernel's copy (`kernel_copy`).
+/// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey) with our stub (`STUB`: mkinitcpio would
+/// take systemd's), the kernel's copy (`kernel_copy`).
 pub fn preset_text(id: &str, base: &str) -> String {
     format!(
         "# mkinitcpio preset file for the '{base}' package: a unified kernel image for systemd-boot (labyrinth-tools, boot.rs)\n\
@@ -327,7 +334,7 @@ pub fn preset_text(id: &str, base: &str) -> String {
          \n\
          default_image=\"{IMAGES}/initramfs-{base}.img\"\n\
          default_uki=\"{}\"\n\
-         default_options=\"--no-ukify\"\n",
+         default_options=\"--no-ukify --uefistub {STUB}\"\n",
         kernel_copy(base),
         main_uki(id, base)
     )
@@ -456,7 +463,7 @@ pub fn loader_default(text: &str) -> Option<String> {
 
 // ---- unified kernel images
 
-/// The parts of one UKI: systemd's stub and the sections after it, in ukify's order (.linux last).
+/// The parts of one UKI: the stub (`STUB`) and the sections after it, in ukify's order (.linux last).
 #[derive(Debug)]
 pub struct Uki {
     stub: Vec<u8>,
@@ -475,9 +482,9 @@ pub fn osrel(os_release: &[u8], version: &str) -> Vec<u8> {
 }
 
 impl Uki {
-    /// Kernel BASE of the system at ROOT, everything from ROOT itself: systemd's stub, os-release, the kernel in
-    /// /usr/lib/modules and its start-up image in /var/lib/labyrinth/boot; LINE is the command line.
-    pub fn of(root: &str, base: &str, line: &str) -> Result<Uki, String> {
+    /// Kernel BASE of the system at ROOT with the file STUB before it: ROOT's os-release, the kernel in its /usr/lib/modules and
+    /// its start-up image in /var/lib/labyrinth/boot; LINE is the command line.
+    pub fn with_stub(stub: &str, root: &str, base: &str, line: &str) -> Result<Uki, String> {
         let mut found = kernels(root).into_iter().filter(|(b, _)| b == base).map(|(_, v)| v);
         let version = match (found.next(), found.next()) {
             (Some(v), None) => v,
@@ -488,8 +495,7 @@ impl Uki {
         if !fs::metadata(&image).is_ok_and(|m| m.is_file()) {
             return Err(format!("{base}: no start-up image at {image}"));
         }
-        let stub_path = at(root, STUB);
-        let stub = fs::read(&stub_path).map_err(|e| format!("{stub_path}: {e}"))?;
+        let stub = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
         let release = os_release(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
         let sections = vec![
             (".osrel", pe::Source::Bytes(osrel(&release, &version))),
@@ -499,6 +505,12 @@ impl Uki {
             (".linux", pe::Source::File(at(root, &format!("/usr/lib/modules/{version}/vmlinuz")))),
         ];
         Ok(Uki { stub, sections })
+    }
+
+    /// The same with ROOT's own stub.
+    #[cfg(test)]
+    pub fn of(root: &str, base: &str, line: &str) -> Result<Uki, String> {
+        Uki::with_stub(&at(root, STUB), root, base, line)
     }
 
     /// The file's size.
@@ -845,7 +857,7 @@ mod tests {
             "PRESETS=('default')\n",
             "default_image=\"/var/lib/labyrinth/boot/initramfs-linux-cachyos.img\"\n",
             "default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos.efi\"\n",
-            "default_options=\"--no-ukify\"\n",
+            "default_options=\"--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub\"\n",
         ] {
             assert!(preset.contains(line), "{line}");
         }

@@ -1,11 +1,12 @@
 //! labyrinth-boot-keeper: the boot menu's older versions on a system that starts through systemd-boot (src/boot.rs), and what
 //! keeps such a version from changing the system it is older than. Its help is src/doc/labyrinth-boot-keeper.txt.
 //!
-//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every package
-//! transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds; the
-//! fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get none. A
-//! snapshot's UKI is built from the snapshot's own files: its kernel, its start-up image (/var/lib/labyrinth/boot), its
-//! os-release, systemd's stub and its own command line, with the root on the snapshot
+//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every
+//! package transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds;
+//! the fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get
+//! none. A snapshot's UKI is built from the snapshot's own files: its kernel, its start-up image (/var/lib/labyrinth/boot),
+//! its os-release and its own command line; only the stub (`boot::STUB`) is the running system's, so that a fix of the stub
+//! reaches the older versions too. The command line has the root on the snapshot
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
 //! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
 //! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-N`, so the snapshots follow the
@@ -306,11 +307,16 @@ impl Keeper<'_> {
         want
     }
 
+    /// The UKI of W: its snapshot's files behind this system's own stub.
+    fn uki(&self, w: &Want) -> Result<boot::Uki, String> {
+        boot::Uki::with_stub(&self.p(boot::STUB), &w.root, &w.base, &w.line)
+    }
+
     /// Whether the UKI of W on /boot is the one its snapshot gives now: not one of a deleted snapshot whose number snapper gave
-    /// to a new one, nor one an earlier keeper built differently.
+    /// to a new one, nor one an earlier keeper built differently or with an earlier stub.
     fn current(&self, w: &Want) -> bool {
         let file = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
-        boot::Uki::of(&w.root, &w.base, &w.line).is_ok_and(|u| u.matches(&file))
+        self.uki(w).is_ok_and(|u| u.matches(&file))
     }
 
     /// One look at the snapshots and the menu, and the menu made to match.
@@ -405,7 +411,7 @@ impl Keeper<'_> {
     /// A wanted entry that is not there: its UKI built, signed when it must be, placed; then the entry.
     fn add(&mut self, id: &str, w: &Want) {
         let what = format!("snapshot {} ({})", w.n, w.base);
-        let uki = match boot::Uki::of(&w.root, &w.base, &w.line) {
+        let uki = match self.uki(w) {
             Ok(u) => u,
             Err(e) => return self.say(format!("{what}: no entry: {e}")),
         };

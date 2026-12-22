@@ -25,7 +25,7 @@ findutils and diffutils in Rust, which are swapped in by hand) are listed in it 
 
 | In the repository | Not in it, and why |
 |---|---|
-| Everything built from Yggdrasil (compositor, panel, Settings, Agora, Minos, spell check, Liki, ...), Sarina, Heimdall (with its private microphone, multilink and YARA-X rule check), Limbo, Saga, labyrinth-tools (Labyrinth's own programs), labyrinth-keyring, labyrinth-distress, labyrinth-system-files (the ISO's own files: see below), labyrinth-coreutils-rs and labyrinth-sudo-rs (they replace coreutils and sudo with their Rust versions: [RUST_BASE.md](RUST_BASE.md)), labyrinth-findutils-rs and labyrinth-diffutils-rs (find, xargs, diff and cmp in Rust, built from uutils' pinned releases; they replace nothing and are swapped in by hand: [RUST_BASE.md](RUST_BASE.md)), labyrinth-ollama-tuning, Kairos (frame generation), Daedalus CAD, Icarus, the store's apps (Timer, 2048, Sudoku, Authenticator, Health, controllers, agent usage, browser warm-up), **yara-x** (YARA-X's `yr`, built from VirusTotal's source: see below) and the reading fonts (Atkinson Hyperlegible Next and Mono, Lexend, OpenDyslexic and OpenDyslexic Mono: see below) | **Proton Pass, Proton Mail, VS Code** and the other AUR `-bin` apps: their licences do not let Labyrinth pass them on. Agora installs them from the AUR (`proton-pass-bin`, `proton-mail-bin`, `visual-studio-code-bin`, ...), downloaded from their makers, and its updates keep them current (`aur_updates_ok` in the catalog). |
+| Everything built from Yggdrasil (compositor, panel, Settings, Agora, Minos, spell check, Liki, ...), Sarina, Heimdall (with its private microphone, multilink and YARA-X rule check), Limbo, Saga, labyrinth-tools (Labyrinth's own programs), labyrinth-keyring, labyrinth-distress, labyrinth-system-files (the ISO's own files: see below), labyrinth-boot-stub (systemd's EFI stub with my patch: see below), labyrinth-coreutils-rs and labyrinth-sudo-rs (they replace coreutils and sudo with their Rust versions: [RUST_BASE.md](RUST_BASE.md)), labyrinth-findutils-rs and labyrinth-diffutils-rs (find, xargs, diff and cmp in Rust, built from uutils' pinned releases; they replace nothing and are swapped in by hand: [RUST_BASE.md](RUST_BASE.md)), labyrinth-ollama-tuning, Kairos (frame generation), Daedalus CAD, Icarus, the store's apps (Timer, 2048, Sudoku, Authenticator, Health, controllers, agent usage, browser warm-up), **yara-x** (YARA-X's `yr`, built from VirusTotal's source: see below) and the reading fonts (Atkinson Hyperlegible Next and Mono, Lexend, OpenDyslexic and OpenDyslexic Mono: see below) | **Proton Pass, Proton Mail, VS Code** and the other AUR `-bin` apps: their licences do not let Labyrinth pass them on. Agora installs them from the AUR (`proton-pass-bin`, `proton-mail-bin`, `visual-studio-code-bin`, ...), downloaded from their makers, and its updates keep them current (`aur_updates_ok` in the catalog). |
 
 ## Built from someone else's source: yara-x
 
@@ -43,6 +43,25 @@ builds it here, my own recipe:
 - A new YARA-X release is my choice: `pkgver` and the checksum in the recipe, `pkgrel` back to 1. The daily publish and a
   weekly CI run (`labyrinth-publish-repo pins`) say when one is out, for every recipe pinned this way. If Arch ever packages
   `yara-x`, theirs wins (this repository is listed last).
+
+## Built from someone else's source: labyrinth-boot-stub
+
+systemd's EFI stub with a small patch, so that the stub of a signed unified kernel image takes no start-up image, credentials
+or add-ons from outside it ([HARDENING.md](HARDENING.md#the-start)). `labyrinth-tools` depends on it: mkinitcpio's presets
+and the keeper build every image with it. The dependency is declared in the recipe's `package()`, so building labyrinth-tools
+does not need it installed. It is installed under `/usr/lib/initcpio`, which mkinitcpio's pacman hook watches, so an update
+of it builds the images again.
+
+- systemd's release tarball at the tag, its SHA-256 pinned, and `only-the-signed-image.patch`. The patch is applied without fuzz:
+  when the code around it changed, the build stops instead of guessing.
+- Its `check()` looks for the names of the places the patch cuts off, which must be in the installed systemd's stub and not in
+  this one. The menu entry's start-up image and the SMBIOS word have no such name: only `scripts/vm/boot-stub.sh` shows those two.
+- It follows Arch's systemd, not systemd's newest release: the recipe's `_follows=systemd` makes `labyrinth-publish-repo pins`
+  compare `pkgver` with Arch's package. A new one: `pkgver`, the checksum, `pkgrel` back to 1, then
+  `scripts/vm/boot-stub.sh` with the built stub (about 15 seconds, no root). It also starts systemd's own stub and fails when that
+  one no longer takes what the patch leaves out, so a change upstream is noticed.
+- The computer that publishes needs `meson`, `gperf` and `python-pyelftools`, which nothing else here uses. A clean build takes
+  under a minute; the package is 87 KB.
 
 ## Built from someone else's source: the reading fonts
 
@@ -144,6 +163,11 @@ The publish and the ISO's local build (below) build the same way (`packages/publ
   packages are published; the failed one keeps its last good build online and is built again on the next run. A failure
   that is the network's (a connection GitHub reset, a download that failed, a transfer stalled under 1 KB/s for a minute)
   is built once more a minute later first. The program then ends with exit code 1, so the unit shows as failed.
+- **Nothing goes out without what it needs.** pacman refuses a whole update when one package in it depends on something no
+  repository has. So a new build that needs one of my own packages which is neither built nor published is held back: its
+  last published build stays online (one never published stays out), and it is named with the failed ones and the reason
+  ("labyrinth-tools: held back, needs labyrinth-boot-stub, which was not built"). It goes through chains, provided names and
+  version bounds, as pacman reads them.
 - **makepkg installs nothing** (no `-s`): a missing build dependency is a failure that names it.
 - **Each repository is downloaded once.** The store's apps name Yggdrasil as
   `${YGGDRASIL_SRC:-https://github.com/Artifex-Technologies/Yggdrasil.git}`; a user's system clones it from GitHub, the

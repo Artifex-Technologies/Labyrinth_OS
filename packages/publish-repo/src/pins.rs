@@ -1,11 +1,14 @@
 //! Pinned upstream releases (LAB-41): the recipes built from a release on GitHub (a tag's source archive or a release's
 //! download: labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x,
-//! otf-opendyslexic) compared with that project's newest release, so a new one is noticed without anyone looking.
+//! otf-opendyslexic) compared with that project's newest release, so a new one is noticed without anyone looking. A recipe
+//! with a line `_follows=PACKAGE` is compared with the version of that package in Arch's core repository instead:
+//! labyrinth-boot-stub is built from the systemd release Arch ships, not from systemd's newest.
 //! `labyrinth-publish-repo pins` prints the comparison for this checkout (CI runs it weekly; exit code 1 when one is
 //! behind); the daily publish asks too and shows a notification once for each new release.
 //!
 //! The newest release is the newest that is neither a draft nor a pre-release; for a project with only pre-releases (as
-//! OpenDyslexic on GitHub) the newest pre-release. GitHub is asked through curl, with GITHUB_TOKEN when it is set.
+//! OpenDyslexic on GitHub) the newest pre-release. GitHub is asked through curl, with GITHUB_TOKEN when it is set; Arch's version is
+//! what pacman's package lists said at their last sync.
 
 use crate::cmd::{Cmd, R};
 use serde_json::Value;
@@ -23,11 +26,15 @@ pub struct Pin {
     pub repo: String,
     /// The recipe's pkgver.
     pub pinned: String,
+    /// The package in Arch's core repository whose version it follows (`_follows=`), instead of the project's newest release.
+    pub follows: Option<String>,
 }
 
 /// The project a recipe's sources pin and its pkgver, when a source is a GitHub tag archive or release download.
 pub fn pin_of(recipe: &str, text: &str) -> Option<Pin> {
-    let pinned = text.lines().find_map(|l| l.strip_prefix("pkgver="))?.trim().trim_matches(['"', '\'']).to_string();
+    let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().trim_matches(['"', '\'']).to_string());
+    let pinned = value("pkgver=")?;
+    let follows = value("_follows=");
     let repo = text.match_indices("https://github.com/").find_map(|(i, m)| {
         let mut parts = text[i + m.len()..].split('/');
         let (owner, name) = (parts.next()?, parts.next()?);
@@ -35,7 +42,7 @@ pub fn pin_of(recipe: &str, text: &str) -> Option<Pin> {
         let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
         (ok(owner) && ok(name) && matches!(kind, ("archive", "refs") | ("releases", "download"))).then(|| format!("{owner}/{name}"))
     })?;
-    (!pinned.is_empty()).then(|| Pin { recipe: recipe.to_string(), repo, pinned })
+    (!pinned.is_empty()).then(|| Pin { recipe: recipe.to_string(), repo, pinned, follows })
 }
 
 /// Every pinned recipe in a folder of recipes (one folder each, its PKGBUILD inside), by folder name.
@@ -124,33 +131,53 @@ pub fn ask_github(repo: &str) -> R<String> {
     String::from_utf8(out).map_err(|_| format!("error: GitHub's answer for {repo} is not UTF-8"))
 }
 
-/// Each pin with the project's newest release, or why it could not be told.
-pub fn check(recipes: &Path, ask: &dyn Fn(&str) -> R<String>) -> Vec<(Pin, R<String>)> {
+/// The version in what `pacman -Si` prints, without epoch and pkgrel.
+pub fn arch_version(info: &str) -> Option<String> {
+    let v = info.lines().find_map(|l| l.strip_prefix("Version")?.trim_start().strip_prefix(':'))?.trim();
+    let v = v.split_once(':').map_or(v, |(_, v)| v);
+    let v = v.rsplit_once('-').map_or(v, |(v, _)| v);
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The version a pin is compared with: Arch's of the package it follows, else its project's newest release on GitHub.
+pub fn ask_newest(p: &Pin) -> R<String> {
+    match &p.follows {
+        Some(package) => {
+            let info = Cmd::new(["pacman", "-Si", "--", &format!("core/{package}")]).env("LC_ALL", "C").text()?;
+            arch_version(&info).ok_or_else(|| format!("pacman names no version of core/{package}"))
+        }
+        None => newest(&ask_github(&p.repo)?).ok_or_else(|| "no release found".to_string()),
+    }
+}
+
+/// Each pin with the version it is compared with (`ask_newest`), or why it could not be told.
+pub fn check(recipes: &Path, ask: &dyn Fn(&Pin) -> R<String>) -> Vec<(Pin, R<String>)> {
     pins(recipes)
         .into_iter()
         .map(|p| {
-            let found = ask(&p.repo).and_then(|j| newest(&j).ok_or_else(|| "no release found".to_string()));
+            let found = ask(&p);
             (p, found)
         })
         .collect()
 }
 
-/// `labyrinth-publish-repo pins`: the comparison printed; 0 every pin is the newest, 1 one or more are behind, 2 GitHub could
-/// not be asked for one.
-pub fn report(recipes: &Path, ask: &dyn Fn(&str) -> R<String>) -> i32 {
+/// `labyrinth-publish-repo pins`: the comparison printed; 0 every pin is the newest, 1 one or more are behind, 2 GitHub or
+/// pacman gave no answer for one.
+pub fn report(recipes: &Path, ask: &dyn Fn(&Pin) -> R<String>) -> i32 {
     let mut code = 0;
     for (p, found) in check(recipes, ask) {
+        let what = p.follows.as_ref().map_or_else(|| p.repo.clone(), |f| format!("{} (Arch's {f})", p.recipe));
         match found {
             Ok(n) if compare(&n, &p.pinned) == Ordering::Greater => {
                 println!(
-                    "BEHIND  {}: pinned {}, newest release {n} (packages/pkgbuilds/{}/PKGBUILD: pkgver, the checksum, pkgrel back to 1)",
-                    p.repo, p.pinned, p.recipe
+                    "BEHIND  {what}: pinned {}, newest release {n} (packages/pkgbuilds/{}/PKGBUILD: pkgver, the checksum, pkgrel back to 1)",
+                    p.pinned, p.recipe
                 );
                 code = code.max(1);
             }
-            Ok(_) => println!("ok      {} {} is the newest release", p.repo, p.pinned),
+            Ok(_) => println!("ok      {what} {} is the newest release", p.pinned),
             Err(e) => {
-                println!("FAIL    {}: {}", p.repo, e.lines().next().unwrap_or("GitHub did not answer"));
+                println!("FAIL    {what}: {}", e.lines().next().unwrap_or("no answer"));
                 code = 2;
             }
         }
@@ -160,7 +187,7 @@ pub fn report(recipes: &Path, ask: &dyn Fn(&str) -> R<String>) -> i32 {
 
 /// The daily publish's part: a notification for each newer release not told before (`told` keeps the last one told for each
 /// project). A project GitHub did not answer for is left for the next day. Returns what was told.
-pub fn tell_new(recipes: &Path, told: &Path, ask: &dyn Fn(&str) -> R<String>, notify: &mut dyn FnMut(&str, &str)) -> Vec<String> {
+pub fn tell_new(recipes: &Path, told: &Path, ask: &dyn Fn(&Pin) -> R<String>, notify: &mut dyn FnMut(&str, &str)) -> Vec<String> {
     let mut before: BTreeMap<String, String> =
         fs::read_to_string(told).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let mut lines = Vec::new();
@@ -195,10 +222,12 @@ mod tests {
         let sudo = "pkgver=0.2.15\nsource=(\"sudo-rs-$pkgver.tar.gz::https://github.com/example-org/sudo-rs/archive/refs/tags/v$pkgver.tar.gz\")\n";
         assert_eq!(
             pin_of("labyrinth-sudo-rs", sudo),
-            Some(Pin { recipe: "labyrinth-sudo-rs".into(), repo: "example-org/sudo-rs".into(), pinned: "0.2.15".into() })
+            Some(Pin { recipe: "labyrinth-sudo-rs".into(), repo: "example-org/sudo-rs".into(), pinned: "0.2.15".into(), follows: None })
         );
         let font = "url='https://github.com/example/font'\npkgver=0.91.12\nsource=(\"https://github.com/example/font/releases/download/v$pkgver/f.zip\")\n";
         assert_eq!(pin_of("otf-font", font).map(|p| p.repo), Some("example/font".into()), "the source, not the url line");
+        let stub = "pkgver=262.3\n_follows=systemd\nsource=(\"https://github.com/example/systemd/archive/refs/tags/v$pkgver.tar.gz\")\n";
+        assert_eq!(pin_of("stub", stub).and_then(|p| p.follows).as_deref(), Some("systemd"));
         let own = "pkgver=1.0.0\nsource=(\"git+https://github.com/example/own.git\")\n";
         assert_eq!(pin_of("own", own), None, "a git source follows a branch: nothing pinned");
     }
@@ -221,6 +250,14 @@ mod tests {
         assert_eq!(newest("{\"message\": \"rate limited\"}"), None);
     }
 
+    #[test]
+    fn arch_s_version_is_read_from_pacman() {
+        let info = "Repository      : core\nName            : systemd\nVersion         : 262.3-1\nDescription     : Version : 9-9\n";
+        assert_eq!(arch_version(info).as_deref(), Some("262.3"));
+        assert_eq!(arch_version("Version         : 1:9.11-2\n").as_deref(), Some("9.11"), "no epoch");
+        assert_eq!(arch_version("error: package 'core/x' was not found\n"), None);
+    }
+
     fn recipes(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("publish-pins-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -237,16 +274,11 @@ mod tests {
     #[test]
     fn the_report_says_which_pin_is_behind() {
         let dir = recipes("report");
-        let ask = |repo: &str| -> R<String> {
-            Ok(match repo {
-                "example/a" => releases(&[("v1.1.0", false, false), ("v1.0.0", false, false)]),
-                _ => releases(&[("v2.0.0", false, false)]),
-            })
-        };
+        let ask = |p: &Pin| -> R<String> { Ok(if p.repo == "example/a" { "1.1.0" } else { "2.0.0" }.to_string()) };
         assert_eq!(report(&dir, &ask), 1);
-        let none_behind = |_: &str| -> R<String> { Ok(releases(&[("v1.0.0", false, false)])) };
+        let none_behind = |_: &Pin| -> R<String> { Ok("1.0.0".into()) };
         assert_eq!(report(&dir, &none_behind), 0, "an older newest release is no news");
-        let offline = |_: &str| -> R<String> { Err("curl: (6) could not resolve host".into()) };
+        let offline = |_: &Pin| -> R<String> { Err("curl: (6) could not resolve host".into()) };
         assert_eq!(report(&dir, &offline), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -255,10 +287,10 @@ mod tests {
     fn a_new_release_is_told_once() {
         let dir = recipes("tell");
         let told = dir.join("pins-told.json");
-        let newest_a = std::cell::RefCell::new("v1.1.0");
-        let ask = |repo: &str| -> R<String> {
-            match repo {
-                "example/a" => Ok(releases(&[(*newest_a.borrow(), false, false)])),
+        let newest_a = std::cell::RefCell::new("1.1.0");
+        let ask = |p: &Pin| -> R<String> {
+            match p.repo.as_str() {
+                "example/a" => Ok(newest_a.borrow().to_string()),
                 _ => Err("GitHub did not answer".into()),
             }
         };
@@ -266,7 +298,7 @@ mod tests {
         let mut notify = |t: &str, b: &str| shown.push(format!("{t}: {b}"));
         assert_eq!(tell_new(&dir, &told, &ask, &mut notify), ["tool-a: 1.1.0 is out (the recipe has 1.0.0)"]);
         assert_eq!(tell_new(&dir, &told, &ask, &mut notify), Vec::<String>::new(), "the same release is not told again");
-        *newest_a.borrow_mut() = "v1.2.0";
+        *newest_a.borrow_mut() = "1.2.0";
         assert_eq!(tell_new(&dir, &told, &ask, &mut notify), ["tool-a: 1.2.0 is out (the recipe has 1.0.0)"]);
         assert_eq!(shown.len(), 2, "{shown:?}");
         fs::remove_dir_all(&dir).unwrap();

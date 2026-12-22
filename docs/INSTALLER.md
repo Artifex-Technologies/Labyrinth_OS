@@ -187,9 +187,10 @@ firmware's Secure Boot option is on.
   restore. Yggdrasil's INSTALLER.md, "Secure Boot", has the full list. Otherwise the log says why it was not set up and the
   system installs and starts as before. The Labyrinth stick itself is not signed with these keys: it starts only with Secure
   Boot off, so install with it off, or with the keys cleared.
-- **No TPM needed.** The firmware checks each unified kernel image whole: the kernel, its start-up image and its command line
-  under one signature, so a changed byte in any of them does not start. Under Secure Boot the image's stub ignores options a
-  menu entry passes, and the menu has no editor to pass them.
+- **No TPM needed.** The firmware checks each unified kernel image's file: the kernel, its start-up image and its command line
+  under one signature, so a changed byte in any of them does not start. Under Secure Boot the image's stub
+  (`labyrinth-boot-stub`) ignores options a menu entry passes, and the menu has no editor to pass them; it never takes a
+  start-up image, credentials or add-ons from outside the image ([HARDENING.md](HARDENING.md#the-start)).
 - **Updates keep it signed.** mkinitcpio's sbctl hook signs every image it builds once the keys exist; sbctl's own pacman hook
   signs the files in its list again when a package changes one (systemd-boot's program among them), and
   `systemd-boot-update.service` puts the signed copy on the EFI partition at the next start. The keeper signs the older
