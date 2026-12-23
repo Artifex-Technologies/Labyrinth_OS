@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Labyrinth OS</vendor>
+  <action id="org.labyrinth.hibernated">
+    <description>Check whether a disk belongs to a hibernated system</description>
+    <message>Authentication is required to check whether a disk belongs to a hibernated system</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <!-- It only reads, answers with one of four words, and is asked each time a disk is opened. -->
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/labyrinth-hibernated</annotate>
+  </action>
+</policyconfig>

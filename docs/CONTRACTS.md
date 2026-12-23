@@ -349,6 +349,63 @@ tell the other side.
   `/usr/local/lib/systemd/system/ctrl-alt-del.target`, `/usr/lib/systemd/system/labyrinth-ctrl-alt-del.service` and
   `/usr/lib/systemd/system-preset/50-labyrinth.preset` (keeps systemd's link of that name out of `/etc`).
 
+## Whether a disk belongs to a hibernated system (`labyrinth-hibernated`)
+
+- **What:** `pkexec /usr/bin/labyrinth-hibernated DEVICE`, before a disk is mounted. A hibernated system comes back with its file
+  systems as its memory knew them, and damages one whose files were changed in between; mounting for writing is enough. DEVICE is
+  a disk, a partition or an opened encrypted one, by its path in `/dev` or a link there (`/dev/disk/by-uuid/...`); any other
+  path is refused, since the answer would tell what is in a folder that is closed to whoever asks. The person at the computer needs no
+  password (`allow_active` of the polkit action `org.labyrinth.hibernated`, which names this program and no other); nobody else may.
+- **The answer:** with exit code 0, one word on the first line of the output, and for `image` and `unknown` the reason, in English,
+  on the second.
+  - `none`: a Labyrinth system is on it, and that is not hibernated. No other system was found that is hibernated and has it open.
+  - `image`: a hibernated system has it open. That is the system on it, whoever's it is, or one on another disk whose `/etc/fstab`
+    names it (a `/home` or `/boot` of its own). It must not be mounted: start that system and shut it down first. A read-only
+    mount is not harmless either: with a plain `ro` the kernel still writes the log of a btrfs, an xfs or an ext4 into it, and on
+    an ext4 it deletes, with `ro,noload` too, the files that were open when they were deleted.
+  - `unknown`: it cannot be said. Ask the person before it is mounted, with Cancel as the default. Among others:
+    - an encrypted disk (LUKS) and a part of an LVM or a RAID: open it, and ask about the device it opens as;
+    - while one of these on the same disk is not open, or a file system there cannot be mounted or read for the look: a system in it
+      may have DEVICE open. The same for an ext4 or xfs on any disk, when no loop device can be had to look at it through;
+    - where a hibernated system has a name in its `/etc/fstab` that holds only there or for one start (`/dev/mapper/home`, `/dev/sdb1`),
+      no disk has it now, and DEVICE may be meant;
+    - where a system is on DEVICE, or names it in its `/etc/fstab`, whose swap cannot be read, whoever's system it is;
+    - a whole disk that has partitions: ask about those.
+  - `other`: no Labyrinth system is on it (another distribution, Windows, only files), and no hibernated system was found that has
+    it open.
+
+  Any other exit code is no answer, and counts as `unknown`: 2 for something that is no disk, 126 and 127 from pkexec, 127 also
+  where `labyrinth-tools` is older than this program.
+- **How long:** nine seconds at most; `unknown` when a disk has not answered by then. Several may run at once. While one runs, it
+  has a btrfs mounted read-only at times, also one that is not DEVICE: the kernel may refuse another mount of that one then, which
+  works a moment later. Once the answer is there, nothing of it is mounted any more, but for a disk that did not answer. (Whoever
+  starts it can also halt it on purpose, and that disk is busy for as long.)
+- **A disk that is mounted already** is not mounted a second time for this, and the answer is `unknown`. So ask before the mount.
+  Where it is mounted for writing, that has changed it already. Where it is mounted read-only, unmount it and ask again before it
+  is mounted for writing.
+- **What it does not see**, so that `none` and `other` are no promise:
+  - a hibernated system in something that is not open (encrypted, LVM, RAID), or one that cannot be read, when that is on another
+    disk than DEVICE's;
+  - a hibernated system on another disk than DEVICE's when DEVICE can be unplugged: a USB stick wakes no other disk. A card in a
+    reader that is built in may not count as one that can be unplugged;
+  - a disk that the hibernated system had mounted without its fstab naming it, as a desktop does with a stick;
+  - a disk whose name in that fstab holds only in that system or for one start, when another disk has the name now: that one gets the
+    answer in its place;
+  - a hibernated system whose own file system is mounted for writing now: it counts as the running one;
+  - an image in a swap area that the system's fstab does not name;
+  - on an xfs, what the system wrote in the last half minute before it was hibernated, such as a line in its fstab: that is only in
+    the log then, which is not replayed;
+  - a system on another file system than btrfs, ext4 and xfs, one on btrfs that is in no subvolume `@`, and one on an ext4 or xfs that is
+    not at its top (OSTree);
+  - Windows, hibernated or shut down with its fast startup.
+- **What it does to a disk:** nothing. The file systems are mounted read-only without their log, an ext4 or xfs through a loop
+  device that takes no writes, where no other program sees it (a mount namespace of its own, so the mounts go when it ends, also
+  when it is killed). Of the system on it only its os-release, its fstab and the first page of its swap areas are read.
+- **Who uses it:** Yggdrasil's Minos, before it mounts a disk.
+- **Where:** `packages/tools/src/hibernated.rs`, `packages/tools/src/hibernation.rs` and
+  `packages/tools/polkit/org.labyrinth.hibernated.policy`, all in `labyrinth-tools`; `tests/test_hibernated.py`, and
+  `tests/test_hibernated.sh` with real file systems (it needs root).
+
 ## Labyrinth's boot files on systemd-boot (`labyrinth-install-bootfinish`, `labyrinth-rollback`, `labyrinth-rescue`)
 
 - **What:** on a system that starts through systemd-boot, besides the keeper's files above:

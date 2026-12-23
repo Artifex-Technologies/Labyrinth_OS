@@ -452,7 +452,8 @@ pub fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
     fstab
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
-        .map(|l| l.split_whitespace().map(unoctal).collect::<Vec<_>>())
+        // (blanks and tabs only, as mount(8) splits them: a label may hold another kind of space)
+        .map(|l| l.split([' ', '\t']).filter(|f| !f.is_empty()).map(unoctal).collect::<Vec<_>>())
         .filter(|f| f.len() >= 2)
 }
 
@@ -1009,6 +1010,7 @@ mod tests {
         assert_eq!(write_loader_conf(&root).unwrap(), t.p("efi/loader/loader.conf"));
         assert_eq!(fs::read_to_string(t.p("efi/loader/loader.conf")).unwrap(), loader_conf("labyrinth"), "replaced whole");
         assert_eq!(fstab_fields("a\\040b /x\\011y vfat\n").next().unwrap(), ["a b", "/x\ty", "vfat"]);
+        assert_eq!(fstab_fields("\tUUID=1\t/ \t btrfs\tsubvol=/@  0 0\n").next().unwrap(), ["UUID=1", "/", "btrfs", "subvol=/@", "0", "0"]);
     }
 
     #[test]

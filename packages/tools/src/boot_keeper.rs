@@ -647,17 +647,21 @@ pub fn root_device(cmdline: &str) -> Option<String> {
     device(cmdline.split_whitespace().filter_map(|w| w.strip_prefix("root=")).next_back()?)
 }
 
-/// The device that V names (UUID=, PARTUUID=, LABEL=, PARTLABEL= or a path), as udev names it.
+/// The device that V names (UUID=, PARTUUID=, LABEL=, PARTLABEL=, ID= or a path), as udev names it.
 pub fn device(v: &str) -> Option<String> {
-    let link = |dir: &str, v: &str| (!v.is_empty() && !v.contains('/')).then(|| format!("/dev/disk/{dir}/{}", udev_name(v)));
+    let link = |dir: &str, v: &str| (!v.is_empty()).then(|| format!("/dev/disk/{dir}/{}", udev_name(v)));
+    // (only a label may have a slash in it)
+    let id = |dir: &str, v: &str| link(dir, v).filter(|_| !v.contains('/'));
     if let Some(u) = v.strip_prefix("UUID=") {
-        link("by-uuid", u)
+        id("by-uuid", u)
     } else if let Some(u) = v.strip_prefix("PARTUUID=") {
-        link("by-partuuid", &u.to_ascii_lowercase())
+        id("by-partuuid", &u.to_ascii_lowercase())
     } else if let Some(l) = v.strip_prefix("LABEL=") {
         link("by-label", l)
     } else if let Some(l) = v.strip_prefix("PARTLABEL=") {
         link("by-partlabel", l)
+    } else if let Some(i) = v.strip_prefix("ID=") {
+        id("by-id", i)
     } else {
         v.starts_with("/dev/").then(|| v.to_string())
     }

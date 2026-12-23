@@ -1,0 +1,20 @@
+labyrinth-hibernated: whether writing to a disk would damage a hibernated system. It writes nothing to any disk.
+
+  labyrinth-hibernated DEVICE    DEVICE is a disk, a partition or an opened encrypted one, by its path in /dev or a link there; it
+                                 is asked about before it is mounted
+
+The answer is one word on the first line, and for the second and third of them why, on the second line:
+
+  none      it holds a Labyrinth system, and that is not hibernated
+  image     a hibernated system has it open: the system on it, or one on another disk whose /etc/fstab names it. Mounted for
+            writing, also only for a moment, it would be damaged once that system comes back; a read-only mount can write to it
+            too. Start that system and shut it down first
+  unknown   it cannot be said, as for an encrypted disk: open it, and ask about the device it opens as. Also while another
+            partition of the same disk is encrypted and not open, or cannot be looked at; when the swap of a system that uses it
+            cannot be read; when a disk does not answer within nine seconds; and for one that is mounted already
+  other     it holds no Labyrinth system, and no hibernated system was found that has it open
+
+What it does not see is in docs/CONTRACTS.md: a hibernated Windows, for one, and a system in an encrypted disk that is not open.
+
+The exit code is 0 with an answer and 2 without one. Needs root; the person at the computer may run it through pkexec without a
+password (org.labyrinth.hibernated).
