@@ -297,9 +297,12 @@ pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_re
     if (!aur.is_empty() || !built_here.is_empty()) && !installed.contains(&build_tools) && !repo.contains(&build_tools) {
         repo.push(build_tools);
     }
-    if !repo.is_empty() {
+    // what is built from the AUR is built against the system as it is now, and yay knows no package without the lists
+    if !repo.is_empty() || (fresh && !aur.is_empty()) {
         let quiet = if gui_sudo().is_some() { s(&["--noconfirm"]) } else { vec![] };
-        let (desc, verb) = if fresh {
+        let (desc, verb) = if repo.is_empty() {
+            ("fetch the package lists and update the system with pacman".into(), "-Syu")
+        } else if fresh {
             (format!("fetch the package lists, update the system and install {} package(s) with pacman", repo.len()), "-Syu")
         } else {
             (format!("install {} package(s) with pacman", repo.len()), "-S")
