@@ -21,6 +21,8 @@ ELSEWHERE = {
     # coreutils and sudo), so they are swapped in on purpose with pacman -S (docs/RUST_BASE.md)
     "labyrinth-findutils-rs": "swapped in by hand (pacman -S)",
     "labyrinth-diffutils-rs": "swapped in by hand (pacman -S)",
+    # Sarina's window needs two user units of Sarina's that no package ships yet; Agora offers it again with them (LAB-189)
+    "yggdrasil-sarina": "waits for Sarina's app host",
 }
 
 
