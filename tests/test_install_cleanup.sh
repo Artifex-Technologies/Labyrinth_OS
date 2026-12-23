@@ -65,12 +65,11 @@ mkroot() {  # $1 = list of kernel pkgbases
   ln -s /etc/systemd/user/labyrinth-live-screen-reader.service \
     "$r/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service"
   ln -s /usr/lib/systemd/user/yggdrasil-weather-record.timer "$r/etc/systemd/user/default.target.wants/yggdrasil-weather-record.timer"
-  # AppArmor's profiles compiled for the stick's kernel (scripts/image-apparmor-cache.sh), and its profiles themselves
-  mkdir -p "$r/var/cache/apparmor/0123abcd.0" "$r/etc/apparmor.d/force-complain"
-  printf 'policy {\n}\n' >"$r/var/cache/apparmor/0123abcd.0/.features"
-  printf 'compiled' >"$r/var/cache/apparmor/0123abcd.0/bin.ping"
+  # AppArmor's profiles, one in complain mode and one switched off
+  mkdir -p "$r/etc/apparmor.d/force-complain" "$r/etc/apparmor.d/disable"
   printf 'profile ping {\n}\n' >"$r/etc/apparmor.d/bin.ping"
   ln -s ../bin.ping "$r/etc/apparmor.d/force-complain/bin.ping"
+  ln -s ../znc "$r/etc/apparmor.d/disable/znc"
   for k in $1; do
     mkdir -p "$r/usr/lib/modules/6.99-$k"
     printf '%s\n' "$k" >"$r/usr/lib/modules/6.99-$k/pkgbase"
@@ -110,8 +109,7 @@ check "the Rescue entries' unit removed"  "[ ! -e $r/etc/systemd/system/labyrint
 check "the speech entry's helper removed" "[ ! -e $r/usr/local/bin/livecd-sound ] && [ ! -e $r/usr/local/share/livecd-sound ]"
 check "the live screen reader's unit and link removed" "[ ! -e $r/etc/systemd/user/labyrinth-live-screen-reader.service ] && [ ! -L $r/etc/systemd/user/xdg-desktop-autostart.target.wants/labyrinth-live-screen-reader.service ] && [ ! -e $r/etc/systemd/user/xdg-desktop-autostart.target.wants ]"
 check "other user units' links kept"     "[ -L $r/etc/systemd/user/default.target.wants/yggdrasil-weather-record.timer ]"
-check "the stick's compiled AppArmor profiles removed" "[ ! -e $r/var/cache/apparmor ]"
-check "AppArmor's profiles and force-complain links kept" "[ -f $r/etc/apparmor.d/bin.ping ] && [ -L $r/etc/apparmor.d/force-complain/bin.ping ]"
+check "AppArmor's profiles and Labyrinth's links kept" "[ -f $r/etc/apparmor.d/bin.ping ] && [ -L $r/etc/apparmor.d/force-complain/bin.ping ] && [ -L $r/etc/apparmor.d/disable/znc ]"
 check "desktop config seeded to skel"    "[ -f $r/etc/skel/.config/yggdrasil/appearance.conf ]"
 check "no LTS warning when LTS present"  "! grep -q WARNING <<<\"\$out\""
 rm -rf "$r"
