@@ -1,0 +1,74 @@
+# Maintainer: Labyrinth OS
+#
+# The program at the start of every unified kernel image (UKI) here: systemd's EFI stub with a small patch, so that a signed
+# image starts with the kernel, start-up image and command line inside it. systemd's own stub takes more, and no signature
+# covers it: a start-up image a menu entry names (`linux <image>` with `initrd <file>`, since systemd 261), credentials and
+# extension images beside the image or under loader/ on the EFI partition, and under Secure Boot still the SMBIOS word for
+# the command line; and it takes add-ons that any key in the firmware's db signed, Microsoft's too. Whoever can write the
+# unencrypted boot partition could so run their own program behind our signature, before the disk is unlocked
+# (docs/HARDENING.md, "The start").
+# mkinitcpio's presets name it (`--uefistub`) and labyrinth-boot-keeper builds the older versions' images with it
+# (packages/tools/src/boot.rs, STUB). scripts/vm/boot-stub.sh shows in a VM what it refuses and what systemd's takes.
+#
+# Built from the systemd release Arch ships (`_follows`: `labyrinth-publish-repo pins` compares pkgver with Arch's package, not
+# with systemd's newest release). A new one: pkgver, the checksum, pkgrel back to 1, then the VM script. The patch is applied
+# without fuzz, so a stub.c that changed around it stops the build; check() compares the result with the installed systemd's.
+
+pkgname=labyrinth-boot-stub
+pkgver=262.3
+pkgrel=1
+pkgdesc="systemd's EFI stub for unified kernel images, taking no start-up image, credentials or add-ons from outside the signed image"
+arch=('x86_64')
+url='https://systemd.io'
+license=('LGPL-2.1-or-later')
+# systemd: its own stub, for check()
+makedepends=('meson' 'gperf' 'python-jinja' 'python-pyelftools' 'libcap' 'util-linux-libs' 'libxcrypt' 'systemd')
+# !strip and !lto: an EFI program with its own compiler and linker options
+options=('!strip' '!lto' '!debug')
+_follows=systemd
+# the release tag's tarball (the v262.3 tag is signed by an upstream maintainer; GitHub showed it verified on 2026-12-22)
+source=("systemd-$pkgver.tar.gz::https://github.com/systemd/systemd/archive/refs/tags/v$pkgver.tar.gz"
+        'only-the-signed-image.patch')
+sha256sums=('38de09c2c225ba7c668ba766d5c5453445a9589db4ceb01a38ff8aa9fe7818b2'
+            'cb92b4fb08d636ef8abaac0d914a148f0dd1709bf3e9fe9a31d18db2b1546c81')
+
+prepare() {
+  cd "systemd-$pkgver"
+  patch -Np1 --fuzz=0 -i "$srcdir/only-the-signed-image.patch"
+}
+
+build() {
+  # everything that is on by itself off, the boot programs on; .sbat names this build
+  meson setup --auto-features=disabled "systemd-$pkgver" build \
+    -Dmode=release \
+    -Dbootloader=enabled \
+    -Dversion-tag="$pkgver-$pkgrel-labyrinth" \
+    -Dsbat-distro=labyrinth \
+    -Dsbat-distro-summary='Labyrinth OS' \
+    -Dsbat-distro-pkgname="$pkgname" \
+    -Dsbat-distro-version="$pkgver-$pkgrel" \
+    -Dsbat-distro-url='https://github.com/Artifex-Technologies/Labyrinth_OS'
+  ninja -C build src/boot/linuxx64.efi.stub
+}
+
+# The names of the places the patch cuts off are in systemd's stub and not in this one (UTF-16, as EFI programs hold them).
+# That they are in systemd's shows that the search finds them. The menu entry's start-up image and the SMBIOS word leave no such
+# name behind: those two, and that all of them work this way, are what scripts/vm/boot-stub.sh shows.
+check() {
+  python - build/src/boot/linuxx64.efi.stub /usr/lib/systemd/boot/efi/linuxx64.efi.stub "$pkgver-$pkgrel-labyrinth" <<'END'
+import sys
+ours, systemds = (open(f, "rb").read() for f in sys.argv[1:3])
+for place in ("\\loader\\addons", "\\loader\\credentials", "\\loader\\extensions", ".cred", ".addon.efi"):
+    name = place.encode("utf-16-le")
+    assert name in systemds, f"systemd's stub has no {place}: look at the patch again"
+    assert name not in ours, f"the stub still has {place}"
+assert ours[:2] == b"MZ" and sys.argv[3].encode() in ours, "not the stub of this build"
+END
+}
+
+package() {
+  # under /usr/lib/initcpio, which mkinitcpio's own pacman hook watches: an update of this stub builds the images again in the
+  # same transaction, once, as an update of systemd does with systemd's
+  install -Dm644 build/src/boot/linuxx64.efi.stub "$pkgdir/usr/lib/initcpio/labyrinth/linuxx64.efi.stub"
+  install -Dm644 "systemd-$pkgver/LICENSE.LGPL2.1" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.LGPL2.1"
+}

@@ -128,6 +128,10 @@ These need a built ISO, a VM or real hardware:
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a
      newer program, and `bootctl list` shows Windows' boot manager. Real Windows with BitLocker is a check on hardware.
 
+- **The images' stub**, after a new `labyrinth-boot-stub`: `scripts/vm/boot-stub.sh STUB` with the built stub says
+  `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
+  word from outside the signed image, this one none of them).
+
 - **Secure Boot set-up**, in a VM, once with an encrypted disk and once without. Not while a build runs, and never with a
   real TPM. systemd-boot needs no TPM for it, so one run is without `TPM=1`. Every start of the VM, in this order, with
   `SECBOOT=1` (and `TPM=1` or not, the same each time). The image leaves the set-up out, so in step 2 it is switched on in the
@@ -148,7 +152,7 @@ These need a built ISO, a VM or real hardware:
      `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sudo sbctl verify`
      shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
      signed, and each `/boot/vmlinuz-*` unsigned. From the start after it Secure Boot is on (OVMF turns it on once a platform
-     key exists; `bootctl status` says so), and systemd-boot, the image and the desktop start. A main image with one byte
+     key exists; `bootctl status` says so, and names the stub with `-labyrinth` at the end), and systemd-boot, the image and the desktop start. A main image with one byte
      changed does not start, and neither does a hand-written entry that names `/boot/vmlinuz-linux-cachyos`; an older version
      still starts. With a boot partition (the systemd-boot check's item 7: the EFI partition at `/efi`, the boot partition at
      `/boot`) the check, here and in steps 4 and 5, is `sudo env ESP_PATH=/boot sbctl verify`, and its first line must read

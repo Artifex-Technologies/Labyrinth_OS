@@ -22,7 +22,8 @@ url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')
 # snapper and snap-pac, its pacman hook: the snapshot before every update that labyrinth-rollback last-update and Settings >
 # Restore points go back to, and the root configuration labyrinth-install-bootfinish makes. Both are in every install's base
-# list; as dependencies here they also reach systems installed before snap-pac joined that list, with an ordinary update
+# list; as dependencies here they also reach systems installed before snap-pac joined that list, with an ordinary update.
+# labyrinth-boot-stub joins them in package()
 depends=('gcc-libs' 'glibc' 'nftables' 'systemd' 'snapper' 'snap-pac')
 optdepends=('heimdall-git: the malware scanner (heimdalld scan-files) the scan uses'
             'clamav: the signatures behind that scanner'
@@ -58,6 +59,9 @@ check() {
 }
 
 package() {
+  # the presets this package writes and labyrinth-boot-keeper build every unified kernel image with its stub. Here and not above,
+  # because makepkg wants everything above installed before it builds, and the build does not need it
+  depends+=('labyrinth-boot-stub')
   for b in labyrinth-scan-downloads labyrinth-quarantine labyrinth-appnet labyrinth-appnet-ask labyrinth-appnet-ask-agent labyrinth-launch labyrinth-apps \
            labyrinth-selfcheck ipconfig steam_playall labyrinth-first-components labyrinth-agent labyrinth-agent-rec \
            labyrinth-rollback labyrinth-rescue labyrinth-install-bootfinish labyrinth-install-cleanup labyrinth-agent-setup labyrinth-agent-window \
