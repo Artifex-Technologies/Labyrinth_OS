@@ -14,7 +14,7 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 | `boot_loader` | `systemd-boot`: the system starts through systemd-boot and unified kernel images (Yggdrasil's [INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "On systemd-boot") |
 | `cleanup` | `labyrinth-install-cleanup`, run inside the new system first (below) |
 | `finish` | `labyrinth-install-bootfinish`, the last checks (below) |
-| `kernel_options` | `quiet nvidia_drm.modeset=1 nvidia_drm.fbdev=1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf`: the kernel's messages kept off the screen, what NVIDIA's Wayland support needs, and AppArmor on ([HARDENING.md](HARDENING.md)). No `splash`: the boot screen owns that word and puts it in its own drop-in ([The installed system](#the-installed-system), "Kernel command line"), since a drop-in cannot take a word out of this line |
+| `kernel_options` | `quiet nvidia_drm.modeset=1 nvidia_drm.fbdev=1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.import_credentials=no systemd.imds=no systemd.gpt_auto=no`: the kernel's messages kept off the screen, what NVIDIA's Wayland support needs, AppArmor on, and no credentials or partitions taken from beside the start-up image ([HARDENING.md](HARDENING.md#the-kernel-command-line)). No `splash`: the boot screen owns that word and puts it in its own drop-in ([The installed system](#the-installed-system), "Kernel command line"), since a drop-in cannot take a word out of this line |
 | `secure_boot` | `no`: the install does not set Secure Boot up ([Secure Boot](#secure-boot), below) |
 | `groups` | the new account's groups, `kvm` among them, so virtual machines work |
 | `reserved_logins` | `heimdall` and `sarina`, which cannot be chosen as account names |
@@ -38,9 +38,10 @@ computer needs ([ARCHITECTURE.md](ARCHITECTURE.md#2-graphics)). The installer th
 a unified kernel image for every kernel), then enables the services, sets the firewall (incoming blocked, outgoing allowed)
 and zram, and sets the boot menu: `loader.conf` starts the `linux-cachyos` image by default, memtest86+ gets an entry when
 the installer copied it, and USB power saving goes off on the kernel command line (`/etc/cmdline.d/labyrinth-usb.conf`,
-for wireless keyboards and mice). Then hibernation (`/etc/cmdline.d/labyrinth-resume.conf`), one `mkinitcpio -P`, so every
-image carries those words, a check that each image's command line is the system's and that `loader.conf`'s default is
-there, the fresh-install snapshot, and `labyrinth-boot-keeper sync`, which gives that snapshot its entry in the menu.
+for wireless keyboards and mice). Then hibernation (`/etc/cmdline.d/labyrinth-resume.conf`, which says `noresume` when
+it was not set up), one `mkinitcpio -P`, so every image carries those words, a check that each image's command line is
+the system's and that `loader.conf`'s default is there, the fresh-install snapshot, and `labyrinth-boot-keeper sync`,
+which gives that snapshot its entry in the menu.
 `loader.conf` hides the menu (`timeout menu-hidden`). The install enables `labyrinth-boot-menu.service`, which with a unit in
 the start-up image shows the menu for 2 seconds after a start that did not reach the login screen
 ([below](#the-start-up-image)), and sets systemd-boot's one-shot timeout to 2 seconds (`bootctl set-timeout-oneshot 2`), so
@@ -55,7 +56,7 @@ fail; every other step may fail with a warning only.
 | Partitions | On a whole disk: a 2 GiB EFI partition (FAT) at `/boot`, which holds systemd-boot and every start-up image, and the rest for the system. Beside Windows: Windows' EFI partition kept as it is, at `/efi`, with systemd-boot's program added beside Windows' own, a new 1 GiB boot partition (XBOOTLDR, FAT) at `/boot` for the start-up images, and the system after it. Both are outside the encryption, mounted with `umask=0077` |
 | File system | Btrfs, `compress=zstd:1,noatime`, subvolumes `@`, `@home`, `@cache` (`/var/cache`) and `@log` (`/var/log`), so a snapshot of the system leaves caches and logs out |
 | Encryption | LUKS2 on the system partition, on by default. The start-up image opens it (`sd-encrypt`, from `/etc/crypttab`) with the password, typed once at its prompt in the keyboard layout chosen in the installer; that password's key slot (Argon2id) is the disk's only one, and there is no key file ([Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "The encrypted disk's key slots") |
-| Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` and `resume_offset=` on the kernel's command line; a third of the free space at most, else no hibernation |
+| Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` (the system's own disk, `/dev/mapper/labyrinth-root` when it is encrypted) and `resume_offset=` on the kernel's command line; a third of the free space at most, else there is none, and `noresume` is on the line ([below](#hibernation-later)). A swap partition is used only when the installer was given it, never because one is on the disk. Without the swap file an unencrypted system hibernates into that partition (`resume=` names it); an encrypted one does not, since its memory would lie there unencrypted |
 | Boot loader | systemd-boot, with one unified kernel image per kernel, `/boot/EFI/Linux/labyrinth-<kernel>.efi`: the kernel, its start-up image and its command line in one EFI program, signed when Secure Boot is set up. `loader.conf` (on the EFI partition) hides the menu (`timeout menu-hidden`), starts `labyrinth-linux-cachyos.efi` by default and has no editor (`editor no`). Hold the space bar while the computer starts to see the menu; after a start that did not reach the login screen it shows for 2 seconds ([below](#the-start-up-image)). It lists both kernels, the older versions, memtest86+, and Windows when its boot manager is on the same EFI partition |
 | Kernel command line | `/etc/kernel/cmdline`, the installer's (`kernel_options`, the root, `rw`), and the drop-ins in `/etc/cmdline.d` (Labyrinth's own: `labyrinth-usb.conf`, `labyrinth-resume.conf`; Yggdrasil's: `yggdrasil-bootscreen.conf`, which holds `splash plymouth.ignore-serial-consoles` for the animation and the picture (so a firmware serial console, which systemd-stub adds to the line, does not switch Plymouth to its text view) and `splash` for the messages, and is written when the boot screen is switched on in Settings > Appearance > Boot screen); mkinitcpio puts them together into each image |
 | Snapshots | snapper on `@`: hourly, and before and after every update (snap-pac, snapper's pacman hook). The two newest from before an update are the boot menu's older versions (the fresh-install snapshot fills in until there are two), each with its own kernel and start-up image (`labyrinth-boot-keeper`); one starts with the system as the snapshot holds it, read-only, and what it changes there is gone at the next start ([RESCUE.md](RESCUE.md)). `labyrinth-rollback last-update` makes the one before the last update the system |
@@ -65,6 +66,49 @@ fail; every other step may fail with a warning only.
 Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the root:
 updates leave their boot loader as it is, and `labyrinth-rescue`, `labyrinth-rollback` and `labyrinth-selfcheck
 --fix-apparmor` still repair, roll back and change them the GRUB way.
+
+### Hibernation later
+
+The install decides once whether the system can hibernate, by the free space, and Settings does not change it. Both ways below
+are for a system that starts through systemd-boot; one that keeps GRUB has its command line in `/etc/default/grub`, which
+neither of them changes.
+
+To set it up where the install did not (`/` on btrfs; no swap file is made on another file system), free three times the
+memory's size, then:
+
+```
+run0 labyrinth-install-bootfinish hibernation
+```
+
+It makes the swap file with its line in `/etc/fstab`, writes `resume=` and `resume_offset=` in the place of `noresume` and
+builds the images again. It changes nothing else, and nothing at all on a system that hibernates into its swap file already.
+A swap file that is there is taken as it is: when you made it anew by hand, for example after adding memory, run the command
+again, since the new one lies elsewhere on the disk. A system that hibernates into the swap partition picked in the installer
+gets the swap file in its place; restart it before you hibernate it again.
+
+An older version from before this may not notice that the system is hibernated, and using it then could damage your files. So
+shut the system down, do not hibernate it, before you start one from the boot menu.
+
+It stops, and says why, where hibernation cannot work or something is in the way:
+
+- **There is a `/swap` without a swap file that can be used.** Delete it first: `sudo swapoff /swap/swapfile` (it may say that
+  the file is not in use), then `sudo btrfs subvolume delete /swap`.
+- **`/etc/kernel/cmdline` or another file in `/etc/cmdline.d` has `resume=`, `noresume` or `nohibernate`.** These words are
+  yours and stay as they are.
+- **`root=` on the command line is neither `UUID=` nor `/dev/mapper/`**, the two forms the installer writes.
+- **An older version is running, or a rollback waits for the restart.** Start the system itself first.
+
+To switch it off by hand:
+
+```
+sudo swapoff /swap/swapfile
+sudo sed -i '\|^/swap/swapfile |d' /etc/fstab
+sudo btrfs subvolume delete /swap
+echo noresume | sudo tee /etc/cmdline.d/labyrinth-resume.conf
+sudo mkinitcpio -P
+```
+
+Both ways the images are signed again when the Secure Boot keys are there, and the change counts from the next start.
 
 ### The start-up image
 

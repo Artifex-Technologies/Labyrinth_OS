@@ -179,10 +179,14 @@ tell the other side.
     and `editor no`; `labyrinth-rescue` writes the same three lines when the file is missing or empty
     (`boot::write_loader_conf`, one function for both).
   - **The command line's drop-ins** in `/etc/cmdline.d`, each read by mkinitcpio after `/etc/kernel/cmdline`:
-    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=UUID=...` and `resume_offset=`,
-    when hibernation was set up), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P` once and checks
-    that every image's `.cmdline` is the merged line; `labyrinth-apparmor.conf` from `labyrinth-selfcheck --fix-apparmor`.
-    Another program that adds words writes a drop-in of its own name, then runs `mkinitcpio -P`.
+    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=`, the device of the line's
+    `root=`, and `resume_offset=` for the swap file, which it also adds to `/etc/fstab`; without that file, on an unencrypted system, `resume=` for the swap
+    partition in `/etc/fstab`; else `noresume`), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P`
+    once and checks that every image's `.cmdline` is the merged line. `labyrinth-install-bootfinish hibernation` writes the
+    second alone on a system in use, and leaves `resume=` or `noresume` in any other file as it is: beside another file's
+    `resume=` it removes its own.
+    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`. Another program that adds words writes a drop-in
+    of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
     installer copied memtest86+'s program from the medium.
   - **The hidden menu.** `loader.conf`'s `timeout menu-hidden` hides it, and systemd-boot's one-shot timeout

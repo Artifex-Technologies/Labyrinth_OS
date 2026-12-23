@@ -82,7 +82,9 @@ These need a built ISO, a VM or real hardware:
   the VM then starts the snapshot's system with the snapshot's own kernel (`uname -r`); the installed system has no
   `labyrinth-rescue.service`.
 - **A really hibernated system met by the stick** ([RESCUE.md](RESCUE.md#the-steps), step 3), in a VM installed with its swap
-  file for hibernation, once with an encrypted disk and once without:
+  file for hibernation, once with an encrypted disk and once without. `scripts/vm/run-iso.sh` switches off the restart by the
+  virtual chipset's watchdog; any other QEMU `q35` machine that hibernates needs the same `-global ICH9-LPC.noreboot=true`, or
+  it is reset within half a minute of coming back:
   1. With a text not saved in an open editor, `systemctl hibernate`, then start the stick's Rescue entry. Once the disk is open
      the rescue says that the system is hibernated and names `/swap/swapfile`; a no ends it with nothing changed. From the live
      desktop, with the disk open, `run0 labyrinth-rollback --device DEV last-update --yes` is refused too. Then start the disk:
@@ -125,6 +127,15 @@ These need a built ISO, a VM or real hardware:
   6. Hibernate, hold the space bar and start an older version: it says on the screen that the system is hibernated, and after
      ten seconds the computer restarts into the hibernated system. The same with the boot screen on (Settings > Appearance) and
      an older version from after the switch: install a package first, so that its `pre` snapshot has the boot screen.
+     `cat /proc/cmdline` has `systemd.import_credentials=no`, `systemd.imds=no`, `systemd.gpt_auto=no` and, encrypted,
+     `resume=/dev/mapper/labyrinth-root`; an older version has the first three words and `noresume`. Then on an install with too
+     little space for the swap file: `noresume` in the place of `resume=`, no Hibernate in the power menu, and a swap partition
+     added to the system's disk, which its fstab does not name, is not in `swapon --show` at the next start (on an install with
+     the swap file this shows nothing: systemd looks for no other swap when fstab names one). With one of Labyrinth's services
+     switched off and three times the memory free there, `run0 labyrinth-install-bootfinish hibernation` and a restart: it
+     hibernates and comes back, and the service is still off. Hibernate it and start an older version from before the command:
+     it restarts into the hibernated system too. On an unencrypted install on ext4 with a swap partition picked in the installer,
+     `resume=UUID=` names the partition, and the system hibernates into it and comes back.
   7. Beside a made-up Windows (a GPT disk with a 100 MB EFI partition holding `EFI/Microsoft/Boot/bootmgfw.efi` and an
      `EFI/BOOT/BOOTX64.EFI`, and an NTFS partition), encrypted and not: a 1 GiB boot partition at `/boot`, the EFI partition at
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a

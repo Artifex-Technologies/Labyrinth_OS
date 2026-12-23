@@ -132,7 +132,10 @@ if [[ ${SERIAL_LOG:-} == 1 ]]; then
 else
   SERIAL_ARGS=(-serial "unix:$OUT/ser.sock,server,nowait")
 fi
-ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACHINE" "${EXTRA[@]}"
+# The virtual chipset's watchdog timer must not restart the VM. q35 starts with the timer not halted, so the guest's driver
+# (iTCO_wdt) takes it for running and keeps setting it back every 15 s. After a resume from hibernation the timer is a new
+# machine's, set to about 2 s, and the VM would be reset within half a minute.
+ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACHINE" -global ICH9-LPC.noreboot=true "${EXTRA[@]}"
   -drive "if=pflash,format=raw,readonly=on,file=$FW/$CODE"
   -drive "if=pflash,format=raw,file=$VARS"
   "${DISK_ARGS[@]}"
