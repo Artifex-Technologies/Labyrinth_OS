@@ -182,6 +182,12 @@ path = "src/bin/labyrinth-boot-keeper.rs"
 name = "labyrinth-boot-generator"
 path = "src/bin/labyrinth-boot-generator.rs"
 
+# the running kernel's modules kept until the restart (src/kernel_modules.rs): run as root by four pacman hooks
+# (hooks/*-labyrinth-kernel-modules-*.hook) and at a start by labyrinth-kernel-modules.service
+[[bin]]
+name = "labyrinth-kernel-modules"
+path = "src/bin/labyrinth-kernel-modules.rs"
+
 [dependencies]
 libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }

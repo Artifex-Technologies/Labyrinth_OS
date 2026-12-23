@@ -116,7 +116,9 @@ These need a built ISO, a VM or real hardware:
   4. A kernel update rebuilds both images (signed, with Secure Boot set up), and snap-pac's `pre` snapshot gets an entry per
      kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
      newest pre/post pair removes its entries and `/boot/snapshots/<n>` with no other step. An older version starts with its own
-     kernel and modules, its root read-only under an overlay.
+     kernel and modules, its root read-only under an overlay. Between the kernel update and the restart a driver that was not
+     loaded still loads (`sudo modprobe ntfs3`) and `/run/labyrinth-kernel-replaced` holds the running kernel's version; after
+     the restart neither that file nor the old version's folder in `/usr/lib/modules` is there.
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
      and again after `labyrinth-rollback undo`, `/boot/vmlinuz-<kernel>` is each time the running system's kernel, and `undo`
      brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,

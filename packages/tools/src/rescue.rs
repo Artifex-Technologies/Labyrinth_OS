@@ -2036,6 +2036,17 @@ mod tests {
         assert!(!f.log.iter().any(|l| l.contains("/boot/vmlinuz-linux-cachyos-lts")), "its own kernel's copy stays");
     }
 
+    /// A system repaired before the restart that finishes a kernel update, with Arch's kernel-modules-hook: the old version's
+    /// folder, which by name comes last, is not the kernel its copy in /boot is written from.
+    #[test]
+    fn the_kernel_copy_is_the_installed_kernel_s() {
+        let t = crate::testutil::TempDir::new();
+        let root = t.p("root");
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.9-1-cachyos"), ("linux-cachyos", "6.18.10-1-cachyos")]);
+        boot::test_installed(&root, "linux-cachyos", "6.18.10-1-cachyos");
+        assert_eq!(Real.kernels(&root), [("linux-cachyos".to_string(), "6.18.10-1-cachyos".to_string())]);
+    }
+
     /// A loader.conf that holds nothing (a damaged FAT file system can leave it so) would leave systemd-boot on its own defaults,
     /// the command-line editor among them: it is written again, as a missing one is.
     #[test]
