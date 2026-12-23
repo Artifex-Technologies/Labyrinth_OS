@@ -888,15 +888,20 @@ mod tests {
 
     #[test]
     fn stop_ends_a_speaking_process_and_removes_the_pid_file() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
         let d = std::env::temp_dir().join(format!("sarina-stop-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let mut c = Command::new("bash").args(["-c", "exec -a labyrinth-sarina-speak sleep 30"]).spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut c = Command::new("sleep").arg0("labyrinth-sarina-speak").arg("30").spawn().unwrap();
+        // for a moment more /proc has the words of the program that started it, or none
+        let started = std::time::Instant::now();
+        while !std::fs::read(format!("/proc/{}/cmdline", c.id())).unwrap().starts_with(b"labyrinth-sarina-speak") {
+            assert!(started.elapsed().as_secs() < 20, "it never started");
+            std::thread::yield_now();
+        }
         let pf = d.join("speaking.pid").to_string_lossy().into_owned();
         std::fs::write(&pf, format!("{}\n", c.id())).unwrap();
         let s = Speak { dir: String::new(), run: d.to_string_lossy().into_owned(), pidfile: pf.clone(), to: String::new() };
         s.stop();
-        use std::os::unix::process::ExitStatusExt;
         assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
         assert!(!sh::exists(&pf));
         // a pid file naming another program: left running, the file removed
