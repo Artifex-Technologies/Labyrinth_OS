@@ -1,0 +1,13 @@
+# Files in /etc that Labyrinth's image writes over another package's, which no update replaces: one that is still as an earlier
+# image wrote it becomes today's (src/etc_refresh.rs). yggdrasil-lock brings the program the login screen's file starts.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = labyrinth-tools
+Target = yggdrasil-lock
+
+[Action]
+Description = Bringing Labyrinth's unchanged settings files up to date...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-etc-refresh
