@@ -1,0 +1,21 @@
+# The work behind the password box at the first sign-in: labyrinth-first-components (the user's part) has it started. A service
+# of the system and not of the session, because its first run updates the whole system, and a sign-out must not end that
+# half-way. A restart is held back while pacman changes packages (labyrinth-package-hold@.service), but not during the download.
+[Unit]
+Description=Labyrinth: install the optional parts chosen in the installer
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+ConditionFileNotEmpty=/var/lib/labyrinth/first-login-components.json
+# `systemctl isolate` must not end an update half-way
+IgnoreOnIsolate=yes
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/labyrinth-first-components install
+# a restart during the download: pacman lets go of its lock on SIGINT and leaves it behind on SIGTERM
+KillSignal=SIGINT
+# one program killed for its memory (a driver's build in a hook) must not end the update around it
+OOMPolicy=continue
+# how far it is, for the bar (src/package_hold.rs); the hold's unit uses the folder too, so no unit removes it
+RuntimeDirectory=labyrinth-update
+RuntimeDirectoryPreserve=yes
+ExecStopPost=-/usr/bin/rm -f /run/labyrinth-update/state.json

@@ -49,7 +49,7 @@ tell the other side.
 ## Integration files for the desktop
 
 - **What:** `/usr/share/yggdrasil/integrations/labyrinth-*.conf` (app rules, branding, installer, packages, recovery, report,
-  security):
+  security, update):
   how Yggdrasil's panel, Settings, Agora and installer show and drive Labyrinth's parts, in the format Yggdrasil defines. The
   report file names where Settings > About > Report a problem sends a report (support@artifextech.sh, or a GitHub issue on
   this repository for someone with an account) and adds Labyrinth's self-check and package list to it.
@@ -192,6 +192,37 @@ tell the other side.
   `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction); their sources in
   `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its
   docs/CONTRACTS.md, "systemd-boot installs".
+
+## The hold while packages change (`labyrinth-package-hold`)
+
+- **What:** from before pacman changes the first package until its process has ended (also killed), logind refuses a restart, a
+  shutdown and sleep. For another program that uses pacman's library and goes on running, until it has let go of pacman's
+  lock. The hold is a logind inhibitor of root's, however pacman was started, as `ListInhibitors` gives it: what
+  `shutdown:sleep:handle-lid-switch`, mode `block`, who `Software update`, why
+  `Programs are being installed, updated or removed. Switching off now can leave this computer unable to start.` logind
+  answers `Reboot`, `PowerOff`, `Suspend` and `Hibernate` with `org.freedesktop.login1.BlockedByInhibitorLock`, for root too;
+  the skip-inhibitors flag of the `...WithFlags` calls passes it: for `systemctl reboot -i` with an administrator's password,
+  and for UPower without one when the battery is empty (its own polkit rule). A restart that was planned before
+  (`shutdown -r 23:00`) is cancelled when the hold begins, since logind would not ask the hold when its time comes; logind
+  plans no new one meanwhile. Ctrl+Alt+Del on a text screen asks logind too (`ctrl-alt-del.target` of
+  `labyrinth-system-files`; systemd's own restarts at once), except seven times within two seconds, which systemd takes for an
+  emergency.
+  logind does not hold a sign-out. It ends a pacman started in the session, and in the middle of an update of the graphics
+  libraries the login screen cannot start (when the hold ends it is started again if systemd gave it up): a desktop looks for
+  the hold before it signs out, also when a restart comes after that.
+  Meanwhile `/run/labyrinth-update/state.json` says how far pacman is: a JSON object with `packages` (how many this
+  transaction changes) and `done` (how many of them it has; missing when that is not known), both whole numbers, and with the
+  other keys of a bar item's file (Yggdrasil's docs/INTEGRATIONS.md, `bar-item`). Only logind says whether there is a hold: the
+  file may be missing for a moment between two transactions, and it is there without a hold, without `packages`, while the
+  first sign-in's update downloads.
+- **Who uses it:** Yggdrasil: its power menu, sign-out and idle programs know the hold by its who, and the top bar shows the
+  file through `labyrinth-update.conf`.
+- **Where:** `packages/tools/src/package_hold.rs`; on a system, from `labyrinth-tools`: `/usr/bin/labyrinth-package-hold`,
+  `/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook` (`begin`; it never stops pacman, and does nothing where systemd is
+  not running) and `labyrinth-package-hold@PID-COUNT.service` (`wait`); from `labyrinth-system-files`:
+  `/usr/share/yggdrasil/integrations/labyrinth-update.conf`,
+  `/usr/local/lib/systemd/system/ctrl-alt-del.target`, `/usr/lib/systemd/system/labyrinth-ctrl-alt-del.service` and
+  `/usr/lib/systemd/system-preset/50-labyrinth.preset` (keeps systemd's link of that name out of `/etc`).
 
 ## Labyrinth's boot files on systemd-boot (`labyrinth-install-bootfinish`, `labyrinth-rollback`, `labyrinth-rescue`)
 

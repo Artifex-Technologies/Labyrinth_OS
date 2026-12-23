@@ -21,7 +21,7 @@ use crate::py::{self, Crash, Map, Value, R};
 
 pub const DOC: &str = include_str!("doc/labyrinth-apps.txt");
 
-fn manifest() -> String {
+pub(crate) fn manifest() -> String {
     py::env_get("LABYRINTH_COMPONENTS", "/usr/share/labyrinth/components.json")
 }
 
@@ -353,7 +353,7 @@ fn this_program() -> String {
 }
 
 /// The components' names, for a step's line.
-fn names(ids: &[String], m: &Manifest) -> R<String> {
+pub(crate) fn names(ids: &[String], m: &Manifest) -> R<String> {
     let mut v: Vec<String> = vec![];
     for i in ids {
         v.push(name_of(m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))))?)?);

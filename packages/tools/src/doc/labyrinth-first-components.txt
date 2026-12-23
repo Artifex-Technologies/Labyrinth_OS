@@ -1,7 +1,14 @@
-labyrinth-first-components: at the first login after installing, installs the optional parts chosen in the installer that
-the installer medium did not carry (Sarina, Heimdall...). The installer leaves their component ids in
-/var/lib/labyrinth/first-login-components.json, owned by the new user; this runs at sign-in and whenever the computer comes
-online (labyrinth-first-components.service, started by graphical-session.target and Yggdrasil's yggdrasil-online.target), says
-what it is doing in notifications, and installs them with labyrinth-apps through Agora's password box (they are built or
-fetched, so they need the internet). When everything is in, the file is removed; when an install fails it is not tried again
-until the next login, and Agora can install them at any time.
+labyrinth-first-components: after installing, installs the optional parts chosen in the installer that the installer medium
+did not carry (Sarina, Heimdall...). The installer leaves their component ids in
+/var/lib/labyrinth/first-login-components.json, owned by the new user.
+
+  labyrinth-first-components            in the user's session, at sign-in and whenever the computer comes online
+                                        (labyrinth-first-components.service): has the password asked, says what is
+                                        happening in notifications, and installs what has to be built
+  labyrinth-first-components start      as root (the password box runs it): starts labyrinth-first-install.service
+  labyrinth-first-components install    as root, in that service: updates the system, and installs everything that needs no
+                                        build
+
+The service goes on when the user signs out. When everything is in, the list goes; when something fails it is not tried again
+until the next sign-in, and Agora can install the parts at any time. The service's log: journalctl -u
+labyrinth-first-install. What is built in the session has its log in ~/.local/state/labyrinth/first-components.log.

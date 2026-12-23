@@ -1,0 +1,10 @@
+# Ctrl+Alt+Del on a text screen: the restart goes through logind, which refuses it while pacman changes packages
+# (labyrinth-package-hold). systemd's own unit of this name, a link to reboot.target, restarts without asking anyone: at a screen
+# that went black in the middle of an update, that leaves a computer without a kernel. Seven presses within two seconds still
+# restart at once. Here and not in /etc: a mask of this unit there (`systemctl mask`) stays the owner's, and is no file conflict.
+[Unit]
+Description=Restart asked for with Ctrl+Alt+Del
+Wants=labyrinth-ctrl-alt-del.service
+# no conflict with the restart it asks for, and there again for the next press
+DefaultDependencies=no
+StopWhenUnneeded=yes

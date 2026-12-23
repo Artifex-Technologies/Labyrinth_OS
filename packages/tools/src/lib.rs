@@ -36,6 +36,7 @@
 //!   rea              labyrinth-rea, labyrinth-rea-setup   REA in a sandbox, and its installation
 //!   small            labyrinth-claude-code, labyrinth-install, labyrinth-notify-activate
 //!   os_release       labyrinth-os-release          the system version in /etc/os-release (from the package's scriptlet)
+//!   package_hold     labyrinth-package-hold        no restart, shutdown or sleep while pacman changes packages (hook, service)
 //!   bt_privacy       labyrinth-bluetooth-privacy   Bluetooth address privacy on in BlueZ's main.conf (scriptlet and hook)
 //!   fwupd_secure_boot labyrinth-fwupd-secure-boot  fwupd's EFI program signed with the Secure Boot keys (pacman hooks)
 //!   boot_keeper      labyrinth-boot-keeper, labyrinth-boot-generator   the boot menu's older versions on systemd-boot, the
@@ -72,6 +73,7 @@ pub mod kernel_modules;
 pub mod launch;
 pub mod lookalike;
 pub mod os_release;
+pub mod package_hold;
 pub mod playall;
 pub mod py;
 pub mod pycompat;

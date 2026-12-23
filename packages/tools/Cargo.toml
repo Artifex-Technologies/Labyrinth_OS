@@ -181,6 +181,10 @@ path = "src/bin/labyrinth-fwupd-secure-boot.rs"
 name = "labyrinth-boot-keeper"
 path = "src/bin/labyrinth-boot-keeper.rs"
 
+[[bin]]
+name = "labyrinth-package-hold"
+path = "src/bin/labyrinth-package-hold.rs"
+
 # a systemd generator (installed in /usr/lib/systemd/system-generators): /boot and /efi read-only in an older version
 [[bin]]
 name = "labyrinth-boot-generator"

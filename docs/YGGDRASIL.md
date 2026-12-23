@@ -21,7 +21,7 @@ distress password page only when that helper is installed.
   publishes them in `[labyrinth]`; `labyrinth-publish-repo build` builds them from a checkout next to this one
   (`../Yggdrasil`, or `YGGDRASIL_DIR`).
 - Labyrinth's parts plug into the desktop through the integration files in `/usr/share/yggdrasil/integrations`
-  (`labyrinth-*.conf`: app rules, branding, installer, packages, recovery, report, security), owned by
+  (`labyrinth-*.conf`: app rules, branding, installer, packages, recovery, report, security, update), owned by
   `labyrinth-system-files` ([CONTRACTS.md](CONTRACTS.md#integration-files-for-the-desktop)).
 - **Icons:** the system's icon pack is **Liki** (`liki-icon-theme`, in the Yggdrasil repository:
   [LIKI.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/LIKI.md)).

@@ -1,0 +1,10 @@
+# Started by /usr/local/lib/systemd/system/ctrl-alt-del.target.
+[Unit]
+Description=Labyrinth: the restart asked for with Ctrl+Alt+Del, through logind
+DefaultDependencies=no
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/systemctl reboot
+# logind said no: not a failed unit
+SuccessExitStatus=1

@@ -1,0 +1,14 @@
+labyrinth-package-hold: no restart, shutdown or sleep while pacman changes packages.
+
+  labyrinth-package-hold begin           from the pacman hook 01-labyrinth-package-hold.hook, with the
+                                         names of the packages on standard input
+  labyrinth-package-hold wait PID-COUNT  in labyrinth-package-hold@PID-COUNT.service: until that pacman
+                                         is done (COUNT: how many packages it changes)
+
+A restart in the middle of an update can leave a computer without a kernel. So however pacman was
+started (a terminal, Agora, the first sign-in, a timer), the hook has logind refuse a restart, a
+shutdown and sleep from before the first package changes until pacman's process has ended, also when it
+was killed. A restart planned before (shutdown -r 23:00) is cancelled. `systemd-inhibit --list` shows
+the hold as "Software update"; `systemctl reboot -i` restarts all the same, with an administrator's
+password. The top bar shows how far the update is, from /run/labyrinth-update/state.json. A login screen
+that could not start meanwhile is started at the end. pacman goes on when any of this fails.
