@@ -4,7 +4,7 @@
 
 [![checks](https://github.com/Artifex-Technologies/Labyrinth_OS/actions/workflows/checks.yml/badge.svg)](https://github.com/Artifex-Technologies/Labyrinth_OS/actions/workflows/checks.yml)
 [![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
-[![Download ISO 1.0.0](https://img.shields.io/badge/Download-ISO%201.0.0%20%C2%B7%204.1%20GB-6d4aff?logo=protondrive&logoColor=white)](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY)
+[![Download ISO 1.1.0](https://img.shields.io/badge/Download-ISO%201.1.0%20%C2%B7%204.1%20GB-6d4aff?logo=protondrive&logoColor=white)](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY)
 
 **Labyrinth OS** is a privacy- and security-first Linux distribution based on CachyOS, made for everyday use and for games. Its
 desktop is **[Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil)**, written in Rust on its own compositor (on
@@ -21,20 +21,27 @@ with Yggdrasil's `scripts/screenshots.sh` on its headless compositor, with a mad
 
 ## Download
 
-Labyrinth OS 1.0.0 (the full image, 4.1 GB): [download from Proton Drive](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY).
-Check the file before writing it to a stick; in the folder you saved it to, run:
+Labyrinth OS 1.1.0 (the full image, 4.1 GB): [download from Proton Drive](https://drive.proton.me/urls/QEY6J9VJX0#PoFXlgaU8eqY).
+Take `labyrinth-full-1.1.0-2026.12.16-x86_64.iso` and check it before writing it to a stick. Its SHA-256 is
 
 ```
-echo "751656e9c58db93d5242db630aeda2f2a08b5a682e069e97ee29e350f1361f0a  labyrinth-full-1.0.0-2026.12.06-x86_64.iso" | sha256sum -c
+ff910760c1009a270794c1d489b08d436e577a3edd7645ffa61e2220dfd9fd7d
 ```
 
-It prints `OK` when the file is whole.
+In the folder you saved it to, this prints the file's own, and the two must be the same (capital letters do not matter):
+
+- **Windows** (PowerShell): `Get-FileHash labyrinth-full-1.1.0-2026.12.16-x86_64.iso`
+- **macOS**: `shasum -a 256 labyrinth-full-1.1.0-2026.12.16-x86_64.iso`
+- **Linux**: `sha256sum labyrinth-full-1.1.0-2026.12.16-x86_64.iso`
 
 ## Installing
 
 Write the ISO to a USB stick of 8 GB or more, start the computer from it in UEFI mode with Secure Boot off, and try Labyrinth
 live; the installer is on the desktop. [docs/FIRST_BOOT.md](docs/FIRST_BOOT.md) has every step, from flashing the stick on
 Windows to what to check after the first start.
+
+After the first sign-in, update once in a terminal with `run0 pacman -Syu` and restart. The image is older than the packages,
+and on it Settings and Agora can say that everything is up to date when it is not; the update repairs that.
 
 Labyrinth installs with Yggdrasil's installer: language, appearance, network, keyboard, time zone, disk (erase it, or install
 beside Windows), account, browsers and optional software. The system partition is encrypted by default. Every page, with its
