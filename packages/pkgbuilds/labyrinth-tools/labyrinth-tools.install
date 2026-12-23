@@ -7,8 +7,8 @@
 # under [General] in /etc/bluetooth/main.conf, only on Labyrinth and only when no Privacy line is there. Nothing is restarted:
 # it applies at the next boot. The package's pacman hook runs it again after bluez is installed or updated.
 #
-# The image of 1.0.0 had labyrinth-distress's polkit file without that package. pacman installs no package over a file that no
-# package owns, so the file goes while the package's program is not there; the package brings it again.
+# An install from before 2026-11-20 has labyrinth-distress's polkit file without that package. pacman installs no package over a
+# file that no package owns, so the file goes while the package's program is not there; the package brings it again.
 
 post_install() {
   usr/bin/labyrinth-os-release "$1" || true

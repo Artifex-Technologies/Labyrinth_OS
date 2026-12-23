@@ -1170,26 +1170,45 @@ fn numbers(dir: &str) -> Vec<String> {
     nums
 }
 
-/// The snapshot taken right before the last update: the newest of snapper's kind "pre" (snap-pac, snapper's pacman hook on
-/// every install, takes one before every package transaction), from the snapshots' (number, kind) in ascending order.
-pub fn last_pre(snaps: &[(String, String)]) -> Option<&str> {
-    snaps.iter().rev().find(|(_, kind)| kind == "pre").map(|(n, _)| n.as_str())
+/// Whether a command line is pacman's update of the whole system: -S with -u, in one word or several, or their long names (a prefix
+/// that names only them will do: snap-pac cuts the line, and pacman takes one too).
+fn updates_all(command: &str) -> bool {
+    let is = |word: &str, long: &str, least: &str| word.starts_with(least) && long.starts_with(word);
+    let (mut sync, mut all) = (false, false);
+    for word in command.split_whitespace().skip(1).take_while(|w| *w != "--") {
+        let short = word.starts_with('-') && !word.starts_with("--");
+        sync |= short && word.contains('S') || is(word, "--sync", "--syn");
+        all |= short && word.contains('u') || is(word, "--sysupgrade", "--sysu");
+    }
+    sync && all
 }
 
-/// `last-update`: the number of the snapshot from before the last update (the rollback then says its date and description
-/// and asks, as for a number given by hand).
+/// The snapshot in a collection to go back to for the last update, and whether it is from right before one. snap-pac, snapper's
+/// pacman hook on every install, takes one of the kind "pre" before every package transaction and describes it with pacman's
+/// command line: the newest one of an update of the whole system, and only without any the newest of them all.
+pub fn last_pre(dir: &str) -> Option<(String, bool)> {
+    let says = |n: &String, tag: &str| xml(&format!("{dir}/{n}/info.xml"), tag);
+    let pre: Vec<String> = numbers(dir).into_iter().rev().filter(|n| says(n, "type") == "pre").collect();
+    let update = pre.iter().find(|n| updates_all(&says(n, "description")));
+    update.or(pre.first()).map(|n| (n.clone(), update.is_some()))
+}
+
+/// `last-update`: the number of the snapshot from before the last update, said with what it is (the rollback then says its date and
+/// description and asks, as for a number given by hand).
 /// The partition is unmounted again: the rollback mounts it the way it needs.
 fn before_last_update(st: &mut St) -> Res<String> {
     mount_top(st, "ro")?;
-    let dir = format!("{}/@/.snapshots", st.top);
-    let snaps: Vec<(String, String)> =
-        numbers(&dir).into_iter().map(|n| (n.clone(), xml(&format!("{dir}/{n}/info.xml"), "type"))).collect();
-    let n = last_pre(&snaps).map(str::to_string);
+    let found = last_pre(&format!("{}/@/.snapshots", st.top));
     unmount_top(st);
-    match n {
-        Some(n) => Ok(n),
-        None => die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list)", st.device)),
-    }
+    let Some((n, update)) = found else {
+        return die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list)", st.device));
+    };
+    say(&if update {
+        format!("Snapshot {n} is from right before the last update of the whole system.")
+    } else {
+        format!("No snapshot is from before an update of the whole system. Snapshot {n} is the newest one from before a change of the packages.")
+    });
+    Ok(n)
 }
 
 fn list(st: &mut St) -> Res<()> {
@@ -1429,15 +1448,70 @@ mod tests {
         assert_eq!(xml(&t.p("none"), "d"), "");
     }
 
+    /// A snapshot collection as snapper keeps it: (number, kind, description) each.
+    fn collection(snaps: &[(&str, &str, &str)]) -> crate::testutil::TempDir {
+        let t = crate::testutil::TempDir::new();
+        for (n, kind, description) in snaps {
+            fs::create_dir_all(t.p(&format!("{n}/snapshot"))).unwrap();
+            let info = format!(
+                "<?xml version=\"1.0\"?>\n<snapshot>\n  <type>{kind}</type>\n  <num>{n}</num>\n  <date>2026-12-20 18:00:01</date>\n  \
+                 <description>{description}</description>\n  <cleanup>number</cleanup>\n</snapshot>\n"
+            );
+            fs::write(t.p(&format!("{n}/info.xml")), info).unwrap();
+        }
+        t
+    }
+
     #[test]
     fn the_snapshot_from_before_the_last_update() {
-        let s = |v: &[(&str, &str)]| v.iter().map(|(n, k)| (n.to_string(), k.to_string())).collect::<Vec<_>>();
-        assert_eq!(
-            last_pre(&s(&[("1", "single"), ("7", "pre"), ("8", "post"), ("9", "pre"), ("10", "post"), ("11", "single")])),
-            Some("9")
-        );
-        assert_eq!(last_pre(&s(&[("1", "single"), ("2", "")])), None);
-        assert_eq!(last_pre(&[]), None);
+        let last = |snaps: &[(&str, &str, &str)]| last_pre(&collection(snaps).p(""));
+        let update = "pacman -Syu --noconfirm --config /etc/pacman.conf --";
+        let hour = ("1", "single", "timeline");
+        // the update, what came to the system with it, and an app: each a transaction of its own
+        let mut snaps =
+            vec![hour, ("7", "pre", update), ("8", "post", "mesa systemd"), ("9", "pre", "pacman -S --needed --noconfirm gparted")];
+        assert_eq!(last(&snaps), Some(("7".into(), true)));
+        snaps.extend([("10", "post", "gparted"), ("11", "single", update), ("12", "pre", "pacman -Rs krita"), ("13", "post", "krita")]);
+        assert_eq!(last(&snaps), Some(("7".into(), true)));
+        snaps.push(("20", "pre", "pacman -Syu"));
+        assert_eq!(last(&snaps), Some(("20".into(), true)), "the newest update, by number");
+        // none from before an update: the newest from before any change, and it says so
+        assert_eq!(last(&[hour, ("7", "pre", "pacman -S krita"), ("9", "pre", "before NVIDIA drivers")]), Some(("9".into(), false)));
+        assert_eq!(last(&[hour, ("2", "", "")]), None);
+        assert_eq!(last(&[]), None);
+    }
+
+    #[test]
+    fn an_update_of_the_whole_system_by_its_command_line() {
+        // snap-pac cuts the line to 72 characters
+        let cut = &"pacman --sync --refresh --noconfirm --config /etc/pacman.conf --sysupgrade --needed"[..72];
+        assert!(cut.ends_with(" --sysupgra"), "{cut}");
+        for yes in [
+            "pacman -Syu",
+            "/usr/bin/pacman -Su krita",
+            "pacman -Syyuu --noconfirm",
+            "pacman --noconfirm -uyS",
+            "pacman -Syu --noconfirm --config /etc/pacman.conf --", // Agora's
+            "pacman -S -y -u --config /etc/pacman.conf --",         // yay's
+            "pacman --sync --refresh --sysupgrade",
+            cut,
+        ] {
+            assert!(updates_all(yes), "{yes}");
+        }
+        for no in [
+            "pacman -S --needed --noconfirm uucp",
+            "pacman -Sy uucp",
+            "pacman -Rsu krita",
+            "pacman -U --config /etc/pacman.conf -- /home/me/.cache/yay/x/x-1-1-x86_64.pkg.tar.zst",
+            "pacman -S --sysroot /mnt krita",
+            "pacman -S -- -u",
+            "-Syu",
+            "pacman",
+            "before NVIDIA drivers",
+            "",
+        ] {
+            assert!(!updates_all(no), "{no}");
+        }
     }
 
     #[test]

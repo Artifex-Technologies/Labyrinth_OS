@@ -102,6 +102,7 @@ pass "refuses a snapshot that does not exist"
 
 out=$(T last-update --dry-run) || fail "last-update --dry-run: $out"
 grep -q "Dry run: nothing was changed" <<<"$out" || fail "last-update --dry-run: $out"
+grep -q "Snapshot 2 is the newest one from before a change of the packages" <<<"$out" || fail "last-update says which one: $out"
 left=$(findmnt -rn -S "$LOOP" -o TARGET || true)
 if [[ -n $left ]]; then xargs -r -d '\n' $SUDO umount <<<"$left"; fail "last-update left the partition mounted at $left"; fi
 pass "last-update finds the snapshot from before the update and leaves nothing mounted"

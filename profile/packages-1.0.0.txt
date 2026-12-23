@@ -1,6 +1,9 @@
-# The names that stand in the base list (profile/packages.base) without a break since Labyrinth OS 1.0.0 (tag v1.0.0): every
-# system has them from its install. tests/test_joined.py compares: any other name of the base list has a line in
-# profile/joined.txt. No name is ever added here; one that leaves the base list leaves this file too.
+# The part of the base list (packages.base) that every install has had since Labyrinth OS 1.0.0: in the list without a break since
+# its tag (v1.0.0, 2026-11-11), so also on the image given out as 1.0.0 (built 2026-12-06). A system that lacks one of these had
+# it removed, or was set up without that part, and `labyrinth-apps joined` prints nothing whose install would bring it
+# (docs/PACKAGE_REPO.md). tests/test_joined.py compares: any other name of the base list has a line in joined.txt. No name is ever
+# added here, and one that leaves the base list leaves this file too.
+
 7zip
 alsa-ucm-conf
 amd-ucode
@@ -114,3 +117,8 @@ yggdrasil-spell-packs
 yggdrasil-taskmanager
 yggdrasil-theme
 zram-generator
+
+# in the base list under another name now, which the line in joined.txt gives
+saga-md
+yggdrasil-session
+yggdrasil-xmove

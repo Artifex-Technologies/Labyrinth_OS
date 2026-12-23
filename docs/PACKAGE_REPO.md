@@ -32,27 +32,43 @@ findutils and diffutils in Rust, which are swapped in by hand) are listed in it 
 An update brings newer versions of the packages a system has. It brings no package that is new to the system, unless an
 installed one needs it or it takes an installed one's place. So an app that joins `profile/packages.base` is on every install
 from that day on, and `pacman -Syu` alone never brings it to a system installed before. `profile/joined.txt` says what those
-systems still get: one line for each package that joined the base list since 1.0.0, with the date, the name and its earlier
-names (the packages it replaced). `tests/test_joined.py` fails when a package joins the base list without a line there.
+systems still get: one line for each package that joined the base list since the tag `v1.0.0` (2026-11-11), with the date, the
+name and its earlier names (the packages it replaced). The image I gave out as 1.0.0 is of 2026-12-06 and has what joined by
+then. `tests/test_joined.py` fails when a package joins the base list without a line there.
 
 - **What you see.** Agora's Updates page lists what this system lacks under "New in Labyrinth OS", and **Update all** installs
   it right after the update, with the same password. On a system from before this list, the first update brings the list and
   the Agora that reads it: open Agora again after it, and the page shows what is new. In a terminal `labyrinth-apps joined`
-  prints the names, and `sudo pacman -Syu --needed $(labyrinth-apps joined)` updates the system and installs them with it.
+  prints the names, and `sudo pacman -Syu --needed $(labyrinth-apps joined)` updates the system and installs them with it. A name
+  the repositories do not have is left out, with a line on standard error, so it cannot stop that command.
 - **What you removed stays away.** pacman's log (`/var/log/pacman.log`) tells: a package whose last line there, under any of its
   names, says "removed" is not listed again. The log of a system installed from the ISO starts with the installation (the image
   carries none), and that is enough: what the image brought is there, and removing it writes its line. When the log is missing
   or cannot be read, nothing is listed and the command says why, because then nobody can tell what was removed.
+- **It does not come back through another package either.** Before it lists anything, the command asks pacman (without root)
+  what installing it would really bring. When that holds something you removed, the package is left out, and a line on standard
+  error names the reason. The same goes for a part of the base that every install has had since 1.0.0
+  (`profile/packages-1.0.0.txt`) and this system does without: an Arch system made into Labyrinth OS by hand that kept Plasma is
+  offered the fonts and the tools, and no compositor, bar, idle watch or lock screen. If you want such a package after all,
+  install it by its name.
+- **A no beforehand counts too.** What `IgnorePkg` or `IgnoreGroup` in `/etc/pacman.conf` names is left out.
+- **An emptied log forgets.** Nothing in Labyrinth OS empties or rotates pacman's log. If you do, the removals in it are
+  forgotten: something that joined later and that you had removed is listed again, and removing it once more writes a new line.
+  The parts of the base since 1.0.0 stay away even then, because for them it counts that they are not there.
 - **A rollback is not a removal.** The log is on a subvolume of its own that a rollback leaves alone, so a package that came
   with the update I went back from still has "installed" as its last line, and it is listed again.
-- **What does not come by itself** has its reason in its line. AppArmor does nothing without its service and a word on the
+- **What starts by itself.** Of my own packages in the list, three do: the private microphone from the next sign-in, the lighting
+  service with the session, and Limbo's weekly check of its images, which does nothing until there is one.
+- **What does not come by itself** has its reason in its line. `yggdrasil-safe` (Safe Mode) comes with the compositor, which needs
+  it, and would be of no use alone. AppArmor does nothing without its service and a word on the
   kernel's command line ([HARDENING.md](HARDENING.md)). `labyrinth-sudo-rs` and `labyrinth-coreutils-rs` take another package's
   place, by an install that names them ([RUST_BASE.md](RUST_BASE.md)). espeakup, livecd-sounds and alsa-utils are for the
   install medium's start with speech. `labyrinth-system-files` takes over files that an older image holds without the package
   (below).
-- **Where it is.** `labyrinth-tools` brings the list (`/usr/share/labyrinth/joined`), the command and the integration file that
-  names it to Agora (`labyrinth-tools.conf`), because every system since 1.0.0 has that package; the base list itself comes with
-  `labyrinth-system-files`, which a system that old lacks.
+- **Where it is.** `labyrinth-tools` brings the two lists (`/usr/share/labyrinth/joined` and `packages-1.0.0` beside it), the
+  command and the integration file that names it to Agora (`labyrinth-tools.conf`), because every install has had that package
+  since the tag `v1.0.0`; the base list itself comes with `labyrinth-system-files`, which a system installed before 2026-11-26
+  lacks.
 
 ## Built from someone else's source: yara-x
 

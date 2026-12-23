@@ -1,7 +1,7 @@
-# The packages that joined the base list (packages.base) after Labyrinth OS 1.0.0. An update brings newer versions of what a
-# system has and never a package that is new to it, so this list says what a system installed earlier still gets:
-# `labyrinth-apps joined` prints the packages from it that a system lacks and nobody removed there, and Agora installs them
-# after an update (docs/PACKAGE_REPO.md).
+# The packages that joined the base list (packages.base) since the tag v1.0.0 (2026-11-11; the image given out as 1.0.0 is of
+# 2026-12-06 and has what joined by then). An update brings newer versions of what a system has and never a package that is new to
+# it, so this list says what a system installed earlier still gets: `labyrinth-apps joined` prints what of it a system lacks and is
+# to have, and Agora installs that after an update (docs/PACKAGE_REPO.md).
 #
 # One line per package, a comment on its own line: the date it joined, its name, and its earlier names, the packages it
 # replaced. A colon and a reason follow where an update does not bring the package by itself. tests/test_joined.py fails when a
@@ -19,7 +19,7 @@
 2026-11-26 labyrinth-system-files: the image of an older system holds its files without the package, so its first install takes them over by hand (docs/PACKAGE_REPO.md)
 2026-11-29 yggdrasil-compositor
 2026-11-29 yggdrasil-session-base yggdrasil-session yggdrasil-xmove
-2026-11-29 yggdrasil-safe
+2026-11-29 yggdrasil-safe: comes with yggdrasil-compositor, which needs it; alone it would put Safe Mode into the login screen of a system without that desktop
 2026-11-30 yggdrasil-lights
 2026-12-02 yggdrasil-events
 2026-12-02 gparted

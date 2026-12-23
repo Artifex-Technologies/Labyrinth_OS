@@ -76,16 +76,31 @@ tell the other side.
 
 ## What joined the base system (`labyrinth-apps joined`)
 
-- **What:** `labyrinth-apps joined` prints the packages that joined the base list after this system was installed and that are
-  not on it: one name a line, exit code 0, no line when there are none. What was removed on this system is left out, and so is
-  a package that an update must not bring by itself. When it cannot tell (its list or pacman's log cannot be read, pacman does
-  not answer), it prints no name, says why on standard error and ends with exit code 2. It runs as any user, needs no network
-  and changes nothing. `labyrinth-tools.conf` names it to Agora (`joined = /usr/bin/labyrinth-apps joined`).
+- **What:** `labyrinth-apps joined` prints the packages that joined the base list since the tag `v1.0.0`, that this system lacks
+  and that are fit to be installed here, all together: one name a line, exit code 0, no line when there are none. Installing
+  them brings nothing that was removed on this system, and no part of the base that every install has had since 1.0.0 and this
+  one lacks. A package that would is left out, and so is one that `IgnorePkg` or `IgnoreGroup` in `/etc/pacman.conf` names, that
+  the repositories do not have or that an update must not bring by itself. For what is left out because of something else than
+  its own removal there is a line on standard error; that is for people, and the exit code stays 0. When it cannot tell (its
+  lists or pacman's log cannot be read, pacman does not answer), it prints no name, says why on standard error and ends with
+  exit code 2. It runs as any user, needs no network (it goes by the package lists of the last refresh) and changes nothing.
+  `labyrinth-tools.conf` names it to Agora (`joined = /usr/bin/labyrinth-apps joined`).
 - **Who uses it:** Yggdrasil's Agora, whose Updates page lists the packages and whose full update installs them last
   (Yggdrasil's `docs/CONTRACTS.md`, "Integration files"). An Agora from before the key ignores it.
-- **Where:** `profile/joined.txt` (on a system `/usr/share/labyrinth/joined`), `packages/tools/src/apps/joined.rs` and
-  `packages/tools/integrations/labyrinth-tools.conf`, all three installed by `labyrinth-tools`;
-  [PACKAGE_REPO.md](PACKAGE_REPO.md), "What joins the base system later".
+- **Where:** `profile/joined.txt` and `profile/packages-1.0.0.txt` (on a system `/usr/share/labyrinth/joined` and
+  `packages-1.0.0`), `packages/tools/src/apps/joined.rs` and `packages/tools/integrations/labyrinth-tools.conf`, all installed by
+  `labyrinth-tools`; [PACKAGE_REPO.md](PACKAGE_REPO.md), "What joins the base system later".
+
+## Undo the last update (`labyrinth-rollback last-update`)
+
+- **What:** `labyrinth-recovery.conf` names it as `undo_update`. It goes back to the newest snapshot of snapper's kind `pre` whose
+  description is an update of the whole system: snap-pac writes pacman's command line there, cut to 72 characters, and it counts
+  when that is `pacman -S` with `-u` in any spelling. Only when there is none it takes the newest `pre` of any kind. It says
+  which of the two it is, then the snapshot's date and description, and asks.
+- **What it relies on:** whoever updates the system and then installs something that belongs to the same update keeps snap-pac
+  from taking snapshots for the second part (`SNAP_PAC_SKIP`), as Yggdrasil's Agora does (its `docs/CONTRACTS.md`).
+- **Who uses it:** Yggdrasil's Safe Mode.
+- **Where:** `packages/tools/src/rollback.rs` (`last_pre`).
 
 ## Optional parts and component ids the desktop names
 

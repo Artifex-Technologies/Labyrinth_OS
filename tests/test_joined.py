@@ -1,6 +1,7 @@
 """profile/joined.txt (LAB-188): a system installed earlier gets a package that joined the base list only by its line there, which
-`labyrinth-apps joined` (packages/tools/src/apps/joined.rs) reads. Every name of profile/packages.base is therefore one that
-1.0.0 had (tests/packages-1.0.0.txt) or has a line. Run: python tests/test_joined.py"""
+`labyrinth-apps joined` (packages/tools/src/apps/joined.rs) reads. Every name of profile/packages.base is therefore one that every
+install has had since the tag v1.0.0 (profile/packages-1.0.0.txt, which the command reads too) or has a line. Run: python
+tests/test_joined.py"""
 import os
 import re
 import subprocess
@@ -30,12 +31,14 @@ def joined():
 
 class Joined(unittest.TestCase):
     def test_every_base_package_is_one_of_1_0_0_or_has_a_line(self):
-        base, first = lines("profile", "packages.base"), lines("tests", "packages-1.0.0.txt")
+        base, first = lines("profile", "packages.base"), lines("profile", "packages-1.0.0.txt")
         names = [name for _, name, _, _ in joined()]
+        # what the tag v1.0.0 had and the base list has under another name now
+        renamed = {e for _, _, earlier, _ in joined() for e in earlier}
         self.assertEqual(sorted(set(base) - set(first) - set(names)), [],
                          "joined packages.base without a line in profile/joined.txt: the systems installed before never get it")
-        self.assertEqual(sorted((set(first) | set(names)) - set(base)), [],
-                         "left packages.base: its line in profile/joined.txt (or tests/packages-1.0.0.txt) goes too")
+        self.assertEqual(sorted((set(first) - renamed | set(names)) - set(base)), [],
+                         "left packages.base: its line in profile/joined.txt or profile/packages-1.0.0.txt goes too")
         self.assertEqual(sorted(set(first) & set(names)), [], "on every system since 1.0.0: it did not join later")
         self.assertEqual(len(names), len(set(names)), "one line per package")
 
@@ -57,20 +60,31 @@ class Joined(unittest.TestCase):
                 found = re.search(r"(?m)^replaces=\(([^)]*)\)", recipe.read_text(encoding="utf-8"))
                 self.assertEqual(sorted(earlier), sorted(re.findall(r"'([^']+)'", found[1]) if found else []), name)
 
-    def test_labyrinth_tools_brings_the_list_and_agoras_key(self):
-        """Not labyrinth-system-files: a system as old as 1.0.0 does not have that package."""
+    def test_what_comes_with_another_package_is_needed_by_it(self):
+        with_another = [(name, m[1]) for _, name, _, reason in joined() if (m := re.match(r"comes with (\S+), ", reason or ""))]
+        self.assertIn(("yggdrasil-safe", "yggdrasil-compositor"), with_another)
+        for name, other in with_another:
+            self.assertIn(other, [n for _, n, _, reason in joined() if reason is None], f"{name}: an update brings {other}")
+            recipe = next(p for d in (ROOT, YGG) if (p := d / "packages" / "pkgbuilds" / other / "PKGBUILD").exists())
+            depends = re.search(r"(?ms)^depends=\((.*?)\)", recipe.read_text(encoding="utf-8"))[1]
+            self.assertIn(f"'{name}'", depends)
+
+    def test_labyrinth_tools_brings_the_lists_and_agoras_key(self):
+        """Not labyrinth-system-files: a system installed before 2026-11-26 does not have that package."""
         recipe = (TOOLS / "PKGBUILD").read_text(encoding="utf-8")
-        self.assertIn('_joined="$startdir/../../../profile/joined.txt"\n', recipe)
-        self.assertIn('install -Dm644 "$_joined" "$pkgdir/usr/share/labyrinth/joined"\n', recipe)
         source = (ROOT / "packages" / "tools" / "src" / "apps" / "joined.rs").read_text(encoding="utf-8")
-        self.assertIn('"/usr/share/labyrinth/joined"', source)
+        for name, file, there in (("_joined", "joined.txt", "joined"), ("_first", "packages-1.0.0.txt", "packages-1.0.0")):
+            self.assertIn(f'{name}="$startdir/../../../profile/{file}"\n', recipe)
+            self.assertIn(f'"${name}"', recipe.partition("\n_version ")[2].partition("\n")[0], "a change to it is a new build")
+            self.assertIn(f'install -Dm644 "${name}" "$pkgdir/usr/share/labyrinth/{there}"\n', recipe)
+            self.assertIn(f'"/usr/share/labyrinth/{there}"', source)
         conf = "integrations/labyrinth-tools.conf"
         self.assertIn(f'install -Dm644 "$_src/{conf}" "$pkgdir/usr/share/yggdrasil/{conf}"\n', recipe)
         self.assertEqual(lines("packages", "tools", conf), ["kind = packages", "joined = /usr/bin/labyrinth-apps joined"])
         # the desktop takes the first file of the kind, by name, for everything else about Labyrinth's software
         self.assertLess("labyrinth-packages", Path(conf).stem)
 
-    def test_a_policy_file_1_0_0_left_does_not_stop_labyrinth_distress(self):
+    def test_a_policy_file_an_older_image_left_does_not_stop_labyrinth_distress(self):
         """pacman refuses a package over a file no package owns, and with it the whole install it is part of."""
         with tempfile.TemporaryDirectory() as root:
             policy = Path(root, "usr/share/polkit-1/actions/org.labyrinth.distress.policy")
