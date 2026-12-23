@@ -305,8 +305,9 @@ ready.
   its kernel's command line names that area: the rescue and `labyrinth-rollback` then take the system for shut down. systemd
   notes the place in the firmware (the `HibernateLocation` variable), but every start of a system with the same `ID` clears that
   note, the stick's too. Nor is an image found that a hibernation outside the kernel's own way (TuxOnIce) wrote. When
-  `/etc/fstab` mounts another subvolume on the folder of its swap file (the installer never does) and an older swap file lies
-  below it, the older one is looked at.
+  `/etc/fstab` mounts something on the folder of its swap file (the installer never does), the file is looked for in the subvolume
+  that this line names with `subvol=`. When it names none, or its disk in other words than the line for `/` does, the rescue says
+  that it cannot be checked, unless an image is in the file of that name in the system's own subvolume.
 - On systemd-boot, an older version started from the menu while the system is hibernated says so for ten seconds and restarts
   the computer into the hibernated system, but not before a little was written to its disk: the start-up image has mounted the
   file system by then, read-only and still with btrfs' log replayed, and only after that does `labyrinth-boot-keeper guard`

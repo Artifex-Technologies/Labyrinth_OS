@@ -64,6 +64,9 @@ for t in tests/test_*.sh; do
 done
 
 if ((quick)); then warn "quick mode: Rust tests and the dependency audit were skipped"; else
+  # (each such test ends well and says so in its output, which cargo does not show)
+  bwrap --unshare-all --uid 0 --gid 0 --ro-bind / / --proc /proc true 2>/dev/null ||
+    warn "bubblewrap cannot make a sandbox here: the Rust tests that run a program in one do nothing"
   for c in packages/*/Cargo.toml; do
     d=$(dirname "$c"); n=$(basename "$d")
     [[ $n == pkgbuilds ]] && continue

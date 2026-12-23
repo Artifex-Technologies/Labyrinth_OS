@@ -32,6 +32,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-fwupd-secure-boot` | fwupd's EFI program signed with the Secure Boot keys, with fwupd told to start it without shim, when the keys are there; run by two pacman hooks: once fwupd-efi's program is installed (`hooks/labyrinth-fwupd-secure-boot.hook`) and, with `--remove`, before it is removed (`hooks/labyrinth-fwupd-secure-boot-remove.hook`) ([INSTALLER.md](../../docs/INSTALLER.md#secure-boot)) | `fwupd_secure_boot.rs` |
 | `labyrinth-boot-keeper`, `labyrinth-boot-generator` | on a system that starts through systemd-boot: an entry in the boot menu, with its own unified kernel image per kernel, for each of the two newest snapshots from before an update (`sync`, started by snapper after every snapshot it makes, changes or deletes, through the program's link in its plugin folder, and by `units/system/labyrinth-boot-keeper.path` when `/.snapshots` changes); each new kernel's unified kernel image preset (`preset`, run by `hooks/80-labyrinth-uki-preset.hook` before mkinitcpio's own hook); in an older version started from the menu, the restart of a hibernated system instead (`guard`, `labyrinth-boot-guard.service`) and `/boot` and `/efi` mounted read-only (the generator); no package transaction while a rollback waits for the restart (`hold`, run by `hooks/00-labyrinth-rollback-hold.hook`). On GRUB they do nothing ([CONTRACTS.md](../../docs/CONTRACTS.md)) | `boot_keeper.rs`, `boot.rs` |
 | `labyrinth-kernel-modules` | an update that replaces the running kernel leaves its modules usable until the restart, so a USB stick, a phone, a printer or a VPN still gets its driver; run by four pacman hooks, before a kernel's transaction (`hooks/15-labyrinth-kernel-modules-save.hook`: put aside as hard links, which take no room) and after it (`hooks/15-labyrinth-kernel-modules-restore.hook`, `hooks/65-labyrinth-kernel-modules-index.hook`: given back in `/usr/lib/modules/<version>/labyrinth-kept`, with modprobe's index; `hooks/zzz-labyrinth-kernel-modules-sign.hook`, once the new start-up images are made: `/run/labyrinth-kernel-replaced` tells the desktop that a restart is wanted, [CONTRACTS.md](../../docs/CONTRACTS.md)), and at the next start by `units/system/labyrinth-kernel-modules.service`, which removes them | `kernel_modules.rs` |
+| `labyrinth-hibernated` | whether writing to a disk would damage a hibernated system, for the desktop to ask before it mounts one; run through pkexec, without a password for the person at the computer (`polkit/org.labyrinth.hibernated.policy`) ([CONTRACTS.md](../../docs/CONTRACTS.md)) | `hibernated.rs` |
 | `labyrinth-notify-activate` | starts the panel when a notification arrives before it is up | `small.rs` |
 | `labyrinth-os-release` | the system version in `/etc/os-release`, from the scriptlet ([VERSIONING.md](../../docs/VERSIONING.md)) | `os_release.rs` |
 | `ipconfig` | Windows' `ipconfig`, from `ip` and NetworkManager | `ipconfig.rs` |
@@ -49,11 +50,12 @@ kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub'
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
 beside their place, synced and renamed into it.
 
-`src/hibernation.rs` is what the rescue, the rollback and the keeper's guard share: whether a hibernated system's image waits in
-its swap, looked for before any of them has the system mounted read-write, and the image discarded on purpose.
+`src/hibernation.rs` is what the rescue, the rollback, the keeper's guard and `labyrinth-hibernated` share: whether a hibernated
+system's image waits in its swap, looked for before anything has the system mounted read-write, and the image discarded on purpose.
 
 `integrations/` holds the integration file that names `labyrinth-apps joined` to Agora.
-`units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
+`units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks, `polkit/`
+the polkit action (`tests/test_hibernated.py`; `tests/test_hibernated.sh` asks its program about real file systems, as root);
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is
 labyrinth-system-files', beside its mkinitcpio hook), the hook and the package lines; `tests/test_boot_menu_hook.sh` the
 mkinitcpio hook that puts the boot menu's early unit in the start-up image; `tests/test_hibernate_rng.py` the unit that takes

@@ -195,6 +195,11 @@ path = "src/bin/labyrinth-package-hold.rs"
 name = "labyrinth-boot-generator"
 path = "src/bin/labyrinth-boot-generator.rs"
 
+# run as root through pkexec by the desktop, without a password (polkit/org.labyrinth.hibernated.policy, src/hibernated.rs)
+[[bin]]
+name = "labyrinth-hibernated"
+path = "src/bin/labyrinth-hibernated.rs"
+
 # the running kernel's modules kept until the restart (src/kernel_modules.rs): run as root by four pacman hooks
 # (hooks/*-labyrinth-kernel-modules-*.hook) and at a start by labyrinth-kernel-modules.service
 [[bin]]

@@ -45,8 +45,9 @@
 //!                    guard of a hibernated system, and /boot read-only in an older version
 //!   kernel_modules   labyrinth-kernel-modules      the running kernel's modules kept until the restart when an update
 //!                    replaces that kernel (pacman hooks and a system unit)
-//!   hibernation      (shared) a hibernated system's image, looked for before the rollback, the rescue or an older version
-//!                    changes a system
+//!   hibernated       labyrinth-hibernated          whether writing to a disk would damage a hibernated system (pkexec, for Minos)
+//!   hibernation      (shared) a hibernated system's image, looked for before the rollback, the rescue, an older version or the
+//!                    desktop changes a system
 //!   boot             (shared) a systemd-boot system's boot files: the loader, the command line, the presets, unified kernel
 //!                    images with their own PE writer, signing
 
@@ -69,6 +70,7 @@ pub mod fwupd_secure_boot;
 pub mod gaming;
 pub mod gpu;
 pub mod hardware;
+pub mod hibernated;
 pub mod hibernation;
 pub mod install_cleanup;
 pub mod ipconfig;
