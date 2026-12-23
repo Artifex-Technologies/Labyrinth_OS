@@ -2,7 +2,9 @@
 # the mark is /run/labyrinth-rollback-pending, which labyrinth-rollback writes on a system that starts through systemd-boot):
 # until then the running system and the one that starts next share /boot, and an update here (a kernel, mkinitcpio, systemd,
 # firmware) would write the running system's kernel and start-up images over those of the system that starts next. Named to
-# run before snap-pac's snapshot (05-snap-pac-pre.hook). Without the mark it does nothing.
+# run before snap-pac's snapshot (05-snap-pac-pre.hook). Without the mark it does nothing. The program ends with 75 to stop pacman;
+# whatever else is wrong with it, also when it does not run at all, pacman goes on, so that an update can repair it: hence the shell.
+# (Only a broken shell stops pacman too, whose repair is in docs/RESCUE.md.)
 [Trigger]
 Operation = Install
 Operation = Upgrade
@@ -13,5 +15,5 @@ Target = *
 [Action]
 Description = Checking that no rollback waits for a restart...
 When = PreTransaction
-Exec = /usr/bin/labyrinth-boot-keeper hold
+Exec = /usr/bin/sh -c '/usr/bin/labyrinth-boot-keeper hold; test $? != 75'
 AbortOnFail

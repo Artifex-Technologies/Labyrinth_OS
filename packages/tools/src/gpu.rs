@@ -99,11 +99,16 @@ pub fn kernels(modules: &str) -> Vec<String> {
     out
 }
 
+/// The package with NVIDIA's module for a kernel of the repositories (its package base).
+pub fn nvidia_module(kernel: &str) -> String {
+    format!("{kernel}-nvidia-open")
+}
+
 /// One vendor's packages; `bits32`: with the 32-bit ones (Steam is installed).
-fn vendor(which: &str, kernels: &[String], bits32: bool) -> Vec<String> {
+pub fn vendor(which: &str, kernels: &[String], bits32: bool) -> Vec<String> {
     let mut v: Vec<String> = match which {
         NVIDIA => {
-            let mut v: Vec<String> = kernels.iter().map(|k| format!("{k}-nvidia-open")).collect();
+            let mut v: Vec<String> = kernels.iter().map(|k| nvidia_module(k)).collect();
             v.extend(["nvidia-utils", "nvidia-settings"].map(String::from));
             v
         }

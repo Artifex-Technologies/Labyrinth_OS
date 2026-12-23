@@ -260,6 +260,27 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
   images and their entries.
 - Use the network.
 
+## When pacman stops at every package
+
+Two hooks of Labyrinth's may stop pacman before it changes anything: `00-labyrinth-rollback-hold.hook` while a rollback waits
+for the restart, and `01-labyrinth-package-hold.hook` when the computer is already switching off. Both say so. When pacman ends
+with `failed to run transaction hooks` right after `Checking that no rollback waits for a restart...` or `Holding back a restart
+until this is done...` and neither of them gave a reason, the shell they run in is broken: `/usr/bin/bash` or a library of its
+was cut short by a power cut, for instance. The line before says `command terminated by signal 11` then, `command failed to
+execute correctly`, or `error while loading shared libraries`. (Any other hook that stops pacman, like snap-pac's, has a reason
+of its own.) The shell and its libraries have to be installed again without the two and without snap-pac's, which starts a shell
+too. From the stick, with the system's partition (an encrypted one opened first, step 2) mounted:
+
+    run0 mount -o subvol=@ PARTITION /mnt
+    run0 ln -s /dev/null /mnt/etc/pacman.d/hooks/00-labyrinth-rollback-hold.hook
+    run0 ln -s /dev/null /mnt/etc/pacman.d/hooks/01-labyrinth-package-hold.hook
+    run0 arch-chroot /mnt env SNAP_PAC_SKIP=y pacman -S bash readline ncurses
+    run0 rm /mnt/etc/pacman.d/hooks/00-labyrinth-rollback-hold.hook /mnt/etc/pacman.d/hooks/01-labyrinth-package-hold.hook
+    run0 umount /mnt
+
+Do not leave the links there: without the first hook an update can overwrite the kernel of a system that a rollback has made
+ready.
+
 ## Known limitations
 
 - UEFI only, like the installer: a computer that started the stick without UEFI, or a disk without an EFI partition, gets no

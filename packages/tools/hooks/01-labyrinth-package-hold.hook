@@ -1,6 +1,9 @@
 # No restart, shutdown or sleep from before the first package changes until pacman is done (labyrinth-package-hold,
 # src/package_hold.rs): between a kernel's removal and its new version the computer cannot start. Named to run right after the
-# rollback's check, which may stop the transaction, and before snap-pac's snapshot. It never stops pacman (no AbortOnFail).
+# rollback's check, which may stop the transaction, and before snap-pac's snapshot. pacman is stopped, with nothing changed yet,
+# when the computer is already switching off or restarting: the program ends with 75 then. It goes on whatever else is wrong, also
+# when the program does not run at all, so that an update can repair it: hence the shell. (Only a broken shell stops pacman too,
+# whose repair is in docs/RESCUE.md.)
 [Trigger]
 Operation = Install
 Operation = Upgrade
@@ -11,5 +14,6 @@ Target = *
 [Action]
 Description = Holding back a restart until this is done...
 When = PreTransaction
-Exec = /usr/bin/labyrinth-package-hold begin
+Exec = /usr/bin/sh -c '/usr/bin/labyrinth-package-hold begin; test $? != 75'
+AbortOnFail
 NeedsTargets

@@ -5,6 +5,8 @@
 Description=Labyrinth: install the optional parts chosen in the installer
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
 ConditionFileNotEmpty=/var/lib/labyrinth/first-login-components.json
+# a driver that could not be installed is tried again at the start: two pacman at once, and this one would fail
+After=labyrinth-hardware-setup.service
 # `systemctl isolate` must not end an update half-way
 IgnoreOnIsolate=yes
 

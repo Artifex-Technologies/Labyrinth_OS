@@ -7,6 +7,11 @@
 Description=Install the optional parts chosen in the installer
 ConditionFileNotEmpty=/var/lib/labyrinth/first-login-components.json
 After=graphical-session.target
+# a sign-out ends the question with the desktop
+PartOf=graphical-session.target
+# and only there: the computer comes online for a text console, an SSH session or Safe Mode too (which stops that target). The
+# session's own start, which has both in one transaction, passes
+Requisite=graphical-session.target
 
 [Service]
 Type=exec

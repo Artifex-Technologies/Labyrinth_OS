@@ -215,7 +215,9 @@ class TheHook(unittest.TestCase):
         """Every transaction, before snap-pac's snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
         hook = (TOOLS / "hooks" / HOLD).read_text(encoding="utf-8")
         for line in ("Type = Package", "Operation = Install", "Operation = Upgrade", "Operation = Remove", "Target = *",
-                     "When = PreTransaction", "Exec = /usr/bin/labyrinth-boot-keeper hold", "AbortOnFail"):
+                     "When = PreTransaction", "AbortOnFail",
+                     # 75 is the program's own; a program that does not run must not block the update that repairs it
+                     "Exec = /usr/bin/sh -c '/usr/bin/labyrinth-boot-keeper hold; test $? != 75'"):
             self.assertIn("\n" + line + "\n", hook, line)
         self.assertLess(HOLD, "05-snap-pac-pre.hook")
         stock = Path("/usr/share/libalpm/hooks/05-snap-pac-pre.hook")

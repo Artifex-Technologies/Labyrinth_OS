@@ -137,14 +137,23 @@ An install with no internet at all works from the medium alone. A browser that i
 chosen parts wait in the first-login list. `labyrinth-first-components` is a user unit that runs at sign-in and again whenever
 the computer comes online (Yggdrasil's `yggdrasil-online.target`, which NetworkManager's dispatcher starts). So an offline
 install gets them as soon as there is a connection, not only at the next login. After a failed install it waits for the next
-login, so a reconnect does not bring up the password box again.
+login, so a reconnect does not bring up the password box again. A session that does not start `graphical-session.target`
+(`startx`, a window manager by itself) is not asked: there `labyrinth-apps install ID` installs them.
 
 It asks for the password and says when it is done; the work itself is a system service (`labyrinth-first-install.service`),
 because a new system's first install updates the whole system, and a sign-out must not end that half-way. The top bar shows
-the download and then how many packages are done. A restart, a shutdown and sleep are held back while pacman changes packages,
-in this update and in every other (`labyrinth-package-hold`, [CONTRACTS.md](CONTRACTS.md)). What has to be built from the AUR
-(`razer`, `on-screen-keyboard`) follows in the session, on the updated system, and asks for the password once more. The list
-goes when everything is in.
+the download and then how many packages are done. A restart, a shutdown and sleep are held back while pacman changes
+packages, in this update and in every other (`labyrinth-package-hold`, [CONTRACTS.md](CONTRACTS.md)). What has to be built
+from the AUR (`razer`, `on-screen-keyboard`) follows in the session, on the updated system, and asks for the password once
+more, also when another component could not be installed. The list goes when everything is in. A component whose packages are
+there and whose set-up may be missing (the update was cut, or the set-up failed) still counts as open; what `labyrinth-apps
+setup` has finished meanwhile, for instance through Agora, goes off the list. Nobody is asked without end, though: at the
+third sign-in that ends without a password or with a failure, also one that comes after the sign-out (a sign-out with a
+password box still open is one too, and a restart while a part is being built; a sign-out or a restart while the others are
+being installed is not), the last notifications name what is missing: Agora for
+what is not installed, and `run0 labyrinth-apps setup ID` for each set-up. Then the list goes as well. When nobody can have
+seen them, because the desktop ended first or did not show them, they come at the next sign-in instead. The set-up is never
+finished without the password: the list is the user's own file, which any of their programs can write.
 
 ## Device software later, by itself
 

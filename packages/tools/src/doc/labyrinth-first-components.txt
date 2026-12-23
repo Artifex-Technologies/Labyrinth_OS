@@ -9,6 +9,8 @@ did not carry (Sarina, Heimdall...). The installer leaves their component ids in
   labyrinth-first-components install    as root, in that service: updates the system, and installs everything that needs no
                                         build
 
-The service goes on when the user signs out. When everything is in, the list goes; when something fails it is not tried again
-until the next sign-in, and Agora can install the parts at any time. The service's log: journalctl -u
-labyrinth-first-install. What is built in the session has its log in ~/.local/state/labyrinth/first-components.log.
+The service goes on when the user signs out. When everything is in, the list goes. When something fails, or no password is
+given, it is tried again at the next sign-in; after three sign-ins the list goes too, and the notifications say what is
+missing and how to get it: Agora can install the parts at any time, and `run0 labyrinth-apps setup ID` finishes the set-up
+of one that is installed. The service's log: journalctl -u labyrinth-first-install. What is built in the session has its log
+in ~/.local/state/labyrinth/first-components.log.

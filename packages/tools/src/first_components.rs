@@ -16,14 +16,21 @@
 //! from the AUR) cannot be built by root: that is left on the list for the session's part, which installs it afterwards with
 //! labyrinth-apps through Agora's password box.
 //!
-//! The list goes when everything is in: the service removes it. The user cannot, since the folder is root's, and empties it
-//! instead (`clear`); neither unit starts for an empty list. A list whose parts are all installed already, as every system
-//! installed before LAB-197 has, is emptied without asking for anything, unless the service has marked it `BEGUN`: then a part's
-//! setup may be missing.
+//! The list goes when everything is in: the service removes it. The user cannot, since the folder is root's, and empties it instead
+//! (`clear`); neither unit starts for an empty list. The program of before LAB-197 could not remove it either, and ran again at
+//! every sign-in: its lists are left on systems where everything is in, and on some where a part's packages are and its set-up is
+//! not (Steam's is the graphics driver for 32-bit games). The log it wrote tells one from the other (`was_set_up`); a list the
+//! service has begun with is marked `BEGUN`, and there no set-up counts as done. So a list goes without a question when nothing on
+//! it can be missing (`unfinished`), and else the password is asked for.
+//!
+//! It is not asked for without end, as at every sign-in for a part that was removed in Agora since: after `TRIES` sign-ins that
+//! did not end well the list is let go, and the notification says what is missing and how to get it. Nothing of the list is done
+//! without the password: it is the user's file, any program of theirs can write it, and a set-up is more than its packages
+//! (Razer's lets the user into a group).
 
 use crate::apps::{self, Manifest};
 use crate::kernel_modules;
-use crate::package_hold;
+use crate::package_hold::{self, Going};
 use crate::py::{self, Crash, Value, R};
 use crate::sh;
 use std::fs;
@@ -37,10 +44,18 @@ const PROG: &str = "labyrinth-first-components";
 const ME: &str = "/usr/bin/labyrinth-first-components";
 const UNIT: &str = "labyrinth-first-install.service";
 const AGORA_SUDO: &str = "/usr/lib/agora/sudo";
+/// The user's folder for the logs and the number of tries.
+const STATE: &str = "~/.local/state/labyrinth";
+/// How many sign-ins may end without the parts before the list is let go.
+const TRIES: u32 = 3;
+/// labyrinth-apps' output: what is built in the session, and before LAB-197 everything.
+const LOG: &str = "first-components.log";
 /// In the list from when the service began with it.
 const BEGUN: &str = "begun";
-/// In the list the service leaves when it has done its part: what is on it still is to be built, on an updated system.
+/// In the list the service leaves when it has done its part: those on it that are to be built, on the updated system.
 const BUILDS: &str = "builds";
+/// In the list: how many times the service has failed with it.
+const FAILED: &str = "failed";
 
 pub fn list_path() -> String {
     py::env_get("LABYRINTH_FIRST_COMPONENTS", "/var/lib/labyrinth/first-login-components.json")
@@ -51,10 +66,12 @@ fn failed_marker() -> Option<String> {
     py::env("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| py::join(&d, "labyrinth-first-components.failed"))
 }
 
-fn notify(title: &str, body: &str) -> R<()> {
+/// Yggdrasil shows one line of BODY, about 65 characters: what somebody has to know or do comes first. All of it is in the journal.
+/// Whether the desktop took it.
+fn notify(title: &str, body: &str) -> R<bool> {
+    println!("{title}: {body}");
     // no -A: notify-send would wait for an answer
-    py::call(&["notify-send", "-a", "Labyrinth", "-i", "system-software-install", title, body])?;
-    Ok(())
+    Ok(py::call(&["notify-send", "-a", "Labyrinth", "-i", "system-software-install", title, body])? == 0)
 }
 
 /// True once NetworkManager says the internet is reachable (it may still be connecting just after login).
@@ -129,8 +146,22 @@ fn type_name(v: &Value) -> &'static str {
 }
 
 /// Whether the list at PATH has MARK.
-fn marked(path: &str, mark: &str) -> bool {
-    py::load_json(path).is_ok_and(|v| v[mark] == true)
+fn begun(path: &str) -> bool {
+    py::load_json(path).is_ok_and(|v| v[BEGUN] == true)
+}
+
+/// The parts that a list calls to be built.
+fn builds(list: &Value) -> Vec<String> {
+    list[BUILDS].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
+}
+
+/// How many times the service has failed with the list at PATH.
+fn failures(path: &str) -> u32 {
+    py::load_json(path).map_or(0, |v| failed_before(&v))
+}
+
+fn failed_before(list: &Value) -> u32 {
+    list[FAILED].as_u64().map_or(0, |n| n.try_into().unwrap_or(u32::MAX))
 }
 
 fn manifest() -> R<Manifest> {
@@ -153,13 +184,48 @@ fn sorted(ids: &[String], m: &Manifest, installed: &[String], in_repos: &dyn Fn(
     Ok((service, session))
 }
 
-/// The list at PATH done with: removed, or emptied by the user, who owns it but not its folder.
+/// The number of sign-ins that asked for the list in vain is kept here, with the installation (its machine-id) whose list it is: a home can
+/// outlive one, and the service, which may end after its user has signed out, leaves the count behind. What fails in the service is
+/// counted on the list instead (`FAILED`), since nobody may be signed in then.
+fn tries_path() -> String {
+    py::join(&py::expanduser(STATE), "first-components.tries")
+}
+
+fn installation() -> String {
+    sh::cat("/etc/machine-id").unwrap_or_default()
+}
+
+/// How many sign-ins have ended without the parts of the list at PATH.
+fn tries(path: &str) -> u32 {
+    counted().saturating_add(failures(path))
+}
+
+fn counted() -> u32 {
+    let said = sh::cat(&tries_path()).unwrap_or_default();
+    let (n, of) = said.split_once(' ').unwrap_or((&said, ""));
+    if of == installation() {
+        n.parse().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// Now N sign-ins have asked in vain, without those the service has counted: whether it could be written down.
+fn count(n: u32) -> bool {
+    let text = format!("{n} {}\n", installation());
+    py::makedirs(&py::expanduser(STATE)).is_ok() && sh::replace_file(&tries_path(), text.as_bytes(), 0o644, None).is_ok()
+}
+
+/// The list at PATH done with: removed, or emptied by the user, who owns it but not its folder. The tries go with it, not before: if
+/// it is root's own it stays, and must not be asked for anew.
 fn clear(path: &str) {
-    if fs::remove_file(path).is_err() {
+    if sh::exists(path) && fs::remove_file(path).is_err() {
         if let Err(e) = fs::write(path, "") {
             eprintln!("{PROG}: {path}: {e}");
+            return;
         }
     }
+    let _ = fs::remove_file(tries_path());
 }
 
 /// The list as root takes it.
@@ -167,41 +233,71 @@ struct List {
     user: String,
     owner: (u32, u32),
     ids: Vec<String>,
+    begun: bool,
+    builds: Vec<String>,
+    failed: u32,
 }
 
-/// The list at PATH when it is what the installer left: a file (not a link) of the user it names, or root's. The user can write
-/// it; what root does with it is to install components by their ids, which the password was given for.
-fn trusted(path: &str) -> Result<List, String> {
+/// What root reads at PATH, a file and not a link, and whose it is.
+fn contents(path: &str) -> Result<(Value, u32), String> {
     let open = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
     let mut f = open.map_err(|e| e.to_string())?;
     let about = f.metadata().map_err(|e| e.to_string())?;
     let mut text = String::new();
     f.by_ref().take(64 << 10).read_to_string(&mut text).map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok((serde_json::from_str(&text).map_err(|e| e.to_string())?, about.uid()))
+}
+
+/// The list at PATH when it is what the installer left: a file of the user it names, or root's. The user can write it; what root
+/// does with it is to install components by their ids, which the password was given for.
+fn trusted(path: &str) -> Result<List, String> {
+    let (v, whose) = contents(path)?;
     let user = v["user"].as_str().unwrap_or_default().to_string();
     let owner = sh::user_id(&user).ok_or(format!("no such user: {}", py::repr(&user)))?;
-    if about.uid() != 0 && about.uid() != owner.0 {
+    if whose != 0 && whose != owner.0 {
         return Err(format!("it names {user} and belongs to someone else"));
     }
     let ids = ids_for(&v, Some(&user)).map_err(|c| c.0)?;
-    Ok(List { user, owner, ids })
+    Ok(List { user, owner, ids, begun: v[BEGUN] == true, builds: builds(&v), failed: failed_before(&v) })
 }
 
-/// The list at PATH written again, with IDS and `BEGUN`, and BUILDS as `BUILDS`; still its user's.
-fn write(path: &str, l: &List, ids: &[String], builds: bool) -> R<()> {
-    let text = format!("{}\n", serde_json::json!({ "user": l.user, "components": ids, BEGUN: true, BUILDS: builds }));
-    sh::replace_file(path, text.as_bytes(), 0o644, Some(l.owner)).map_err(|e| Crash(format!("{path}: {e}")))
+/// The list at PATH written again; still its user's.
+fn write(path: &str, l: &List) -> R<()> {
+    let mut v = serde_json::json!({ "user": l.user, "components": l.ids, BEGUN: l.begun, BUILDS: l.builds });
+    if l.failed > 0 {
+        v[FAILED] = l.failed.into();
+    }
+    sh::replace_file(path, format!("{v}\n").as_bytes(), 0o644, Some(l.owner)).map_err(|e| Crash(format!("{path}: {e}")))
+}
+
+/// IDS are set up for USER (`labyrinth-apps setup`, as root, whoever started it): they go off the list at PATH if it is this user's,
+/// so nobody is asked again for what Agora has installed meanwhile.
+pub fn set_up(path: &str, ids: &[String], user: &str) {
+    let Ok(mut l) = trusted(path) else { return };
+    if l.user != user || !l.ids.iter().any(|i| ids.contains(i)) {
+        return;
+    }
+    l.ids.retain(|i| !ids.contains(i));
+    l.builds.retain(|i| !ids.contains(i));
+    let done = if l.ids.is_empty() { fs::remove_file(path).map_err(|e| py::os_err(e, path)) } else { write(path, &l) };
+    if let Err(e) = done {
+        eprintln!("{PROG}: {}", e.0);
+    }
 }
 
 /// pacman's LOCK removed when a power cut or a kill left it behind: no process has it open, as libalpm does for as long as it holds
-/// it. Nothing could be installed or updated with it there.
-fn let_go_of(lock: &str) {
+/// it, and pacman-db-upgrade, which only makes the file, is not running. Nothing could be installed or updated with it there.
+pub fn let_go_of(lock: &str) {
+    // as the kernel names it for the process that has it open, whatever link leads there
+    let Ok(real) = fs::canonicalize(lock) else { return };
     let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
-    let open = |p: fs::DirEntry| {
+    let holds = |p: fs::DirEntry| {
         let files = fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten();
-        files.into_iter().any(|f| fs::read_link(f.path()).is_ok_and(|to| to.as_os_str() == lock))
+        // (the kernel keeps 15 characters of a name)
+        fs::read(p.path().join("comm")).is_ok_and(|n| n == b"pacman-db-upgra\n")
+            || files.into_iter().any(|f| fs::read_link(f.path()).is_ok_and(|to| to == real))
     };
-    if sh::exists(lock) && !processes.into_iter().any(open) && fs::remove_file(lock).is_ok() {
+    if !processes.into_iter().any(holds) && fs::remove_file(lock).is_ok() {
         println!("removed {lock}, which a pacman that was ended left behind");
     }
 }
@@ -213,30 +309,53 @@ struct Finds<'a> {
     in_repos: &'a dyn Fn(&str) -> bool,
 }
 
-/// The service's part, as root: the system updated, and everything on the list at PATH installed that needs no build. RUN runs a
-/// program for a user and gives its exit code.
+/// The service's part, as root: the system updated, and everything on the list at PATH installed that needs no build. What is to be
+/// built is left to the session, also when another part failed. RUN runs a program for a user and gives its exit code. A failure is
+/// written down on the list; a restart, which ends this program too, is none.
 fn install(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> R<i32>) -> R<i32> {
-    let l = trusted(path).map_err(|e| Crash(format!("{path}: {e}")))?;
-    write(path, &l, &l.ids, false)?;
+    let done = install_all(path, now, run);
+    if !matches!(done, Ok(0)) {
+        if let Ok(mut l) = trusted(path) {
+            l.failed = l.failed.saturating_add(1);
+            if let Err(e) = write(path, &l) {
+                eprintln!("{PROG}: {}", e.0);
+            }
+        }
+    }
+    done
+}
+
+fn install_all(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> R<i32>) -> R<i32> {
+    let said = |e: String| Crash(format!("{path}: {e}"));
+    let mut l = trusted(path).map_err(said)?;
+    (l.begun, l.builds) = (true, vec![]);
+    write(path, &l)?;
     let rc = run(&["pacman", "-Syu", "--noconfirm"].map(String::from), &l.user)?;
     if rc != 0 {
         return Ok(rc);
     }
     let (parts, built) = sorted(&l.ids, &(now.manifest)()?, &(now.installed)()?, now.in_repos)?;
+    let mut rc = 0;
     if !parts.is_empty() {
         let mut argv = vec!["labyrinth-apps".to_string(), "install".into()];
         argv.extend(parts);
-        let rc = run(&argv, &l.user)?;
-        if rc != 0 {
-            return Ok(rc);
-        }
+        rc = run(&argv, &l.user)?;
     }
-    if built.is_empty() {
+    // its parts have gone off it with their set-up, maybe the last one too
+    if !sh::exists(path) {
+        return Ok(rc);
+    }
+    l.ids = ids_for(&contents(path).map_err(said)?.0, Some(&l.user))?;
+    if rc == 0 {
+        l.ids.retain(|i| built.contains(i));
+    }
+    l.builds = built.into_iter().filter(|i| l.ids.contains(i)).collect();
+    if l.ids.is_empty() {
         fs::remove_file(path).map_err(|e| py::os_err(e, path))?;
     } else {
-        write(path, &l, &built, true)?;
+        write(path, &l)?;
     }
-    Ok(0)
+    Ok(rc)
 }
 
 /// Whether this sudo stand-in can be the install's broker (`--can` answers `broker`; an older one answers nothing).
@@ -265,38 +384,120 @@ fn install_command(ids: &[String], sudo: Option<&str>, broker: bool) -> (String,
     }
 }
 
-/// Whether the service is at work. No answer is no end: systemctl is missing for a moment while the update replaces it.
+/// Whether the service is at work, or its start waits for another one (a job). No answer is no end: systemctl is missing for a moment
+/// while the update replaces it.
 fn at_work() -> bool {
-    let said = py::run(&["systemctl", "show", "-p", "ActiveState", UNIT]).map(|r| r.stdout).unwrap_or_default();
-    !["ActiveState=inactive", "ActiveState=failed"].contains(&py::strip(&said))
+    let said = py::run(&["systemctl", "show", "-p", "ActiveState", "-p", "Job", UNIT]).map(|r| r.stdout).unwrap_or_default();
+    let says = |line: &str| said.lines().any(|l| l == line);
+    !(says("ActiveState=inactive") || says("ActiveState=failed")) || said.lines().any(|l| l.starts_with("Job=") && l != "Job=")
 }
 
-/// Said at the end when the update replaced the running kernel (kernel_modules.rs), or nothing.
-fn restart_wanted() -> &'static str {
+/// Said at the end when the update replaced the running kernel (kernel_modules.rs).
+fn restart_wanted() -> R<()> {
     if sh::exists(kernel_modules::REPLACED) {
-        " The update brought a new kernel: please restart the computer when it suits you."
-    } else {
-        ""
+        notify("Please restart the computer when it suits you", "The update brought a new kernel.")?;
     }
+    Ok(())
 }
 
-/// IDS could not be installed: said with WHY, and not tried again before the next sign-in.
-fn failed(ids: &[String], m: &Manifest, why: &str) -> R<i32> {
+/// Whether LOG, labyrinth-apps' output under the program of before LAB-197, shows the component NAME set up with all of COMMANDS:
+/// a run that showed each and came to its end, where it prints the component's notes. An older manifest may have had fewer. A run
+/// that failed later (a box closed at the next sign-in) undoes nothing. labyrinth-hardware-setup called it a success then when it
+/// could not install a driver.
+fn was_set_up(log: &str, name: &str, commands: &[String]) -> bool {
+    let mut left: Vec<&String> = commands.iter().collect();
+    log.lines().any(|line| {
+        if line.starts_with("error: step failed") || line.starts_with("==> could not install them (no internet?)") {
+            left = commands.iter().collect();
+        }
+        left.retain(|c| !line.contains(*c));
+        left.is_empty() && line.strip_prefix(name).is_some_and(|l| l.starts_with(": "))
+    })
+}
+
+/// Those of IDS that are not known to be done, for the list at PATH: the ones that are not installed, and the ones whose set-up
+/// may be missing.
+fn unfinished(path: &str, ids: &[String], m: &Manifest) -> R<(Vec<String>, Vec<String>)> {
+    let installed = apps::pacman_installed()?.unwrap_or_default();
+    let log = fs::read(py::join(&py::expanduser(STATE), LOG)).unwrap_or_default();
+    let (log, begun) = (String::from_utf8_lossy(&log), begun(path));
+    let (mut missing, mut open) = (vec![], vec![]);
+    for id in ids {
+        let one = std::slice::from_ref(id);
+        if apps::state(m.get(id).unwrap(), &installed)? != "installed" {
+            missing.push(id.clone());
+            continue;
+        }
+        let setup: Vec<String> = apps::plan_setup(one, m, &py::env_or("USER", ""))?.iter().map(|s| s.1.join(" ")).collect();
+        if !setup.is_empty() && (begun || !was_set_up(&log, &apps::names(one, m)?, &setup)) {
+            open.push(id.clone());
+        }
+    }
+    Ok((missing, open))
+}
+
+/// What is on the list at PATH is not all in: said with what comes next, and with where the details are, or that no password was
+/// given (no DETAILS). Not tried again before the next sign-in, and after `TRIES` of them not at all.
+fn failed(path: &str, m: &Manifest, details: Option<&str>) -> R<i32> {
     if let Some(marker) = failed_marker() {
         let _ = fs::write(marker, "");
     }
-    notify(
-        &format!("Could not install {}", apps::names(ids, m)?),
-        &format!("{why} It will be tried again at the next sign-in; Agora can install it too.{}", restart_wanted()),
-    )?;
+    let ids = known(todo(path, None)?, m);
+    let (missing, open) = unfinished(path, &ids, m)?;
+    if missing.is_empty() && open.is_empty() {
+        clear(path); // Agora has installed them meanwhile
+        return Ok(0);
+    }
+    let log = details.map(|d| format!(" Details: {d}.")).unwrap_or_default();
+    if tries(path) >= TRIES {
+        return let_go(path, &missing, &open, m, &log);
+    }
+    let why = if details.is_none() { "No password was given. " } else { "" };
+    let next = if tries(path) + 1 < TRIES { "again at the next two sign-ins" } else { "once more, at the next sign-in" };
+    let agora = if missing.is_empty() { "" } else { " Agora can install it too." };
+    let title = if missing.is_empty() {
+        format!("The set-up of {} is not finished", apps::names(&open, m)?)
+    } else {
+        let left: Vec<String> = ids.iter().filter(|i| missing.contains(i) || open.contains(i)).cloned().collect();
+        format!("Could not install {}", apps::names(&left, m)?)
+    };
+    notify(&title, &format!("{why}It is tried {next}.{log}{agora}"))?;
+    restart_wanted()?;
     Ok(0)
+}
+
+/// The last word on the list at PATH: how to get what is MISSING, and what is OPEN in its set-up, each with its own command. The
+/// list goes when that has been on the screen: a session that ends before, or that shows no notifications, leaves the word to the
+/// next one.
+fn let_go(path: &str, missing: &[String], open: &[String], m: &Manifest, log: &str) -> R<i32> {
+    let mut shown = true;
+    if !missing.is_empty() {
+        let them = if missing.len() == 1 { "it" } else { "them" };
+        let how = format!("Not tried again. Agora can install {them} at any time.{log}");
+        shown &= notify(&format!("Could not install {}", apps::names(missing, m)?), &how)?;
+    }
+    for id in open {
+        let title = format!("The set-up of {} is not finished", apps::names(std::slice::from_ref(id), m)?);
+        shown &= notify(&title, &format!("In a terminal: {} labyrinth-apps setup {id} (not tried again at sign-in)", sh::AS_ROOT))?;
+    }
+    restart_wanted()?;
+    settle();
+    if shown {
+        clear(path);
+    }
+    Ok(0)
+}
+
+/// The time a new desktop takes until everything is there, and more than it shows a notification.
+fn settle() {
+    std::thread::sleep(Duration::from_secs(py::env_get("LABYRINTH_FIRST_COMPONENTS_SETTLE", "15").parse().unwrap_or(15)));
 }
 
 /// What has to be built, installed with labyrinth-apps through Agora's password box: whether it went.
 fn build(ids: &[String]) -> R<bool> {
-    let log_dir = py::expanduser("~/.local/state/labyrinth");
+    let log_dir = py::expanduser(STATE);
     py::makedirs(&log_dir)?;
-    let log_path = py::join(&log_dir, "first-components.log");
+    let log_path = py::join(&log_dir, LOG);
     let log = fs::OpenOptions::new().append(true).create(true).open(&log_path).map_err(|e| py::os_err(e, &log_path))?;
     let err = log.try_clone().map_err(Crash::from)?;
     let agora = py::env_get("AGORA_SUDO", AGORA_SUDO);
@@ -310,6 +511,11 @@ fn build(ids: &[String]) -> R<bool> {
     Ok(c.status().map_err(|e| py::os_err(e, "labyrinth-apps"))?.success())
 }
 
+/// Those of IDS that are components.
+fn known(ids: Vec<String>, m: &Manifest) -> Vec<String> {
+    ids.into_iter().filter(|i| m.get(i).is_some()).collect()
+}
+
 /// The session's part.
 fn session() -> R<i32> {
     let list = list_path();
@@ -318,26 +524,29 @@ fn session() -> R<i32> {
         return Ok(0);
     }
     let m = manifest()?;
-    let known = |ids: Vec<String>| ids.into_iter().filter(|i| m.get(i).is_some()).collect::<Vec<String>>();
-    let ids = known(left);
-    let names = apps::names(&ids, &m)?;
-    let journal = format!("Details: journalctl -u {UNIT}.");
+    let ids = known(left, &m);
+    let journal = format!("journalctl -u {}", UNIT.trim_end_matches(".service"));
+    // the service writes down there what fails from here on, and this program only what it does not
+    let failed_until_now = failures(&list);
+    let count_failure = || {
+        if failures(&list) == failed_until_now {
+            count(counted() + 1);
+        }
+    };
     // the service may be at work since before a sign-out: then only the wait for it is left
     if !at_work() {
-        let installed = apps::pacman_installed()?.unwrap_or_default();
-        let mut in_place = true;
-        for id in &ids {
-            in_place &= apps::state(m.get(id).unwrap(), &installed)? == "installed";
-        }
-        if ids.is_empty() || (in_place && !marked(&list, BEGUN)) {
+        let (missing, open) = unfinished(&list, &ids, &m)?;
+        if missing.is_empty() && open.is_empty() {
             clear(&list);
             return Ok(0);
         }
         if failed_marker().as_deref().is_some_and(py::exists) {
             return Ok(0); // failed earlier in this session: not again until the next login (no password box at every reconnect)
         }
-        // let the desktop settle first
-        std::thread::sleep(Duration::from_secs(py::env_get("LABYRINTH_FIRST_COMPONENTS_SETTLE", "15").parse().unwrap_or(15)));
+        settle();
+        if tries(&list) >= TRIES {
+            return let_go(&list, &missing, &open, &m, "");
+        }
         if !online(120.0)? {
             notify(
                 "Optional parts not installed yet",
@@ -345,41 +554,67 @@ fn session() -> R<i32> {
             )?;
             return Ok(0);
         }
-        let what = if in_place { format!("finishing the set-up of {names}") } else { names.clone() };
+        // counted before: a session that ends with the box still open is one of them too. Asked uncounted, it would be without end
+        let before = counted();
+        if !count(before + 1) {
+            return let_go(&list, &missing, &open, &m, "");
+        }
+        let what = if missing.is_empty() { format!("finishing the set-up of {}", apps::names(&open, &m)?) } else { apps::names(&ids, &m)? };
         notify(
             "Installing what you chose",
             &format!(
-                "Getting the system's updates and {what}. Your password is asked now. It can take a while; the top bar shows how far it \
-                 is. Please leave the computer on."
+                "Please give your password now, and leave the computer on. Getting the system's updates and {what}. It can take a \
+                 while; the top bar shows how far it is."
             ),
         )?;
         match py::call(&["pkexec", ME, "start"])? {
-            0 => {}
-            // pkexec's own: the box was closed, or the password refused. Installed in Agora meanwhile: that is an answer
-            126 | 127 if in_place => {
-                clear(&list);
-                return Ok(0);
+            // what comes now is counted when it fails, not when the session or the computer ends meanwhile
+            0 => {
+                count(before);
             }
-            126 | 127 => return failed(&ids, &m, "No password was given."),
-            _ => return failed(&ids, &m, &journal),
+            // pkexec's own: the box was closed, or no right password came
+            126 | 127 => return failed(&list, &m, None),
+            _ => return failed(&list, &m, Some(&journal)),
         }
     }
     while at_work() {
         std::thread::sleep(Duration::from_secs(2));
     }
-    // the list says how it ended (systemd forgets a unit that is over, and calls it a success when somebody stops it)
-    let built = known(todo(&list, None)?);
-    if !built.is_empty() {
-        if !marked(&list, BUILDS) {
-            return failed(&ids, &m, &journal);
-        }
-        notify("One more step", &format!("{} is built on this computer. Your password is asked once more.", apps::names(&built, &m)?))?;
-        if !build(&built)? {
-            return failed(&built, &m, "Details: ~/.local/state/labyrinth/first-components.log.");
-        }
-        clear(&list);
+    // a restart ends the service before the last programs of the session, and that is no failure
+    if package_hold::going() == Going::Down {
+        return Ok(0);
     }
-    notify("Installed", &format!("{names} {} ready.{}", if ids.len() == 1 { "is" } else { "are" }, restart_wanted()))?;
+    // the update may have brought another list of components
+    let m = manifest()?;
+    let ids = known(ids, &m);
+    // the list says how it ended (systemd forgets a unit that is over, and calls it a success when somebody stops it)
+    let left = known(todo(&list, None)?, &m);
+    let mut built = py::load_json(&list).map(|v| builds(&v)).unwrap_or_default();
+    built.retain(|i| left.contains(i));
+    if !built.is_empty() {
+        // counted before this box too, which is the likelier one to be left open: it comes after the long update
+        let before = counted();
+        count_failure();
+        notify("One more step", &format!("Your password is asked once more. {} is built on this computer.", apps::names(&built, &m)?))?;
+        let went = build(&built).unwrap_or_else(|e| {
+            eprintln!("{PROG}: {}", e.0);
+            false
+        });
+        if !went {
+            return failed(&list, &m, Some(&format!("{STATE}/{LOG}")));
+        }
+        count(before);
+    }
+    if left.iter().any(|i| !built.contains(i)) {
+        count_failure();
+        return failed(&list, &m, Some(&journal));
+    }
+    clear(&list);
+    if !ids.is_empty() {
+        let are = if ids.len() == 1 { "is" } else { "are" };
+        notify("Installed", &format!("{} {are} ready.", apps::names(&ids, &m)?))?;
+    }
+    restart_wanted()?;
     Ok(0)
 }
 
@@ -401,7 +636,8 @@ pub fn main(argv: &[String]) -> i32 {
             eprintln!("{PROG}: {}", sh::needs_root());
             return 2;
         }
-        ["start"] => py::call(&["systemctl", "start", UNIT]),
+        // not waited for: it may have to wait itself, for a driver's download, and the password was right all the same
+        ["start"] => py::call(&["systemctl", "start", "--no-block", UNIT]),
         ["install"] => {
             let_go_of(crate::rollback::PACMAN_LOCK);
             let installed = || Ok(apps::pacman_installed()?.unwrap_or_default());
@@ -422,7 +658,7 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::TempDir;
+    use crate::testutil::{script, TempDir};
 
     /// tests/test_install_system.py's test_the_first_login_list_is_only_the_new_users, carried over.
     #[test]
@@ -505,9 +741,12 @@ mod tests {
         let now = Finds { manifest: &manifest, installed: &|| Ok(vec![]), in_repos: &|_| true };
         let rc = install(&list, &now, &mut |argv, user| {
             assert_eq!(user, me());
-            assert!(marked(&list, BEGUN) && !marked(&list, BUILDS), "said before anything runs");
+            assert!(begun(&list) && builds(&py::load_json(&list).unwrap()).is_empty(), "said before anything runs");
             let line = argv.join(" ");
             let rc = if line.starts_with(end.0) { end.1 } else { 0 };
+            if rc == 0 && argv[0] == "labyrinth-apps" {
+                set_up(&list, &argv[2..], user);
+            }
             ran.borrow_mut().push(line);
             Ok(rc)
         });
@@ -524,30 +763,69 @@ mod tests {
 
     #[test]
     fn the_service_updates_and_installs_and_the_list_goes() {
-        let (rc, ran, left) = service_with(r#"{"user": "ME", "components": ["steam", "heimdall", "gone-since"]}"#, FINE);
-        assert_eq!((rc.unwrap(), left), (0, None));
-        assert_eq!(ran, [UPDATE, "labyrinth-apps install steam heimdall"]);
+        // each part goes off the list with its set-up, but what is no component any more stays until the end
+        for ids in [r#""steam", "heimdall""#, r#""steam", "heimdall", "gone-since""#] {
+            let (rc, ran, left) = service_with(&format!(r#"{{"user": "ME", "components": [{ids}]}}"#), FINE);
+            assert_eq!((rc.unwrap(), left), (0, None), "{ids}");
+            assert_eq!(ran, [UPDATE, "labyrinth-apps install steam heimdall"]);
+        }
     }
 
     #[test]
     fn a_failed_update_or_install_keeps_the_whole_list() {
-        for (end, runs) in [(("pacman", 1), 1), (("labyrinth-apps", 7), 2)] {
+        // what failed in one part is no reason not to build another, but on an updated system only
+        for (end, runs, builds) in [(("pacman", 1), 1, vec![]), (("labyrinth-apps", 7), 2, vec!["razer"])] {
             let (rc, ran, left) = service_with(r#"{"user": "ME", "components": ["steam", "razer"]}"#, end);
             let left = left.unwrap();
             assert_eq!((rc.unwrap(), ran.len()), (end.1, runs), "nothing is installed on a system that is not updated");
-            assert_eq!((&left["components"], &left[BUILDS]), (&serde_json::json!(["steam", "razer"]), &false.into()));
+            assert_eq!((&left["components"], &left[BUILDS]), (&serde_json::json!(["steam", "razer"]), &serde_json::json!(builds)));
+            // written down with the times before, for the session that may be over
+            assert_eq!(left["failed"], 1);
+            let again = service_with(&left.to_string(), end).2.unwrap();
+            assert_eq!(again["failed"], 2);
+            // no failure: no try more
+            assert_eq!(service_with(&again.to_string(), FINE).2.unwrap()["failed"], 2);
         }
     }
 
     #[test]
     fn only_what_is_built_stays_and_the_system_is_updated_before_it() {
-        for (ids, runs) in [(r#""razer""#, 1), (r#""steam", "razer""#, 2)] {
-            // the list of an earlier try too
-            let (rc, ran, left) = service_with(&format!(r#"{{"user": "ME", "components": [{ids}], "builds": true}}"#), FINE);
+        // the list of an earlier try too, also of the program that wrote only true or false there
+        for (ids, runs, builds) in [(r#""razer""#, 1, r#"["razer"]"#), (r#""steam", "razer""#, 2, "[]"), (r#""razer""#, 1, "true")] {
+            let text = format!(r#"{{"user": "ME", "components": [{ids}], "begun": true, "builds": {builds}}}"#);
+            let (rc, ran, left) = service_with(&text, FINE);
             let left = left.unwrap();
             assert_eq!((rc.unwrap(), ran.len()), (0, runs));
-            assert_eq!((&left["components"], &left[BUILDS]), (&serde_json::json!(["razer"]), &true.into()));
+            assert_eq!((&left["components"], &left[BUILDS]), (&serde_json::json!(["razer"]), &serde_json::json!(["razer"])));
         }
+    }
+
+    #[test]
+    fn what_is_set_up_goes_off_its_users_list() {
+        let d = TempDir::new();
+        let (list, link) = (d.p("list.json"), d.p("link.json"));
+        let mine = r#"{"user": "ME", "components": ["steam", "razer"], "begun": true, "builds": ["razer"]}"#.replace("ME", &me());
+        let after = |text: &str, ids: &[&str], user: &str| {
+            fs::write(&list, text).unwrap();
+            set_up(&list, &words(ids), user);
+            sh::exists(&list).then(|| fs::read_to_string(&list).unwrap())
+        };
+        let left: Value = serde_json::from_str(&after(&mine, &["steam", "heimdall"], &me()).unwrap()).unwrap();
+        assert_eq!(left, serde_json::json!({"user": me(), "components": ["razer"], "begun": true, "builds": ["razer"]}));
+        let not_begun = after(&mine.replace("true", "false"), &["razer"], &me()).unwrap();
+        assert!(not_begun.contains(r#"["steam"]"#) && not_begun.contains(r#""builds":[]"#) && !begun(&list), "{not_begun}");
+        assert_eq!(after(&mine, &["steam", "razer"], &me()), None, "the last ones");
+        // somebody else's groups, and parts that are not on it
+        assert_eq!(after(&mine, &["steam", "razer"], "ada"), Some(mine.clone()));
+        assert_eq!(after(&mine, &["heimdall"], &me()), Some(mine.clone()));
+        // no list, as on nearly every system, and a link that leads somewhere else
+        fs::remove_file(&list).unwrap();
+        set_up(&list, &words(&["steam"]), &me());
+        assert!(!sh::exists(&list));
+        fs::write(d.p("other"), &mine).unwrap();
+        std::os::unix::fs::symlink(d.p("other"), &link).unwrap();
+        set_up(&link, &words(&["steam", "razer"]), &me());
+        assert_eq!(fs::read_to_string(&link).unwrap(), mine);
     }
 
     #[test]
@@ -557,7 +835,23 @@ mod tests {
         let held = fs::File::create(&lock).unwrap();
         let_go_of(&lock);
         assert!(sh::exists(&lock));
+        // a linked /var/lib/pacman: the kernel knows the file by its real place
+        fs::create_dir(d.p("var")).unwrap();
+        std::os::unix::fs::symlink(d.p(""), d.p("var/pacman")).unwrap();
+        let_go_of(&d.p("var/pacman/db.lck"));
+        assert!(sh::exists(&lock));
         drop(held);
+        // pacman-db-upgrade makes the file and does not keep it open
+        script(&d.p("pacman-db-upgrade"), "read -r _");
+        let mut upgrade = Command::new(d.p("pacman-db-upgrade")).stdin(Stdio::piped()).spawn().unwrap();
+        let name = format!("/proc/{}/comm", upgrade.id());
+        while fs::read_to_string(&name).unwrap() != "pacman-db-upgra\n" {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let_go_of(&lock);
+        assert!(sh::exists(&lock));
+        upgrade.kill().unwrap();
+        upgrade.wait().unwrap();
         let_go_of(&lock);
         assert!(!sh::exists(&lock));
         let_go_of(&lock);
@@ -661,6 +955,12 @@ mod tests {
             // pacman lets go of its lock on SIGINT, not on SIGTERM; and a hook's program killed for its memory ends no update
             for line in ["KillSignal=SIGINT", "OOMPolicy=continue"] {
                 assert_eq!(unit.lines().any(|l| l == line), run != ME, "{unit}");
+            }
+            // not beside the driver's own try at the start
+            assert_eq!(unit.lines().any(|l| l == "After=labyrinth-hardware-setup.service"), run != ME, "{unit}");
+            // the session's part asks in a desktop session only, and as long as there is one
+            for line in ["PartOf=graphical-session.target", "Requisite=graphical-session.target", "After=graphical-session.target"] {
+                assert_eq!(unit.lines().any(|l| l == line), run == ME, "{unit}");
             }
         }
     }

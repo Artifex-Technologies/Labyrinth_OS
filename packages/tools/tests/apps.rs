@@ -240,6 +240,49 @@ fn setup_and_teardown_are_the_administrators_part_of_install_and_remove() {
     assert_eq!(run_apps(&w, &["setup", "--dry-run"]).0, 2);
 }
 
+/// As Agora runs it: the part that is set up goes off the list of the first sign-in, so nobody is asked for it again.
+#[test]
+fn a_finished_setup_goes_off_the_first_sign_in_list() {
+    // root in a user namespace of its own, where the system allows one
+    let root = |argv: &[&str]| {
+        let mut c = std::process::Command::new("/usr/bin/unshare");
+        c.arg("-r").args(argv);
+        c
+    };
+    if !root(&["/usr/bin/true"]).output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no user namespaces here");
+        return;
+    }
+    let mut w = world(&["installed"], true);
+    let d = TempDir::new();
+    let (manifest, list) = (d.p("components.json"), d.p("list.json"));
+    let part = |id: &str, packages: &str| {
+        format!(r#"{{"id": "{id}", "name": "{id}", "description": "", "packages": [{packages}], "after_install": [["set-up", "{id}"]]}}"#)
+    };
+    let parts = [part("fails", r#""installed""#), part("goes", r#""installed""#), part("partly", r#""installed", "not-there""#)];
+    std::fs::write(&manifest, format!(r#"{{"components": [{}], "presets": {{}}}}"#, parts.join(", "))).unwrap();
+    stub(&w.env[0].1, "set-up", "[ \"$1\" != fails ] || exit 3");
+    w.env.retain(|(k, _)| k != "LABYRINTH_COMPONENTS");
+    w.env.extend([
+        ("LABYRINTH_COMPONENTS".into(), manifest),
+        ("LABYRINTH_FIRST_COMPONENTS".into(), list.clone()),
+        ("SUDO_USER".into(), "root".into()),
+    ]);
+    let all = ["fails", "goes", "partly"];
+    for (args, ends, left) in [
+        (&["setup", "goes", "--dry-run"][..], 0, &all[..]),
+        (&["setup", "partly"], 0, &all), // its set-up does not bring the package
+        (&["setup", "goes"], 0, &["fails", "partly"]),
+        // the one that fails is no reason to leave out the next
+        (&["setup", "fails", "goes"], 3, &["fails", "partly"]),
+    ] {
+        std::fs::write(&list, format!(r#"{{"user": "root", "components": {all:?}}}"#)).unwrap();
+        let o = root(&[APPS]).args(args).env_clear().envs(w.env.iter().cloned()).output().unwrap();
+        assert_eq!(code(&o), ends, "{args:?}: {}{}", out(&o), err(&o));
+        assert!(read(&list).replace(", ", ",").contains(&format!("{left:?}").replace(", ", ",")), "{args:?}: {}", read(&list));
+    }
+}
+
 #[test]
 fn an_install_asks_the_password_box_for_pacman_and_one_setup_only() {
     // SAFETY: geteuid has no preconditions
