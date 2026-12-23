@@ -266,7 +266,7 @@ pub fn set_up(path: &str, ids: &[String], user: &str) {
 
 /// pacman's LOCK removed when a power cut or a kill left it behind: no process has it open, as libalpm does for as long as it holds
 /// it, and pacman-db-upgrade, which only makes the file, is not running. Nothing could be installed or updated with it there.
-fn let_go_of(lock: &str) {
+pub fn let_go_of(lock: &str) {
     // as the kernel names it for the process that has it open, whatever link leads there
     let Ok(real) = fs::canonicalize(lock) else { return };
     let processes = fs::read_dir("/proc").into_iter().flatten().flatten();

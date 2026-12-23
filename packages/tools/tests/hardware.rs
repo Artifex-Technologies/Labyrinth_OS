@@ -43,6 +43,7 @@ fn world(chips: &[(&str, &str)], installed: &[&str], install_works: bool) -> Wor
         ("LABYRINTH_HW_RECORD".into(), d.p("record")),
         // not during an install (no such folder)
         ("LABYRINTH_HW_HOOKS".into(), d.p("no-hooks")),
+        ("LABYRINTH_HW_LOCK".into(), d.p("db.lck")),
     ];
     World { d, env }
 }
@@ -237,7 +238,7 @@ fn a_computer_without_a_graphics_chip_has_not_changed_its_chips() {
     assert!(!w.calls().contains(&"mkinitcpio -P".to_string()), "{:?}", w.calls());
 }
 
-/// Neither linux-zen nor a kernel of the user's own has a package with NVIDIA's module: nothing a later try could bring.
+/// Neither linux-zen nor a kernel of the user's own has a package with NVIDIA's module.
 #[test]
 fn a_module_no_repository_has_does_not_stand_in_the_way_of_the_rest() {
     let w = world(&[NVIDIA], &["steam", "nvidia-utils", "nvidia-settings", "linux-cachyos-nvidia-open"], true);
@@ -248,7 +249,7 @@ fn a_module_no_repository_has_does_not_stand_in_the_way_of_the_rest() {
     let said = w.run(&[]);
     assert!(said.contains("no package linux-zen-nvidia-open"), "{said}");
     assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-nvidia-utils".to_string()), "{:?}", w.calls());
-    assert!(!read(&w.d.p("record")).contains("not finished"));
+    assert!(read(&w.d.p("record")).contains("not finished"), "the next start looks again");
     // no list of packages at all says nothing about this one
     knows("none");
     w.run(&[]);
@@ -272,8 +273,52 @@ fn nouveau_stays_when_a_kernel_would_have_no_module() {
         assert!(said.contains("no package linux-zen-nvidia-open") && said.contains("nouveau stays"), "{said}");
         let came: Vec<String> = w.calls().into_iter().filter(|c| c.starts_with("pacman -S ")).collect();
         assert_eq!(came, ["pacman -S --needed --noconfirm intel-media-driver lib32-vulkan-intel vulkan-intel"], "the other chip's");
-        assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n0x8086:0xa7a0\n");
+        assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n0x8086:0xa7a0\nnot finished\n");
     }
+}
+
+/// The lists of the repository with the modules did not come (its mirrors failed), or a kernel without one is there beside ours: the
+/// next start looks again and only asks, takes nothing away meanwhile, and builds the images once, when the driver is in.
+#[test]
+fn a_driver_that_cannot_be_had_yet_is_looked_for_at_the_next_start() {
+    let w = world(&[NVIDIA], &["vulkan-radeon"], true);
+    write(&w.d.p("record"), "0x1002:0x744c\n");
+    let pacman = read(&w.d.p("bin/pacman"));
+    says_first(&w, &pacman, "'-Si linux-cachyos-nvidia-open') exit 1;;");
+    for _ in 0..2 {
+        assert!(w.run(&["--if-changed"]).contains("nouveau stays"));
+        let calls = w.calls();
+        assert!(!calls.iter().any(|c| c.starts_with("pacman") || c.starts_with("mkinitcpio")), "{calls:?}");
+        assert_eq!(read(&w.d.p("record")), "0x1002:0x744c\n");
+    }
+    write(&w.d.p("bin/pacman"), &pacman);
+    w.run(&["--if-changed"]);
+    let calls = w.calls();
+    let done: Vec<&String> = calls.iter().filter(|c| c.starts_with("pacman") || c.starts_with("mkinitcpio")).collect();
+    let install = "pacman -S --needed --noconfirm linux-cachyos-nvidia-open nvidia-settings nvidia-utils";
+    assert_eq!(done, [install, "pacman -Rns --noconfirm vulkan-radeon", "mkinitcpio -P"]);
+    assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
+    assert_eq!(w.run(&["--if-changed"]), "");
+}
+
+/// A restart or a power cut during the download: with pacman's lock left behind nothing could be installed or updated any more.
+#[test]
+fn no_lock_of_pacmans_stays_behind() {
+    let unit = read(concat!(env!("CARGO_MANIFEST_DIR"), "/units/system/labyrinth-hardware-setup.service"));
+    assert!(unit.lines().any(|l| l == "KillSignal=SIGINT"), "pacman lets go of it on SIGINT, not on SIGTERM: {unit}");
+    let w = world(&[NVIDIA], &[], true);
+    let pacman = read(&w.d.p("bin/pacman"));
+    let lock = w.d.p("db.lck");
+    says_first(&w, &pacman, &format!("'-S --needed'*) [ ! -e {lock} ] || exit 1;;"));
+    write(&lock, "");
+    w.run(&["--if-changed"]);
+    assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
+    // one that is held is waited for by nobody and stays
+    let held = std::fs::File::create(&lock).unwrap();
+    std::fs::remove_file(w.d.p("record")).unwrap();
+    assert_eq!(code(&run(HW, &["--if-changed"], &w.env)), 1);
+    assert!(exists(&lock));
+    drop(held);
 }
 
 #[test]

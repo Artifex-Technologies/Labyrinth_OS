@@ -10,6 +10,8 @@ Wants=network-online.target
 Type=oneshot
 # does nothing while the chips match its record of the last run (/var/lib/labyrinth/hardware-chips)
 ExecStart=/usr/bin/labyrinth-hardware-setup --if-changed
+# a restart during the download: pacman lets go of its lock on SIGINT and leaves it behind on SIGTERM
+KillSignal=SIGINT
 Nice=19
 IOSchedulingClass=idle
 
