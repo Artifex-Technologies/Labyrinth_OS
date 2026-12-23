@@ -207,6 +207,13 @@ fn a_part_of_the_base_counts_as_removed_unless_an_app_brought_it_and_took_it_awa
             ],
             "notes\ntool\nviewer\n",
         ),
+        // the image brought it, and an app from the log's first line took it away
+        (&[("pacman -Syu app", "installed app"), ("pacman -Rcs app", "removed app, removed tool")], "notes\nviewer\n"),
+        // the app went too, but nobody named it: this took a part of the system away
+        (
+            &[("pacman -Syu app", "installed tool, installed app"), ("pacman -Rcs lib", "removed app, removed tool, removed lib")],
+            "notes\nviewer\n",
+        ),
         // the app is still there, so it was not what brought it
         (
             &[("pacman -Syu app", "upgraded other, installed tool, installed app"), ("pacman -Rcs lib", "removed other, removed tool")],

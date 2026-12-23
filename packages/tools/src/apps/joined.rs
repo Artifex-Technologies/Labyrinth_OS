@@ -138,13 +138,14 @@ impl<'a> Log<'a> {
         Log { commands, did }
     }
 
-    /// Whether what command number `came` brought without naming it came for an app that was gone by command number `now`: one that
-    /// it named and that is no part of the system, also in an update of all (`pacman -Syu app`), or what yay got by its name for an
-    /// app from the AUR and marked as needed afterwards.
+    /// Whether what command number `came` brought without naming it came for an app that was removed by its name until command number
+    /// `now`: one that the first command named and that is no part of the system, also in an update of all (`pacman -Syu app`), or
+    /// what yay got by its name for an app from the AUR and marked as needed afterwards.
     fn came_for_an_app(&self, came: usize, now: usize, listed: &HashSet<&str>) -> bool {
         let mut names = targets(self.commands[came].as_deref().unwrap_or_default());
         names.retain(|n| self.did.get(n).is_some_and(|did| did.iter().any(|(at, _)| *at == came)));
-        let then = |n: &str, what: &str| self.did[n].iter().any(|(at, w)| came < *at && *at <= now && *w == what);
+        let named = |at: usize, n: &str| self.commands[at].as_deref().is_some_and(|words| targets(words).contains(&n));
+        let then = |n: &str, what: &str| self.did[n].iter().any(|(at, w)| came < *at && *at <= now && *w == what && named(*at, n));
         names.iter().any(|n| !listed.contains(n) && then(n, "removed")) || !names.is_empty() && names.iter().all(|n| then(n, AS_NEEDED))
     }
 
@@ -162,9 +163,9 @@ impl<'a> Log<'a> {
         let did = names.iter().filter_map(|n| self.did.get_key_value(n.as_str()));
         let mut did: Vec<_> = did.flat_map(|(name, did)| did.iter().map(|(at, what)| (*at, *what, *name))).collect();
         did.sort_by_key(|d| d.0);
-        // `came`: the command that last brought it; `before`: what `gone` was then; `wanted`: whether it came for itself, None where
+        // `came`: the command that last brought it, None for what the image brought; `before`: what `gone` was then; `wanted`: whether it came for itself, None where
         // that command does not tell or where it came as a part of the system
-        let (mut gone, mut came, mut before, mut wanted) = (vec![], 0, vec![], None);
+        let (mut gone, mut came, mut before, mut wanted) = (vec![], None, vec![], None);
         for step in did.chunk_by(|a, b| a.0 == b.0) {
             let now = step[0].0;
             let command = self.commands[now].as_deref();
@@ -172,7 +173,7 @@ impl<'a> Log<'a> {
             if [AS_NEEDED, AS_WANTED].contains(&step[0].1) {
                 wanted = Some(step[0].1 == AS_WANTED);
             } else if step.iter().all(|d| d.1 == "removed") {
-                let for_an_app = || wanted == Some(false) || wanted.is_none() && self.came_for_an_app(came, now, listed);
+                let for_an_app = || wanted == Some(false) || wanted.is_none() && came.is_some_and(|c| self.came_for_an_app(c, now, listed));
                 let with_an_app = command.is_some_and(|c| is(c, 'R', "--remove") && !names_part(c)) && for_an_app();
                 let his = if part { !with_an_app } else { wanted == Some(true) && named };
                 if his {
@@ -186,7 +187,7 @@ impl<'a> Log<'a> {
                 // a successor came as what it replaces had come
                 if step.iter().all(|d| d.1 == "installed") {
                     before.clone_from(&gone);
-                    came = now;
+                    came = Some(now);
                     wanted = match command {
                         Some(c) if !as_needed && !named && (is(c, 'u', "--sysupgrade") || names_part(c)) => None,
                         Some(_) => Some(asked_for),
