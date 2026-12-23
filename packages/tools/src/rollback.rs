@@ -1182,26 +1182,73 @@ fn numbers(dir: &str) -> Vec<String> {
 }
 
 /// Whether a command line is pacman's update of the whole system: -S with -u, in one word or several, or their long names (a prefix
-/// that names only them will do: snap-pac cuts the line, and pacman takes one too).
-fn updates_all(command: &str) -> bool {
+/// that names only them will do: pacman takes one too, and snap-pac cuts the line). None: the cut hides it. snap-pac keeps 72
+/// characters, and yay writes its options in any order, `--ignore NAME` for each package that is held back, so "-u" can lie behind
+/// them.
+fn updates_all(command: &str) -> Option<bool> {
     let is = |word: &str, long: &str, least: &str| word.starts_with(least) && long.starts_with(word);
-    let (mut sync, mut all) = (false, false);
-    for word in command.split_whitespace().skip(1).take_while(|w| *w != "--") {
+    let mut words = command.split_whitespace().skip(1).peekable();
+    let (mut sync, mut all, mut only_options) = (false, false, true);
+    while let Some(word) = words.next_if(|w| *w != "--") {
         let short = word.starts_with('-') && !word.starts_with("--");
         sync |= short && word.contains('S') || is(word, "--sync", "--syn");
         all |= short && word.contains('u') || is(word, "--sysupgrade", "--sysu");
+        // the word after a long option can be its value
+        if word.starts_with("--") {
+            words.next_if(|w| !w.starts_with('-'));
+        }
+        only_options &= word.starts_with('-');
     }
-    sync && all
+    // a "--" at the very end can be the beginning of an option
+    let cut = command.chars().count() >= 72 && words.nth(1).is_none();
+    if sync && !all && only_options && cut {
+        None
+    } else {
+        Some(sync && all)
+    }
 }
 
-/// The snapshot in a collection to go back to for the last update, and whether it is from right before one. snap-pac, snapper's
+/// What the snapshot for the last update is from before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Before {
+    Update,
+    /// as far as its description goes
+    PerhapsUpdate,
+    /// no snapshot is from before an update: any change of the packages
+    Change,
+}
+
+impl Before {
+    /// Said about the snapshots, not about the updates: one can have been made without a snapshot, or by a program that does not say
+    /// what it does.
+    fn words(self, n: &str) -> String {
+        match self {
+            Before::Update => format!("Snapshot {n} is the newest one that says it is from before an update of the whole system."),
+            Before::PerhapsUpdate => format!(
+                "Snapshot {n} may be from before the last update of the whole system: its description is cut off before it could say so. \
+                 Look at its date; labyrinth-rollback list shows the others."
+            ),
+            Before::Change => format!(
+                "No snapshot says it is from before an update of the whole system. Snapshot {n} is the newest one from before a change of \
+                 the packages."
+            ),
+        }
+    }
+}
+
+/// The snapshot in a collection to go back to for the last update, and what it is from before. snap-pac, snapper's
 /// pacman hook on every install, takes one of the kind "pre" before every package transaction and describes it with pacman's
-/// command line: the newest one of an update of the whole system, and only without any the newest of them all.
-pub fn last_pre(dir: &str) -> Option<(String, bool)> {
+/// command line: the newest one of an update of the whole system, or of what can be one as far as the line goes (going further back
+/// would undo more than asked), and only without any the newest of them all.
+pub fn last_pre(dir: &str) -> Option<(String, Before)> {
     let says = |n: &String, tag: &str| xml(&format!("{dir}/{n}/info.xml"), tag);
     let pre: Vec<String> = numbers(dir).into_iter().rev().filter(|n| says(n, "type") == "pre").collect();
-    let update = pre.iter().find(|n| updates_all(&says(n, "description")));
-    update.or(pre.first()).map(|n| (n.clone(), update.is_some()))
+    let update = pre.iter().find_map(|n| match updates_all(&says(n, "description")) {
+        Some(true) => Some((n, Before::Update)),
+        Some(false) => None,
+        None => Some((n, Before::PerhapsUpdate)),
+    });
+    update.or(pre.first().map(|n| (n, Before::Change))).map(|(n, before)| (n.clone(), before))
 }
 
 /// `last-update`: the number of the snapshot from before the last update, said with what it is (the rollback then says its date and
@@ -1211,14 +1258,10 @@ fn before_last_update(st: &mut St) -> Res<String> {
     mount_top(st, "ro")?;
     let found = last_pre(&format!("{}/@/.snapshots", st.top));
     unmount_top(st);
-    let Some((n, update)) = found else {
+    let Some((n, before)) = found else {
         return die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list)", st.device));
     };
-    say(&if update {
-        format!("Snapshot {n} is from right before the last update of the whole system.")
-    } else {
-        format!("No snapshot is from before an update of the whole system. Snapshot {n} is the newest one from before a change of the packages.")
-    });
+    say(&before.words(&n));
     Ok(n)
 }
 
@@ -1481,15 +1524,35 @@ mod tests {
         // the update, what came to the system with it, and an app: each a transaction of its own
         let mut snaps =
             vec![hour, ("7", "pre", update), ("8", "post", "mesa systemd"), ("9", "pre", "pacman -S --needed --noconfirm gparted")];
-        assert_eq!(last(&snaps), Some(("7".into(), true)));
+        assert_eq!(last(&snaps), Some(("7".into(), Before::Update)));
         snaps.extend([("10", "post", "gparted"), ("11", "single", update), ("12", "pre", "pacman -Rs krita"), ("13", "post", "krita")]);
-        assert_eq!(last(&snaps), Some(("7".into(), true)));
+        assert_eq!(last(&snaps), Some(("7".into(), Before::Update)));
         snaps.push(("20", "pre", "pacman -Syu"));
-        assert_eq!(last(&snaps), Some(("20".into(), true)), "the newest update, by number");
+        assert_eq!(last(&snaps), Some(("20".into(), Before::Update)), "the newest update, by number");
         // none from before an update: the newest from before any change, and it says so
-        assert_eq!(last(&[hour, ("7", "pre", "pacman -S krita"), ("9", "pre", "before NVIDIA drivers")]), Some(("9".into(), false)));
+        assert_eq!(
+            last(&[hour, ("7", "pre", "pacman -S krita"), ("9", "pre", "before NVIDIA drivers")]),
+            Some(("9".into(), Before::Change))
+        );
+        // yay's own order, which changes from one update to the next: "-u" lies behind the cut in some
+        let cut = "pacman -S --ignore linux-cachyos --ignore linux-cachyos-lts --ignore nvi";
+        let app = "pacman -S --needed --noconfirm --config /etc/pacman.conf -- ttf-lexend g";
+        let snaps = [("7", "pre", update), ("9", "pre", cut), ("11", "pre", app)];
+        assert_eq!((cut.len(), app.len()), (72, 72));
+        assert_eq!(last(&snaps), Some(("9".into(), Before::PerhapsUpdate)));
         assert_eq!(last(&[hour, ("2", "", "")]), None);
         assert_eq!(last(&[]), None);
+    }
+
+    /// What it says is about what the snapshots say, so it holds also when an update left none, or one that does not tell.
+    #[test]
+    fn the_words_for_the_last_update_claim_no_more_than_the_snapshots_say() {
+        assert_eq!(Before::Update.words("7"), "Snapshot 7 is the newest one that says it is from before an update of the whole system.");
+        let perhaps = Before::PerhapsUpdate.words("9");
+        assert!(perhaps.starts_with("Snapshot 9 may be from before the last update of the whole system: "), "{perhaps}");
+        assert!(perhaps.contains("cut off") && perhaps.contains("labyrinth-rollback list"), "{perhaps}");
+        let none = "No snapshot says it is from before an update of the whole system. Snapshot 2 is the newest one from before a change of the packages.";
+        assert_eq!(Before::Change.words("2"), none);
     }
 
     #[test]
@@ -1507,7 +1570,7 @@ mod tests {
             "pacman --sync --refresh --sysupgrade",
             cut,
         ] {
-            assert!(updates_all(yes), "{yes}");
+            assert_eq!(updates_all(yes), Some(true), "{yes}");
         }
         for no in [
             "pacman -S --needed --noconfirm uucp",
@@ -1521,8 +1584,27 @@ mod tests {
             "before NVIDIA drivers",
             "",
         ] {
-            assert!(!updates_all(no), "{no}");
+            assert_eq!(updates_all(no), Some(false), "{no}");
         }
+        // 72 characters with only options so far: the cut can hide the "-u"
+        for cut in [
+            "pacman -S --ignore linux-cachyos --ignore linux-cachyos-lts --ignore nvi",
+            "pacman -S -y --noconfirm --overwrite /opt/a-long-folder/of-something --c",
+            "pacman --sync --refresh --noconfirm --config /etc/pacman.conf --needed -",
+            "pacman -S -y --ignore linux-cachyos --ignore linux-lts --ignore foo12 --", // of the next --ignore
+        ] {
+            assert_eq!((cut.len(), updates_all(cut)), (72, None), "{cut}");
+        }
+        for app in [
+            "pacman -S --needed --noconfirm krita gimp inkscape blender darktable obs",
+            "pacman -S --noconfirm --needed --config /etc/pacman.conf -- ttf-lexend g",
+            "pacman -U --noconfirm --overwrite /opt/a-long-folder/of-something/x --co",
+            "pacman -R --noconfirm --config /etc/pacman.conf --dbpath /var/lib/pacman",
+        ] {
+            assert_eq!((app.len(), updates_all(app)), (72, Some(false)), "{app}");
+        }
+        // shorter, so not cut
+        assert_eq!(updates_all("pacman -S --ignore linux-cachyos --noconfirm --config /etc/pacman.conf"), Some(false));
     }
 
     #[test]

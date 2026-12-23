@@ -4,10 +4,10 @@
 //!
 //! What was removed here stays away, and a system set up without a part of the base gets none of it: a package is left out when
 //! its install would bring one that was removed here, or one that every install has had since 1.0.0 (profile/packages-1.0.0.txt)
-//! and this system lacks. What an install would bring is pacman's own answer. What was removed is in pacman's log, where the last
-//! line about a package counts: the log is on a subvolume of its own and outlives a rollback, so a package that came with an
-//! update and went with its rollback was removed by nobody and is listed again. What pacman.conf tells pacman to ignore, and what
-//! the repositories do not have, is left out too.
+//! and this system lacks. What an install would bring is pacman's own answer. Which removals are their owner's word is in pacman's
+//! log (`Log::removed`), which is on a subvolume of its own and outlives a rollback: a package that came with an update and went
+//! with its rollback was removed by nobody and is listed again. What pacman.conf tells pacman to ignore, and what the repositories
+//! do not have, is left out too.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -29,27 +29,177 @@ fn pacman_log() -> String {
     py::env_get("LABYRINTH_PACMAN_LOG", "/var/log/pacman.log")
 }
 
-/// The list's packages that an update brings: the lines without a reason.
-pub fn packages(list: &str) -> Vec<Names> {
-    let lines = list.lines().filter(|l| !l.starts_with('#') && !l.contains(':'));
-    lines.map(|l| l.split_whitespace().skip(1).map(String::from).collect()).filter(|names: &Names| !names.is_empty()).collect()
+/// The list's packages, each with whether an update brings it by itself: its line has no reason.
+fn entries(list: &str) -> impl Iterator<Item = (Names, bool)> + '_ {
+    let lines = list.lines().filter(|l| !l.starts_with('#')).map(|l| l.split_once(':').map_or((l, true), |(line, _)| (line, false)));
+    lines
+        .map(|(l, by_itself)| (l.split_whitespace().skip(1).map(String::from).collect(), by_itself))
+        .filter(|(names, _): &(Names, _)| !names.is_empty())
 }
 
-/// pacman's last word on each package in its log: the line's place, and whether it is a removal.
-fn last_words(log: &str) -> HashMap<&str, (usize, bool)> {
-    let mut last = HashMap::new();
-    for (at, line) in log.lines().enumerate() {
-        // [2026-12-05T10:11:12+0100] [ALPM] removed saga-git (1.0.0-3)
-        let Some(said) = line.split_once("] ").and_then(|(_, rest)| rest.strip_prefix("[ALPM] ")) else {
-            continue;
-        };
-        let mut words = said.split(' ');
-        let (did, name) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        if ["installed", "reinstalled", "upgraded", "downgraded", "removed"].contains(&did) {
-            last.insert(name, (at, did == "removed"));
-        }
+/// The list's packages that an update brings.
+pub fn packages(list: &str) -> Vec<Names> {
+    entries(list).filter(|(_, by_itself)| *by_itself).map(|(names, _)| names).collect()
+}
+
+/// What pacman's log says was done to each package, and by which command.
+struct Log<'a> {
+    /// the words after `pacman` of each command, and none for a program that has no such line (one that uses pacman's library)
+    commands: Vec<Option<Vec<&'a str>>>,
+    /// the commands that did something to a package, in order, and what: pacman's own word for it, or the option that marks it
+    did: HashMap<&'a str, Vec<(usize, &'a str)>>,
+}
+
+const AS_NEEDED: &str = "--asdeps";
+const AS_WANTED: &str = "--asexplicit";
+
+/// The package a command's word names: "extra/krita", "krita>=5" and "/a/folder/krita-5.2-1-x86_64.pkg.tar.zst" are krita.
+fn target(word: &str) -> &str {
+    let last = word.rsplit('/').next().unwrap_or("");
+    if last.contains(".pkg.tar") {
+        last.rsplitn(4, '-').last().unwrap_or("")
+    } else {
+        bare(last)
     }
-    last
+}
+
+/// pacman's options whose value is the next word.
+const WITH_VALUE: &[&str] = &[
+    "--arch",
+    "--ask",
+    "--assume-installed",
+    "--cachedir",
+    "--color",
+    "--config",
+    "--dbpath",
+    "--gpgdir",
+    "--hookdir",
+    "--ignore",
+    "--ignoregroup",
+    "--logfile",
+    "--overwrite",
+    "--print-format",
+    "--root",
+    "--sysroot",
+    "-b",
+    "-r",
+];
+
+/// The packages a command names: `--ignore krita` names none.
+fn targets<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let (mut value, mut last) = (false, false);
+    let names = words.iter().filter(|w| {
+        let is_value = std::mem::replace(&mut value, !last && WITH_VALUE.contains(w));
+        let option = !last && w.starts_with('-');
+        last |= **w == "--";
+        !is_value && !option
+    });
+    names.map(|w| target(w)).collect()
+}
+
+/// Whether a command is this one of pacman's.
+fn is(words: &[&str], short: char, long: &str) -> bool {
+    words.iter().any(|w| *w == long || w.starts_with('-') && !w.starts_with("--") && w.contains(short))
+}
+
+impl<'a> Log<'a> {
+    fn read(log: &'a str) -> Log<'a> {
+        let (mut commands, mut did) = (vec![], HashMap::<_, Vec<_>>::new());
+        let mut said = None;
+        for line in log.lines() {
+            // [2026-12-05T10:11:12+0100] [PACMAN] Running 'pacman -Rs saga-git'
+            let Some((_, line)) = line.split_once("] ") else {
+                continue;
+            };
+            if let Some(command) = line.strip_prefix("[PACMAN] Running '") {
+                let words: Vec<&str> = command.trim_end_matches('\'').split_whitespace().skip(1).collect();
+                // this one changes only the mark, and has no other line
+                let mark = [AS_NEEDED, AS_WANTED].into_iter().find(|m| words.contains(m) && is(&words, 'D', "--database"));
+                if let Some(mark) = mark {
+                    targets(&words).iter().for_each(|w| did.entry(*w).or_default().push((commands.len(), mark)));
+                    commands.push(Some(words));
+                } else {
+                    said = Some(words);
+                }
+            } else if line == "[ALPM] transaction started" {
+                commands.push(said.take());
+            } else if let Some(line) = line.strip_prefix("[ALPM] ") {
+                // removed saga-git (1.0.0-3)
+                let mut words = line.split(' ');
+                let (what, name) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                if ["installed", "reinstalled", "upgraded", "downgraded", "removed"].contains(&what) {
+                    if commands.is_empty() {
+                        commands.push(None);
+                    }
+                    did.entry(name).or_default().push((commands.len() - 1, what));
+                }
+            }
+        }
+        Log { commands, did }
+    }
+
+    /// Whether what command number `came` brought without naming it came for an app that was gone by command number `now`: one that
+    /// it named and that is no part of the system, also in an update of all (`pacman -Syu app`), or what yay got by its name for an
+    /// app from the AUR and marked as needed afterwards.
+    fn came_for_an_app(&self, came: usize, now: usize, listed: &HashSet<&str>) -> bool {
+        let mut names = targets(self.commands[came].as_deref().unwrap_or_default());
+        names.retain(|n| self.did.get(n).is_some_and(|did| did.iter().any(|(at, _)| *at == came)));
+        let then = |n: &str, what: &str| self.did[n].iter().any(|(at, w)| came < *at && *at <= now && *w == what);
+        names.iter().any(|n| !listed.contains(n) && then(n, "removed")) || !names.is_empty() && names.iter().all(|n| then(n, AS_NEEDED))
+    }
+
+    /// The names of a package under which its removal is its owner's last word on it. His word is what he named:
+    /// - A package of `listed` is a part of the system, and any removal of it counts. Only when an app that is none had brought it,
+    ///   and it went with a removal that names no part either, it was never his.
+    /// - Any other counts when he had asked for it by its name and named it again in the removal. What only came because something
+    ///   needed it, or with the image, goes by the dozen in a clean-up (`pacman -Rns $(pacman -Qdtq)`) and is refused by nobody.
+    ///
+    /// It counts until he names the package in an install, under any of its names. What pacman brings by itself, in the place of
+    /// another of its names or because something needs it, changes nothing about the others.
+    fn removed(&self, names: &[String], listed: &HashSet<&str>) -> Vec<&'a str> {
+        let part = names.iter().any(|n| listed.contains(n.as_str()));
+        let names_part = |words: &[&str]| targets(words).iter().any(|w| listed.contains(w));
+        let did = names.iter().filter_map(|n| self.did.get_key_value(n.as_str()));
+        let mut did: Vec<_> = did.flat_map(|(name, did)| did.iter().map(|(at, what)| (*at, *what, *name))).collect();
+        did.sort_by_key(|d| d.0);
+        // `came`: the command that last brought it; `before`: what `gone` was then; `wanted`: whether it came for itself, None where
+        // that command does not tell or where it came as a part of the system
+        let (mut gone, mut came, mut before, mut wanted) = (vec![], 0, vec![], None);
+        for step in did.chunk_by(|a, b| a.0 == b.0) {
+            let now = step[0].0;
+            let command = self.commands[now].as_deref();
+            let named = command.is_some_and(|words| targets(words).iter().any(|w| names.iter().any(|n| n == w)));
+            if [AS_NEEDED, AS_WANTED].contains(&step[0].1) {
+                wanted = Some(step[0].1 == AS_WANTED);
+            } else if step.iter().all(|d| d.1 == "removed") {
+                let for_an_app = || wanted == Some(false) || wanted.is_none() && self.came_for_an_app(came, now, listed);
+                let with_an_app = command.is_some_and(|c| is(c, 'R', "--remove") && !names_part(c)) && for_an_app();
+                let his = if part { !with_an_app } else { wanted == Some(true) && named };
+                if his {
+                    gone.extend(step.iter().map(|d| d.2));
+                } else if wanted != Some(true) {
+                    gone.clone_from(&before);
+                }
+            } else {
+                let as_needed = command.is_some_and(|c| c.contains(&AS_NEEDED));
+                let asked_for = named && !as_needed;
+                // a successor came as what it replaces had come
+                if step.iter().all(|d| d.1 == "installed") {
+                    before.clone_from(&gone);
+                    came = now;
+                    wanted = match command {
+                        Some(c) if !as_needed && !named && (is(c, 'u', "--sysupgrade") || names_part(c)) => None,
+                        Some(_) => Some(asked_for),
+                        None => None,
+                    };
+                }
+                // under the same name it is there again, also after a rollback, which has no line
+                gone.retain(|n| !asked_for && !step.iter().any(|d| d.2 == *n));
+                before.retain(|_| !asked_for);
+            }
+        }
+        gone
+    }
 }
 
 /// A question to pacman, which needs no root: its answer, or what it said instead.
@@ -102,18 +252,23 @@ fn brings(names: &[String]) -> Result<Vec<Package>, String> {
 
 /// What decides on this system whether a package is wanted.
 struct Here<'a> {
-    last: HashMap<&'a str, (usize, bool)>,
+    log: Log<'a>,
+    /// the names in the two lists
+    listed: HashSet<&'a str>,
+    installed: HashSet<&'a str>,
     /// what every install has had since 1.0.0
-    first: Vec<String>,
+    first: &'a [String],
+    /// the list's packages that are here in the place of what was removed under another of their names
+    back: Vec<Names>,
     /// pacman's IgnorePkg and IgnoreGroup
     ignored: Vec<CString>,
     ignored_groups: Vec<CString>,
 }
 
 impl Here<'_> {
-    /// The last line about it, under any of its names, is a removal.
-    fn removed(&self, names: &[String]) -> bool {
-        names.iter().filter_map(|n| self.last.get(n.as_str())).max().is_some_and(|(_, gone)| *gone)
+    /// The name under which its owner removed it. One that is installed was brought back by a rollback.
+    fn removed(&self, names: &[String]) -> Option<&str> {
+        self.log.removed(names, &self.listed).into_iter().find(|n| !self.installed.contains(n))
     }
 
     fn is_first(&self, names: &[String]) -> bool {
@@ -130,7 +285,7 @@ impl Here<'_> {
     /// Those of `names` that are not to be installed here, each with the reason; none: all that installing them together brings
     /// is wanted.
     fn unwanted(&self, names: &[String]) -> Result<Vec<(String, String)>, String> {
-        let all = match brings(names) {
+        let mut all = match brings(names) {
             Ok(all) => all,
             Err(said) => {
                 // what it cannot find stands at the end of a line; about anything else it is asked for each alone
@@ -144,11 +299,16 @@ impl Here<'_> {
             }
         };
         let asked = |p: &Package| names.contains(&p.names[0]);
-        let suspects = all.iter().filter(|p| !asked(p) && (self.removed(&p.names) || self.is_first(&p.names)));
+        let suspects = all.iter().filter(|p| !asked(p) && (self.removed(&p.names).is_some() || self.is_first(&p.names)));
         let suspects = lacking(suspects.map(|p| p.names.clone()).collect())?;
+        // what is here in the place of something removed is on the way too, for whoever needs it
+        let brought = all.len();
+        let needed = |names: &&Names| all.iter().flat_map(|p| &p.needs).any(|need| names.iter().any(|n| n == bare(need)));
+        let back: Vec<Names> = self.back.iter().filter(needed).cloned().collect();
+        all.extend(back.into_iter().map(|names| Package { provides: names.clone(), names, groups: vec![], needs: vec![] }));
         // of `all`, the one that is out and the one it is out for: first themselves, then whoever has a need that only they meet
         let mut out: Vec<(usize, usize)> = (0..all.len())
-            .filter(|&i| suspects.contains(&all[i].names) || asked(&all[i]) && self.is_ignored(&all[i]))
+            .filter(|&i| i >= brought || suspects.contains(&all[i].names) || asked(&all[i]) && self.is_ignored(&all[i]))
             .map(|i| (i, i))
             .collect();
         let Some(&(first, _)) = out.first() else {
@@ -160,7 +320,7 @@ impl Here<'_> {
         let mut next = 0;
         while let Some(&(p, cause)) = out.get(next) {
             for (i, q) in all.iter().enumerate() {
-                if q.needs.iter().any(|n| open.contains(n) && meets(&all[p], n)) && !out.iter().any(|(o, _)| *o == i) {
+                if q.needs.iter().any(|n| (p >= brought || open.contains(n)) && meets(&all[p], n)) && !out.iter().any(|(o, _)| *o == i) {
                     out.push((i, cause));
                 }
             }
@@ -169,9 +329,10 @@ impl Here<'_> {
         let why = |i: usize, cause: usize| {
             let c = &all[cause];
             let is = match (asked(c), self.removed(&c.names)) {
-                (true, _) => "is in IgnorePkg or IgnoreGroup in /etc/pacman.conf",
-                (_, true) => "was removed here",
-                _ => "this system does without",
+                (true, _) => "is in IgnorePkg or IgnoreGroup in /etc/pacman.conf".to_string(),
+                (_, Some(name)) if name == c.names[0] => "was removed here".to_string(),
+                (_, Some(name)) => format!("was removed here as {name}"),
+                _ => "this system does without".to_string(),
             };
             if i == cause {
                 format!("it {is}")
@@ -192,7 +353,8 @@ fn joined() -> Result<Vec<String>, String> {
         Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) => Err(format!("cannot read {file}: {e}")),
     };
-    let lacks = lacking(packages(&read(&list_file())?))?;
+    let list = read(&list_file())?;
+    let lacks = lacking(packages(&list))?;
     if lacks.is_empty() {
         return Ok(vec![]);
     }
@@ -201,14 +363,28 @@ fn joined() -> Result<Vec<String>, String> {
         Ok(lines) => Ok(lines.lines().filter_map(|l| CString::new(l).ok()).collect()),
         Err(e) => Err(format!("cannot ask pacman-conf: {e}")),
     };
-    let here = Here {
-        last: last_words(&log),
-        first: super::names_in(&read(&first_file())?),
+    let first = super::names_in(&read(&first_file())?);
+    let all: Vec<Names> = entries(&list).map(|(names, _)| names).collect();
+    let installed = ask(&["pacman", "-Qq"], &[0]).map_err(|e| format!("cannot ask pacman: {e}"))?;
+    let mut here = Here {
+        log: Log::read(&log),
+        listed: first.iter().chain(all.iter().flatten()).map(String::as_str).collect(),
+        installed: installed.lines().collect(),
+        first: &first,
+        back: vec![],
         ignored: setting("IgnorePkg")?,
         ignored_groups: setting("IgnoreGroup")?,
     };
-    // one that every install has had under an earlier name is not new here either
-    let new = lacks.into_iter().filter(|p| !here.removed(p) && !here.is_first(&p[1..]));
+    let back = |p: &&Names| p.iter().any(|n| here.installed.contains(n.as_str())) && here.removed(p).is_some();
+    here.back = all.iter().filter(back).cloned().collect();
+    let new = lacks.into_iter().filter(|p| {
+        if here.removed(p).is_some() {
+            return false;
+        }
+        // one that every install has had under an earlier name is not new here either
+        let before = p[1..].iter().find(|n| first.contains(n));
+        before.inspect(|n| eprintln!("{} is left out: it was {n} before, which this system does without", p[0])).is_none()
+    });
     let mut names: Vec<String> = new.map(|mut p| p.swap_remove(0)).collect();
     while !names.is_empty() {
         let unwanted = here.unwanted(&names)?;

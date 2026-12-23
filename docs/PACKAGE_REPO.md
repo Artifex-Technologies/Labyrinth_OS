@@ -41,13 +41,27 @@ then. `tests/test_joined.py` fails when a package joins the base list without a 
   the Agora that reads it: open Agora again after it, and the page shows what is new. In a terminal `labyrinth-apps joined`
   prints the names, and `sudo pacman -Syu --needed $(labyrinth-apps joined)` updates the system and installs them with it. A name
   the repositories do not have is left out, with a line on standard error, so it cannot stop that command.
-- **What you removed stays away.** pacman's log (`/var/log/pacman.log`) tells: a package whose last line there, under any of its
-  names, says "removed" is not listed again. The log of a system installed from the ISO starts with the installation (the image
-  carries none), and that is enough: what the image brought is there, and removing it writes its line. When the log is missing
-  or cannot be read, nothing is listed and the command says why, because then nobody can tell what was removed.
+- **What you removed stays away.** pacman's log (`/var/log/pacman.log`) tells, under any of a package's names. A package of the
+  two lists (`joined.txt` and `packages-1.0.0.txt`) is a part of the system, so its removal counts, named or not. Any other
+  package counts when you had installed it by its name and named it again in the removal. It counts until you install the package
+  by its name. The log of a system installed from the ISO starts with the installation (the image carries none), and that is
+  enough: what the image brought is there, and removing it writes its line. When the log is missing or cannot be read, nothing is
+  listed and the command says why, because then nobody can tell what was removed.
+- **What only went along was not refused.** An app brings libraries and takes them with it when it goes, and something that joins
+  later can need the same ones: whoever tried Krita still gets QEMU. A clean-up of what nothing needs any more
+  (`pacman -Rns $(pacman -Qdtq)`) names such libraries by the dozen, and nobody chose those either. The log shows the difference:
+  the command that brought them did not name them, or yay marked them afterwards (`pacman -D --asdeps`), as it does with what an
+  AUR app needs. What came with the image has no such line, and does not count unless the lists name it. A package of the lists is
+  treated the same way when it had come along with an app that is no part of the system and went with that app without being named
+  (virt-manager brings libvirt), also when the app came in one command with an update (`pacman -Syu virt-manager`). One that a
+  removal names counts, also in a list of what nothing needs any more.
+- **Other programs.** One that uses pacman's library, as graphical package managers do, leaves no command line in the log. Its
+  removals count for the packages of the two lists only.
 - **It does not come back through another package either.** Before it lists anything, the command asks pacman (without root)
   what installing it would really bring. When that holds something you removed, the package is left out, and a line on standard
-  error names the reason. The same goes for a part of the base that every install has had since 1.0.0
+  error names the reason. It is also left out when it needs something that pacman itself put in the place of what you removed: with
+  `yggdrasil-session` gone, an update still swaps the `yggdrasil-xmove` beside it for `yggdrasil-session-base`, and the compositor
+  stays away. The same goes for a part of the base that every install has had since 1.0.0
   (`profile/packages-1.0.0.txt`) and this system does without: an Arch system made into Labyrinth OS by hand that kept Plasma is
   offered the fonts and the tools, and no compositor, bar, idle watch or lock screen. If you want such a package after all,
   install it by its name.
@@ -58,7 +72,8 @@ then. `tests/test_joined.py` fails when a package joins the base list without a 
 - **A rollback is not a removal.** The log is on a subvolume of its own that a rollback leaves alone, so a package that came
   with the update I went back from still has "installed" as its last line, and it is listed again.
 - **What starts by itself.** Of my own packages in the list, three do: the private microphone from the next sign-in, the lighting
-  service with the session, and Limbo's weekly check of its images, which does nothing until there is one.
+  service with Yggdrasil's session (in another desktop it stays off), and Limbo's weekly check of its images, which does nothing
+  until there is one.
 - **What does not come by itself** has its reason in its line. `yggdrasil-safe` (Safe Mode) comes with the compositor, which needs
   it, and would be of no use alone. AppArmor does nothing without its service and a word on the
   kernel's command line ([HARDENING.md](HARDENING.md)). `labyrinth-sudo-rs` and `labyrinth-coreutils-rs` take another package's

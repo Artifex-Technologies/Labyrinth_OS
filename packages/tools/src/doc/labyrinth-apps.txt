@@ -18,10 +18,11 @@ modified). Removing takes a component's packages, except those another installed
 lists and those of the base system (/usr/share/labyrinth/packages.base), which it names
 ("kept: NAME (on every install)"). Installing needs network access and sudo.
 
-joined reads /usr/share/labyrinth/joined, the list of what joined the base system since the tag
-v1.0.0, and leaves out what an update does not bring by itself (the reason is in the list) and
-what was removed here (/var/log/pacman.log says it). It asks pacman what the rest would bring
-and also leaves out, with a line on standard error, a package that needs something removed here
-or a part of the base this system does without (/usr/share/labyrinth/packages-1.0.0), one in
-IgnorePkg or IgnoreGroup, and one the repositories do not have. Agora installs what is left
-after an update.
+joined reads /usr/share/labyrinth/joined, the list of what joined the base system since the
+tag v1.0.0, and leaves out what an update does not bring by itself (the reason is in the
+list) and what its owner removed here (/var/log/pacman.log says it; what only came and went
+along with an app does not count). It asks pacman what the rest would bring and also leaves
+out, with a line on standard error, a package that needs something removed here or a part of
+the base this system does without (/usr/share/labyrinth/packages-1.0.0), one in IgnorePkg or
+IgnoreGroup, and one the repositories do not have. Agora installs what is left after an
+update.
