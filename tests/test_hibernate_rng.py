@@ -94,7 +94,9 @@ class TheUnit(unittest.TestCase):
             for b in bins:
                 (src / "target" / "release" / b).write_text(b, encoding="utf-8")
             subprocess.run(["bash", "-ec", package.group(0) + "package\n"], check=True, timeout=60,
-                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS)))
+                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS),
+                                    _joined=str(ROOT / "profile" / "joined.txt"),
+                                    _first=str(ROOT / "profile" / "packages-1.0.0.txt")))
             units = pkg / "usr" / "lib" / "systemd" / "system"
             self.assertEqual((units / NAME).read_bytes(), UNIT.read_bytes())
             links = {p.parent.name: p for p in units.glob(f"*/{NAME}")}

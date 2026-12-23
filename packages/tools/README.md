@@ -11,7 +11,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-appnet` | per-app network rules (nftables) for Settings > Apps > Network | `appnet.rs` |
 | `labyrinth-appnet-ask`, `labyrinth-appnet-ask-agent` | the "ask" mode of those rules: the root service that asks, and the user service that shows the questions as notifications (in people's accounts only) | `appnet_ask.rs`, `ask_agent.rs` |
 | `labyrinth-launch` | starts an app in its own scope and slice (the dock, the start menu, Settings), sandboxed when it is set to be | `launch.rs` |
-| `labyrinth-apps` | installs and removes Labyrinth's optional components ([COMPONENTS.md](../../docs/COMPONENTS.md)); Agora's component installer | `apps.rs` |
+| `labyrinth-apps` | installs and removes Labyrinth's optional components ([COMPONENTS.md](../../docs/COMPONENTS.md)); Agora's component installer; `joined` prints what joined the base system and this one still lacks ([PACKAGE_REPO.md](../../docs/PACKAGE_REPO.md)) | `apps.rs`, `apps/joined.rs` |
 | `labyrinth-first-components` | at the first sign-in, the optional parts chosen in the installer that the medium did not carry: the session's part asks and tells, `labyrinth-first-install.service` does the work | `first_components.rs` |
 | `labyrinth-package-hold` | no restart, shutdown or sleep while pacman changes packages, and how far it is for the top bar; a pacman hook starts `labyrinth-package-hold@.service` ([CONTRACTS.md](../../docs/CONTRACTS.md)) | `package_hold.rs` |
 | `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
@@ -52,6 +52,7 @@ beside their place, synced and renamed into it.
 `src/hibernation.rs` is what the rescue, the rollback and the keeper's guard share: whether a hibernated system's image waits in
 its swap, looked for before any of them has the system mounted read-write, and the image discarded on purpose.
 
+`integrations/` holds the integration file that names `labyrinth-apps joined` to Agora.
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is
 labyrinth-system-files', beside its mkinitcpio hook), the hook and the package lines; `tests/test_boot_menu_hook.sh` the

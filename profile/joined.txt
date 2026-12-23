@@ -1,0 +1,45 @@
+# The packages that joined the base list (packages.base) since the tag v1.0.0 (2026-11-11; the image given out as 1.0.0 is of
+# 2026-12-06 and has what joined by then). An update brings newer versions of what a system has and never a package that is new to
+# it, so this list says what a system installed earlier still gets: `labyrinth-apps joined` prints what of it a system lacks and is
+# to have, and Agora installs that after an update (docs/PACKAGE_REPO.md).
+#
+# One line per package, a comment on its own line: the date it joined, its name, and its earlier names, the packages it
+# replaced. A colon and a reason follow where an update does not bring the package by itself. tests/test_joined.py fails when a
+# package of the base list has no line here.
+
+2026-11-15 heimdall-private-mic-git
+2026-11-15 heimdall-multilink-git
+2026-11-18 ttf-atkinson-hyperlegible
+2026-11-18 ttf-atkinson-hyperlegible-next
+2026-11-18 ttf-atkinson-hyperlegible-mono
+2026-11-18 ttf-lexend
+2026-11-18 otf-opendyslexic
+2026-11-18 otf-opendyslexic-mono
+2026-11-20 labyrinth-distress
+2026-11-26 labyrinth-system-files: the image of an older system holds its files without the package, so its first install takes them over by hand (docs/PACKAGE_REPO.md)
+2026-11-29 yggdrasil-compositor
+2026-11-29 yggdrasil-session-base yggdrasil-session yggdrasil-xmove
+2026-11-29 yggdrasil-safe: comes with yggdrasil-compositor, which needs it; alone it would put Safe Mode into the login screen of a system without that desktop
+2026-11-30 yggdrasil-lights
+2026-12-02 yggdrasil-events
+2026-12-02 gparted
+2026-12-02 espeakup: only the install medium's start with speech needs it, and the installer removes it
+2026-12-02 livecd-sounds: only the install medium's start with speech needs it, and the installer removes it
+2026-12-02 alsa-utils: only the install medium's start with speech needs it, and the installer removes it
+2026-12-04 arch-install-scripts
+2026-12-04 rclone
+2026-12-04 fuse3
+2026-12-04 apparmor: it does nothing without its service and a word on the kernel's command line, which the installer sets (docs/HARDENING.md)
+2026-12-04 ntfsprogs
+2026-12-05 snap-pac
+2026-12-05 saga-git yggdrasil-notes saga-md yggdrasil-reader
+2026-12-07 pacman-contrib
+2026-12-17 labyrinth-sudo-rs: it takes the place of sudo, by an install that names it (docs/RUST_BASE.md)
+2026-12-17 labyrinth-coreutils-rs: it takes the place of coreutils, by an install that names it (docs/RUST_BASE.md)
+2026-12-18 binutils
+2026-12-20 qemu-desktop
+2026-12-20 libvirt
+2026-12-20 edk2-ovmf
+2026-12-20 dnsmasq
+2026-12-20 nftables
+2026-12-20 limbo-git

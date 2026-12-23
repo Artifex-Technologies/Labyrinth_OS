@@ -133,7 +133,9 @@ class ThePackage(unittest.TestCase):
             for b in bins:
                 (src / "target" / "release" / b).write_text(b, encoding="utf-8")
             subprocess.run(["bash", "-ec", package.group(0) + "package\n"], check=True, timeout=60,
-                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS)))
+                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS),
+                                    _joined=str(ROOT / "profile" / "joined.txt"),
+                                    _first=str(ROOT / "profile" / "packages-1.0.0.txt")))
             self.assertEqual((pkg / "usr/bin" / PROGRAM).read_text(encoding="utf-8"), PROGRAM)
             for name in HOOKS:
                 self.assertEqual((pkg / "usr/share/libalpm/hooks" / name).read_bytes(), (TOOLS / "hooks" / name).read_bytes())

@@ -1,11 +1,11 @@
 //! labyrinth-apps: installs or removes Labyrinth's optional software (list, info, install ID... / --preset NAME, remove ID...,
 //! --dry-run), from /usr/share/labyrinth/components.json: pacman packages, AUR packages through yay, and builds of the PKGBUILDs
 //! in /usr/share/labyrinth/pkgbuilds. Removing never takes a package of the base system (/usr/share/labyrinth/packages.base,
-//! LAB-91). Agora (the app store) calls it, with AGORA_SUDO for its password box. A component's root
-//! steps beside its packages (setup commands, groups, services) are one step, `labyrinth-apps setup ID...` (and `teardown ID...`
-//! before a removal), which Agora's sudo stand-in runs through its root helper; and Agora, the device offers and the first
-//! login run the whole install under that stand-in as a broker, so the yay it starts asks through the same program and an
-//! install asks for the password once.
+//! LAB-91); `joined` lists the packages that joined that list and that this system still lacks (apps/joined.rs, LAB-188). Agora
+//! (the app store) calls it, with AGORA_SUDO for its password box. A component's root steps beside its packages (setup commands,
+//! groups, services) are one step, `labyrinth-apps setup ID...` (and `teardown ID...` before a removal), which Agora's sudo
+//! stand-in runs through its root helper; and Agora, the device offers and the first login run the whole install under that
+//! stand-in as a broker, so the yay it starts asks through the same program and an install asks for the password once.
 //!
 //! It replaced the Python script of the same name: the same commands, plan, output, environment (LABYRINTH_COMPONENTS,
 //! LABYRINTH_PKGBUILDS, LABYRINTH_PACMAN_SYNC, AGORA_SUDO, LABYRINTH_SUDO) and exit codes, until setup and teardown were added
@@ -21,6 +21,8 @@ use crate::first_components;
 use crate::py::{self, Crash, Map, Value, R};
 
 pub const DOC: &str = include_str!("doc/labyrinth-apps.txt");
+
+mod joined;
 
 pub(crate) fn manifest() -> String {
     py::env_get("LABYRINTH_COMPONENTS", "/usr/share/labyrinth/components.json")
@@ -38,9 +40,11 @@ fn base_list() -> String {
 /// The base system's packages: one name a line, '#' starting a comment. None when the list cannot be read (a system whose
 /// labyrinth-system-files is older than the list): then a removal holds back only what other components keep, as before.
 pub fn base_packages(path: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return vec![];
-    };
+    std::fs::read_to_string(path).map(|text| names_in(&text)).unwrap_or_default()
+}
+
+/// A list's names: one a line, '#' starting a comment.
+fn names_in(text: &str) -> Vec<String> {
     text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
@@ -554,6 +558,9 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
         return Ok(0);
     }
     let (cmd, rest) = (args[0].as_str(), &args[1..]);
+    if cmd == "joined" && rest.is_empty() {
+        return Ok(joined::run());
+    }
     let path = manifest();
     let m = match load(&path) {
         Ok(m) => m,

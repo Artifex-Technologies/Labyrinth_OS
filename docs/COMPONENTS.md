@@ -58,7 +58,8 @@ and removing one never takes a base package: `labyrinth-apps remove` and the ins
 `labyrinth-apps remove` names what it held back, before anything else (`kept: asusctl (on every install)`), and then says
 `nothing to do` when that was all the component had. asusctl and ROG Control Center are base packages: the installer keeps
 them on ASUS computers and removes them on others (`labyrinth-hardware-setup`); `sudo pacman -S asusctl rog-control-center`
-brings them back.
+brings them back. A package that joins the base list later also reaches the systems installed before, with Agora's updates,
+unless it or something it needs was removed there ([PACKAGE_REPO.md](PACKAGE_REPO.md), "What joins the base system later").
 
 **Presets:** `minimal` (nothing extra), `gaming` (steam, dev), `creative` (creative, obsidian, dev), `everything` (steam,
 weather, proton-pass, proton-vpn, accessibility, creative, vscode, containers, flatpak, sarina, heimdall and dev; my own

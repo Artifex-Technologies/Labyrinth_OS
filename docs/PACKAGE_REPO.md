@@ -27,6 +27,64 @@ findutils and diffutils in Rust, which are swapped in by hand) are listed in it 
 |---|---|
 | Everything built from Yggdrasil (compositor, panel, Settings, Agora, Minos, spell check, Liki, ...), Sarina, Heimdall (with its private microphone, multilink and YARA-X rule check), Limbo, Saga, labyrinth-tools (Labyrinth's own programs), labyrinth-keyring, labyrinth-distress, labyrinth-system-files (the ISO's own files: see below), labyrinth-boot-stub (systemd's EFI stub with my patch: see below), labyrinth-coreutils-rs and labyrinth-sudo-rs (they replace coreutils and sudo with their Rust versions: [RUST_BASE.md](RUST_BASE.md)), labyrinth-findutils-rs and labyrinth-diffutils-rs (find, xargs, diff and cmp in Rust, built from uutils' pinned releases; they replace nothing and are swapped in by hand: [RUST_BASE.md](RUST_BASE.md)), labyrinth-ollama-tuning, Kairos (frame generation), Daedalus CAD, Icarus, the store's apps (Timer, 2048, Sudoku, Authenticator, Health, controllers, agent usage, browser warm-up), **yara-x** (YARA-X's `yr`, built from VirusTotal's source: see below) and the reading fonts (Atkinson Hyperlegible Next and Mono, Lexend, OpenDyslexic and OpenDyslexic Mono: see below) | **Proton Pass, Proton Mail, VS Code** and the other AUR `-bin` apps: their licences do not let Labyrinth pass them on. Agora installs them from the AUR (`proton-pass-bin`, `proton-mail-bin`, `visual-studio-code-bin`, ...), downloaded from their makers, and its updates keep them current (`aur_updates_ok` in the catalog). |
 
+## What joins the base system later
+
+An update brings newer versions of the packages a system has. It brings no package that is new to the system, unless an
+installed one needs it or it takes an installed one's place. So an app that joins `profile/packages.base` is on every install
+from that day on, and `pacman -Syu` alone never brings it to a system installed before. `profile/joined.txt` says what those
+systems still get: one line for each package that joined the base list since the tag `v1.0.0` (2026-11-11), with the date, the
+name and its earlier names (the packages it replaced). The image I gave out as 1.0.0 is of 2026-12-06 and has what joined by
+then. `tests/test_joined.py` fails when a package joins the base list without a line there.
+
+- **What you see.** Agora's Updates page lists what this system lacks under "New in Labyrinth OS", and **Update all** installs
+  it right after the update, with the same password. On a system from before this list, the first update brings the list and
+  the Agora that reads it: open Agora again after it, and the page shows what is new. In a terminal `labyrinth-apps joined`
+  prints the names, and `sudo pacman -Syu --needed $(labyrinth-apps joined)` updates the system and installs them with it. A name
+  the repositories do not have is left out, with a line on standard error, so it cannot stop that command.
+- **What you removed stays away.** pacman's log (`/var/log/pacman.log`) tells, under any of a package's names. A package of the
+  two lists (`joined.txt` and `packages-1.0.0.txt`) is a part of the system, so its removal counts, named or not. Any other
+  package counts when you had installed it by its name and named it again in the removal. It counts until you install the package
+  by its name. The log of a system installed from the ISO starts with the installation (the image carries none), and that is
+  enough: what the image brought is there, and removing it writes its line. When the log is missing or cannot be read, nothing is
+  listed and the command says why, because then nobody can tell what was removed.
+- **What only went along was not refused.** An app brings libraries and takes them with it when it goes, and something that joins
+  later can need the same ones: whoever tried Krita still gets QEMU. A clean-up of what nothing needs any more
+  (`pacman -Rns $(pacman -Qdtq)`) names such libraries by the dozen, and nobody chose those either. The log shows the difference:
+  the command that brought them did not name them, or yay marked them afterwards (`pacman -D --asdeps`), as it does with what an
+  AUR app needs. What came with the image has no such line, and does not count unless the lists name it. A package of the lists is
+  treated the same way when it had come along with an app that is no part of the system and went with that app without being named
+  (virt-manager brings libvirt), also when the app came in one command with an update (`pacman -Syu virt-manager`). One that a
+  removal names counts, also in a list of what nothing needs any more.
+- **Other programs.** One that uses pacman's library, as graphical package managers do, leaves no command line in the log. Its
+  removals count for the packages of the two lists only.
+- **It does not come back through another package either.** Before it lists anything, the command asks pacman (without root)
+  what installing it would really bring. When that holds something you removed, the package is left out, and a line on standard
+  error names the reason. It is also left out when it needs something that pacman itself put in the place of what you removed: with
+  `yggdrasil-session` gone, an update still swaps the `yggdrasil-xmove` beside it for `yggdrasil-session-base`, and the compositor
+  stays away. The same goes for a part of the base that every install has had since 1.0.0
+  (`profile/packages-1.0.0.txt`) and this system does without: an Arch system made into Labyrinth OS by hand that kept Plasma is
+  offered the fonts and the tools, and no compositor, bar, idle watch or lock screen. If you want such a package after all,
+  install it by its name.
+- **A no beforehand counts too.** What `IgnorePkg` or `IgnoreGroup` in `/etc/pacman.conf` names is left out.
+- **An emptied log forgets.** Nothing in Labyrinth OS empties or rotates pacman's log. If you do, the removals in it are
+  forgotten: something that joined later and that you had removed is listed again, and removing it once more writes a new line.
+  The parts of the base since 1.0.0 stay away even then, because for them it counts that they are not there.
+- **A rollback is not a removal.** The log is on a subvolume of its own that a rollback leaves alone, so a package that came
+  with the update I went back from still has "installed" as its last line, and it is listed again.
+- **What starts by itself.** Of my own packages in the list, three do: the private microphone from the next sign-in, the lighting
+  service with Yggdrasil's session (in another desktop it stays off), and Limbo's weekly check of its images, which does nothing
+  until there is one.
+- **What does not come by itself** has its reason in its line. `yggdrasil-safe` (Safe Mode) comes with the compositor, which needs
+  it, and would be of no use alone. AppArmor does nothing without its service and a word on the
+  kernel's command line ([HARDENING.md](HARDENING.md)). `labyrinth-sudo-rs` and `labyrinth-coreutils-rs` take another package's
+  place, by an install that names them ([RUST_BASE.md](RUST_BASE.md)). espeakup, livecd-sounds and alsa-utils are for the
+  install medium's start with speech. `labyrinth-system-files` takes over files that an older image holds without the package
+  (below).
+- **Where it is.** `labyrinth-tools` brings the two lists (`/usr/share/labyrinth/joined` and `packages-1.0.0` beside it), the
+  command and the integration file that names it to Agora (`labyrinth-tools.conf`), because every install has had that package
+  since the tag `v1.0.0`; the base list itself comes with `labyrinth-system-files`, which a system installed before 2026-11-26
+  lacks.
+
 ## Built from someone else's source: yara-x
 
 Arch's official repositories do not have YARA-X's command-line scanner `yr` (only the AUR does), and Limbo's analysis guest

@@ -9,6 +9,10 @@ labyrinth-rollback: put the whole system back to a snapshot, in one command, and
   options: --device DEV (the btrfs partition; found by itself), --dry-run (show the steps, change nothing),
            --swap-unchecked (go on although it cannot be checked whether the system is hibernated)
 
+last-update takes the newest snapshot that says it is from before an update of the whole system; what was installed or removed on
+its own since then does not count. A description that is cut off too early to tell counts as well. Without one it takes the newest
+from before any change of the packages. It says which one it is, and how sure that is, before it asks.
+
 A rollback or an undo refuses while the system is hibernated: changing its files then would damage the file system when it
 comes back. Start the computer once and shut it down first, or discard the image; what was open and not saved is then lost.
 
