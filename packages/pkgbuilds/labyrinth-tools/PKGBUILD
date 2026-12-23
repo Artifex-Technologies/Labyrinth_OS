@@ -62,7 +62,7 @@ package() {
            labyrinth-selfcheck ipconfig steam_playall labyrinth-first-components labyrinth-agent labyrinth-agent-rec \
            labyrinth-rollback labyrinth-rescue labyrinth-install-bootfinish labyrinth-install-cleanup labyrinth-agent-setup labyrinth-agent-window \
            labyrinth-ecosystem-setup labyrinth-hardware-setup labyrinth-security-setting labyrinth-gaming \
-           labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm \
+           labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm labyrinth-sarina-rest \
            labyrinth-rea labyrinth-rea-setup labyrinth-claude-code labyrinth-install labyrinth-notify-activate \
            labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy labyrinth-fwupd-secure-boot \
            labyrinth-boot-keeper; do

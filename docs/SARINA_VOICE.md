@@ -15,7 +15,7 @@ The desktop side (the key, the recording, the pill and its wave, the end-of-spee
 (`packages/panel/src/convo.rs`, `voicewave.rs`, `fylgja.rs`). Sarina plugs into it through
 `/usr/share/yggdrasil/integrations/sarina.conf`, which the `sarina-git` package installs
 (`packages/pkgbuilds/sarina-git/sarina.integration.conf`; the format is Yggdrasil's docs/INTEGRATIONS.md): which programs
-ask, speak and warm, Sarina's runtime folder, the key, and the controls on Sarina's Settings page. Yggdrasil names no assistant itself;
+ask, speak, warm and rest, Sarina's runtime folder, the key, and the controls on Sarina's Settings page. Yggdrasil names no assistant itself;
 without the file there is no talk key and no Sarina page. The same file's `question` and `crash_question` give Yggdrasil's
 crash watch (`yggdrasil-crashwatch`) its "Ask Sarina" button on crash notices.
 
@@ -53,6 +53,13 @@ one that needs a tool 15.3 s with, 6.8 s without. `LABYRINTH_VOICE_TIMING=1` mak
 turn to `$XDG_RUNTIME_DIR/labyrinth-sarina/timing.log`: the seconds to whisper's text, the routing, the prefetch, the first
 token, the first sentence and the end.
 
+## During a game
+
+A game gets the graphics card. `labyrinth-sarina-rest` makes Ollama let go of every model it has on the card, whoever loaded it
+(an answer that is being given is finished first, and Ollama loads a model again by itself at the next question), and tells the
+voice service to unload. The integration file names it (`rest`), for a desktop that runs it when a game begins and when a
+question asked during one is over.
+
 ## Speaking the answer
 
 `labyrinth-sarina-speak [TEXT]` says it:
@@ -81,12 +88,13 @@ Everything on the way from the key to Sarina's voice is Rust.
 | `/usr/bin/labyrinth-sarina-ask` | labyrinth-tools (`packages/tools/src/sarina_voice.rs`) | a spoken question: the recording to Sarina's answer |
 | `/usr/bin/labyrinth-sarina-speak` | labyrinth-tools (`sarina_voice.rs`) | Sarina's answer said aloud |
 | `/usr/bin/labyrinth-sarina-warm` | labyrinth-tools (`sarina_small.rs`) | Sarina's model and voice loaded while you talk |
+| `/usr/bin/labyrinth-sarina-rest` | labyrinth-tools (`sarina_small.rs`) | the graphics card given back to a game |
 | `/usr/bin/labyrinth-sarina-voice-setup` | labyrinth-tools (`sarina_small.rs`) | Piper and its voices installed |
 | `/usr/bin/labyrinth-sarina-setting` | labyrinth-tools (`sarina_setting.rs`) | the controls on Settings > Sarina |
 | `/usr/bin/sarina-voice` | sarina-git (Sarina's `packaging/voice`) | `labyrinth-ask-sarina`, `labyrinth-sarina-checkup` and `labyrinth-sarina-speak-voiced` in `/usr/local/bin` are links to it; started as `sarina-voice speak-voiced`, it is the voice service's client |
 | `/usr/bin/sarina-voiced` | sarina-git (Sarina's `packaging/voiced`) | the voice service (next section) |
 
-Sarina's integration file names the first three. Sarina's `docs/VOICE_RUST_PORT.md` describes `sarina-voice`.
+Sarina's integration file names the first four. Sarina's `docs/VOICE_RUST_PORT.md` describes `sarina-voice`.
 
 ## The voice service in Rust
 
