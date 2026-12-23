@@ -142,9 +142,10 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
 - **Boot:** `bootctl status` names systemd-boot and says Secure Boot is disabled; `bootctl list` marks
   `labyrinth-linux-cachyos.efi` as the default and lists the LTS kernel, the older versions and memtest86+.
 - **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
-  Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows. An older
-  version started from the menu while the system is hibernated restarts the computer into the hibernated system instead, so
-  nothing of it is lost; shut it down normally first to try an older version.
+  Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows. Shut the system
+  down normally before you try an older version. One that you start while the system is hibernated says so on the screen and
+  restarts the computer into the hibernated system after ten seconds; when it says that it cannot check this, do what it says
+  ([RESCUE.md](RESCUE.md#known-limitations) has the limits).
 - Vivaldi (or the default you chose) opens web links, Minos previews files, sound and the network work, and wireless keyboards do
   not drop keys.
 

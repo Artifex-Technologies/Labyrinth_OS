@@ -269,6 +269,19 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
   note, the stick's too. Nor is an image found that a hibernation outside the kernel's own way (TuxOnIce) wrote. When
   `/etc/fstab` mounts another subvolume on the folder of its swap file (the installer never does) and an older swap file lies
   below it, the older one is looked at.
+- On systemd-boot, an older version started from the menu while the system is hibernated says so for ten seconds and restarts
+  the computer into the hibernated system, but not before a little was written to its disk: the start-up image has mounted the
+  file system by then, read-only and still with btrfs' log replayed, and only after that does `labyrinth-boot-keeper guard`
+  look for the image, without writing anything itself. It goes by systemd's note in the firmware first, which names the place
+  whatever `/etc/fstab` says, and restarts the computer also when that place cannot be read. When the disk with that place is
+  gone for good and a `resume=` on the system's kernel line names it, the system itself waits for it without end: start the
+  USB stick once, which clears the note, and an older version starts again. There may be no note: a start of the stick in
+  between clears it, and firmware without room for it does not take it. The guard then looks in the swap areas that the
+  system's `/etc/fstab` names. When one of them cannot be read (an encrypted swap that is not open, a disk that is not there),
+  the older version goes on, twenty seconds after the screen said so and what to do; when the image is in an area that
+  `/etc/fstab` does not name, it goes on without a word. A default for the menu that was written into `loader.conf` by hand and
+  names an older version starts that one again after each restart, until you choose the system itself in the menu. To be safe,
+  start the hibernated system and shut it down before you try an older version.
 - It looks for btrfs: a system installed by hand on ext4 or XFS has no snapshots, and the rescue does not find it by itself
   (`--device` neither, as it is not btrfs).
 - The repair never enrolls keys or turns Secure Boot on; the keys the installer enrolled stay in the firmware.

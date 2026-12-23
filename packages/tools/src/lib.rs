@@ -40,7 +40,8 @@
 //!   fwupd_secure_boot labyrinth-fwupd-secure-boot  fwupd's EFI program signed with the Secure Boot keys (pacman hooks)
 //!   boot_keeper      labyrinth-boot-keeper, labyrinth-boot-generator   the boot menu's older versions on systemd-boot, the
 //!                    guard of a hibernated system, and /boot read-only in an older version
-//!   hibernation      (shared) a hibernated system's image, looked for before the rollback or the rescue changes a system
+//!   hibernation      (shared) a hibernated system's image, looked for before the rollback, the rescue or an older version
+//!                    changes a system
 //!   boot             (shared) a systemd-boot system's boot files: the loader, the command line, the presets, unified kernel
 //!                    images with their own PE writer, signing
 

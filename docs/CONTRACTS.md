@@ -140,8 +140,9 @@ tell the other side.
   fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
   lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N/<pkgbase>.efi`. Its unified
   kernel image is `/boot/snapshots/N/<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
-  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay` and
-  `noresume`, and without the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
+  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
+  `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
+  the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
   starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
   one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
   under `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay` or `uki`

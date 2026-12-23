@@ -44,14 +44,32 @@
 //! finds a preset once this one ran and would leave the .pacsave behind.
 //!
 //! `guard` runs (from labyrinth-boot-guard.service) at the start of a session from a snapshot entry, before the local file
-//! systems are mounted: the session mounts /home, /var/log and /var/cache read-write, on the same file system as the system it
-//! is older than. When that system was hibernated (its swap file says so), the next normal start would take up a memory image
-//! over file systems that changed after it was written. So the guard restarts the computer instead, without touching
-//! anything; the hibernated system then comes back from the menu's default, and an older version can be started after it was
-//! shut down normally. When a restart could start an older version again (its entry was made the menu's default with the `d`
-//! key, or the default is `@saved`, which starts the entry started last, or a pattern), the guard first points the next
-//! start alone at the system's own unified kernel images (`bootctl set-oneshot '<id>-*.efi'`), so it does not restart into
-//! the older version again and again.
+//! systems are mounted: the session mounts /home, /var/log and /var/cache read-write, on the same file system as the system
+//! it is older than. When that system was hibernated, the next normal start would take up a memory image over file systems that
+//! changed after it was written. So the guard restarts the computer instead, without writing anything itself (the start-up
+//! image has mounted the file system before it, read-only, which replays btrfs' log: that write the guard does not prevent);
+//! the hibernated system then comes back from the menu's default, and an older version can be started after it was shut down
+//! normally.
+//!
+//! Two things tell the guard. systemd's note in the firmware names the place it hibernated to (`hibernation::noted`): an image
+//! there, or a place that cannot be read, restarts the computer. Neither goes on for ever: the normal start removes the note
+//! (systemd-hibernate-clear.service, which the guard's unit comes before, so that the note is there still). The exception is a
+//! `resume=` on the system's line that names a disk which is gone: the normal start waits for that one without a limit, and only
+//! a start of the USB stick removes the note then, as the words say. Without a note, or with no image at its place, the guard
+//! looks in the swap areas that the system's fstab names (`hibernation::look_at`, the look of the rescue and the rollback, here in
+//! the subvolume of the system that the started version belongs to), and an image restarts the computer. When one of those cannot
+//! be read, the guard says so and the session goes on: on a system whose swap can never be read no older version could be started
+//! otherwise. The older version turns on no swap on a disk that fstab or its line names (`boot::snapshot_line`), which would erase
+//! an image.
+//!
+//! A session with systemd.volatile whose root is no snapshot is the system itself, set up by hand to forget what is written: the
+//! guard leaves it alone. An image that such a start did not take up is nothing that another restart would.
+//!
+//! When the default that the firmware keeps for the menu is not one of the system's own unified kernel images (an older version's
+//! entry or another system, made the default with the `d` key, or `@saved`, which starts the entry started last), the guard first
+//! points the next start alone at those (`bootctl set-oneshot '<id>-*.efi'`), so it does not restart into the older version again
+//! and again. A default written into loader.conf by hand is not seen: /boot is not mounted yet. What the guard says stays on the
+//! screen for some seconds, over the boot screen (`show`).
 //!
 //! `hold` runs from a pacman hook before every package transaction: while a rollback or its undo on systemd-boot waits for the
 //! restart (labyrinth-rollback's mark, `rollback::PENDING`, in /run), it says so and exits 1, which stops the transaction. The
@@ -61,16 +79,19 @@
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
 //! (`generator_main`) mounts /boot and /efi read-only there. `sync` and `guard` exit 0 also when they could not do their work
-//! (they say why), so that their callers go on; `preset` exits 1 when a preset could not be put back or written, which pacman shows.
+//! (they say why), so that their callers go on; only when a hibernated system could not be started again does `guard` never
+//! return, so that the older version does not go on. `preset` exits 1 when a preset could not be put back or written, which
+//! pacman shows.
 
 use crate::boot::{self, at, fstab_fields, Loader};
+use crate::hibernation::{self, Found};
 use crate::rollback::{local_time, xml};
 use crate::sh::{self, Io};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const DOC: &str = include_str!("doc/labyrinth-boot-keeper.txt");
@@ -620,18 +641,14 @@ pub fn generator_main(args: &[String]) -> i32 {
     0
 }
 
-/// The swap files fstab names (not swap partitions), as paths from the root.
-pub fn swap_files(fstab: &str) -> Vec<String> {
-    fstab_fields(fstab)
-        .filter(|f| f.get(2).is_some_and(|t| t == "swap") && f[0].starts_with('/') && !f[0].starts_with("/dev/"))
-        .map(|f| f[0].clone())
-        .collect()
-}
-
 /// The device of `root=` on a kernel command line (the last one), as udev names it.
 pub fn root_device(cmdline: &str) -> Option<String> {
-    let v = cmdline.split_whitespace().filter_map(|w| w.strip_prefix("root=")).next_back()?;
-    let link = |dir: &str, v: &str| (!v.is_empty() && !v.contains('/')).then(|| format!("/dev/disk/{dir}/{v}"));
+    device(cmdline.split_whitespace().filter_map(|w| w.strip_prefix("root=")).next_back()?)
+}
+
+/// The device that V names (UUID=, PARTUUID=, LABEL=, PARTLABEL= or a path), as udev names it.
+pub fn device(v: &str) -> Option<String> {
+    let link = |dir: &str, v: &str| (!v.is_empty() && !v.contains('/')).then(|| format!("/dev/disk/{dir}/{}", udev_name(v)));
     if let Some(u) = v.strip_prefix("UUID=") {
         link("by-uuid", u)
     } else if let Some(u) = v.strip_prefix("PARTUUID=") {
@@ -645,102 +662,165 @@ pub fn root_device(cmdline: &str) -> Option<String> {
     }
 }
 
-/// What the guard reads for the system at ROOT started with CMDLINE, in an older version started from the boot menu on a
-/// system that starts through systemd-boot: the root's device and, from the top of its btrfs, the system's swap files (under
-/// the subvolume the snapshot belongs to). None elsewhere.
-pub fn guard_plan(root: &str, cmdline: &str) -> Option<(String, Vec<String>)> {
-    if session(root, cmdline) != Session::Older {
-        return None;
-    }
-    let device = root_device(cmdline)?;
-    let subvolume = boot::root_subvolume(cmdline)?;
-    let system = subvolume.split("/.snapshots/").next().unwrap_or(&subvolume).trim_matches('/').to_string();
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
-    let files: Vec<String> = swap_files(&fstab).into_iter().map(|f| format!("{system}{f}")).collect();
-    (!files.is_empty()).then_some((device, files))
+/// A label in the name of udev's link to its device: what is not a letter, a digit or one of a few signs is written as \\xNN
+/// (systemd's encode_devnode_name; a label that is no UTF-8 cannot come from a text file here).
+fn udev_name(label: &str) -> String {
+    let plain = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || "#+-.:=@_".contains(c);
+    label.chars().map(|c| if plain(c) { c.to_string() } else { format!("\\x{:02x}", c as u32) }).collect()
 }
 
-/// Whether a swap area's first bytes say a hibernated system's image is in it: the kernel's signature (S1SUSPEND) where the
-/// swap signature was, with that one kept beside it, at the end of the first page (of 4, 8, 16 or 64 KiB).
-pub fn hibernated(header: &[u8]) -> bool {
-    [4096usize, 8192, 16384, 65536].iter().any(|&page| {
-        header.len() >= page
-            && matches!(&header[page - 20..page - 10], b"SWAPSPACE2" | b"SWAP-SPACE")
-            && matches!(&header[page - 10..page - 1], b"S1SUSPEND" | b"S2SUSPEND")
-    })
+/// The subvolume of the system that the older version started with CMDLINE belongs to (the snapshot's own is
+/// SUBVOLUME/.snapshots/N/snapshot). None: the root is no snapshot, so this is no older version.
+pub fn system_of(cmdline: &str) -> Option<String> {
+    let (system, _) = boot::root_subvolume(cmdline)?.split_once("/.snapshots/").map(|(s, n)| (s.to_string(), n.to_string()))?;
+    Some(system.trim_matches('/').to_string())
 }
 
 /// systemd-boot's EFI variables (LoaderEntryDefault and the others) as efivarfs names them: <name>-<this vendor id>.
 const LOADER_VARIABLES: &str = "/sys/firmware/efi/efivars";
 const LOADER_VENDOR: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
-/// One of systemd-boot's string variables as efivarfs gives it (four bytes of attributes, then UTF-16LE up to a NUL).
-pub fn loader_string(raw: &[u8]) -> Option<String> {
+/// A string variable of systemd-boot's or systemd's as efivarfs gives it (four bytes of attributes, then UTF-16LE up to a NUL).
+pub fn efi_string(raw: &[u8]) -> Option<String> {
     let units: Vec<u16> = raw.get(4..)?.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|&u| u != 0).collect();
     String::from_utf16(&units).ok()
 }
 
-/// Whether a restart could start an older version again, so that the guard would restart it for ever. VAR reads one of
-/// systemd-boot's variables by its name. The default set in the firmware (LoaderEntryDefault, from the menu's `d` key or
-/// `bootctl set-default`; LoaderEntryPreferred, from `bootctl set-preferred`) is an older version's entry, `@saved` (the
-/// entry started last starts again) or a pattern; or the entry started last, which systemd-boot keeps only for `@saved`
-/// (LoaderEntryLastBooted, before every other default), is one. Entry names compare without case, as systemd-boot's.
-pub fn default_is_older(var: &dyn Fn(&str) -> Option<Vec<u8>>) -> bool {
-    let value = |name: &str| var(name).as_deref().and_then(loader_string).map(|e| e.to_ascii_lowercase());
-    let older = |e: &str| e.starts_with("snapshot-") && e.ends_with(".conf");
-    ["LoaderEntryDefault", "LoaderEntryPreferred"]
+/// Whether the next start could be something else than the system with this ID: an older version again, which the guard would
+/// restart for ever, or another system on the computer. VAR reads one of systemd-boot's variables by its name. The default set in
+/// the firmware (LoaderEntryDefault, from the menu's `d` key or `bootctl set-default`; LoaderEntryPreferred, from `bootctl
+/// set-preferred`), or the entry started last, which systemd-boot keeps only for `@saved` (LoaderEntryLastBooted, before every
+/// other default), is not one of the system's own unified kernel images (ID-*.efi). Without any of them loader.conf's default
+/// starts. Entry names compare without case, as systemd-boot's.
+pub fn starts_something_else(id: &str, var: &dyn Fn(&str) -> Option<Vec<u8>>) -> bool {
+    let ours = |e: String| e.strip_prefix(id).is_some_and(|rest| rest.starts_with('-') && rest.ends_with(".efi"));
+    ["LoaderEntryDefault", "LoaderEntryPreferred", "LoaderEntryLastBooted"]
         .into_iter()
-        .filter_map(value)
-        .any(|e| older(&e) || e == "@saved" || e.contains(['*', '?', '[']))
-        || value("LoaderEntryLastBooted").is_some_and(|e| older(&e))
+        .filter_map(|name| efi_string(&var(name)?))
+        .any(|e| !ours(e.to_ascii_lowercase()))
 }
 
-/// The first 64 KiB of a file (less when it is shorter).
-fn head(path: &str) -> Option<Vec<u8>> {
-    let mut b = vec![];
-    fs::File::open(path).ok()?.take(65536).read_to_end(&mut b).ok()?;
-    Some(b)
+/// How long the guard waits for the disk of a swap area that is not there yet
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long its words stay on the screen: before a restart, and before an older version goes on that a person may have to stop
+const TO_READ: Duration = Duration::from_secs(10);
+const TO_ACT: Duration = Duration::from_secs(20);
+
+/// The guard (see the top of this file) of the session at `root` ("" on the running system).
+pub struct Guard<'a> {
+    pub root: String,
+    /// How long it waits for the disk that systemd's note names
+    pub patience: Duration,
+    /// What is found of a hibernated system on a btrfs' device, in a subvolume (`hibernation::look_at`)
+    pub look: &'a dyn Fn(&str, &str) -> Found,
+    /// A program run: its exit code
+    pub run: &'a mut dyn FnMut(&[&str]) -> i32,
+    /// Words on the screen, for a time (`show`)
+    pub show: &'a mut dyn FnMut(&str, Duration),
 }
 
-/// The guard (see the top of this file). Mounts the top of the root's btrfs read-only in a private folder under /run to read
-/// the swap files' first page, and restarts the computer when one holds a hibernated image.
-fn guard() -> i32 {
-    let Some((device, files)) = guard_plan("", &proc_cmdline("")) else { return 0 };
-    let top = match sh::mkdtemp("/run/labyrinth-boot-guard.XXXXXX") {
-        Ok(d) => d,
-        Err(e) => {
-            say(&format!("no folder for the check under /run ({e}): a hibernated system is not looked for"));
-            return 0;
-        }
-    };
-    let mut found = None;
-    if sh::run(&["mount", "-t", "btrfs", "-o", "ro,nosuid,nodev,noexec,subvolid=5", &device, &top], Io::Inherit, Io::Inherit) == 0 {
-        found = files.iter().find(|f| head(&format!("{top}/{f}")).is_some_and(|h| hibernated(&h))).cloned();
-        if sh::run(&["umount", &top], Io::Null, Io::Inherit) != 0 {
-            sh::run(&["umount", "-l", &top], Io::Null, Io::Inherit);
-        }
-    } else {
-        say(&format!("{device} could not be mounted read-only: a hibernated system is not looked for"));
+impl Guard<'_> {
+    fn say(&mut self, words: &str, time: Duration) {
+        say(words);
+        (self.show)(words, time);
     }
-    let _ = fs::remove_dir(&top);
-    if let Some(f) = found {
-        say(&format!(
-            "the system is hibernated (/{f}): starting it again instead of the older version, so nothing of it is lost; to start \
-             an older version, shut the system down normally first"
-        ));
-        // the menu's default starts the hibernated system, unless a restart could start an older version again: then the next
-        // start only goes to the system's own unified kernel images (one firmware variable, for that start alone)
-        let var = |name: &str| fs::read(format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}")).ok();
-        if default_is_older(&var) {
-            match boot::os_id("/") {
-                Ok(id) => {
-                    sh::run(&["bootctl", "set-oneshot", &format!("{id}-*.efi")], Io::Inherit, Io::Inherit);
+
+    /// The next start pointed at the system itself when it could be something else (`starts_something_else`), one firmware variable
+    /// for that start alone. False: it could be something else, and that did not work.
+    fn system_next(&mut self) -> bool {
+        let root = self.root.clone();
+        let var = |name: &str| fs::read(at(&root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok();
+        let Ok(id) = boot::os_id(&root) else { return false };
+        !starts_something_else(&id, &var) || (self.run)(&["bootctl", "set-oneshot", &format!("{id}-*.efi")]) == 0
+    }
+
+    pub fn guard(&mut self) {
+        let line = proc_cmdline(&self.root);
+        if session(&self.root, &line) != Session::Older {
+            return;
+        }
+        let Some(system) = system_of(&line) else { return };
+        let choose = "in the boot menu choose the system itself, not an entry that begins with \"Older version\"";
+        let hibernated = match hibernation::noted(&self.root, self.patience) {
+            Some(Ok(true)) => "The system is hibernated: its swap holds what was open".to_string(),
+            Some(Err(why)) => format!("The system was hibernated, as systemd noted in the firmware, but {why}"),
+            Some(Ok(false)) | None => match root_device(&line).map_or_else(
+                || Found::Unknown("the kernel's command line does not name the disk of the root (root=)".into()),
+                |device| (self.look)(&device, &system),
+            ) {
+                Found::Nothing => return,
+                Found::Image(area, _) => format!("The system is hibernated: {area} holds what was open"),
+                Found::Unknown(why) => {
+                    self.say(
+                        &format!(
+                            "It cannot be checked whether the system was hibernated: {why}. The older version goes on. If you hibernated \
+                             the computer and did not shut it down since, switch it off now and start it again ({choose}): using the \
+                             older version could damage your files."
+                        ),
+                        TO_ACT,
+                    );
+                    // a password the boot screen was asking for when the words ended it: systemd's agent on the console, which
+                    // stood back for the boot screen, asks for it again, or the start would wait for it for ever
+                    (self.run)(&["systemctl", "--no-block", "start", "systemd-ask-password-console.path"]);
+                    return;
                 }
-                Err(e) => say(&format!("the system's ID cannot be read ({e}): the next start is the menu's default")),
-            }
+            },
+        };
+        let mut words = format!(
+            "{hibernated}. Starting it again instead of the older version, so that nothing of it is lost. To start an older version, \
+             shut the system down normally first."
+        );
+        if !self.system_next() {
+            words += &format!(" If something else starts, restart the computer and {choose}.");
         }
-        sh::run(&["systemctl", "--no-block", "reboot"], Io::Inherit, Io::Inherit);
+        self.say(&words, TO_READ);
+        // nothing is mounted read-write yet, so the second way, at once and past every service, loses nothing
+        if (self.run)(&["systemctl", "--no-block", "reboot"]) != 0 && (self.run)(&["systemctl", "--force", "--force", "reboot"]) != 0 {
+            self.say(&format!("The computer could not be restarted. Switch it off now and start it again ({choose})."), Duration::MAX);
+        }
     }
+}
+
+/// TEXT in lines of WIDTH characters at most, broken between words.
+fn lines(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut len = 0;
+    for word in text.split_whitespace() {
+        let n = word.chars().count();
+        if len > 0 && len + 1 + n > width {
+            out.push('\n');
+            len = 0;
+        } else if len > 0 {
+            out.push(' ');
+            len += 1;
+        }
+        out.push_str(word);
+        len += n;
+    }
+    out
+}
+
+/// WORDS on the console for TIME. The boot screen (Plymouth), which covers the console, ends first; nothing brings it back in
+/// this start.
+fn show(words: &str, time: Duration) {
+    for c in [["plymouth", "quit"], ["plymouth", "--wait"]] {
+        sh::run(&c, Io::Null, Io::Null);
+    }
+    if let Ok(mut console) = fs::OpenOptions::new().write(true).custom_flags(libc::O_NOCTTY).open("/dev/console") {
+        let _ = write!(console, "\r\n\r\n{}\r\n\r\n", lines(words, 78).replace('\n', "\r\n"));
+    }
+    std::thread::sleep(time);
+}
+
+fn guard() -> i32 {
+    let mut guard = Guard {
+        root: String::new(),
+        patience: PATIENCE,
+        look: &|device, system| hibernation::look_at(device, system, PATIENCE).found,
+        run: &mut |argv| sh::run(argv, Io::Inherit, Io::Inherit),
+        show: &mut show,
+    };
+    guard.guard();
     0
 }
 
