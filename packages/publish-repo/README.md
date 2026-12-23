@@ -3,7 +3,7 @@
 Labyrinth's package repository (the release **packages** of github.com/Artifex-Technologies/Labyrinth_OS, the `[labyrinth]`
 repository every installed system updates from) is filled by this program: fresh copies of Labyrinth_OS, Yggdrasil, Sarina,
 Heimdall and Limbo from GitHub, the changed packages built (Labyrinth's, Yggdrasil's and the store's recipes, a few at a
-time; a failure is named and the others are published), each package and the database signed with Labyrinth's key, the
+time; a failure is named and the others are published, except what needs the one that failed), each package and the database signed with Labyrinth's key, the
 packages uploaded, the database last, and the files of the publish before last removed. `labyrinth-publish-repo build` builds
 the ISO's local repository the same way. What it does and why is in [docs/PACKAGE_REPO.md](../../docs/PACKAGE_REPO.md); the versions it compares
 in [docs/VERSIONING.md](../../docs/VERSIONING.md).
@@ -23,8 +23,9 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
 - Pinned upstream releases (`src/pins.rs`): every recipe whose source is a GitHub tag archive or release download
   (labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x, otf-opendyslexic)
   is compared with that project's newest release (no draft or pre-release; only pre-releases: the newest of them), asked
-  of GitHub's API through curl (`GITHUB_TOKEN` on curl's standard input when set). `pins` prints one line each and ends
-  with 1 when one is behind, 2 when GitHub could not be asked; CI runs it weekly. The publish asks too and shows a
+  of GitHub's API through curl (`GITHUB_TOKEN` on curl's standard input when set). A recipe with a line `_follows=PACKAGE`
+  (labyrinth-boot-stub: systemd) is compared with that package's version in Arch's core repository instead, as pacman last
+  synced it. `pins` prints one line each and ends with 1 when one is behind, 2 when GitHub or pacman gave no answer; CI runs it weekly. The publish asks too and shows a
   notification once for each newer release (`pins-told.json` in its working folder).
 
 - Only what changed: each recipe's key (the files makepkg says it makes, the recipe as committed, the commits its git
@@ -75,7 +76,7 @@ error and exits with 1; a failed program's own error output is in that line.
 `cargo test`: the builds on made-up recipes with a stand-in makepkg (only what changed is built, a failure does not stop the
 others, a network failure is built once more, the store's recipes, sources taken from the publish's own copies), the causes
 read from makepkg's logs (failed tests, compile and link errors, missing dependencies), the pins, the notifications, package
-names and versions, the options and refusals, and the lock that refuses a second publish. CI runs it with
+names and versions, what is held back for a missing dependency, the options and refusals, and the lock that refuses a second publish. CI runs it with
 `cargo fmt --check`, clippy and `cargo audit`.
 
 ## Known limitations
