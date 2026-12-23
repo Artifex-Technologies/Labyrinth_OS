@@ -65,7 +65,7 @@ pub const STOP: i32 = 75;
 
 /// What the computer is about to do.
 #[derive(Clone, Copy, PartialEq)]
-enum Going {
+pub enum Going {
     /// It restarts or switches off.
     Down,
     Asleep,
@@ -108,7 +108,7 @@ fn begin(booted: &str, pid: i32, mut names: impl Read, start: &mut dyn FnMut(&st
 
 /// What logind and systemd say of it. logind is asked first: a restart it still waits with goes on to systemd, so none is missed
 /// between the two answers. A program that does not answer is not waited for long.
-fn going() -> Going {
+pub fn going() -> Going {
     let said = |argv: &[&str]| sh::output(&[&["timeout", "5"], argv].concat());
     let manager = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"];
     let logind = said(&[&["busctl", "get-property"], &manager[..], &["PreparingForShutdown", "PreparingForSleep"]].concat());

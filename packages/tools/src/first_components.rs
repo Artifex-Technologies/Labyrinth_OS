@@ -30,7 +30,7 @@
 
 use crate::apps::{self, Manifest};
 use crate::kernel_modules;
-use crate::package_hold;
+use crate::package_hold::{self, Going};
 use crate::py::{self, Crash, Value, R};
 use crate::sh;
 use std::fs;
@@ -580,6 +580,10 @@ fn session() -> R<i32> {
     while at_work() {
         std::thread::sleep(Duration::from_secs(2));
     }
+    // a restart ends the service before the last programs of the session, and that is no failure
+    if package_hold::going() == Going::Down {
+        return Ok(0);
+    }
     // the update may have brought another list of components
     let m = manifest()?;
     let ids = known(ids, &m);
@@ -632,7 +636,8 @@ pub fn main(argv: &[String]) -> i32 {
             eprintln!("{PROG}: {}", sh::needs_root());
             return 2;
         }
-        ["start"] => py::call(&["systemctl", "start", UNIT]),
+        // not waited for: it may have to wait itself, for a driver's download, and the password was right all the same
+        ["start"] => py::call(&["systemctl", "start", "--no-block", UNIT]),
         ["install"] => {
             let_go_of(crate::rollback::PACMAN_LOCK);
             let installed = || Ok(apps::pacman_installed()?.unwrap_or_default());

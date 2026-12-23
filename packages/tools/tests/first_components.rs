@@ -42,7 +42,10 @@ impl Session {
              [ \"$s\" = active ] || exit 0\n[ -e {root}away ] && exec /usr/bin/mv {root}bin/systemctl {root}kept\necho inactive > {root}state\n\
              while read -r l; do echo \"$l\"; done < {root}left > {root}list.json"
         );
-        stub(&bin, "systemctl", &show);
+        let runs = format!("[ \"$1\" != is-system-running ] || {{ [ -e {root}down ] && echo stopping || echo running; exit; }}");
+        stub(&bin, "systemctl", &format!("{runs}\n{show}"));
+        stub(&bin, "timeout", "shift; exec \"$@\"");
+        stub(&bin, "busctl", "exit 1");
         let service = format!("echo \"PASSWORD $*\" >> {root}said; [ -e {root}refused ] && exit 126\necho active > {root}state");
         stub(&bin, "pkexec", &service);
         write(&d.p("left"), "");
@@ -425,6 +428,24 @@ fn a_build_that_keeps_failing_ends_too() {
     let last: Vec<String> = (0..3).map(|_| s.sign_in().pop().unwrap()).collect();
     assert!(last[1].starts_with("SAID Could not install Beta: It is tried once more"), "{last:?}");
     assert!(last[2].starts_with("SAID Could not install Beta: Not tried again."), "{last:?}");
+}
+
+/// systemd ends the service at once, and the session only when the last program of the desktop is gone.
+#[test]
+fn a_restart_that_the_session_outlives_for_a_moment_is_no_try() {
+    let s = Session::new(BOTH);
+    write(&s.d.p("down"), "");
+    // stopped in the update, and stopped with a part that is still to be built: no box comes up now
+    for left in [&format!("{BOTH}\n"), LEFT] {
+        write(&s.d.p("left"), left);
+        for _ in 0..3 {
+            let said = s.sign_in();
+            assert_eq!((said.len(), said[1].as_str()), (2, ASK), "{said:?}");
+        }
+    }
+    std::fs::remove_file(s.d.p("down")).unwrap();
+    write(&s.d.p("left"), "");
+    assert_eq!(s.sign_in()[1..], [ASK, "SAID Installed: Beta is ready."]);
 }
 
 /// The service counts what fails, on the list: the session that asked may be over by then. One sign-in is one try all the same.

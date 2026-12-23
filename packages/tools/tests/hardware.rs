@@ -66,6 +66,8 @@ impl World {
 
 const NVIDIA: (&str, &str) = ("0x10de", "0x1e07");
 const INTEL: (&str, &str) = ("0x8086", "0xa7a0");
+/// In the record while the start-up images are those for other chips.
+const OLD_IMAGES: &str = "start-up images not built yet\n";
 
 /// The laptop: Intel graphics only, with NVIDIA's libraries a gaming set-up put there and Steam installed.
 #[test]
@@ -150,13 +152,14 @@ fn without_the_internet_nothing_is_removed_and_the_next_start_tries_again() {
     let w = world(&[INTEL], &["nvidia-utils"], false);
     // a new computer; the set-up of Steam on one whose chips are known; and a card that was swapped, also after such an end
     let (same, tried, other) = ("0x8086:0xa7a0\n", "0x8086:0xa7a0\nnot finished\n", "0x10de:0x1e07\n");
-    let other_tried = format!("{other}not finished\n");
+    let swapped = format!("{tried}{OLD_IMAGES}");
     for (before, args, after) in [
         ("", &["--if-changed"][..], tried),
         (same, &[], tried),
         (tried, &["--if-changed"], tried),
-        (other, &["--if-changed"], other),
-        (&other_tried, &["--if-changed"], &other_tried),
+        (other, &["--if-changed"], &swapped),
+        (&swapped, &["--if-changed"], &swapped),
+        (&swapped, &[], &swapped),
     ] {
         if !before.is_empty() {
             write(&w.d.p("record"), before);
@@ -173,7 +176,7 @@ fn without_the_internet_nothing_is_removed_and_the_next_start_tries_again() {
         assert_eq!(read(&w.d.p("record")), after);
     }
     // the next start, with the internet: the images are built again for a swapped card only
-    for (before, images) in [(tried, false), (&other_tried, true)] {
+    for (before, images) in [(tried, false), (&swapped, true)] {
         let w = world(&[INTEL], &["steam"], true);
         write(&w.d.p("record"), before);
         w.run(&["--if-changed"]);
@@ -249,7 +252,7 @@ fn a_module_no_repository_has_does_not_stand_in_the_way_of_the_rest() {
     let said = w.run(&[]);
     assert!(said.contains("no package linux-zen-nvidia-open"), "{said}");
     assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-nvidia-utils".to_string()), "{:?}", w.calls());
-    assert!(read(&w.d.p("record")).contains("not finished"), "the next start looks again");
+    assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n", "nothing to wait for: linux-cachyos has its module");
     // no list of packages at all says nothing about this one
     knows("none");
     w.run(&[]);
@@ -289,7 +292,7 @@ fn a_driver_that_cannot_be_had_yet_is_looked_for_at_the_next_start() {
         assert!(w.run(&["--if-changed"]).contains("nouveau stays"));
         let calls = w.calls();
         assert!(!calls.iter().any(|c| c.starts_with("pacman") || c.starts_with("mkinitcpio")), "{calls:?}");
-        assert_eq!(read(&w.d.p("record")), "0x1002:0x744c\n");
+        assert_eq!(read(&w.d.p("record")), format!("0x10de:0x1e07\nnot finished\n{OLD_IMAGES}"));
     }
     write(&w.d.p("bin/pacman"), &pacman);
     w.run(&["--if-changed"]);
@@ -299,6 +302,70 @@ fn a_driver_that_cannot_be_had_yet_is_looked_for_at_the_next_start() {
     assert_eq!(done, [install, "pacman -Rns --noconfirm vulkan-radeon", "mkinitcpio -P"]);
     assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
     assert_eq!(w.run(&["--if-changed"]), "");
+}
+
+/// One NVIDIA card for another, with a kernel beside ours whose module has another name or comes from elsewhere: the images carry the
+/// firmware of the old card, and nothing else would build them again.
+#[test]
+fn a_kernel_without_our_module_does_not_keep_the_old_images() {
+    for (kernel, module) in
+        [("linux-lts", Some("nvidia-open-lts")), ("linux", Some("nvidia-open")), ("linux-zen", None), ("linux-lts", None)]
+    {
+        let mut have = vec!["nvidia-utils", "nvidia-settings", "linux-cachyos-nvidia-open"];
+        have.extend(module);
+        let w = world(&[NVIDIA], &have, true);
+        write(&w.d.p("modules/7.3.4-other/pkgbase"), &format!("{kernel}\n"));
+        write(&w.d.p("record"), "0x10de:0x2f04\n");
+        let pacman = read(&w.d.p("bin/pacman"));
+        says_first(&w, &pacman, &format!("'-Si {kernel}-nvidia-open') exit 1;;"));
+        let said = w.run(&["--if-changed"]);
+        assert_eq!(said.contains("no package"), module.is_none(), "{said}");
+        let calls = w.calls();
+        assert!(calls.contains(&"mkinitcpio -P".to_string()) && !calls.iter().any(|c| c.starts_with("pacman")), "{kernel}: {calls:?}");
+        assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
+        assert_eq!(w.run(&["--if-changed"]), "");
+    }
+    // no kernel has one, though nvidia-utils is there: that has to come yet
+    let w = world(&[NVIDIA], &["nvidia-utils", "nvidia-settings"], true);
+    write(&w.d.p("record"), "0x10de:0x2f04\n");
+    let pacman = read(&w.d.p("bin/pacman"));
+    says_first(&w, &pacman, "'-Si linux-cachyos-nvidia-open') exit 1;;");
+    w.run(&["--if-changed"]);
+    assert_eq!(read(&w.d.p("record")), format!("0x10de:0x1e07\nnot finished\n{OLD_IMAGES}"));
+}
+
+/// While a driver cannot be had, each start looks for it, and leaves alone what the user has set otherwise since the first one.
+#[test]
+fn a_start_that_looks_again_sees_only_to_the_drivers() {
+    let settings = ["systemctl disable switcheroo-control.service", "pacman -Rns --noconfirm asusctl"];
+    let services = "systemctl enable nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service";
+    for swapped in [false, true] {
+        let w = world(&[NVIDIA], &["asusctl"], true);
+        if swapped {
+            write(&w.d.p("record"), "0x1002:0x744c\n");
+        }
+        let pacman = read(&w.d.p("bin/pacman"));
+        says_first(&w, &pacman, "'-Si linux-cachyos-nvidia-open') exit 1;;");
+        w.run(&["--if-changed"]);
+        assert_eq!(w.calls(), [services, settings[0], settings[1]]);
+        let again = || {
+            let _ = std::fs::remove_file(w.d.p("calls"));
+            let o = run(HW, &["--if-changed"], &w.env);
+            assert_eq!((code(&o), err(&o).as_str()), (0, ""), "no setting of NVIDIA's written either");
+        };
+        again();
+        assert!(!exists(&w.d.p("calls")), "{:?}", w.calls());
+        // somebody runs it: everything is seen to
+        w.run(&[]);
+        assert_eq!(w.calls(), [services, settings[0], settings[1]]);
+        // the driver is there at last, and brings the services with it
+        write(&w.d.p("bin/pacman"), &pacman);
+        again();
+        let mut calls = vec!["pacman -S --needed --noconfirm linux-cachyos-nvidia-open nvidia-settings nvidia-utils", services];
+        calls.extend(swapped.then_some("mkinitcpio -P"));
+        assert_eq!(w.calls(), calls);
+        assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
+    }
 }
 
 /// A restart or a power cut during the download: with pacman's lock left behind nothing could be installed or updated any more.
@@ -313,6 +380,12 @@ fn no_lock_of_pacmans_stays_behind() {
     write(&lock, "");
     w.run(&["--if-changed"]);
     assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
+    // nor is the old driver kept because of one
+    let old = world(&[INTEL], &["vulkan-intel", "intel-media-driver", "vulkan-radeon"], true);
+    write(&old.d.p("record"), "0x1002:0x744c\n");
+    write(&old.d.p("db.lck"), "");
+    old.run(&["--if-changed"]);
+    assert!(old.calls().contains(&"pacman -Rns --noconfirm vulkan-radeon".to_string()) && !exists(&old.d.p("db.lck")));
     // one that is held is waited for by nobody and stays
     let held = std::fs::File::create(&lock).unwrap();
     std::fs::remove_file(w.d.p("record")).unwrap();
