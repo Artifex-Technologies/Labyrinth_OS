@@ -10,7 +10,8 @@ struct World {
     env: Vec<(String, String)>,
 }
 
-/// `chips`: (vendor, device) of each display controller; `installed`: what pacman -Q finds; `install_works`: pacman -S.
+/// `chips`: (vendor, device) of each display controller; `installed`: what pacman -Q finds; `install_works`: pacman -S. The
+/// repositories have every package.
 fn world(chips: &[(&str, &str)], installed: &[&str], install_works: bool) -> World {
     let d = TempDir::new();
     for (i, (v, p)) in chips.iter().enumerate() {
@@ -30,7 +31,7 @@ fn world(chips: &[(&str, &str)], installed: &[&str], install_works: bool) -> Wor
         &bin,
         "pacman",
         &format!(
-            "case \"$1\" in\n  -Q) shift; echo \"pacman -Q $*\" >> {queries}; rc=0\n    for n in \"$@\"; do f=; for p in {have}; do [ \"$p\" = \"$n\" ] && f=1; done\n      if [ -n \"$f\" ]; then echo \"$n 1.0-1\"; else echo \"error: package '$n' was not found\" >&2; rc=1; fi; done\n    exit $rc;;\n  -S) echo \"pacman $*\" >> {calls}; exit {s_code};;\n  *) echo \"pacman $*\" >> {calls};;\nesac"
+            "case \"$1\" in\n  -Q) shift; echo \"pacman -Q $*\" >> {queries}; rc=0\n    for n in \"$@\"; do f=; for p in {have}; do [ \"$p\" = \"$n\" ] && f=1; done\n      if [ -n \"$f\" ]; then echo \"$n 1.0-1\"; else echo \"error: package '$n' was not found\" >&2; rc=1; fi; done\n    exit $rc;;\n  -T) shift; echo \"pacman -T $*\" >> {queries}; rc=0\n    for n in \"$@\"; do f=; for p in {have}; do [ \"$p\" = \"$n\" ] && f=1; done\n      if [ -z \"$f\" ]; then echo \"$n\"; rc=127; fi; done\n    exit $rc;;\n  -Si) ;;\n  -Qq) for p in {have}; do echo \"$p\"; done;;\n  -S) echo \"pacman $*\" >> {calls}; exit {s_code};;\n  *) echo \"pacman $*\" >> {calls};;\nesac"
         ),
     );
     stub(&bin, "systemctl", &format!("echo \"systemctl $*\" >> {calls}"));
@@ -92,7 +93,7 @@ fn one_package_query_for_every_name() {
     let w = world(&[INTEL], &["steam", "nvidia-utils", "asusctl", "vulkan-intel", "intel-media-driver"], true);
     let said = w.run(&[]);
     let q = w.queries();
-    assert_eq!(q.len(), 1, "{q:?}");
+    assert_eq!((q.len(), q[1].as_str()), (2, "pacman -T lib32-vulkan-intel"), "and what of the plan something else provides: {q:?}");
     let names: Vec<&str> = q[0].split(' ').skip(2).collect();
     for n in ["steam", "asusctl", "rog-control-center", "nvidia-utils", "linux-cachyos-nvidia-open", "lib32-vulkan-intel", "vulkan-radeon"]
     {
@@ -146,10 +147,133 @@ fn the_start_does_nothing_while_the_chips_match_the_record() {
 #[test]
 fn without_the_internet_nothing_is_removed_and_the_next_start_tries_again() {
     let w = world(&[INTEL], &["nvidia-utils"], false);
-    let said = w.run(&["--if-changed"]);
-    assert!(said.contains("could not install them (no internet?)"), "{said}");
-    assert!(!w.calls().iter().any(|c| c.starts_with("pacman -Rns")), "{:?}", w.calls());
-    assert!(!exists(&w.d.p("record")), "no record: the next start tries again");
+    // a new computer; the set-up of Steam on one whose chips are known; and a card that was swapped, also after such an end
+    let (same, tried, other) = ("0x8086:0xa7a0\n", "0x8086:0xa7a0\nnot finished\n", "0x10de:0x1e07\n");
+    let other_tried = format!("{other}not finished\n");
+    for (before, args, after) in [
+        ("", &["--if-changed"][..], tried),
+        (same, &[], tried),
+        (tried, &["--if-changed"], tried),
+        (other, &["--if-changed"], other),
+        (&other_tried, &["--if-changed"], &other_tried),
+    ] {
+        if !before.is_empty() {
+            write(&w.d.p("record"), before);
+        }
+        let _ = std::fs::remove_file(w.d.p("calls"));
+        let o = run(HW, args, &w.env);
+        assert_eq!(code(&o), 1, "whoever runs it as a set-up has to know");
+        assert!(
+            out(&o).contains("could not install them (no internet?)") && out(&o).contains("hardware setup not finished"),
+            "{}",
+            out(&o)
+        );
+        assert!(w.calls().iter().any(|c| c.starts_with("pacman -S ")) && !w.calls().iter().any(|c| c.starts_with("pacman -Rns")));
+        assert_eq!(read(&w.d.p("record")), after);
+    }
+    // the next start, with the internet: the images are built again for a swapped card only
+    for (before, images) in [(tried, false), (&other_tried, true)] {
+        let w = world(&[INTEL], &["steam"], true);
+        write(&w.d.p("record"), before);
+        w.run(&["--if-changed"]);
+        assert_eq!((read(&w.d.p("record")).as_str(), w.calls().contains(&"mkinitcpio -P".to_string())), (same, images), "{before}");
+    }
+}
+
+/// The stand-in for pacman, which is PACMAN, with other answers first: CASES by its first two arguments.
+fn says_first(w: &World, pacman: &str, cases: &str) {
+    stub(&w.d.p("bin"), "pacman", &format!("case \"$1 $2\" in {cases} esac\n{}", pacman.split_once('\n').unwrap().1));
+}
+
+/// Somebody has chosen another driver for NVIDIA's chip; pacman would put none of the planned ones beside it.
+#[test]
+fn another_nvidia_driver_stays_and_the_rest_comes_in() {
+    let dkms = ["steam", "nvidia-utils", "nvidia-settings", "nvidia-open-dkms"];
+    let old = ["steam", "nvidia-580xx-utils", "nvidia-580xx-settings", "linux-cachyos-nvidia-580xx"];
+    let old_dkms = ["steam", "nvidia-580xx-utils", "nvidia-580xx-dkms", "lib32-nvidia-580xx-utils"];
+    let one_kernels = ["steam", "nvidia-utils", "nvidia-settings", "lib32-nvidia-utils", "linux-cachyos-nvidia-580xx"];
+    let series = "'-Q nvidia-utils') echo 'nvidia-580xx-utils 580.1-1'; exit 0;;";
+    let with32 = format!("{series} '-Q lib32-nvidia-utils') echo 'lib32-nvidia-580xx-utils 580.1-1'; exit 0;;");
+    let aur = format!("{series} '-Si lib32-nvidia-580xx-utils') exit 1;;");
+    for (have, cases, comes) in [
+        (&dkms[..], "", Some("lib32-nvidia-utils")),
+        (&old, series, Some("lib32-nvidia-580xx-utils")),
+        (&old, &aur, None),
+        (&old_dkms, &with32, None),
+        (&one_kernels, "", None),
+    ] {
+        let w = world(&[NVIDIA], have, true);
+        says_first(&w, &read(&w.d.p("bin/pacman")), cases);
+        let said = w.run(&[]);
+        let came: Vec<String> = w.calls().into_iter().filter(|c| c.starts_with("pacman -S ")).collect();
+        let want: Vec<String> = comes.iter().map(|p| format!("pacman -S --needed --noconfirm {p}")).collect();
+        assert_eq!(came, want, "{have:?}: {said}");
+        assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n", "finished: no later try would change it");
+        assert_eq!(said.contains("no package lib32-nvidia-580xx-utils"), cases == aur, "{said}");
+    }
+}
+
+/// mesa-git provides the drivers of its own version and is in conflict with them: pacman could never install the planned ones.
+#[test]
+fn what_another_package_provides_is_not_installed() {
+    let w = world(&[("0x1002", "0x744c")], &["steam", "mesa-git", "lib32-mesa-git"], true);
+    let pacman = read(&w.d.p("bin/pacman"));
+    says_first(&w, &pacman, "'-T vulkan-radeon' | '-T lib32-vulkan-radeon') exit 0;;");
+    w.run(&[]);
+    assert!(!w.calls().iter().any(|c| c.starts_with("pacman -S ")), "{:?}", w.calls());
+    assert_eq!(read(&w.d.p("record")), "0x1002:0x744c\n");
+    // it gives no answer: everything planned is asked for
+    says_first(&w, &pacman, "'-T vulkan-radeon' | '-T lib32-vulkan-radeon') exit 1;;");
+    w.run(&[]);
+    assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-vulkan-radeon vulkan-radeon".to_string()), "{:?}", w.calls());
+}
+
+#[test]
+fn a_computer_without_a_graphics_chip_has_not_changed_its_chips() {
+    let w = world(&[], &[], true);
+    for _ in 0..2 {
+        w.run(&[]);
+    }
+    assert!(!w.calls().contains(&"mkinitcpio -P".to_string()), "{:?}", w.calls());
+}
+
+/// Neither linux-zen nor a kernel of the user's own has a package with NVIDIA's module: nothing a later try could bring.
+#[test]
+fn a_module_no_repository_has_does_not_stand_in_the_way_of_the_rest() {
+    let w = world(&[NVIDIA], &["steam", "nvidia-utils", "nvidia-settings", "linux-cachyos-nvidia-open"], true);
+    write(&w.d.p("modules/7.3.4-zen1/pkgbase"), "linux-zen\n");
+    let pacman = read(&w.d.p("bin/pacman"));
+    let knows = |names: &str| says_first(&w, &pacman, &format!("{names}) exit 0;; -Si*) exit 1;;"));
+    knows("'-Si nvidia-utils' | '-Si lib32-nvidia-utils'");
+    let said = w.run(&[]);
+    assert!(said.contains("no package linux-zen-nvidia-open"), "{said}");
+    assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-nvidia-utils".to_string()), "{:?}", w.calls());
+    assert!(!read(&w.d.p("record")).contains("not finished"));
+    // no list of packages at all says nothing about this one
+    knows("none");
+    w.run(&[]);
+    assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-nvidia-utils linux-zen-nvidia-open".to_string()), "{:?}", w.calls());
+}
+
+/// nvidia-utils keeps nouveau from being loaded: without NVIDIA's module a kernel would have no driver for the chip at all.
+#[test]
+fn nouveau_stays_when_a_kernel_would_have_no_module() {
+    for (kernels, have) in
+        [(&["linux-zen"][..], &["steam"][..]), (&["linux-cachyos", "linux-zen"], &["steam", "linux-cachyos-nvidia-open"])]
+    {
+        let w = world(&[NVIDIA, INTEL], have, true);
+        std::fs::remove_dir_all(w.d.p("modules")).unwrap();
+        for k in kernels {
+            write(&w.d.p(&format!("modules/7.3.4-{k}/pkgbase")), &format!("{k}\n"));
+        }
+        let pacman = read(&w.d.p("bin/pacman"));
+        says_first(&w, &pacman, "'-Si linux-zen-nvidia-open') exit 1;;");
+        let said = w.run(&[]);
+        assert!(said.contains("no package linux-zen-nvidia-open") && said.contains("nouveau stays"), "{said}");
+        let came: Vec<String> = w.calls().into_iter().filter(|c| c.starts_with("pacman -S ")).collect();
+        assert_eq!(came, ["pacman -S --needed --noconfirm intel-media-driver lib32-vulkan-intel vulkan-intel"], "the other chip's");
+        assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n0x8086:0xa7a0\n");
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@
 //! after "cannot read FILE: " differ (Python's json and serde_json say it differently); component ids that are not text are refused
 //! (exit code 1).
 
+use crate::first_components;
 use crate::py::{self, Crash, Map, Value, R};
 
 pub const DOC: &str = include_str!("doc/labyrinth-apps.txt");
@@ -361,14 +362,13 @@ pub(crate) fn names(ids: &[String], m: &Manifest) -> R<String> {
     Ok(v.join(", "))
 }
 
-/// What `setup ID...` runs as root once the packages are in: the components' setup commands, the user who asked added to their
-/// groups (none without one), their services enabled, in that order. One step of install runs it, so Agora's root helper asks
-/// for the password once for all of them.
+/// What `setup ID...` runs as root once the packages are in: a component's setup commands, the user who asked added to its groups
+/// (none without one), its services enabled, in that order, and then the next one's. One step of install runs it, so Agora's root
+/// helper asks for the password once for all of them.
 pub fn plan_setup(chosen: &[String], m: &Manifest, user: &str) -> R<Vec<Step>> {
-    let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut steps: Vec<Step> = vec![];
     for i in chosen {
-        let c = comp(i)?;
+        let c = m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))))?;
         for cmd in iter_of(c.get("after_install"))? {
             if let Value::Array(a) = &cmd {
                 if !a.is_empty() && a.iter().all(|x| x.is_string()) {
@@ -377,16 +377,11 @@ pub fn plan_setup(chosen: &[String], m: &Manifest, user: &str) -> R<Vec<Step>> {
                 }
             }
         }
-    }
-    for i in chosen {
-        let groups = texts(comp(i)?.get("add_groups"))?;
+        let groups = texts(c.get("add_groups"))?;
         if !groups.is_empty() && !user.is_empty() {
             let desc = format!("let {user} use the device ({} group; log out and in again)", groups.join(", "));
             steps.push((desc, s(&["usermod", "-aG", &groups.join(","), user]), None));
         }
-    }
-    for i in chosen {
-        let c = comp(i)?;
         let units = texts(c.get("enable_global"))?;
         if !units.is_empty() {
             let mut cmd = s(&["systemctl", "--global", "enable"]);
@@ -650,22 +645,37 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
             );
             return Ok(2);
         }
-        let steps = if cmd == "setup" {
-            for i in &chosen {
-                if state(m.get(i).unwrap(), &installed)? == "not installed" {
-                    eprintln!("error: {} is not installed; nothing set up", py::repr(i));
-                    return Ok(2);
-                }
+        if cmd == "teardown" {
+            let steps = plan_teardown(&chosen, &m, &installed)?;
+            if steps.is_empty() {
+                println!("nothing to do");
             }
-            plan_setup(&chosen, &m, &asking_user())?
-        } else {
-            plan_teardown(&chosen, &m, &installed)?
-        };
-        if steps.is_empty() {
-            println!("nothing to do");
-            return Ok(0);
+            return run_steps(&steps, dry);
         }
-        return run_steps(&steps, dry);
+        for i in &chosen {
+            if state(m.get(i).unwrap(), &installed)? == "not installed" {
+                eprintln!("error: {} is not installed; nothing set up", py::repr(i));
+                return Ok(2);
+            }
+        }
+        // one after the other: what fails in one is no reason to leave out the next
+        let (user, mut first) = (asking_user(), 0);
+        for i in &chosen {
+            let one = std::slice::from_ref(i);
+            let steps = plan_setup(one, &m, &user)?;
+            if steps.is_empty() {
+                println!("nothing to do for {i}");
+            }
+            let rc = run_steps(&steps, dry)?;
+            // done, unless a package is still missing, which the setup alone does not bring
+            if rc == 0 && !dry && state(m.get(i).unwrap(), &installed)? == "installed" {
+                first_components::set_up(&first_components::list_path(), one, &user);
+            }
+            if first == 0 {
+                first = rc;
+            }
+        }
+        return Ok(first);
     }
     if cmd == "install" || cmd == "remove" {
         let mut ids: Vec<String> = rest.to_vec();

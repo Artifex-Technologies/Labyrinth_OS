@@ -597,11 +597,17 @@ pub fn mkdir_p_mode(p: &str, mode: u32) -> io::Result<()> {
 /// The ids of an account and a group by name (the system's own lookup, as install -o/-g and chown do).
 pub fn user_id(name: &str) -> Option<(u32, u32)> {
     let c = CString::new(name).ok()?;
-    let pw = unsafe { libc::getpwnam(c.as_ptr()) };
-    if pw.is_null() {
-        None
-    } else {
-        Some(unsafe { ((*pw).pw_uid, (*pw).pw_gid) })
+    let mut buf = vec![0u8; 4096];
+    loop {
+        // (getpwnam answers every thread in the same place)
+        let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe { libc::getpwnam_r(c.as_ptr(), &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut found) };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return (rc == 0 && !found.is_null()).then_some((pw.pw_uid, pw.pw_gid));
     }
 }
 

@@ -201,12 +201,18 @@ tell the other side.
   `shutdown:sleep:handle-lid-switch`, mode `block`, who `Software update`, why
   `Programs are being installed, updated or removed. Switching off now can leave this computer unable to start.` logind
   answers `Reboot`, `PowerOff`, `Suspend` and `Hibernate` with `org.freedesktop.login1.BlockedByInhibitorLock`, for root too;
-  the skip-inhibitors flag of the `...WithFlags` calls passes it: for `systemctl reboot -i` with an administrator's password,
-  and for UPower without one when the battery is empty (its own polkit rule). A restart that was planned before
-  (`shutdown -r 23:00`) is cancelled when the hold begins, since logind would not ask the hold when its time comes; logind
-  plans no new one meanwhile. Ctrl+Alt+Del on a text screen asks logind too (`ctrl-alt-del.target` of
-  `labyrinth-system-files`; systemd's own restarts at once), except seven times within two seconds, which systemd takes for an
-  emergency.
+  the skip-inhibitors flag of the `...WithFlags` calls passes it: for `systemctl reboot -i` with an administrator's password
+  (as the user: root is refused where no program can ask for one, as on a text console), and for UPower without one when the
+  battery is empty (its own polkit rule). The service of a UPS that calls `shutdown` is refused like anybody; one that has
+  to switch off in time calls `systemctl start poweroff.target --job-mode=replace-irreversibly`, which does not ask logind.
+  A restart that was planned before (`shutdown -r 23:00`) is cancelled when the hold begins, since logind would not ask the
+  hold when its time comes; logind plans no new one meanwhile. A restart or shutdown that is already under way when pacman
+  begins cannot be held: there the hook stops pacman before it changes anything. When the `systemd-inhibit` of a hold ends
+  early (killed), the hold is taken again within a second or two; when the program that keeps it, `labyrinth-package-hold
+  wait`, is killed itself, pacman goes on without one. Without logind, or when it does not answer for ten seconds at the
+  beginning, pacman goes on without one and says so. Ctrl+Alt+Del on a text screen asks logind too (`ctrl-alt-del.target` of
+  `labyrinth-system-files`; systemd's own restarts at once), except seven times within two seconds, which systemd takes for
+  an emergency.
   logind does not hold a sign-out. It ends a pacman started in the session, and in the middle of an update of the graphics
   libraries the login screen cannot start (when the hold ends it is started again if systemd gave it up): a desktop looks for
   the hold before it signs out, also when a restart comes after that.
@@ -218,9 +224,9 @@ tell the other side.
 - **Who uses it:** Yggdrasil: its power menu, sign-out and idle programs know the hold by its who, and the top bar shows the
   file through `labyrinth-update.conf`.
 - **Where:** `packages/tools/src/package_hold.rs`; on a system, from `labyrinth-tools`: `/usr/bin/labyrinth-package-hold`,
-  `/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook` (`begin`; it never stops pacman, and does nothing where systemd is
-  not running) and `labyrinth-package-hold@PID-COUNT.service` (`wait`); from `labyrinth-system-files`:
-  `/usr/share/yggdrasil/integrations/labyrinth-update.conf`,
+  `/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook` (`begin`; it stops pacman only when the computer is already
+  going down, and does nothing where systemd is not running) and `labyrinth-package-hold@PID-COUNT.service` (`wait`); from
+  `labyrinth-system-files`: `/usr/share/yggdrasil/integrations/labyrinth-update.conf`,
   `/usr/local/lib/systemd/system/ctrl-alt-del.target`, `/usr/lib/systemd/system/labyrinth-ctrl-alt-del.service` and
   `/usr/lib/systemd/system-preset/50-labyrinth.preset` (keeps systemd's link of that name out of `/etc`).
 

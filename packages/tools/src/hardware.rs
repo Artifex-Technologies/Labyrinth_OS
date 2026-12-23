@@ -6,7 +6,8 @@
 //! here is given it (`--hookdir`), so the images are built once, afterwards; labyrinth-hardware-setup.service runs
 //! it at each start with --if-changed, which does nothing while the chips match the record of the last run
 //! (/var/lib/labyrinth/hardware-chips), so a swapped card gets its driver and loses the old one, and the start-up images are
-//! rebuilt for the new chips (their drivers and firmware were chosen for the old ones). Output and calls go to
+//! rebuilt for the new chips (their drivers and firmware were chosen for the old ones). When a driver could not be installed it
+//! ends with 1 and says so in the record, so the next start tries again. Output and calls go to
 //! /var/log/labyrinth-hardware.log. LABYRINTH_HW_SYS, LABYRINTH_HW_MODULES, LABYRINTH_HW_RECORD and LABYRINTH_HW_HOOKS
 //! (tests only) are another /sys, /usr/lib/modules, record and hook folder.
 
@@ -14,8 +15,10 @@ use crate::gpu;
 use crate::sh::{self, Io};
 
 const LOG: &str = "/var/log/labyrinth-hardware.log";
-/// The display controllers at the last run that finished.
+/// The display controllers at the last run, with `UNFINISHED` beside them when it did not come to its end.
 const RECORD: &str = "/var/lib/labyrinth/hardware-chips";
+/// A line in the record beside the chips, when their driver could not be installed.
+const UNFINISHED: &str = "not finished";
 const NVIDIA_POWER: &str = "/etc/modprobe.d/labyrinth-nvidia-power.conf";
 /// Yggdrasil's install's folder of masked pacman hooks (the start-up images' own), there only while the install's clean-up
 /// runs.
@@ -64,6 +67,58 @@ pub fn asked(kernels: &[String]) -> Vec<String> {
     v
 }
 
+/// Those of NAMES that nothing installed is or provides (mesa-git has the drivers of its own version, and is in conflict with the
+/// ones by themselves). All of them when pacman does not say.
+fn wanting(names: &[&str]) -> Vec<String> {
+    match sh::capture(&[&["pacman", "-T"], names].concat(), Io::Null) {
+        (0, _) => vec![],
+        (127, some) if !some.is_empty() => String::from_utf8_lossy(&some).lines().map(String::from).collect(),
+        _ => names.iter().map(|n| n.to_string()).collect(),
+    }
+}
+
+/// NVIDIA's packages among those to INSTALL as they can be had here. pacman installs nothing at all when one of them is unknown or in
+/// conflict with what is there, and no later try would change that.
+fn nvidia_here(c: &Ctx, install: &mut Vec<String>, kernels: &[String]) {
+    let words = |argv: &[&str]| -> Vec<String> {
+        let out = sh::capture(argv, Io::Null).1;
+        String::from_utf8_lossy(&out).split_whitespace().map(String::from).collect()
+    };
+    // Another series, for older cards, stands in for nvidia-utils (nvidia-580xx-utils), which pacman names then. Whoever chose it has
+    // chosen its module too; the 32-bit part, for Steam, is its own.
+    if let Some(utils) = words(&["pacman", "-Q", "nvidia-utils"]).first().filter(|p| *p != "nvidia-utils") {
+        c.say(&format!("NVIDIA's driver is {utils} here: leaving it as it is"));
+        let bits32 = format!("lib32-{utils}");
+        let wants32 = install.iter().any(|p| p == "lib32-nvidia-utils") && !sh::quiet(&["pacman", "-Q", "lib32-nvidia-utils"]);
+        let ours = gpu::vendor(gpu::NVIDIA, kernels, true);
+        install.retain(|p| !ours.contains(p));
+        install.extend(wants32.then_some(bits32));
+    }
+    // a module that DKMS builds is for every kernel; and one kernel may have another one of its own
+    let there = words(&["pacman", "-Qq"]);
+    let dkms = there.iter().any(|p| p.starts_with("nvidia-") && p.ends_with("-dkms"));
+    let another = |k: &String| dkms || there.iter().any(|p| p.starts_with(&format!("{k}-nvidia")));
+    let there_already: Vec<String> = kernels.iter().filter(|k| another(k)).map(|k| gpu::nvidia_module(k)).collect();
+    install.retain(|p| !there_already.contains(p));
+    // A kernel from elsewhere (linux-zen, one of the user's own) has no package with the module under its name, and an old series'
+    // 32-bit part may come from the AUR only. (Without any list of packages pacman could not say.)
+    let listed = |p: &str| sh::quiet(&["pacman", "-Si", p]);
+    let theirs = |p: &String| p.contains("nvidia") && p != "nvidia-utils";
+    if install.iter().any(theirs) && listed("nvidia-utils") {
+        let (known, unknown): (Vec<_>, Vec<_>) = install.drain(..).partition(|p| !theirs(p) || listed(p));
+        *install = known;
+        for p in &unknown {
+            c.say(&format!("no package {p}: what it has for NVIDIA's chip has to come another way"));
+        }
+        // nvidia-utils keeps nouveau from being loaded, and such a kernel would have nothing for the chip then
+        let without = kernels.iter().find(|k| unknown.contains(&gpu::nvidia_module(k)));
+        if let Some(k) = without.filter(|_| install.iter().any(|p| p == "nvidia-utils")) {
+            c.say(&format!("nouveau stays: with NVIDIA's driver {k} would have none for its chip"));
+            install.retain(|p| !p.contains("nvidia"));
+        }
+    }
+}
+
 fn env_or(name: &str, default: &str) -> String {
     match std::env::var(name) {
         Ok(s) if !s.is_empty() => s,
@@ -96,7 +151,7 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     // a record from an earlier run that differs: a card was swapped, added or taken out
-    let swapped = sh::cat(&record).is_some_and(|old| old != signature.trim_end());
+    let swapped = sh::cat(&record).is_some_and(|old| old.lines().filter(|l| *l != UNFINISHED).ne(controllers.iter()));
     let chips = gpu::chips(&controllers);
     let vendor = sh::cat(&format!("{sys}/class/dmi/id/sys_vendor")).unwrap_or_default();
 
@@ -121,7 +176,15 @@ pub fn main(args: &[String]) -> i32 {
     let names = asked(&kernels);
     let have = sh::installed(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let bits32 = have.contains("steam");
-    let plan = gpu::plan(chips, &kernels, bits32, &|p| have.contains(p));
+    let mut plan = gpu::plan(chips, &kernels, bits32, &|p| have.contains(p));
+    if !plan.install.is_empty() {
+        let wanting = wanting(&plan.install.iter().map(String::as_str).collect::<Vec<_>>());
+        // (NVIDIA's have a rule of their own)
+        plan.install.retain(|p| p.contains("nvidia") || wanting.contains(p));
+    }
+    if chips.nvidia && !plan.install.is_empty() {
+        nvidia_here(&c, &mut plan.install, &kernels);
+    }
     let mut done = true;
     if !plan.install.is_empty() {
         c.say(&format!("installing the drivers these chips need: {}", plan.install.join(" ")));
@@ -182,14 +245,17 @@ pub fn main(args: &[String]) -> i32 {
         c.say("the graphics chips changed: rebuilding the start-up images");
         c.run(&["mkinitcpio", "-P"]);
     }
-    if done && !c.dry {
+    // (a swapped card that is not finished keeps the record of the old one: the images are still to be built again)
+    if !c.dry && (done || !swapped) {
         let _ = sh::install_dir(&record[..record.rfind('/').unwrap_or(0)], 0o755, None);
-        if let Err(e) = sh::write(&record, signature.as_bytes()) {
+        let text = if done { signature } else { format!("{signature}{UNFINISHED}\n") };
+        if let Err(e) = sh::write(&record, text.as_bytes()) {
             eprintln!("labyrinth-hardware-setup: cannot write {record}: {e}");
         }
     }
     let maker = if vendor.is_empty() { "unknown" } else { &vendor };
     let other = chips.amd || chips.intel;
-    c.say(&format!("hardware setup done (nvidia={}, other graphics={}, maker={maker})", chips.nvidia as u8, other as u8));
-    0
+    let end = if done { "done" } else { "not finished" };
+    c.say(&format!("hardware setup {end} (nvidia={}, other graphics={}, maker={maker})", chips.nvidia as u8, other as u8));
+    !done as i32
 }

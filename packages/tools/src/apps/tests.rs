@@ -147,12 +147,12 @@ fn the_setup_is_the_components_commands_groups_and_services_run_as_root() {
     assert_eq!(
         argvs,
         [
-            "waydroid init",
             "usermod -aG openrazer tester",
             "systemctl enable --now input-remapper.service",
+            "waydroid init",
             "systemctl enable --now waydroid-container.service",
         ],
-        "in the old order (setup commands, groups, services), without sudo"
+        "one component after the other, each with its commands, groups and services; without sudo"
     );
     // without the user who asked (root's own shell) no one is added to a group
     let steps = plan_setup(&ids(&["razer"]), &m, "").unwrap();

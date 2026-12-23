@@ -29,7 +29,8 @@
   where the display chips differ from the last record, `labyrinth-hardware-setup` keeps only what this computer's chips need:
   Mesa always; `vulkan-intel` and `intel-media-driver` for Intel; `vulkan-radeon` for AMD; for NVIDIA the open module for each
   kernel, `nvidia-utils`, `nvidia-settings` and its sleep services; the 32-bit Vulkan driver where Steam is installed; and
-  GPU switching (`nvidia-prime`, `switcheroo-control`) with two chips.
+  GPU switching (`nvidia-prime`, `switcheroo-control`) with two chips. What another package provides already (`mesa-git`)
+  is left alone, and nouveau stays when a kernel's module for NVIDIA is in no repository.
 - NVIDIA on Wayland: `nvidia_drm.modeset=1 nvidia_drm.fbdev=1` on the kernel line; video memory is kept across sleep.
 - Two mkinitcpio hooks keep the start-up image small: `labyrinth-gpu-firmware` leaves out the firmware of NVIDIA generations
   the computer does not have, and `labyrinth-kms` leaves out modules blacklisted in modprobe.d (nouveau wherever nvidia-utils
