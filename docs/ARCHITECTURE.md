@@ -7,7 +7,12 @@
   `profile/airootfs/etc/pacman.conf` for the installed system). The `-v3` repositories need an x86-64-v3 processor (AVX2).
 - **Kernels:** `linux-cachyos` by default and `linux-cachyos-lts` always installed as the bootable fallback, each with
   NVIDIA's open modules prebuilt for it (`-nvidia-open`), so no module is rebuilt at a kernel update. I do not build a kernel
-  of my own: CachyOS tracks and patches Linux.
+  of my own: CachyOS tracks and patches Linux. An update deletes the modules of the version it replaces while that kernel
+  still runs, and from then on no driver could load that is not loaded yet: a USB stick with another file system, a phone, a
+  printer or a VPN would wait for the restart. `labyrinth-kernel-modules` keeps them until then, as hard links that take no
+  room of their own, and removes them at the next start (its pacman hooks and unit: [packages/tools](../packages/tools/README.md)).
+  Arch's kernel-modules-hook, which copies the whole folder instead, can stay beside it, but is better removed: with it pacman
+  refuses to install the running version again before the restart, which is the way back from a bad update.
 - **Labyrinth's own packages** come from the signed `[labyrinth]` repository (`SigLevel = Required`): the desktop, Labyrinth's
   tools, the Artifex apps and a few fonts ([PACKAGE_REPO.md](PACKAGE_REPO.md)). A package of the same name in Arch's or
   CachyOS's repositories always wins, except `coreutils` and `sudo`, which `[labyrinth]` swaps for their packaged Rust

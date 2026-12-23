@@ -1,0 +1,17 @@
+# The desktop told that a restart is wanted when the running kernel is not installed any more (labyrinth-kernel-modules sign,
+# src/kernel_modules.rs): /run/labyrinth-kernel-replaced, a contract with Yggdrasil (docs/CONTRACTS.md). Named to run last of all
+# hooks, after the new kernel's start-up images are built (90-mkinitcpio-install.hook) and signed (zz-sbctl.hook): a restart
+# before that would find them missing.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/
+Target = !usr/lib/modules/*/?*
+
+[Action]
+Description = Checking whether the kernel wants a restart...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-kernel-modules sign
+NeedsTargets

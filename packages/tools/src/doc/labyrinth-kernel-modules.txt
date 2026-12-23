@@ -1,0 +1,18 @@
+labyrinth-kernel-modules: an update that replaces the running kernel leaves its modules usable until the restart.
+
+  labyrinth-kernel-modules save      before a package transaction (a pacman hook, which gives it the folders it touches): the
+                                     running kernel's modules put aside as hard links, which take no space
+  labyrinth-kernel-modules restore   after it: when the running kernel was updated, downgraded or removed, its modules go to
+                                     /usr/lib/modules/<version>/labyrinth-kept with an index for modprobe, so a driver that is
+                                     not loaded yet still loads; when it is still installed, what was put aside goes
+  labyrinth-kernel-modules index     that index again, once kmod's own pacman hook has cleared the folder
+  labyrinth-kernel-modules sign      last of all hooks, once the new kernel can be started: /run/labyrinth-kernel-replaced
+                                     written, by which the desktop asks for a restart, or removed when none is wanted
+  labyrinth-kernel-modules clean     at the next start, once another kernel runs: what was kept goes
+                                     (labyrinth-kernel-modules.service)
+
+Only the modules are kept, never the kernel itself, so the old version does not count as installed. With less than 1 GiB free
+none are kept: the update may need the room of the old ones. A transaction is never stopped: what could not be done is said in
+one line. After a transaction that was cut short while it removed the running kernel, the next start puts the modules back, or
+restore run by hand; when only DKMS's are gone, `dkms autoinstall` builds them again. In a chroot, on the live medium and in an
+older version started from the boot menu they do nothing. Run as root.

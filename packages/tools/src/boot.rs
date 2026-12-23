@@ -314,7 +314,9 @@ pub fn os_id(root: &str) -> io::Result<String> {
 }
 
 /// The kernels installed at ROOT: (package base, version) for each /usr/lib/modules/<version> with a pkgbase file and a
-/// vmlinuz, by package base.
+/// vmlinuz, by package base. Of several versions of one base only the installed one counts: Arch's kernel-modules-hook puts
+/// the old folder of an updated kernel back whole until the restart. All of them count when pacman's database at ROOT (a
+/// snapshot holds its own) does not know which one it is.
 pub fn kernels(root: &str) -> Vec<(String, String)> {
     let modules = at(root, "/usr/lib/modules");
     let mut out = vec![];
@@ -327,6 +329,25 @@ pub fn kernels(root: &str) -> Vec<(String, String)> {
         }
     }
     out.sort();
+    if out.windows(2).any(|k| k[0].0 == k[1].0) {
+        let owned = owned_kernels(root);
+        let known: Vec<String> = out.iter().filter(|(_, v)| owned.contains(v)).map(|(b, _)| b.clone()).collect();
+        out.retain(|(b, v)| owned.contains(v) || !known.contains(b));
+    }
+    out
+}
+
+/// The versions whose vmlinuz in /usr/lib/modules a package owns, by the file lists in pacman's database at ROOT.
+fn owned_kernels(root: &str) -> Vec<String> {
+    let mut out = vec![];
+    for e in fs::read_dir(at(root, "/var/lib/pacman/local")).into_iter().flatten().flatten() {
+        let files = fs::read(e.path().join("files")).unwrap_or_default();
+        for line in files.split(|b| *b == b'\n') {
+            if let Some(v) = line.strip_prefix(b"usr/lib/modules/").and_then(|l| l.strip_suffix(b"/vmlinuz")) {
+                out.push(String::from_utf8_lossy(v).into_owned());
+            }
+        }
+    }
     out
 }
 
@@ -763,6 +784,15 @@ pub fn test_system(root: &str, id: &str, kernels: &[(&str, &str)]) {
     }
 }
 
+/// For the tests: kernel BASE VERSION in pacman's database at ROOT, as its package lists it.
+#[cfg(test)]
+pub fn test_installed(root: &str, base: &str, version: &str) {
+    let dir = at(root, &format!("/var/lib/pacman/local/{base}-{version}"));
+    fs::create_dir_all(&dir).unwrap();
+    let files = ["", "pkgbase", "vmlinuz"].map(|f| format!("usr/lib/modules/{version}/{f}\n")).concat();
+    fs::write(format!("{dir}/files"), format!("%FILES%\nusr/\n{files}\n")).unwrap();
+}
+
 /// For the tests: what `mkinitcpio -P` does at ROOT with the presets `uki_preset` writes, each preset's UKI built again with
 /// the command line as it merges it now.
 #[cfg(test)]
@@ -1023,6 +1053,34 @@ mod tests {
         assert!(Uki::of(&root, "linux-zen", line).unwrap_err().contains("no kernel"));
         fs::remove_file(at(&root, "/var/lib/labyrinth/boot/initramfs-linux-cachyos-lts.img")).unwrap();
         assert!(Uki::of(&root, "linux-cachyos-lts", line).unwrap_err().contains("no start-up image"));
+    }
+
+    #[test]
+    fn of_two_versions_of_one_package_only_the_installed_one_counts() {
+        // Arch's kernel-modules-hook puts the old folder back whole after an update, with its pkgbase and vmlinuz
+        let t = TempDir::new();
+        let root = t.p("root");
+        let (old, new) = (("linux-cachyos", "6.18.9-1-cachyos"), ("linux-cachyos", "6.18.10-1-cachyos"));
+        let lts = ("linux-cachyos-lts", "6.12.9-1-lts");
+        test_system(&root, "labyrinth", &[old, new, lts]);
+        let found = || -> Vec<String> { kernels(&root).into_iter().map(|(b, v)| format!("{b} {v}")).collect() };
+        let all = ["linux-cachyos 6.18.10-1-cachyos", "linux-cachyos 6.18.9-1-cachyos", "linux-cachyos-lts 6.12.9-1-lts"];
+        let uki = || Uki::of(&root, "linux-cachyos", "quiet");
+        // no database of pacman's, or one that knows neither of the two: it cannot be told, and no image is built
+        assert_eq!(found(), all);
+        test_installed(&root, lts.0, lts.1);
+        assert_eq!(found(), all);
+        assert!(uki().unwrap_err().contains("more than one kernel of that package"));
+        test_installed(&root, new.0, new.1);
+        assert_eq!(found(), [all[0], all[2]]);
+        let out = t.p("out.efi");
+        uki().unwrap().write(&out).unwrap();
+        assert_eq!(pe::section(&out, ".uname").unwrap(), new.1.as_bytes());
+        assert_eq!(pe::section(&out, ".linux").unwrap(), b"kernel 6.18.10-1-cachyos");
+        // both in packages: it cannot be told either
+        test_installed(&root, "linux-cachyos-again", old.1);
+        assert_eq!(found(), all);
+        assert!(uki().unwrap_err().contains("more than one kernel of that package"));
     }
 
     #[test]

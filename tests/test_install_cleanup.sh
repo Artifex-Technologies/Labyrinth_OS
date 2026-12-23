@@ -123,6 +123,17 @@ check "single kernel still succeeds" "[ $rc -eq 0 ]"
 check "warns when LTS fallback missing" "grep -q 'no fallback kernel' <<<\"\$out\""
 rm -rf "$r"
 
+# Two versions of one kernel's package (Arch's kernel-modules-hook copies an updated kernel's folder back): the installed one
+# goes to /boot, though the other comes last by name.
+r=$(mkroot "linux-cachyos"); new=6.100-linux-cachyos
+mkdir -p "$r/usr/lib/modules/$new" "$r/var/lib/pacman/local/linux-cachyos-6.100"
+printf 'linux-cachyos\n' >"$r/usr/lib/modules/$new/pkgbase"
+printf 'kernel-installed' >"$r/usr/lib/modules/$new/vmlinuz"
+printf '%%FILES%%\nusr/lib/modules/%s/vmlinuz\n\n' "$new" >"$r/var/lib/pacman/local/linux-cachyos-6.100/files"
+LABYRINTH_ROOT=$r run >/dev/null 2>&1; rc=$?
+check "of two versions of a kernel the installed one goes to /boot" "[ $rc -eq 0 ] && [ \"\$(cat $r/boot/vmlinuz-linux-cachyos)\" = kernel-installed ]"
+rm -rf "$r"
+
 # No kernel: must fail.
 r=$(mkroot "")
 LABYRINTH_ROOT=$r run >/dev/null 2>&1; rc=$?

@@ -434,6 +434,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rollback_takes_the_installed_kernel_where_an_updated_one_s_folder_is_still_there() {
+        // a snapshot from before the restart that finished an update, with Arch's kernel-modules-hook: by name the old
+        // version comes last
+        let t = TempDir::new();
+        let root = rolled(&t);
+        fs::remove_dir_all(at(&root, "/usr/lib/modules")).unwrap();
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.9-1-cachyos"), ("linux-cachyos", "6.18.10-1-cachyos")]);
+        boot::test_installed(&root, "linux-cachyos", "6.18.10-1-cachyos");
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        assert_eq!(described(&p, false), "linux-cachyos 6.18.10-1-cachyos (built)");
+        stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap().commit(RENAME, FLUSH).unwrap();
+        let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
+        assert_eq!(boot::pe::section(&uki, ".uname").unwrap(), b"6.18.10-1-cachyos");
+        assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.18.10-1-cachyos");
+    }
+
+    #[test]
     fn a_rollback_puts_the_new_system_s_boot_files_in_place_and_keeps_the_old_ones() {
         let t = TempDir::new();
         let root = rolled(&t);

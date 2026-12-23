@@ -133,6 +133,29 @@ tell the other side.
   actions).
 - **Where:** `packages/tools/src/agent.rs`, `agent_rec.rs`, `agent_setup.rs`, `agent_window.rs`; `docs/AGENT_ACCOUNT.md`.
 
+## A restart wanted because the kernel was replaced (`/run/labyrinth-kernel-replaced`)
+
+- **What:** the file exists while the running kernel is not installed any more and another one is there to start: from the end
+  of the package transaction that updated, downgraded or removed it until the restart, which empties `/run`. Whether it exists
+  is the whole question (no root, no package list, nothing to compare); its one line is the running kernel's version, as
+  `uname -r` gives it. The last of all pacman hooks writes it, so the new kernel's start-up images are built and signed by
+  then; a later update can still be running while it is there (pacman holds `/var/lib/pacman/db.lck` as long), which it says
+  nothing about. It goes when the running version is installed again before the restart. It is not written for any other
+  update, in a chroot, on the live medium or in an older version started from the boot menu, whose changes go with the
+  restart; after a transaction that was cut short, the next one with a kernel in it writes it. One case is missed: with Arch's
+  kernel-modules-hook installed, a kernel that another package replaces in the same transaction still counts as installed.
+  Until the restart the running kernel's modules stay usable: `/usr/lib/modules/<version>/labyrinth-kept` holds them, with
+  modprobe's index in the version's folder; that goes at the next start with another kernel. It has no `pkgbase` and no
+  `vmlinuz`, so it is no installed kernel: whoever lists those goes by these two files, never by a folder's name, and of two
+  versions of one package takes the one whose `vmlinuz` is in pacman's file lists (Arch's kernel-modules-hook, where it is
+  installed, puts the old folder back whole).
+- **Who uses it:** the notice "Restart to finish the update" that Yggdrasil will show (not built yet).
+- **Where:** `packages/tools/src/kernel_modules.rs` (`REPLACED`); on a system, from `labyrinth-tools`:
+  `/usr/bin/labyrinth-kernel-modules`, `/usr/share/libalpm/hooks/15-labyrinth-kernel-modules-save.hook`,
+  `15-labyrinth-kernel-modules-restore.hook`, `65-labyrinth-kernel-modules-index.hook` and
+  `zzz-labyrinth-kernel-modules-sign.hook` (which writes the file), and `labyrinth-kernel-modules.service` (in
+  `multi-user.target.wants`); `tests/test_kernel_modules.py`.
+
 ## The boot menu's older versions on systemd-boot (`labyrinth-boot-keeper`)
 
 - **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),

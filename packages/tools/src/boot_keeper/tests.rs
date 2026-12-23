@@ -246,6 +246,35 @@ fn entries_follow_the_snapshots() {
 }
 
 #[test]
+fn a_snapshot_with_the_folder_of_an_updated_kernel_gets_the_installed_one_s_entry() {
+    // taken before the restart that finishes an update: the old version's folder is still there, whole with Arch's
+    // kernel-modules-hook, or with only the modules labyrinth-kernel-modules keeps
+    let t = TempDir::new();
+    let root = system(&t, &[(5, "pre", "pacman -S x")]);
+    let snapshot = at(&root, "/.snapshots/5/snapshot");
+    boot::test_system(&snapshot, "labyrinth", &[("linux-cachyos", "6.18.4-1-cachyos"), ("linux-cachyos", "6.18.5-1-cachyos")]);
+    boot::test_installed(&snapshot, "linux-cachyos", "6.18.5-1-cachyos");
+    put(&snapshot, "/usr/lib/modules/6.12.4-1-lts/labyrinth-kept/mark", b"a start");
+    put(&snapshot, "/usr/lib/modules/6.12.4-1-lts/modules.dep", b"");
+    let mut k = keeper(&root, None, &plenty, &none);
+    k.sync();
+    assert_eq!(
+        entries(&root),
+        [
+            "loader/entries/snapshot-5-linux-cachyos-lts.conf",
+            "loader/entries/snapshot-5-linux-cachyos.conf",
+            "snapshots/5/linux-cachyos-lts.efi",
+            "snapshots/5/linux-cachyos.efi",
+        ],
+        "{:?}",
+        k.said
+    );
+    let kernel = |base: &str| section(&fs::read(at(&root, &format!("/boot/snapshots/5/{base}.efi"))).unwrap(), ".linux").to_vec();
+    assert_eq!(kernel("linux-cachyos"), b"kernel 6.18.5-1-cachyos");
+    assert_eq!(kernel("linux-cachyos-lts"), b"kernel 6.12.5-1-lts");
+}
+
+#[test]
 fn only_this_system_s_entries_and_unnamed_files_go() {
     let t = TempDir::new();
     let root = system(&t, &[(1, "single", boot::FRESH_INSTALL)]);
