@@ -136,7 +136,7 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
 - **Firewall:** `sudo ufw status` says active, incoming denied, outgoing allowed. Settings > Firewall shows the same.
 - **AppArmor:** `aa-enabled` says `Yes`, and `labyrinth-selfcheck` says "AppArmor: on: 0 profiles in enforce mode" with how many
   are loaded in complain mode (the apparmor package's profiles that would enforce load in complain mode,
-  `/etc/apparmor.d/force-complain`); `journalctl -k -g 'apparmor="DENIED"'` finds nothing.
+  `/etc/apparmor.d/force-complain`, or not at all, `/etc/apparmor.d/disable`); `journalctl -k -g 'apparmor="DENIED"'` finds nothing.
 - **Snapshots:** `sudo snapper list` shows "Fresh Labyrinth OS install". After the first update (or any package
   installed or removed) it also shows a `pre` and `post` pair around it, and `run0 labyrinth-rollback --dry-run
   last-update` names the `pre` one of the last update (of the last change of the packages while there was no update

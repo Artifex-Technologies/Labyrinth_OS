@@ -96,11 +96,23 @@ CachyOS's kernel has AppArmor built in but leaves it out of its list of security
 system's command line (`kernel_options` in `labyrinth-installer.conf`, which the installer writes into `/etc/kernel/cmdline`),
 switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` at every start. `aa-enabled` says `Yes`.
 
-- **Which profiles:** the ones the `apparmor` package brings (most only let an app create user namespaces). Each of them that
-  would enforce (65 files, among them ping, the Avahi daemon and `unix-chkpwd`, the password check of the lock and login
-  screens) is loaded in complain mode instead: it logs what it would refuse and refuses nothing. A link named like the
-  profile's file in `/etc/apparmor.d/force-complain` does that (`apparmor_parser` looks there for each file it loads).
-  `journalctl -k -g 'apparmor="ALLOWED"'` shows what a profile in complain mode would have refused.
+- **Which profiles:** the `apparmor` package brings 198 files (5.0.2). 77 of them refuse nothing by themselves (nearly all only
+  let an app create user namespaces) and are loaded as they come. The other 121 would enforce:
+  - 28 are loaded in complain mode instead: they log what they would refuse and refuse nothing. They are the ones for programs
+    Labyrinth brings, among them ping, the Avahi daemon and `unix-chkpwd`, the password check of the lock and login screens, and
+    five that name no program (another program or profile changes into them). A link named like the profile's file in
+    `/etc/apparmor.d/force-complain` does that (`apparmor_parser` looks there for each file it loads).
+    `journalctl -k -g 'apparmor="ALLOWED"'` shows what a profile in complain mode would have refused.
+  - 93 are switched off, by the same kind of link in `/etc/apparmor.d/disable`: they are for programs Labyrinth does not bring
+    (Samba, Dovecot, Apache and others), and so is the package's profile for the X server, which would only complain. In complain
+    mode they would protect nothing, but `apparmor.service` compiles them at every start, and the start waits for it.
+- **What the start costs:** with all 121 in complain mode the profiles took 3.9 seconds of one processor core (2.1 seconds with
+  four at a time) on a desktop PC; as it is now, 0.8 (0.3 with four at a time). Keeping compiled profiles in a cache makes no
+  difference: `apparmor_parser` never keeps one that a link puts in complain mode, and those are what takes the time.
+- **Using a profile that is switched off** (after installing its program, Samba for example): copy it under a name of your own,
+  `run0 cp /etc/apparmor.d/usr.sbin.smbd /etc/apparmor.d/my.usr.sbin.smbd`, and load it with `run0 systemctl reload apparmor`.
+  The links go by a file's name, so the copy enforces, and an update leaves it alone. `labyrinth-selfcheck` then names it as
+  one that enforces without being on Labyrinth's list.
 - **Checking it:** `labyrinth-selfcheck` says how many profiles are loaded in enforce and in complain mode, and warns about a
   profile in enforce mode that is not on its list of enforcing profiles (empty). On a system whose command line lacks the
   word (one installed before the installer put it there), it says AppArmor is off, and `run0 labyrinth-selfcheck
@@ -115,19 +127,14 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   ([RESCUE.md](RESCUE.md)) reaches a system that does not start. On GRUB press `e` on the entry in GRUB's menu, delete the
   word from the line that starts with `linux`, and press Ctrl+X. In the stick's own menu, `e` opens an entry's line and Enter
   starts it.
-- **Compiled profiles:** the stick's profiles are compiled when the ISO is built, for the kernel on it, when the computer that
-  builds it runs that kernel with AppArmor on (`scripts/image-apparmor-cache.sh`; `apparmor_parser` uses them only while the
-  running kernel's AppArmor features are the same, and compiles otherwise). The ones in complain mode by a link are compiled at
-  each start, since the parser never keeps those. An installed system compiles its profiles at each start, as Arch does
-  (`labyrinth-install-cleanup` removes the stick's compiled ones).
 
 ## How it is tested
 
 - `tests/test_apparmor.sh`: the kernel word on every Linux entry of the stick and in the installer's settings, the package and
   its service on the image, and nothing that restricts user namespaces.
 - `tests/test_apparmor_profiles.py`: reads the package's profiles and fails when one that enforces has no link in
-  `force-complain`.
-- `tests/test_image_apparmor_cache.sh`: the ISO build's compiled profiles.
+  `force-complain` or `disable`. The ISO build runs its `OnTheImage` part on the finished image and stops when a profile is
+  switched off whose program is there.
 
 ## Known limitations
 

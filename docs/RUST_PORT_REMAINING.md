@@ -32,7 +32,6 @@ None of these runs as a service.
 - `profile/airootfs/usr/local/bin/livecd-sound`: archiso's sound helper for the boot entry with speech (vendored,
   GPL-3.0-or-later, bash), run as root by archiso's two units on the live medium only, when it was started with that entry.
 - The build and release tooling, run by hand: `scripts/build.sh`, `release.sh`, `release-check.sh`, `system-files.sh`,
-  `image-apparmor-cache.sh`, `gen-packages.py`, `gen-wallpaper.py`, `gen-plymouth-rain.py`, `gen-logo.sh`,
-  `logo-to-braille.py`, `vm/*`, and `packages/tools/src/pycompat/gen_unicode.py` (writes `unicode_tables.rs`); the Arch tools
-  they call stay.
+  `gen-packages.py`, `gen-wallpaper.py`, `gen-plymouth-rain.py`, `gen-logo.sh`, `logo-to-braille.py`, `vm/*`, and
+  `packages/tools/src/pycompat/gen_unicode.py` (writes `unicode_tables.rs`); the Arch tools they call stay.
 - The tests in Python and shell (`tests/*.py`, `tests/*.sh`, `tests/appnet_ask/kernel_log_check.sh`).

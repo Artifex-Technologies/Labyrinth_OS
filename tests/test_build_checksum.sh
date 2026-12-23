@@ -43,7 +43,7 @@ line() { grep -n -m1 -F -- "$1" "$b" | cut -d: -f1; }
 mk=$(line 'mkarchiso -v -w')
 check "the mark is set right before mkarchiso" "(( \$(line 'touch -- \"\$started\"') < $mk && \$(line 'touch -- \"\$started\"') > $mk - 4 ))"
 check "the checksums come after mkarchiso and the image's AppArmor check" \
-  "(( \$(line 'iso_checksum \"\$iso\"') > \$(line 'image-apparmor-cache.sh\" check') && \$(line 'image-apparmor-cache.sh\" check') > $mk ))"
+  "(( \$(line 'iso_checksum \"\$iso\"') > \$(line 'test_apparmor_profiles.py\" OnTheImage') && \$(line 'test_apparmor_profiles.py\" OnTheImage') > $mk ))"
 check "for each ISO in the output folder newer than the mark" \
   "grep -qF -- \"find \\\"\\\$out_dir\\\" -maxdepth 1 -type f -name '*.iso' -newer \\\"\\\$started\\\" -print0\" '$b'"
 check "the header says so" "grep -qF 'out/labyrinth-VERSION-DATE-x86_64.iso.sha256' '$b'"

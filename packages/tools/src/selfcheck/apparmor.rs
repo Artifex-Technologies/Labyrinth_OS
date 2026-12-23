@@ -3,9 +3,10 @@
 //!
 //! The line (LAB-11, LAB-94): AppArmor on or off; on, how many profiles are loaded in each mode, and a warning for a profile
 //! in enforce mode that is not on Labyrinth's list of enforcing profiles ([`ENFORCE_ALLOWED`]). Labyrinth loads every profile
-//! of the apparmor package that would enforce in complain mode instead (a link for each in /etc/apparmor.d/force-complain,
-//! from labyrinth-system-files; tests/test_apparmor_profiles.py lists them from the package); one moved back to enforce goes
-//! on that list.
+//! of the apparmor package that would enforce in complain mode instead (a link for each in /etc/apparmor.d/force-complain),
+//! or not at all when it does not bring the profile's program (a link in /etc/apparmor.d/disable); the links are
+//! labyrinth-system-files', tests/test_apparmor_profiles.py lists them from the package. One moved back to enforce goes on
+//! that list.
 //!
 //! The fix (LAB-96): an install made before the kernel word was in the installer's kernel options never gets it, since
 //! updates do not touch the kernel's command line. As root, `--fix-apparmor` puts [`APPARMOR_WORD`] on it and says to
