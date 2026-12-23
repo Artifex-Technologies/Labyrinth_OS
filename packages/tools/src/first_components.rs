@@ -213,10 +213,8 @@ mod tests {
 
         let d = crate::testutil::TempDir::new();
         let script = |name: &str, body: &str| {
-            use std::os::unix::fs::PermissionsExt;
             let p = d.p(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::script(&p, body);
             p
         };
         assert!(can_broker(&script("new", "[ \"$1\" = --can ] && echo broker")));

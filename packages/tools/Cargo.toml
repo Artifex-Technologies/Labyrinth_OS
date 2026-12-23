@@ -140,6 +140,10 @@ name = "labyrinth-sarina-warm"
 path = "src/bin/labyrinth-sarina-warm.rs"
 
 [[bin]]
+name = "labyrinth-sarina-rest"
+path = "src/bin/labyrinth-sarina-rest.rs"
+
+[[bin]]
 name = "labyrinth-sarina-ask"
 path = "src/bin/labyrinth-sarina-ask.rs"
 

@@ -52,7 +52,6 @@ answer, in the order listed, and a step that fails does not stop the next one.
 | **None** | No Section 2 action. |
 | **Run commands** | The commands you type (one per line) run in order, as the administrator. |
 | **Wipe keys** | Two switches, both on by default. **Wipe the keys**: deletes `~/.ssh`, `~/.gnupg`, the keyrings (`~/.local/share/keyrings`) and the Labyrinth vault (`~/.config/labyrinth/vault`) of every normal account, and erases the encryption keys (LUKS keyslots) of every encrypted partition, so that data can never be read again. **Shut down**: powers the computer off immediately. |
-| **Factory reset** | Removes every normal account and its home folder, resets `/etc/labyrinth`, `/var/lib/labyrinth`, the account list, saved network connections, Bluetooth pairings, Flatpak data and caches, writes `/etc/labyrinth-first-boot` (see [Known limitations](#known-limitations)), and restarts. |
 | **Wipe system** | Erases the encryption keys of every encrypted partition, destroys the partition table and the first 64 MiB of every internal, non-removable disk (USB sticks and the live medium are left alone), discards the blocks, and powers off. No operating system is left. |
 | **See exactly what it would do on this computer: Show** | Lists the real steps for the chosen option on this machine (accounts, partitions and disks found). Nothing is run. |
 
@@ -85,8 +84,8 @@ builds (`--features test-paths`) can use a dry run (`LABYRINTH_DISTRESS_DRY=1`).
 
 ## Known limitations
 
-- The destructive steps (Wipe keys, Factory reset, Wipe system) are tested as plans and dry runs only, never carried out by the
+- The destructive steps (Wipe keys, Wipe system) are tested as plans and dry runs only, never carried out by the
   tests: try one in a Limbo virtual machine before relying on it.
 - **Decoy session** does nothing on Labyrinth: no decoy session program is installed, so the real account is never locked.
-- **Factory reset** writes `/etc/labyrinth-first-boot`, but nothing on Labyrinth reads that file: after the restart no
-  first-time setup runs and there is no account to sign in to.
+- **Factory reset** is no longer offered: it removes every account, and nothing makes a first one after the restart, so the
+  computer has to be installed again. Where it was chosen before it still does that until something else is chosen.

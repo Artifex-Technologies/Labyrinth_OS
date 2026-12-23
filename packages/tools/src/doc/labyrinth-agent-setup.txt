@@ -24,7 +24,8 @@
 #     sessions (the recorder sets their login uid to the agent's; ausearch -k labyrinth-agent -i); auditd is enabled and the
 #     rules loaded (augenrules --load);
 #   * --owner-login: the owner's session reaches the agent account only after the owner has typed their password (once per
-#     terminal, kept 12 hours), so a program running as the owner cannot use the agent's rights while they have not;
+#     terminal, kept 12 hours for this way alone), so a program running as the owner cannot use the agent's rights while they
+#     have not;
 #   * Heimdall is told who may open a maintenance window (maintenance_actors in /etc/heimdall/config.json);
 #   * /usr/local/bin/claude-sudo CMD...: shorthand for `sudo -n -u AGENT sudo -n /usr/bin/labyrinth-agent-rec -- CMD...`
 #     (privileged, but as the agent, and recorded).

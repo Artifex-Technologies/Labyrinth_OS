@@ -34,6 +34,17 @@ impl Drop for TempDir {
     }
 }
 
+/// A stand-in program at PATH: `#!/bin/sh` and the body. A program of its own writes it, so that no thread here ever holds it
+/// open for writing: a child another test starts at that moment would inherit that handle, and running the script would then
+/// fail with "Text file busy" (ETXTBSY).
+pub fn script(path: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let text = format!("#!/bin/sh\n{body}\n");
+    let written = std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$1\" > \"$0\"", path, &text]).status();
+    assert!(written.is_ok_and(|s| s.success()), "{path} is written");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 static ENV: Mutex<()> = Mutex::new(());
 
 /// Held while a test sets and reads environment variables.

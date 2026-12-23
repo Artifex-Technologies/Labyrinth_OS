@@ -29,7 +29,10 @@ Run as root; running it again brings an older setup to this one. It:
 - writes `/etc/sudoers.d/50-labyrinth-agent` (checked by `visudo` under a name sudo skips, then renamed into place). It lets
   the agent run one program as root without a password, the recorder `/usr/bin/labyrinth-agent-rec`; the rules account may
   run the gate, `/usr/bin/labyrinth-agent`. It also lets me become the agent; with `--owner-login`, only after my password
-  (once per terminal, kept 12 hours), so a program running as me cannot use the agent's rights while I have not typed it;
+  (once per terminal, kept 12 hours), so a program running as me cannot use the agent's rights while I have not typed it. My
+  own `sudo` asks again after its usual quarter of an hour; each use of the agent starts that quarter anew in its terminal,
+  because sudo keeps one record for both. A setup from before 2026-12-23 kept the 12 hours for my own `sudo` too: running
+  the command again ends that;
 - installs `/usr/local/bin/claude-sudo`: `claude-sudo CMD...` is `sudo -n -u claude-agent sudo -n
   /usr/bin/labyrinth-agent-rec -- CMD...` (privileged, but as the agent, and recorded);
 - writes `/etc/audit/rules.d/50-labyrinth-agent.rules`, enables auditd and loads the rules (`augenrules --load`);
