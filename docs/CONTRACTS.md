@@ -246,10 +246,11 @@ tell the other side.
   hold when its time comes; logind plans no new one meanwhile. A restart or shutdown that is already under way when pacman
   begins cannot be held: there the hook stops pacman before it changes anything. When the `systemd-inhibit` of a hold ends
   early (killed), the hold is taken again within a second or two; when the program that keeps it, `labyrinth-package-hold
-  wait`, is killed itself, pacman goes on without one. Without logind, or when it does not answer for ten seconds at the
-  beginning, pacman goes on without one and says so. Ctrl+Alt+Del on a text screen asks logind too (`ctrl-alt-del.target` of
-  `labyrinth-system-files`; systemd's own restarts at once), except seven times within two seconds, which systemd takes for
-  an emergency.
+  wait`, is killed itself, pacman goes on without one. Without logind pacman goes on without one and says so. When
+  logind hangs, pacman goes on after about 20 seconds and says so too. The hold is there as soon as logind answers, so a
+  restart asked for after that is refused as always, and how the update ended is looked at in any case. Ctrl+Alt+Del on a
+  text screen asks logind too (`ctrl-alt-del.target` of `labyrinth-system-files`; systemd's own restarts at once), except
+  seven times within two seconds, which systemd takes for an emergency.
   logind does not hold a sign-out. It ends a pacman started in the session, and in the middle of an update of the graphics
   libraries the login screen cannot start (when the hold ends it is started again if systemd gave it up): a desktop looks for
   the hold before it signs out, also when a restart comes after that.

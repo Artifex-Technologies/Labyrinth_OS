@@ -24,6 +24,9 @@
 //! libraries the login screen cannot start, and systemd gives it up after a few tries: `wait` starts it again at the end.
 //! Ctrl+Alt+Del on such a screen goes through logind too (ctrl-alt-del.target in the system files).
 //!
+//! A logind that hangs is waited for a few seconds. Then pacman goes on, and `wait` with it: it takes the hold as soon as logind
+//! answers, and looks at the end all the same.
+//!
 //! pacman goes on when there is no hold, with one exception. A restart or shutdown that is under way already can be held back no
 //! more, and it would end pacman somewhere between the old kernel and the new one. Nothing has changed yet when the hook runs,
 //! so `begin` stops the transaction there (`STOP`). The hook looks for that one exit code itself: a fault of this program, or a
@@ -47,11 +50,11 @@ use crate::{boot, first_components, kernel_modules};
 use serde_json::json;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const DOC: &str = include_str!("doc/labyrinth-package-hold.txt");
@@ -190,40 +193,64 @@ fn process(pid: i32) -> Option<OwnedFd> {
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
-/// Whether the process ended within MS milliseconds.
-fn ended(process: &OwnedFd, ms: i32) -> bool {
-    let mut p = libc::pollfd { fd: process.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+/// Whether there is something to read from FD, or its end, within MS milliseconds. For a process: whether it has ended.
+fn readable(fd: BorrowedFd, ms: i32) -> bool {
+    let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     unsafe { libc::poll(&mut p, 1, ms) == 1 }
 }
 
 /// logind's hold, through systemd-inhibit, which holds as long as the program it runs. That program is `cat`: a line that comes
-/// back from it says that the hold is in place, and it ends with its standard input, so also when this program is killed.
+/// back from it says that the hold is in place, and it ends with its standard input, so also when this program is killed. A logind
+/// that hangs answers late or not at all, and nothing here waits for it.
 struct Hold {
     inhibit: Child,
     open: Option<ChildStdin>,
+    back: ChildStdout,
+    held: bool,
+}
+
+#[derive(PartialEq)]
+enum Held {
+    Yes,
+    /// logind has not answered yet
+    Asked,
+    /// logind refused, or somebody ended the hold
+    No,
 }
 
 impl Hold {
-    /// None when logind does not hold.
-    fn take(systemd_inhibit: &str) -> Option<Hold> {
+    /// logind asked to hold. None when that cannot even be asked.
+    fn ask(systemd_inhibit: &str) -> Option<Hold> {
         let mut c = Command::new(systemd_inhibit);
         c.args([format!("--what={WHAT}"), "--mode=block".into(), format!("--who={WHO}"), format!("--why={WHY}"), "cat".into()]);
         let mut inhibit = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
-        let (mut open, mut back) = (inhibit.stdin.take()?, inhibit.stdout.take()?);
-        let held = open.write_all(b"\n").is_ok() && matches!(back.read(&mut [0]), Ok(1));
-        let hold = Hold { inhibit, open: Some(open) };
-        held.then_some(hold)
+        let (mut open, back) = (inhibit.stdin.take()?, inhibit.stdout.take()?);
+        let _ = open.write_all(b"\n"); // when it has ended already, `state` says so
+        Some(Hold { inhibit, open: Some(open), back, held: false })
     }
 
-    /// Whether it ended by itself (somebody killed it).
-    fn lost(&mut self) -> bool {
-        !matches!(self.inhibit.try_wait(), Ok(None))
+    /// How it is with it. An answer that has not come is waited for MS milliseconds.
+    fn state(&mut self, ms: i32) -> Held {
+        if !self.held && readable(self.back.as_fd(), ms) {
+            self.held = matches!(self.back.read(&mut [0]), Ok(1));
+            if !self.held {
+                return Held::No;
+            }
+        }
+        match self.inhibit.try_wait() {
+            Ok(None) if self.held => Held::Yes,
+            Ok(None) => Held::Asked,
+            _ => Held::No,
+        }
     }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
         self.open = None;
+        if !self.held {
+            let _ = self.inhibit.kill(); // it may wait for logind for long
+        }
         let _ = self.inhibit.wait();
     }
 }
@@ -440,7 +467,10 @@ struct Around<'a> {
     look: &'a dyn Fn(End, &[String]),
     /// runs a program and says whether it went well
     run: &'a dyn Fn(&[&str]) -> bool,
+    /// says that logind holds
     ready: &'a dyn Fn(),
+    /// how long `begin` surely waits for that
+    patience: Duration,
 }
 
 /// The service's part: until the pacman of the instance WHAT is done.
@@ -449,45 +479,53 @@ fn wait(what: &str, a: &Around) -> i32 {
         eprintln!("{PROG}: not PID-COUNT: {what}");
         return 2;
     };
-    // pacman goes on when `ready` is said: it waits for `begin`, which waits for that
-    let mut hold = Hold::take(a.systemd_inhibit);
-    if hold.is_none() {
-        eprintln!("{PROG}: logind does not hold a restart back");
-        return 1;
-    }
-    if sh::exists(a.planned) {
-        eprintln!("{PROG}: a restart or shutdown was planned; cancelled, as it could come in the middle of this");
-        (a.run)(&["shutdown", "-c"]);
-    }
+    // All of this before logind is asked: when that takes long, pacman goes on meanwhile.
     let gave_up = || (a.run)(&["systemctl", "--quiet", "is-failed", LOGIN_SCREEN]);
     let gave_up_before = gave_up();
     let (pacman, is_pacman) = (process(pid), fs::read(format!("/proc/{pid}/comm")).is_ok_and(|n| n == b"pacman\n"));
     // a lock that is not there now (another database folder) says nothing
     let by_lock = !is_pacman && sh::exists(a.lock);
     let mut log = Log::from_its_end(a.log);
-    let mut last = state(count, log.done);
-    show(a.shown, &last);
+    let mut last = String::new();
     let _ = fs::remove_file(a.looked);
     let mut targets = targets(a.targets);
     let there = (a.installed)();
     let new: Vec<String> = targets.iter().filter(|t| !there.contains(t)).cloned().collect();
-    (a.ready)();
-    if let Some(pacman) = pacman {
-        while !ended(&pacman, 1000) && !(by_lock && !sh::exists(a.lock)) {
-            if hold.as_mut().is_some_and(Hold::lost) {
+    let asked = Instant::now();
+    let mut hold = Hold::ask(a.systemd_inhibit);
+    let mut told = false;
+    loop {
+        let held = hold.as_mut().map_or(Held::No, |h| h.state(200));
+        if held == Held::No {
+            if !told && asked.elapsed() < a.patience {
+                eprintln!("{PROG}: logind does not hold a restart back");
+                return 1; // `begin` finds out why
+            }
+            if hold.as_ref().is_some_and(|h| h.held) {
                 eprintln!("{PROG}: the hold has ended before pacman; it is taken again");
-                hold = None;
             }
-            if hold.is_none() {
-                hold = Hold::take(a.systemd_inhibit);
+            hold = Hold::ask(a.systemd_inhibit);
+        }
+        log.read();
+        let now = state(count, log.done);
+        // missing: the hold of the transaction before this one took it away after this one began
+        if now != last || !sh::exists(a.shown) {
+            show(a.shown, &now);
+            last = now;
+        }
+        if held == Held::Yes && !told {
+            if sh::exists(a.planned) {
+                eprintln!("{PROG}: a restart or shutdown was planned; cancelled, as it could come in the middle of this");
+                (a.run)(&["shutdown", "-c"]);
             }
-            log.read();
-            let now = state(count, log.done);
-            // missing: the hold of the transaction before this one took it away after this one began
-            if now != last || !sh::exists(a.shown) {
-                show(a.shown, &now);
-                last = now;
-            }
+            // pacman goes on now: it waits for `begin`, which waits for this
+            (a.ready)();
+            told = true;
+            continue;
+        }
+        let over = |ms| pacman.as_ref().is_none_or(|p| readable(p.as_fd(), ms)) || by_lock && !sh::exists(a.lock);
+        if over(if held == Held::Asked { 0 } else { 1000 }) {
+            break;
         }
     }
     log.read();
@@ -532,8 +570,9 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "begin" => {
             let stdin = io::stdin().lock();
             let pid = maker(std::os::fd::AsFd::as_fd(&stdin)).unwrap_or_else(|| above(std::os::unix::process::parent_id()));
-            // longer than the unit has for its start; systemctl itself would wait 90 s for a systemd that does not answer
-            begin(BOOTED, TARGETS, pid, stdin, &mut |unit| sh::quiet(&["timeout", "20", "systemctl", "start", unit]), &mut going)
+            // A logind that hangs: pacman goes on after this, and the service goes on trying.
+            let start = &mut |unit: &str| sh::quiet(&["timeout", "15", "systemctl", "start", unit]);
+            begin(BOOTED, TARGETS, pid, stdin, start, &mut going)
         }
         [c, what] if c == "wait" => {
             let around = Around {
@@ -550,6 +589,7 @@ pub fn main(args: &[String]) -> i32 {
                 look: &look,
                 run: &|argv| sh::quiet(argv),
                 ready: &|| ready(std::env::var_os("NOTIFY_SOCKET")),
+                patience: Duration::from_secs(8), // less than `begin` has, which starts first
             };
             wait(what, &around)
         }
@@ -619,6 +659,11 @@ mod tests {
     /// `wait` on a thread for the process PID, with everything around it in D: `failed` there stands for a login screen that
     /// systemd gave up.
     fn waiting(d: &TempDir, pid: u32, count: usize) -> Waiting {
+        waiting_for(d, pid, count, SOON)
+    }
+
+    /// The same where pacman goes on without a hold after PATIENCE.
+    fn waiting_for(d: &TempDir, pid: u32, count: usize, patience: Duration) -> Waiting {
         let (ready, is_ready) = mpsc::channel();
         let (over, is_over) = mpsc::channel();
         let ran = std::sync::Arc::new(Mutex::new(vec![]));
@@ -644,7 +689,7 @@ mod tests {
                 last_hook: &|| sh::exists(&p("last.hook")),
                 installed: &|| targets(&p("installed")),
                 look: &|end, targets| {
-                    assert!(sh::exists(&p("held")), "the note is there when the hold goes");
+                    assert!(sh::exists(&p("held")) || sh::exists(&p("hangs")), "the note is there when the hold goes");
                     fs::write(p("end"), format!("{end:?} {}", targets.join(" "))).unwrap();
                 },
                 run: &run,
@@ -652,6 +697,7 @@ mod tests {
                     assert!(sh::exists(&p("held")), "pacman goes on once it is held");
                     ready.send(()).unwrap();
                 },
+                patience,
             };
             let _ = over.send(wait(&format!("{pid}-{count}"), &around));
         });
@@ -702,7 +748,6 @@ mod tests {
         // a hold that cannot be had does not stop pacman
         assert_eq!(begin(&d.p(""), &d.p("run/targets"), 4711, &b"mesa\n"[..], &mut |_| false, &mut || Going::Nowhere), 0);
         // pacman is who made the hook's standard input, also when the hook has another parent by now
-        use std::os::fd::AsFd;
         let (ours, _) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(maker(ours.as_fd()), Some(std::process::id() as i32));
         assert_eq!(maker(fs::File::open("/dev/null").unwrap().as_fd()), None);
@@ -801,6 +846,51 @@ mod tests {
                 assert!(heading(logind, systemd) == Going::Nowhere, "{logind} {systemd}");
             }
         }
+    }
+
+    /// A logind that hangs for as long as `hangs` is there; what asks it meanwhile gives up after so many SECONDS, as
+    /// systemd-inhibit does.
+    fn hangs(d: &TempDir, seconds: u32) {
+        inhibit(d);
+        fs::rename(d.p("inhibit"), d.p("answers")).unwrap();
+        fs::write(d.p("hangs"), "").unwrap();
+        let body = "for i in $(seq {1}); do [ -e {0}hangs ] || exec {0}answers \"$@\"; sleep 0.1; done; exit 1";
+        script(&d.p("inhibit"), &body.replace("{0}", &d.p("")).replace("{1}", &(10 * seconds).to_string()));
+    }
+
+    #[test]
+    fn a_logind_that_hangs_gets_the_hold_later_and_the_look_is_not_lost() {
+        let d = TempDir::new();
+        hangs(&d, 1);
+        fs::write(d.p("pacman.log"), "").unwrap();
+        let mut child = process_called(&d, "pacman");
+        let w = waiting_for(&d, child.id(), 1, Duration::from_millis(500));
+        // it has given up once by then, and is asked again
+        assert!(w.ready.recv_timeout(Duration::from_secs(3)).is_err() && w.over.try_recv().is_err());
+        assert_eq!(shown(&d)["text"], "Updating 0/1", "the bar shows it all the same");
+        fs::remove_file(d.p("hangs")).unwrap();
+        w.ready.recv_timeout(SOON).unwrap();
+        assert!(sh::exists(&d.p("held")) && w.over.recv_timeout(STILL).is_err());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(w.over.recv_timeout(SOON), Ok(0));
+        assert!(!sh::exists(&d.p("held")));
+        // it never answers: how it ended is looked at nevertheless, and at once
+        hangs(&d, 60);
+        let mut child = process_called(&d, "pacman");
+        let w = waiting_for(&d, child.id(), 1, 3 * SOON);
+        assert!(w.ready.recv_timeout(STILL).is_err());
+        fs::write(d.p("last.hook"), "").unwrap();
+        fs::write(d.p("pacman.log"), "[T] [ALPM] transaction started\n").unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(w.over.recv_timeout(SOON), Ok(0));
+        assert!(fs::read_to_string(d.p("end")).unwrap().starts_with("Cut"));
+        // one that refuses at once (it is switching off): `begin` waits for the answer, and asks what is going on
+        script(&d.p("inhibit"), "exit 1");
+        let w = waiting(&d, std::process::id(), 1);
+        assert_eq!(w.over.recv_timeout(SOON), Ok(1));
+        assert!(!sh::exists(&d.p("state.json")));
     }
 
     #[test]
@@ -1038,6 +1128,9 @@ mod tests {
         for line in ["Type=notify", "ExecStart=/usr/bin/labyrinth-package-hold wait %i", "RuntimeDirectoryPreserve=yes"] {
             has(line);
         }
+        // a logind that hangs may answer after any time
+        has("TimeoutStartSec=infinity");
+        has("CollectMode=inactive-or-failed");
         // in the emergency shell it must not start sysinit.target, which ends that shell; and `systemctl isolate` must not end it
         for line in ["DefaultDependencies=no", "Conflicts=shutdown.target", "Before=shutdown.target", "IgnoreOnIsolate=yes"] {
             has(line);
