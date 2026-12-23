@@ -64,7 +64,8 @@ pub fn agent_name_ok(a: &str) -> bool {
 
 pub fn rules(agent: &str, owner: &str, owner_login: bool) -> String {
     let owner_rule = if owner_login {
-        format!("Defaults:{owner} timestamp_timeout=720\n{owner} ALL=({agent}) ALL")
+        // for the way to the agent alone (>), not for the owner's own sudo (:)
+        format!("Defaults>{agent} timestamp_timeout=720\n{owner} ALL=({agent}) ALL")
     } else {
         format!("{owner} ALL=({agent}) NOPASSWD: ALL")
     };
@@ -369,7 +370,8 @@ mod tests {
         assert!(!r.contains("(claude-agent-rules)") && !r.contains("=(ALL"));
         assert!(r.ends_with("owner ALL=(claude-agent) NOPASSWD: ALL\n"));
         let r = rules("claude-agent", "owner", true);
-        assert!(r.ends_with("Defaults:owner timestamp_timeout=720\nowner ALL=(claude-agent) ALL\n"));
+        assert!(r.ends_with("Defaults>claude-agent timestamp_timeout=720\nowner ALL=(claude-agent) ALL\n"));
+        assert_eq!(r.matches("Defaults").count(), 1, "the owner's own sudo keeps its usual time: {r}");
         // sudo-rs reads every line: it has no I/O logging (log_input, iolog_dir), requiretty or timestamp_type=global
         assert!(!r.contains("log_input") && !r.contains("requiretty") && !r.contains("global"));
     }
