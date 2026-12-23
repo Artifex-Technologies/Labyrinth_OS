@@ -204,12 +204,6 @@ PY
   echo "    enabled $kind unit $name"
 done
 
-# AppArmor's profiles compiled for the medium's kernel while mkarchiso installs the packages, so the stick does not compile them
-# at each start (LAB-95): a pacman hook in the build's copy of airootfs, with this computer's kernel's AppArmor features (used
-# when it runs the kernel the image gets, with AppArmor on), which removes itself again (scripts/image-apparmor-cache.sh)
-echo "==> AppArmor's profiles compiled for the medium's kernel"
-"$repo_root/scripts/image-apparmor-cache.sh" prepare "$profile_build_dir/airootfs"
-
 # mkarchiso remembers the steps it finished in the work directory and skips them next time, so a second build in the same folder
 # would reuse the first build's packages and ignore everything changed since. Every build starts from nothing.
 echo "==> Clearing the previous mkarchiso work directory"
@@ -233,8 +227,9 @@ mkdir -p "$out_dir"
 started="$work_dir/mkarchiso-started"
 touch -- "$started"
 mkarchiso -v -w "$work_dir/iso" -o "$out_dir" "$profile_build_dir"
-echo "==> AppArmor's compiled profiles in the image"
-"$repo_root/scripts/image-apparmor-cache.sh" check "$work_dir/iso/x86_64/airootfs"
+# a profile may only be switched off for a program the image does not have (/etc/apparmor.d/disable, docs/HARDENING.md)
+echo "==> AppArmor's switched-off profiles and the image's programs"
+LABYRINTH_IMAGE_ROOT="$work_dir/iso/x86_64/airootfs" python3 "$repo_root/tests/test_apparmor_profiles.py" OnTheImage
 echo "==> SHA-256 checksums beside the ISOs"
 made=0
 while IFS= read -r -d '' iso; do

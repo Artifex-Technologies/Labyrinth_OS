@@ -49,10 +49,9 @@ These need a built ISO, a VM or real hardware:
 - **Building the ISO:** `labyrinth-publish-repo build && sudo scripts/build.sh` (the first as a normal user, since makepkg
   refuses root; needs archiso, the CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB).
   Only the files git tracks in `profile/` go into the image; the build names each untracked one it leaves out.
-  `scripts/build.sh` ends by saying how many AppArmor profiles the image has compiled for its kernel
-  (`scripts/image-apparmor-cache.sh`: only when the computer that builds it runs that kernel with AppArmor on; otherwise it says
-  why there are none), and stops with an error when the image has that kernel but no compiled profiles, or still has the
-  build's hook. Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
+  `scripts/build.sh` ends by comparing AppArmor's switched-off profiles with the image's programs, and stops with an error that
+  names them when the image has the program of one (`tests/test_apparmor_profiles.py OnTheImage`, [HARDENING.md](HARDENING.md#apparmor)).
+  Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
   `sha256sum`'s format with the bare file name, so `cd out && sha256sum -c labyrinth-VERSION-DATE-x86_64.iso.sha256` checks
   the ISO (`tests/test_build_checksum.sh` runs that step on a made-up file).
 - **Booting it in a VM** (`scripts/vm`), **installing** (`yggdrasil-installer` with `yggdrasil-install-system`), and after the
