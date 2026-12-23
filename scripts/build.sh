@@ -152,6 +152,10 @@ ln -sf /usr/lib/systemd/system/graphical.target "$sysd/default.target"
 # the login screen: greetd with Yggdrasil's greeter (on the live medium it signs the live user in, see greetd.service.d/live.conf)
 ln -sf /usr/lib/systemd/system/greetd.service "$sysd/display-manager.service"
 ln -sf /usr/lib/systemd/system/NetworkManager.service "$sysd/multi-user.target.wants/NetworkManager.service"
+# what network-online.target waits for (an installed system has it from `systemctl enable NetworkManager`); networkd and its own wait
+# stay off through the preset in profile/airootfs/usr/lib/systemd/system-preset/50-labyrinth.preset
+mkdir -p "$sysd/network-online.target.wants"
+ln -sf /usr/lib/systemd/system/NetworkManager-wait-online.service "$sysd/network-online.target.wants/NetworkManager-wait-online.service"
 # AppArmor's profiles, loaded at every start (the unit's own WantedBy; it skips itself when the kernel word is missing)
 ln -sf /usr/lib/systemd/system/apparmor.service "$sysd/multi-user.target.wants/apparmor.service"
 ln -sf /usr/lib/systemd/system/bluetooth.service "$sysd/bluetooth.target.wants/bluetooth.service"
