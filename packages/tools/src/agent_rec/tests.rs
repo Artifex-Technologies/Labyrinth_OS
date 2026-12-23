@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::testutil::TempDir;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::sync::MutexGuard;
 
 /// The sessions share the handler's idea of the running command (CHILD): one at a time.
@@ -36,8 +36,7 @@ impl Buf {
 
 fn stub(dir: &str, name: &str, body: &str) -> String {
     let p = format!("{dir}/{name}");
-    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testutil::script(&p, body);
     p
 }
 
