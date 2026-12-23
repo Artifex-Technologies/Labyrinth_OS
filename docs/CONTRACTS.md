@@ -61,7 +61,9 @@ tell the other side.
   the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
   installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
   `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = no`, so the install sets no
-  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)).
+  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
+  `labyrinth-tools.conf` (`packages/tools/integrations`): a second file of kind `packages` with the one key `joined` (below),
+  named to sort after `labyrinth-packages.conf`, from which Yggdrasil reads the other keys of that kind.
 
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
@@ -71,6 +73,39 @@ tell the other side.
 - **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts); Labyrinth's own
   `labyrinth-apps remove`.
 - **Where:** `profile/packages.base`; the recipe `packages/pkgbuilds/labyrinth-system-files`.
+
+## What joined the base system (`labyrinth-apps joined`)
+
+- **What:** `labyrinth-apps joined` prints the packages that joined the base list since the tag `v1.0.0`, that this system
+  lacks and that are fit to be installed here, all together: one name a line, exit code 0, no line when there are none.
+  Installing them brings nothing that its owner removed on this system, and no part of the base that every install has had
+  since 1.0.0 and this one lacks. pacman's log says what he removed: a package of the command's two lists, or another one that
+  he had installed by its name and named in the removal; a library that only came and went along with something does not
+  count. A package that would bring one, or that needs what pacman itself put in the place of one, is left out, and so is one
+  that `IgnorePkg` or `IgnoreGroup` in `/etc/pacman.conf` names, that the repositories do not have or that an update must not
+  bring by itself. For what is left out because of something else than its own removal, or than a reason in its line of the list,
+  there is a line on standard error; that is for people, and the exit code stays 0. When it cannot tell (its lists or pacman's log cannot be read, pacman does not
+  answer), it prints no name, says why on standard error and ends with exit code 2. It runs as any user, needs no network (it
+  goes by the package lists of the last refresh) and changes nothing. `labyrinth-tools.conf` names it to Agora (`joined =
+  /usr/bin/labyrinth-apps joined`).
+- **Who uses it:** Yggdrasil's Agora, whose Updates page lists the packages and whose full update installs them last
+  (Yggdrasil's `docs/CONTRACTS.md`, "Integration files"). An Agora from before the key ignores it.
+- **Where:** `profile/joined.txt` and `profile/packages-1.0.0.txt` (on a system `/usr/share/labyrinth/joined` and
+  `packages-1.0.0`), `packages/tools/src/apps/joined.rs` and `packages/tools/integrations/labyrinth-tools.conf`, all installed by
+  `labyrinth-tools`; [PACKAGE_REPO.md](PACKAGE_REPO.md), "What joins the base system later".
+
+## Undo the last update (`labyrinth-rollback last-update`)
+
+- **What:** `labyrinth-recovery.conf` names it as `undo_update`. It goes back to the newest snapshot of snapper's kind `pre` whose
+  description is an update of the whole system: snap-pac writes pacman's command line there, cut to 72 characters, and it counts
+  when that is `pacman -S` with `-u` in any spelling. yay writes its options in any order, one `--ignore NAME` for each package
+  that is held back, so the cut can hide the `-u`: a cut `pacman -S` that has only options so far counts too, and is said to be
+  uncertain. Only when there is none it takes the newest `pre` of any kind. It says which of the three it is, then the snapshot's
+  date and description, and asks.
+- **What it relies on:** whoever updates the system and then installs something that belongs to the same update keeps snap-pac
+  from taking snapshots for the second part (`SNAP_PAC_SKIP`), as Yggdrasil's Agora does (its `docs/CONTRACTS.md`).
+- **Who uses it:** Yggdrasil's Safe Mode.
+- **Where:** `packages/tools/src/rollback.rs` (`last_pre`).
 
 ## Optional parts and component ids the desktop names
 

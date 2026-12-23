@@ -883,7 +883,7 @@ class SnapshotsBeforeUpdates(unittest.TestCase):
         # snap-pac's default configuration is "root" (and only "root"); bootfinish makes it for /
         self.assertRegex(self.read("packages", "tools", "src", "bootfinish.rs"),
                          r'"snapper",\s*"--no-dbus",\s*"-c",\s*"root",\s*"create-config",\s*"/"')
-        self.assertIn('kind == "pre"', self.read("packages", "tools", "src", "rollback.rs"))
+        self.assertIn('says(n, "type") == "pre"', self.read("packages", "tools", "src", "rollback.rs"))
 
     def test_an_update_brings_it_to_systems_installed_without_it(self):
         # the base list reaches only new installs; a dependency of labyrinth-tools, which every install has and keeps (its

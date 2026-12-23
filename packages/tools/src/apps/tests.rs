@@ -277,3 +277,15 @@ fn a_base_package_stays_when_a_component_naming_it_goes() {
     assert!(without[0].1.ends_with(&ids(&["asusctl", "vulkan-tools", "lsfg"])), "no list, nothing held back: {without:?}");
     assert!(kept.is_empty());
 }
+
+/// LAB-188: profile/joined.txt's lines give the packages an update brings, each with its earlier names; a line with a reason
+/// gives none. The program's runs, with the log and the real pacman, are in tests/joined.rs.
+#[test]
+fn the_list_of_what_joined_gives_what_an_update_brings() {
+    let list = "# a comment: with a colon\n\n2026-12-01 notes old-notes reader\n2026-12-02 tool\n2026-12-03 engine: it needs a service\n";
+    assert_eq!(joined::packages(list), [ids(&["notes", "old-notes", "reader"]), ids(&["tool"])]);
+    let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../profile/joined.txt")).unwrap();
+    let own = joined::packages(&own);
+    assert!(own.contains(&ids(&["saga-git", "yggdrasil-notes", "saga-md", "yggdrasil-reader"])), "{own:?}");
+    assert!(own.contains(&ids(&["gparted"])) && !own.iter().any(|n| n[0] == "apparmor"), "{own:?}");
+}

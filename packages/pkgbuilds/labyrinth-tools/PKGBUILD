@@ -47,11 +47,16 @@ options=('!lto' '!debug')
 install=labyrinth-tools.install
 
 _src="$startdir/../../tools"
+# what joined the base list since the tag v1.0.0, and the part of it that every install has had since then, for `labyrinth-apps
+# joined`: here and not in labyrinth-system-files, beside the base list, because a system installed before 2026-11-26 has this
+# package and not that one
+_joined="$startdir/../../../profile/joined.txt"
+_first="$startdir/../../../profile/packages-1.0.0.txt"
 # The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
-# which touch packages/tools, the crates it uses, this recipe and the image's file that labyrinth-etc-refresh carries
+# which touch packages/tools, the crates it uses, this recipe, those lists and the image's file that labyrinth-etc-refresh carries
 # (scripts/package-version.sh, docs/VERSIONING.md)
 . "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$_src" "$startdir/../../../profile/airootfs/etc/greetd/config.toml"
+_version "$startdir" "$_src" "$_joined" "$_first" "$startdir/../../../profile/airootfs/etc/greetd/config.toml"
 
 build() {
   cd "$_src"
@@ -128,4 +133,8 @@ package() {
            zzz-labyrinth-kernel-modules-sign.hook; do
     install -Dm644 "$_src/hooks/$h" "$pkgdir/usr/share/libalpm/hooks/$h"
   done
+  # what an older system still lacks: the two lists, and the file by which Agora's Updates page asks `labyrinth-apps joined`
+  install -Dm644 "$_joined" "$pkgdir/usr/share/labyrinth/joined"
+  install -Dm644 "$_first" "$pkgdir/usr/share/labyrinth/packages-1.0.0"
+  install -Dm644 "$_src/integrations/labyrinth-tools.conf" "$pkgdir/usr/share/yggdrasil/integrations/labyrinth-tools.conf"
 }
