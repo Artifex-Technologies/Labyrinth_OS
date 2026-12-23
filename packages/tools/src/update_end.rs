@@ -1,0 +1,2032 @@
+//! How a package transaction ended (LAB-201): whether every installed kernel has what it starts with, whether a package was left
+//! half unpacked, and whether pacman came to its end. pacman says none of it: it writes "transaction completed" before its last
+//! hooks, and the start-up images are made in those, minutes later; when one of them fails it goes on and ends as if all were well;
+//! and a package it was killed in counts as installed and up to date from then on, and is never installed again.
+//!
+//! labyrinth-package-hold looks, in the last hook of all and when pacman was killed before or in it (package_hold.rs). `look`
+//! leaves a note for the desktop (`PROBLEM`, docs/CONTRACTS.md), which asks before it restarts, and takes it away when all is
+//! well. `repair` is what the note tells a person to run.
+//!
+//! What a kernel starts with is what its mkinitcpio preset names: the kernel's copy, the image, the unified image. The copy is the
+//! kernel itself, or signed since; the unified image has it inside (its date says nothing: objcopy gives it the stub's); the
+//! image is not older than the kernel, and mkinitcpio finished it: one it was killed in, or that a full disk cut short, is there and
+//! newer than its kernel all the same. pacman's log tells which one to open (boot/initramfs.rs). What mkinitcpio warns of ("The image
+//! may not be complete") is not looked at: many computers start with such an image, and get the same warning each time. One without
+//! any module, or without depmod's list of them (no room in /tmp is enough for that), is another matter, and so is a kernel whose
+//! modules depmod could not list: what opens the disk is a module.
+//! mkinitcpio's first hook takes the files away before the update changes anything, and the preset too: then the one it kept
+//! (`.pacsave`) counts, or the one it writes for a kernel without any (`TEMPLATE`).
+//!
+//! What the computer starts with by itself is one kernel with its first image. The rest (a fallback image, a second kernel) is
+//! spare: it is named after the update that did not finish it, and holds nobody back from a restart.
+
+use crate::boot::{self, at, initramfs, pe, Loader};
+use crate::boot_keeper;
+use crate::rollback::PACMAN_LOCK;
+use crate::sh;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The note. In /run: once the computer has started again, the question is over.
+pub const PROBLEM: &str = "/run/labyrinth-update-problem.json";
+/// What the note tells a person to run (`repair`).
+const COMMAND: [&str; 3] = [sh::AS_ROOT, "labyrinth-package-hold", "repair"];
+/// mkinitcpio's preset for a kernel that has none.
+const TEMPLATE: &str = "/usr/share/mkinitcpio/hook.preset";
+/// mkinitcpio's hook, which makes the images. One of the same name in /etc is there in its place, and another builder (dracut) has
+/// neither: then nobody here knows what a kernel starts with.
+const MAKER: &str = "90-mkinitcpio-install.hook";
+/// pacman's own hooks, and those that are read in their place.
+const HOOKS: [&str; 2] = ["/usr/share/libalpm/hooks", "/etc/pacman.d/hooks"];
+/// What pacman knows of each installed package, a folder NAME-VERSION-RELEASE each.
+const LOCAL: &str = "/var/lib/pacman/local";
+/// Where `repair` keeps what it took out of `LOCAL` until pacman has installed those packages again. pacman reads nothing there.
+const ASIDE: &str = "/var/lib/pacman/labyrinth-repair";
+const LOG: &str = "/var/log/pacman.log";
+/// The kernel of the base system.
+const OURS: &str = "linux-cachyos";
+/// What is wrong where no kernel is installed at all.
+const NO_KERNEL: &str = "has no kernel";
+/// How much of the end of `LOG` is read: a full update of thousands of packages writes less than one of the four.
+const TAIL: u64 = 4 << 20;
+/// What is said while another program changes packages.
+pub const BUSY: &str = "programs are being installed or updated right now: please try again when that is done";
+/// The exit code of a `repair` that was stopped, a shell's for Ctrl+C.
+const STOPPED: i32 = 130;
+/// How long mkinitcpio goes on by itself, in seconds, when pacman is killed.
+const ON: i64 = 300;
+/// Whether the firmware starts signed programs only: four bytes of attributes, then 1.
+const SECURE_BOOT: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// How a transaction ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    /// Its last hook ran, or nobody can tell. The hooks for its packages have run.
+    Whole,
+    /// It had begun to change packages and ended before that.
+    Cut,
+    /// It changed no package.
+    Unbegun,
+    /// A `repair` that did all it can: as `Whole`, and what is spare and still not there is not to be had.
+    Repaired,
+}
+
+/// Something the installed kernel of the package KERNEL needs to start and that is not as it should be.
+#[derive(Debug, PartialEq)]
+struct Bad {
+    kernel: String,
+    file: String,
+    how: &'static str,
+    /// the computer starts by itself without it
+    spare: bool,
+    /// the last transaction tried to make it
+    now: bool,
+}
+
+impl Bad {
+    fn words(&self) -> String {
+        format!("{}: {} {}", self.kernel, self.file, self.how)
+    }
+}
+
+/// Whether pacman runs the HOOK of a package at ROOT: none of that name in /etc is there instead.
+pub fn hook_runs(root: &str, hook: &str) -> bool {
+    let there = |dir: &str| sh::exists(&at(root, &format!("{dir}/{hook}")));
+    there(HOOKS[0]) && !there(HOOKS[1])
+}
+
+/// The packages in the FOLDER (`LOCAL` or `ASIDE`) at ROOT: each name with its own folder there.
+fn entries(root: &str, folder: &str) -> Vec<(String, PathBuf)> {
+    let folders = fs::read_dir(at(root, folder)).into_iter().flatten().flatten().map(|e| e.path());
+    let mut all: Vec<_> = folders.filter_map(|p| Some((p.file_name()?.to_str()?.rsplitn(3, '-').nth(2)?.to_string(), p))).collect();
+    all.sort();
+    all
+}
+
+/// The names of the installed packages at ROOT, by pacman's database.
+pub fn installed(root: &str) -> Vec<String> {
+    entries(root, LOCAL).into_iter().map(|p| p.0).collect()
+}
+
+/// Whether pacman wrote all it knows of a package into its FOLDER: `desc` and then `files`, once the package is unpacked. Both end
+/// with an empty line, unless the package has no files: then `files` is empty, and `desc` gives no size. A power cut or a full disk
+/// leaves one of them cut short or empty. pacman finds nothing wrong with that until a newer version comes, and then refuses the
+/// whole update, for files that are in the way.
+fn is_whole(folder: &Path) -> bool {
+    let sized = || fs::read(folder.join("desc")).is_ok_and(|d| d.split(|b| *b == b'\n').any(|l| l == b"%SIZE%"));
+    let files = match blank_at_the_end(&folder.join("files")) {
+        Ok(None) => !sized(),
+        files => files.is_ok_and(|f| f == Some(true)),
+    };
+    files && blank_at_the_end(&folder.join("desc")).is_ok_and(|d| d == Some(true))
+}
+
+/// Whether the FILE ends with an empty line; None when nothing is in it.
+fn blank_at_the_end(file: &Path) -> io::Result<Option<bool>> {
+    let mut f = fs::File::open(file)?;
+    let len = f.metadata()?.len();
+    let mut end = vec![];
+    f.seek(SeekFrom::Start(len.saturating_sub(2)))?;
+    f.read_to_end(&mut end)?;
+    Ok((len > 0).then_some(end == b"\n\n"))
+}
+
+/// The names of the packages at ROOT that pacman was killed in while it unpacked them, and of those that `repair` took out of the
+/// database and that have not been installed again.
+fn half(root: &str) -> Vec<String> {
+    let there = entries(root, LOCAL);
+    let aside = entries(root, ASIDE).into_iter().filter(|a| !there.iter().any(|p| p.0 == a.0));
+    in_order(there.iter().filter(|p| !is_whole(&p.1)).cloned().chain(aside).map(|p| p.0).collect())
+}
+
+/// NAMES in order, each once.
+fn in_order(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The files that pacman lists for the package in FOLDER, folders with a slash at the end.
+fn files(folder: &Path) -> String {
+    String::from_utf8_lossy(&fs::read(folder.join("files")).unwrap_or_default()).into_owned()
+}
+
+/// When the package in FOLDER was installed.
+fn since(folder: &Path) -> Option<i64> {
+    let desc = fs::read_to_string(folder.join("desc")).unwrap_or_default();
+    let after = desc.split_once("%INSTALLDATE%\n")?.1;
+    after.lines().next()?.parse().ok()
+}
+
+/// The packages at ROOT with a file that a package installed before them lists as well: it moved from that one, whose own update was
+/// cut off. That update would delete the file. pacman leaves it alone when both are new to it in the same transaction.
+fn moved(root: &str) -> Vec<String> {
+    let mut all: Vec<_> = entries(root, LOCAL).into_iter().map(|(name, folder)| (since(&folder), name, files(&folder))).collect();
+    all.sort();
+    let (mut first, mut out) = (HashMap::new(), vec![]);
+    for (since, name, files) in &all {
+        for file in files.lines().filter(|f| f.contains('/') && !f.ends_with('/')) {
+            if first.entry(file).or_insert(since) != &since {
+                out.push(name.clone());
+            }
+        }
+    }
+    in_order(out)
+}
+
+/// WORK on pacman's database, with pacman's lock (one that a killed pacman left is taken away): false when another program has it.
+fn alone(root: &str, work: &dyn Fn() -> io::Result<()>) -> bool {
+    let lock = at(root, PACMAN_LOCK);
+    crate::first_components::let_go_of(&lock);
+    let Ok(_held) = fs::File::options().write(true).create_new(true).open(&lock) else { return false };
+    if let Err(e) = work() {
+        eprintln!("{}: {e}", at(root, ASIDE));
+    }
+    let _ = fs::remove_file(&lock);
+    true
+}
+
+/// The packages NAMES at ROOT out of pacman's database, their files left where they are. pacman refuses to install a half unpacked
+/// package again ("invalid or corrupted package") while it is in there.
+fn set_aside(root: &str, names: &[String]) -> io::Result<()> {
+    let to = at(root, ASIDE);
+    for (_, folder) in entries(root, LOCAL).into_iter().filter(|p| names.contains(&p.0)) {
+        sh::mkdir_p(&to)?;
+        fs::rename(&folder, Path::new(&to).join(folder.file_name().unwrap_or_default()))?;
+    }
+    Ok(())
+}
+
+/// What `set_aside` took out and pacman has installed again since: that is kept no more.
+fn tidy(root: &str) -> io::Result<()> {
+    let there = installed(root);
+    for (_, folder) in entries(root, ASIDE).into_iter().filter(|p| there.contains(&p.0)) {
+        fs::remove_dir_all(&folder)?;
+    }
+    // (not while one is left)
+    let _ = fs::remove_dir(at(root, ASIDE));
+    Ok(())
+}
+
+/// What `set_aside` took out is back, but for the packages that pacman has installed since, and for those in BUT.
+fn put_back(root: &str, but: &[String]) -> io::Result<()> {
+    tidy(root)?;
+    for (_, folder) in entries(root, ASIDE).into_iter().filter(|p| !but.contains(&p.0)) {
+        fs::rename(&folder, Path::new(&at(root, LOCAL)).join(folder.file_name().unwrap_or_default()))?;
+    }
+    let _ = fs::remove_dir(at(root, ASIDE));
+    Ok(())
+}
+
+struct Kernel {
+    package: String,
+    /// The name of its preset and files, which mkinitcpio takes from the package as well.
+    base: String,
+    /// its folder's name in /usr/lib/modules
+    version: String,
+    /// when it was installed
+    since: Option<i64>,
+    /// the files of its modules
+    modules: Vec<String>,
+}
+
+/// The installed kernels at ROOT, by pacman's database: a folder that somebody kept (Arch's kernel-modules-hook) is none, and one
+/// that lost its files is.
+fn kernels(root: &str) -> Vec<Kernel> {
+    let mut out = vec![];
+    for (package, folder) in entries(root, LOCAL) {
+        let files = files(&folder);
+        for version in files.lines().filter_map(|l| l.strip_prefix("usr/lib/modules/")?.strip_suffix("/vmlinuz")) {
+            let named = format!("usr/lib/modules/{version}/pkgbase");
+            // mkinitcpio does nothing for a kernel without
+            if !files.lines().any(|l| l == named) {
+                continue;
+            }
+            let base = fs::read_to_string(at(root, &format!("/{named}"))).map(|b| b.trim().to_string()).unwrap_or_default();
+            out.push(Kernel {
+                base: if crate::install_cleanup::pkgbase_ok(&base) { base } else { package.clone() },
+                package: package.clone(),
+                version: version.into(),
+                since: since(&folder),
+                modules: files.lines().filter(|f| initramfs::module(f).is_some()).map(|f| format!("/{f}")).collect(),
+            });
+        }
+    }
+    out
+}
+
+/// Whether depmod came to its end for the kernel K at ROOT: the last file that it writes is there, and each module of the package is
+/// in its list (by its name: another package may have a newer one). Without that list nothing finds a module.
+fn listed(root: &str, k: &Kernel) -> bool {
+    let dir = at(root, &format!("/usr/lib/modules/{}", k.version));
+    let list = fs::read_to_string(format!("{dir}/modules.dep")).unwrap_or_default();
+    let listed: HashSet<String> = list.lines().filter_map(|l| initramfs::module(l.split_once(':')?.0)).collect();
+    let there = |f: &String| initramfs::module(f).is_some_and(|m| listed.contains(&m));
+    // (pacman does not unpack what its NoExtract names)
+    k.modules.is_empty() || sh::exists(&format!("{dir}/modules.devname")) && k.modules.iter().all(|f| there(f) || !sh::exists(&at(root, f)))
+}
+
+/// What starts by itself at ROOT, by its file's name: a kernel's copy, or a unified image. None when that is not to be told.
+fn default_entry(root: &str) -> Option<String> {
+    let read = |path: &str| fs::read_to_string(at(root, path)).ok();
+    if Loader::of(root) == Loader::SystemdBoot {
+        // (where the partition is not mounted: as it is made)
+        let conf = read(&format!("{}/loader/loader.conf", boot::esp(root))).unwrap_or_else(|| boot::loader_conf(""));
+        // what a person chose in its menu comes first
+        let chosen = in_order(boot_keeper::chosen_at(root));
+        return match &chosen[..] {
+            [] => boot::loader_default(&conf),
+            [one] => Some(one.clone()),
+            _ => None,
+        };
+    }
+    let menu = read("/boot/grub/grub.cfg")?;
+    let mut lines = menu.lines().map(str::trim);
+    // the first entry, unless a person chose another one (GRUB_DEFAULT)
+    lines.clone().any(|l| l == "set default=\"0\"").then_some(())?;
+    let kernel = lines.find_map(|l| l.strip_prefix("linux")?.strip_prefix([' ', '\t'])?.split_whitespace().next())?;
+    Some(sh::base(kernel).to_string())
+}
+
+/// What the bash SCRIPT prints with INPUT, line by line: mkinitcpio's settings and presets are pieces of bash, and it has bash read
+/// them too. None when that fails or does not end.
+fn bash(script: &str, arguments: [&str; 2], input: &str) -> Option<Vec<String>> {
+    // (pacman, its lock and the hold wait for this)
+    let mut c = Command::new("timeout");
+    c.args(["10", "bash", "-c", script, "bash"]).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().ok()?;
+    // (one that ends before it has read all is told by its exit code)
+    let _ = child.stdin.take()?.write_all(input.as_bytes());
+    let out = child.wait_with_output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect())
+}
+
+/// What mkinitcpio makes of a preset, read from the first file that is named (its own name can count in it, and so can the second,
+/// the path that mkinitcpio knows it by): for each name in it the kernel's file, the image and the unified image, empty where it has
+/// none. mkinitcpio skips a name without a kernel.
+const VALUES: &str = r#"file=$1 preset=$2
+. "$file" >&2 || exit 1
+for p in "${PRESETS[@]}"; do
+    kver=${p}_kver image=${p}_image uki=${p}_uki
+    [[ -n ${!kver:-$ALL_kver} ]] || continue
+    [[ -v $uki ]] || uki=${p}_efi_image
+    printf '%s\t%s\t%s\n' "${!kver:-$ALL_kver}" "${!image}" "${!uki}"
+done"#;
+
+/// The seconds since 1970 that pacman's log gives a LINE: `[2026-12-22T20:06:29-0700] ...`.
+fn stamp(line: &str) -> Option<i64> {
+    let text = std::ffi::CString::new(line.split_once(']')?.0).ok()?;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::strptime(text.as_ptr(), c"[%Y-%m-%dT%H:%M:%S%z".as_ptr(), &mut tm) }.is_null() {
+        return None;
+    }
+    // timegm sets it to 0
+    let east = tm.tm_gmtoff;
+    Some(unsafe { libc::timegm(&mut tm) } - east)
+}
+
+/// The file that a PATH in a preset leads to, as mkinitcpio logs it (`realpath -qs`): `/boot//a.img` is `/boot/a.img`.
+fn plain(path: &str) -> String {
+    let mut parts: Vec<&str> = vec![];
+    for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if part == ".." {
+            parts.pop();
+        } else {
+            parts.push(part);
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// How mkinitcpio ended with an image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ended {
+    Well,
+    Badly,
+    /// pacman was killed: nobody wrote that down
+    Unknown,
+}
+
+/// An image that mkinitcpio began to write, by pacman's log.
+#[derive(Debug)]
+struct Made {
+    file: String,
+    from: i64,
+    to: i64,
+    ended: Ended,
+    /// it found no module to put into it, depmod had something to say about those in it, or something failed that was not said
+    bare: bool,
+    /// by the last transaction in the log
+    now: bool,
+}
+
+/// The images that mkinitcpio made, by pacman's LOG, one after the other.
+fn made(log: &str) -> Vec<Made> {
+    let mut out: Vec<Made> = vec![];
+    // the run it is at: the first of its images in OUT
+    let mut run: Option<usize> = None;
+    let (mut bare, mut last_transaction) = (false, 0);
+    for line in log.lines() {
+        let (Some(at), Some((_, said))) = (stamp(line), line.split_once("] [")) else { continue };
+        let Some(said) = said.strip_prefix("ALPM-SCRIPTLET] ") else {
+            if let Some(last) = run.take().and_then(|first| out[first..].last_mut()) {
+                // The next hook says that this one has ended. Anything else: pacman was killed.
+                last.to = if said.starts_with("ALPM] running '") { at } else { at.min(last.to + ON) };
+            }
+            if said == "ALPM] transaction started" {
+                last_transaction = out.len();
+            }
+            continue;
+        };
+        if said.starts_with("==> Building image from preset: ") {
+            (run, bare) = (Some(out.len()), false);
+        }
+        bare |= said.contains("No modules were added to the image") || said.contains("depmod: ");
+        let Some(first) = run else { continue };
+        let file = said.strip_prefix("==> Creating ").and_then(|s| s.split_once(" image: '")?.1.strip_suffix('\''));
+        if let Some(file) = file {
+            out.push(Made { file: file.into(), from: at, to: at, ended: Ended::Unknown, bare, now: false });
+        } else if let [.., last] = &mut out[first..] {
+            let errors = said.contains("errors were encountered during the build");
+            if said.contains(" image generation FAILED") {
+                last.ended = Ended::Badly;
+            } else if errors || said.starts_with("==> ") && said.ends_with(" image generation successful") {
+                last.ended = Ended::Well;
+            }
+            last.to = at;
+            // (one that was killed, as memory ran out, has no words of its own, and this comes after all of the run's images)
+            out[first..].iter_mut().for_each(|m| m.bare |= errors);
+        }
+    }
+    // Nothing comes after it: pacman was killed there as well.
+    if let Some(last) = run.and_then(|first| out[first..].last_mut()) {
+        last.to += ON;
+    }
+    out[last_transaction..].iter_mut().for_each(|m| m.now = true);
+    out
+}
+
+/// The package of the kernel that was there last, by pacman's LOG: mkinitcpio has made an image for it. (Its preset says nothing. It
+/// goes with the kernel, but for one that was changed, which is kept for every kernel there ever was.)
+fn last_kernel(log: &str) -> Option<String> {
+    let built = |l| Some(sh::base(str::split_once(l, "] ==> Building image from preset: ")?.1.rsplit_once(".preset: ")?.0));
+    let changed = |l| str::split_once(l, "] [ALPM] ")?.1.split_once(" (")?.0.split_once(' ').map(|(_, name)| name);
+    let kernels: HashSet<&str> = log.lines().filter_map(built).collect();
+    log.lines().rev().filter_map(|l| built(l).or_else(|| changed(l))).find(|n| kernels.contains(n)).map(String::from)
+}
+
+/// The end of the file at PATH, `TAIL` at most.
+fn tail(path: &str) -> String {
+    let mut end = vec![];
+    let _ = fs::File::open(path).and_then(|mut f| {
+        let len = f.metadata()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+        f.read_to_end(&mut end)
+    });
+    String::from_utf8_lossy(&end).into_owned()
+}
+
+/// The last start of the computer: when, in seconds since 1970, and the version of its kernel.
+struct Start {
+    at: i64,
+    kernel: String,
+}
+
+impl Start {
+    /// In a chroot (the rescue's shell) nobody knows: what runs is another system.
+    fn last() -> Start {
+        if !crate::kernel_modules::running_system() {
+            return Start { at: 0, kernel: String::new() };
+        }
+        let stat = fs::read_to_string("/proc/stat").unwrap_or_default();
+        let at = stat.lines().find_map(|l| l.strip_prefix("btime ")?.parse().ok()).unwrap_or(0);
+        Start { at, kernel: crate::kernel_modules::release().to_string_lossy().into_owned() }
+    }
+}
+
+/// Everything an installed kernel at ROOT needs to start and that is not as it should be, by what pacman's LOG says of the images
+/// too. What mkinitcpio said of the kernel that runs before its START is history: it has started with that.
+fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
+    let mut out = vec![];
+    let log = tail(log);
+    let made = made(&log);
+    let mkinitcpio = hook_runs(root, MAKER);
+    let kernels = kernels(root);
+    if kernels.is_empty() && mkinitcpio {
+        let kernel = last_kernel(&log).unwrap_or_else(|| OURS.into());
+        return vec![Bad { kernel, file: "/usr/lib/modules".into(), how: NO_KERNEL, spare: false, now: false }];
+    }
+    let entry = default_entry(root).unwrap_or_default();
+    let by_itself = |k: &Kernel| entry.trim_end_matches(".efi").ends_with(&format!("-{}", k.base));
+    let told = kernels.iter().any(by_itself);
+    // (GRUB is told by itself what to start; and without keys here somebody else signs)
+    let signed_only = sh::is_dir(&at(root, crate::sbctl::KEYS)) && fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1));
+    for k in &kernels {
+        let second = told && !by_itself(k);
+        let mut bad = |file: &str, spare: bool, how| {
+            let now = made.iter().rfind(|m| m.file == file).is_some_and(|m| m.now);
+            out.push(Bad { kernel: k.package.clone(), file: file.into(), how, spare: second || spare, now });
+        };
+        let vmlinuz = format!("/usr/lib/modules/{}/vmlinuz", k.version);
+        let Ok(itself) = fs::read(at(root, &vmlinuz)) else {
+            bad(&vmlinuz, false, "is missing");
+            continue;
+        };
+        if !listed(root, k) {
+            bad(&format!("/usr/lib/modules/{}/modules.dep", k.version), false, "does not list the kernel's modules");
+        }
+        if !mkinitcpio {
+            continue;
+        }
+        let path = format!("{}/{}.preset", boot::PRESETS, k.base);
+        let names = if sh::exists(&at(root, &path)) {
+            bash(VALUES, [&at(root, &path), &path], "")
+        } else {
+            let kept = fs::read_to_string(at(root, &format!("{path}.pacsave")));
+            let text = kept.or_else(|_| fs::read_to_string(at(root, TEMPLATE)).map(|t| t.replace("%PKGBASE%", &k.base)));
+            text.ok().and_then(|t| bash(VALUES, ["/dev/stdin", &path], &t))
+        };
+        let Some(names) = names else {
+            bad(&path, false, "cannot be read");
+            continue;
+        };
+        // The files in the column N of what VALUES says, each with whether it is spare: the first name is what starts by itself.
+        let part = |n: usize| {
+            let files = names.iter().enumerate().filter_map(|(i, l)| Some((l.split('\t').nth(n)?, i > 0)));
+            let mut files: Vec<_> = files.filter(|f| f.0.starts_with('/')).map(|(f, spare)| (plain(f), spare)).collect();
+            files.sort();
+            files.dedup_by(|b, a| a.0 == b.0);
+            files
+        };
+        // the kernel's copy, unless that is the package's own file or only the kernel's version
+        let mut copied = None;
+        for (file, spare) in part(0).iter().filter(|c| !c.0.starts_with("/usr/")) {
+            match fs::read(at(root, file)) {
+                Err(_) => bad(file, *spare, "is missing"),
+                Ok(copy) if !pe::same_or_signed(&itself, &copy) => bad(file, *spare, "is not the installed kernel"),
+                Ok(_) => copied = fs::metadata(at(root, file)).ok().map(|m| m.mtime()),
+            }
+        }
+        let started_with = |m: &Made| m.from < start.at && k.version == start.kernel;
+        // Whether mkinitcpio left IMAGE, whose date is TIME, unfinished, by the last time that it made it. One that it was killed in may
+        // have come to its end, or be made by hand since.
+        let unfinished = |image: &str, time: i64| {
+            let last = made.iter().rfind(|m| m.file == image && (m.from - 2..=m.to + 2).contains(&time));
+            last.is_some_and(|m| match m.ended {
+                Ended::Well => false,
+                _ if started_with(m) => false,
+                Ended::Badly => true,
+                Ended::Unknown => fs::read(at(root, image)).map_or(true, |i| initramfs::modules(&i).is_none()),
+            })
+        };
+        // Whether FILE was made without modules that it can load, and IMAGE reads the image that is in it now.
+        let bare = |file: &str, image: &dyn Fn() -> Option<Vec<u8>>| {
+            let last = made.iter().rfind(|m| m.file == file).filter(|m| m.bare && !started_with(m) && !k.modules.is_empty());
+            last.is_some() && image().is_some_and(|i| initramfs::modules(&i) == Some(false))
+        };
+        const BARE: &str = "cannot load the kernel's modules";
+        for (image, spare) in &part(1) {
+            // Older than the package and than the kernel's copy, which is made just before the image: a rollback writes the copy
+            // again without the image, and a clock that was put back leaves an image older than the package.
+            let older = |m: &fs::Metadata| k.since.is_some_and(|s| m.mtime() < s) && copied.is_none_or(|c| m.mtime() < c);
+            match fs::metadata(at(root, image)) {
+                Err(_) => bad(image, *spare, "is missing"),
+                Ok(m) if m.len() == 0 => bad(image, *spare, "is empty"),
+                Ok(m) if older(&m) => bad(image, *spare, "is older than the installed kernel"),
+                // (FAT keeps every other second)
+                Ok(m) if unfinished(image, m.mtime()) => bad(image, *spare, "is not finished"),
+                Ok(_) if bare(image, &|| fs::read(at(root, image)).ok()) => bad(image, *spare, BARE),
+                Ok(_) => {}
+            }
+        }
+        for (uki, spare) in &part(2) {
+            let path = at(root, uki);
+            // (what GRUB starts is the kernel's copy and the image)
+            let spare = *spare || told && Loader::of(root) == Loader::Grub;
+            match pe::section(&path, ".linux") {
+                Err(_) if !sh::exists(&path) => bad(uki, spare, "is missing"),
+                Err(_) => bad(uki, spare, "is not a whole unified image"),
+                Ok(_) if !pe::whole(&path) => bad(uki, spare, "is not a whole unified image"),
+                Ok(kernel) if !pe::same_or_signed(&itself, &kernel) => bad(uki, spare, "is not made of the installed kernel"),
+                _ if signed_only && !pe::signed_file(&path) => bad(uki, spare, "is not signed"),
+                _ if bare(uki, &|| pe::section(&path, ".initrd").ok()) => bad(uki, spare, BARE),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// What the system at ROOT misses to start by itself, in words, before it starts next: it is not the one that runs, and pacman's LOG
+/// is not in it. What lies on a partition of its own (/boot on systemd-boot) is not there now, and not looked at.
+pub fn misses(root: &str, log: &str) -> Vec<String> {
+    let mounts = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let mounts: Vec<String> = boot::fstab_fields(&mounts).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/')))).collect();
+    let elsewhere = |file: &str| mounts.iter().any(|m| m != "/" && file.starts_with(m.as_str()));
+    let bad = unmade(root, log, &Start { at: 0, kernel: String::new() });
+    bad.iter().filter(|b| !b.spare && !elsewhere(&b.file)).map(Bad::words).collect()
+}
+
+/// NAMES in words.
+fn in_words(names: &[&str]) -> String {
+    match names {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The words for the desktop: BAD and HALF are what is wrong, LEFT the packages that `repair` has to install again besides.
+fn note(bad: &[&Bad], half: &[String], left: &[String]) -> Value {
+    let mut kernels: Vec<&str> = bad.iter().filter(|b| !b.spare).map(|b| b.kernel.as_str()).collect();
+    kernels.dedup();
+    let half: Vec<&str> = half.iter().map(String::as_str).collect();
+    let mut why = vec![];
+    if bad.iter().any(|b| b.how == NO_KERNEL) {
+        why.push("No kernel is installed.".into());
+    } else if !kernels.is_empty() {
+        let (s, have) = if kernels.len() == 1 { ("", "does") } else { ("s", "do") };
+        why.push(format!("The kernel{s} {} {have} not have all of the files to start with.", in_words(&kernels)));
+    }
+    if !half.is_empty() {
+        why.push(format!("An update was cut short in the middle of {}.", in_words(&half)));
+    }
+    let mut title = "This computer may not start again";
+    let mild = why.is_empty() && left.is_empty();
+    if mild {
+        let files: Vec<&str> = bad.iter().map(|b| b.file.as_str()).collect();
+        title = "Some start-up files are not finished";
+        why.push(format!("The update could not finish {}. This computer starts by itself without that.", in_words(&files)));
+    } else {
+        if why.is_empty() {
+            title = "An update was cut short";
+            why.push("Some programs may be only half updated.".into());
+        }
+        why.push("Please do not restart, switch off or hibernate before that is repaired.".into());
+    }
+    let mut note = json!({ "title": title, "text": why.join(" "), "command": command(), "packages": left });
+    // (never there with another value: a reader that finds none takes every note for a serious one)
+    if mild {
+        note["may_restart"] = true.into();
+    }
+    note
+}
+
+/// What the note tells a person to run, as it is typed.
+pub fn command() -> String {
+    COMMAND.join(" ")
+}
+
+/// The note at PATH; null when there is none.
+fn read(path: &str) -> Value {
+    fs::read(path).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// The packages that the note at PATH names.
+fn noted(path: &str) -> Vec<String> {
+    read(path)["packages"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect()
+}
+
+/// The title of the note at PATH, and its text with the command.
+pub fn words(path: &str) -> Option<(String, String)> {
+    let note = read(path);
+    let part = |key: &str| note[key].as_str();
+    Some((part("title")?.into(), format!("{} In a terminal: {}", part("text")?, part("command")?)))
+}
+
+/// Whether the note at PATH is no reason against a restart, or there is none. One that cannot be read is.
+pub fn may_restart(path: &str) -> bool {
+    !sh::exists(path) || read(path)["may_restart"] == true
+}
+
+/// Where a rollback puts the note at PATH while the restart is awaited, and an undo gets it from. It is there, empty, when there
+/// was no note: what is wrong with the system that was set aside is no reason against that restart.
+pub fn put_away(path: &str) -> String {
+    format!("{path}.before-rollback")
+}
+
+/// The note at PATH for the system at ROOT after a transaction with the packages TARGETS that ended so, and whether the computer can be
+/// restarted; what is wrong is also said. (Without a PATH it is said only.)
+///
+/// What is spare is a matter of the update that did not finish it. After another one it is not named again, for a fallback image that
+/// has no room will never be made. By hand it is said.
+///
+/// The packages of a transaction that was cut short stay in the note until a later one has had each of them: the hooks for them
+/// have not run, and those of another update run for its own packages. One that changed nothing repaired nothing either.
+pub fn look(root: &str, end: End, targets: &[String], path: Option<&str>) -> bool {
+    let say = |line: &str| {
+        // (the terminal can be gone: an undo has to go on then)
+        let _ = writeln!(io::stdout(), "{line}");
+    };
+    if let Err(e) = tidy(root) {
+        say(&format!("{}: {e}", at(root, ASIDE)));
+    }
+    let (mut bad, half) = (unmade(root, &at(root, LOG), &Start::last()), half(root));
+    let mut left = path.map(noted).unwrap_or_default();
+    match end {
+        End::Whole | End::Repaired => left.retain(|n| !targets.contains(n)),
+        End::Cut => left.extend_from_slice(targets),
+        End::Unbegun => {}
+    }
+    let left = in_order(left);
+    let well = bad.iter().all(|b| b.spare) && half.is_empty() && left.is_empty();
+    let of_now = |b: &Bad| !b.spare || b.now || targets.contains(&b.kernel);
+    if let Some(path) = path {
+        let bad: Vec<&Bad> = bad.iter().filter(|b| of_now(b) && !(b.spare && end == End::Repaired)).collect();
+        let text = format!("{}\n", note(&bad, &half, &left));
+        let nothing = well && bad.is_empty();
+        let done = if nothing { sh::rm_f(path) } else { sh::replace_file(path, text.as_bytes(), 0o644, None) };
+        if let Err(e) = done {
+            say(&format!("{path}: {e}"));
+        }
+    }
+    if matches!(end, End::Whole | End::Cut) {
+        bad.retain(of_now);
+    }
+    for b in &bad {
+        say(&b.words());
+    }
+    for name in &half {
+        say(&format!("{name}: is only half there"));
+    }
+    if !left.is_empty() {
+        say(&format!("An update was cut short. Packages of it that still have to be installed again: {}", left.len()));
+    }
+    if !well {
+        // (in the rescue's shell the person is root, and run0 would run it on the stick)
+        let command = &COMMAND[usize::from(path.is_none())..];
+        say(&format!("Please do not restart before this is repaired: {}", command.join(" ")));
+    } else if !bad.is_empty() {
+        say("This computer starts by itself without that.");
+    }
+    well
+}
+
+/// What `repair` asks for and runs.
+pub struct Around<'a> {
+    /// the packages that the repositories have
+    pub known: &'a dyn Fn() -> Vec<String>,
+    /// what these packages of them replace
+    pub replaced: &'a dyn Fn(&[&str]) -> Vec<String>,
+    /// the packages that were lost between two versions of theirs
+    pub lost: &'a dyn Fn() -> Vec<String>,
+    /// runs pacman and gives its exit code; with false it takes no snapshot of its own
+    pub run: &'a dyn Fn(&[&str], bool) -> i32,
+    /// whether somebody stopped it (Ctrl+C): pacman ends with 0 then as well
+    pub stopped: &'a dyn Fn() -> bool,
+    /// asks whether to go on with new lists: pacman ends with 1 when it cannot go on and when a person says no
+    pub again: &'a dyn Fn() -> bool,
+    /// looks at the system once more, and says whether the computer can be restarted
+    pub look: &'a dyn Fn(End, &[String]) -> bool,
+    /// tells the person at the terminal
+    pub say: &'a dyn Fn(&str),
+}
+
+/// Finishes at ROOT what the note at PATH is about: the packages of a transaction that was cut short, the half unpacked ones and
+/// the kernels that miss something are installed again. Its exit code: 0 when the computer can be restarted.
+///
+/// All of it in one transaction and with the lists that the cut one had: that is the same update once more. Its files are in
+/// pacman's cache as a rule, and no other package can be in its way. New lists are for the case that this fails.
+///
+/// The half unpacked packages leave pacman's database before (`set_aside`), and so do those that a file `moved` to: pacman installs
+/// them as new ones, over the files that are there. `--overwrite` is for those files, and for one that a package had given up
+/// when the one that takes it had not come.
+pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
+    // (left by a repair that was killed)
+    if !alone(root, &|| put_back(root, &[])) {
+        eprintln!("{BUSY}");
+        return 1;
+    }
+    let (half, moved, was) = (half(root), moved(root), installed(root));
+    let kernels = unmade(root, &at(root, LOG), &Start::last()).into_iter().map(|b| b.kernel).collect();
+    let all = in_order([noted(path), half.clone(), moved.clone(), kernels].concat());
+    let mut left = all.clone();
+    let lost = (a.lost)();
+    // what the update takes away for another one
+    let mut replaced = vec![];
+    // Some: pacman's exit code, and those of `left` that are in no repository. None: pacman gave no lists.
+    let mut install = || {
+        let known = (a.known)();
+        if known.is_empty() {
+            return None;
+        }
+        let (names, foreign): (Vec<_>, Vec<_>) = left.iter().cloned().partition(|n| known.contains(n));
+        // Looked at anew: the first round may have brought some. (A whole one that is in no repository would not come back.)
+        let again = [self::half(root), self::moved(root).into_iter().filter(|n| known.contains(n)).collect()].concat();
+        alone(root, &|| set_aside(root, &again));
+        let run = |how: &str, names: &[&str]| {
+            let over: &[&str] = if names.is_empty() { &[] } else { &["--overwrite", "*"] };
+            if !over.is_empty() {
+                (a.say)(
+                    "Files that are in the way in the system's folders are overwritten, also your own, for each package that comes now.",
+                );
+            }
+            // The newest snapshot from before an update stays the one from before this update: `labyrinth-rollback last-update` and
+            // the boot menu go by it.
+            (a.run)(&[&["pacman", how], over, names].concat(), all.is_empty())
+        };
+        // One that was lost is named with those that are there. Else a package that needs it would bring it as a mere dependency, which
+        // goes with that package one day: the kernel with a graphics driver.
+        let there = |n: &&str| was.iter().chain(&lost).any(|w| w == n);
+        let (mut here, to_come): (Vec<_>, Vec<_>) = names.iter().map(|n| n.as_str()).partition(there);
+        // One that was about to go: `-Su` replaces it, but not when it is asked for by its name.
+        replaced = if to_come.is_empty() { vec![] } else { (a.replaced)(&to_come) };
+        here.retain(|n| !replaced.iter().any(|r| r == n));
+        let code = run("-Su", &here);
+        // What the update was still to bring. Not in the same breath: what another package needs comes with that by itself, and
+        // pacman would take it for something that a person asked for.
+        let there = installed(root);
+        let to_come: Vec<&str> = to_come.into_iter().filter(|n| !there.iter().any(|t| t == n)).collect();
+        if code != 0 || (a.stopped)() || to_come.is_empty() {
+            return Some((code, foreign));
+        }
+        left.retain(|n| !here.contains(&n.as_str()));
+        Some((run("-S", &to_come), foreign))
+    };
+    let mut ended = install();
+    let failed = !(a.stopped)() && ended.as_ref().is_none_or(|(code, _)| *code != 0 && (a.again)());
+    if failed {
+        crate::first_components::let_go_of(&at(root, PACMAN_LOCK)); // pacman may have been killed
+        if (a.run)(&["pacman", "-Sy"], true) == 0 && !(a.stopped)() {
+            ended = install();
+        }
+    }
+    if ended.is_none() && !(a.stopped)() {
+        (a.say)(&format!(
+            "pacman gave no lists of packages. When it does not start at all: {} labyrinth-rollback last-update",
+            sh::AS_ROOT
+        ));
+    }
+    let (code, foreign) = ended.unwrap_or((1, vec![]));
+    // A half unpacked one that is in no repository stays out: pacman would refuse to install it.
+    let out: Vec<String> = half.iter().filter(|n| foreign.contains(n)).cloned().collect();
+    alone(root, &|| put_back(root, &out));
+    let (there, half) = (installed(root), self::half(root));
+    // One that is gone was replaced: it was there before, or a package that has come now takes its place.
+    let gone = |n: &String| !there.contains(n) && !half.contains(n) && (was.contains(n) || replaced.contains(n));
+    // Of those in no repository: what a person has to install again, and what is not there at all. That is said once: nobody can
+    // take it out of the note, for pacman does not know it.
+    let (mine, absent): (Vec<_>, Vec<_>) = foreign.into_iter().filter(|n| !gone(n)).partition(|n| there.contains(n));
+    let again = "from where it came: pacman -U --overwrite '*' FILE";
+    for name in &mine {
+        (a.say)(&format!("{name} is in no repository. Please install it again {again}"));
+    }
+    for name in &absent {
+        (a.say)(&format!("{name} is not installed, and it is in no repository. If you want it, install it again {again}"));
+    }
+    for (_, folder) in entries(root, ASIDE).into_iter().filter(|p| out.contains(&p.0)) {
+        (a.say)(&format!("Or, when you do not want it any more, delete {}", folder.display()));
+    }
+    if (a.stopped)() {
+        return STOPPED;
+    }
+    // (pacman ends with 0 as well when somebody said no to one of them)
+    let came = |n: &String| code == 0 && !mine.contains(n) && (gone(n) || there.contains(n) && !half.contains(n));
+    // also when there was nothing to install, and so no hook that looks
+    let done: Vec<String> = all.into_iter().filter(|n| absent.contains(n) || came(n)).collect();
+    i32::from(!(a.look)(End::Repaired, &done) || code != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::initramfs::tests::cpio;
+    use crate::boot::{test_build, test_installed, test_system, uki_preset};
+    use crate::testutil::TempDir;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    const KERNEL: &str = "/boot/vmlinuz-linux-one";
+    const IMAGE: &str = "/boot/initramfs-linux-one.img";
+    const SPARE: &str = "/boot/initramfs-linux-one-fallback.img";
+    const PRESET: &str = "/etc/mkinitcpio.d/linux-one.preset";
+    /// as mkinitcpio writes it, with the fallback image turned on
+    const TEXT: &str = "#ALL_config=\"/etc/mkinitcpio.conf\"\nALL_kver=\"/boot/vmlinuz-linux-one\"\n\n#PRESETS=('default')\n\
+        PRESETS=('default' 'fallback')\n\ndefault_image=\"/boot/initramfs-linux-one.img\"\n#default_uki=\"/efi/EFI/Linux/arch.efi\"\n\
+        fallback_image=/boot/initramfs-linux-one-fallback.img # big\nfallback_options='-S autodetect'\n";
+
+    fn put(d: &TempDir, path: &str, text: &str) {
+        let p = at(&d.p(""), path);
+        fs::create_dir_all(p.rsplit_once('/').unwrap().0).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    fn dated(d: &TempDir, path: &str, time: u64) {
+        let f = fs::File::options().write(true).open(at(&d.p(""), path)).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(time)).unwrap();
+    }
+
+    /// Kernel linux-one 7.3-1, installed at 1000, copied at 1010, its images made at 1020 and 1030.
+    fn system() -> TempDir {
+        let d = TempDir::new();
+        let root = d.p("");
+        test_system(&root, "labyrinth", &[("linux-one", "7.3-1")]);
+        test_installed(&root, "linux-one", "7.3-1");
+        put(&d, "/var/lib/pacman/local/ALPM_DB_VERSION", "9\n");
+        put(&d, "/var/lib/pacman/local/linux-one-7.3-1/desc", "%NAME%\nlinux-one\n\n%INSTALLDATE%\n1000\n\n%SIZE%\n1\n\n");
+        put(&d, "/var/lib/pacman/local/linux-one-headers-7.3-1/desc", "%INSTALLDATE%\n5000\n\n");
+        put(&d, "/var/lib/pacman/local/linux-one-headers-7.3-1/files", "%FILES%\nusr/lib/modules/7.3-1/build/vmlinux\n\n");
+        put(&d, &format!("{}/{MAKER}", HOOKS[0]), "[Trigger]\n");
+        put(&d, TEMPLATE, "ALL_kver=\"/boot/vmlinuz-%PKGBASE%\"\nPRESETS=('default')\ndefault_image=\"/boot/initramfs-%PKGBASE%.img\"\n");
+        put(&d, PRESET, TEXT);
+        for (file, text, time) in [(KERNEL, "kernel 7.3-1", 1010), (IMAGE, "an image", 1020), (SPARE, "an image", 1030)] {
+            put(&d, file, text);
+            dated(&d, file, time);
+        }
+        d
+    }
+
+    fn remove(d: &TempDir, path: &str) {
+        let p = at(&d.p(""), path);
+        fs::remove_file(&p).or_else(|_| fs::remove_dir_all(&p)).unwrap();
+    }
+
+    fn bad(d: &TempDir) -> Vec<String> {
+        started(d, 0, "")
+    }
+
+    /// The same when the computer was last started AT that second, with the kernel of that VERSION.
+    fn started(d: &TempDir, at: i64, version: &str) -> Vec<String> {
+        all_bad(d, at, version).iter().map(|b| format!("{} {} {}", b.kernel, b.file, b.how)).collect()
+    }
+
+    fn all_bad(d: &TempDir, at: i64, version: &str) -> Vec<Bad> {
+        unmade(&d.p(""), &d.p(&LOG[1..]), &Start { at, kernel: version.into() })
+    }
+
+    /// The files that are spare among what is bad.
+    fn spare(d: &TempDir) -> Vec<String> {
+        all_bad(d, 0, "").into_iter().filter(|b| b.spare).map(|b| b.file).collect()
+    }
+
+    /// what `bad` says when the preset is TEXT
+    fn with_preset(text: &str) -> Vec<String> {
+        let d = system();
+        put(&d, PRESET, text);
+        bad(&d)
+    }
+
+    #[test]
+    fn a_kernel_needs_all_that_its_preset_names() {
+        assert!(bad(&system()).is_empty());
+        for f in [KERNEL, IMAGE, SPARE] {
+            let d = system();
+            remove(&d, f);
+            assert_eq!(bad(&d), [format!("linux-one {f} is missing")]);
+        }
+        let d = system();
+        put(&d, IMAGE, "");
+        put(&d, KERNEL, "kernel 7.2-9");
+        assert_eq!(bad(&d), [format!("linux-one {KERNEL} is not the installed kernel"), format!("linux-one {IMAGE} is empty")]);
+        // cut short on a full disk
+        put(&d, IMAGE, "an image");
+        put(&d, KERNEL, "kernel");
+        assert_eq!(bad(&d), [format!("linux-one {KERNEL} is not the installed kernel")]);
+    }
+
+    #[test]
+    fn bash_reads_the_preset() {
+        let gone = |f: &str| format!("linux-one {f} is missing");
+        // over more lines, added to, made of others
+        let more = "ALL_kver=/boot/vmlinuz-linux-one\nPRESETS=(\n  'default' # mine\n)\nPRESETS+=(spare)\nin=/boot\n\
+            default_image=\"$in/none.img\"\n[ -z $in ] || spare_uki=${in}/none.efi\nspare_kver=/boot/other\necho /boot/said";
+        assert_eq!(with_preset(more), [gone("/boot/other"), gone("/boot/none.img"), gone("/boot/none.efi")]);
+        // the package's own file, or the version alone: no copy
+        for kver in ["/usr/lib/modules/7.3-1/vmlinuz", "7.3-1"] {
+            let d = system();
+            put(&d, PRESET, &format!("ALL_kver={kver}\nPRESETS=('default')\ndefault_image={IMAGE}\n"));
+            assert!(bad(&d).is_empty(), "{kver}");
+            // whose date is the package's build, so it says nothing of the image
+            dated(&d, "/usr/lib/modules/7.3-1/vmlinuz", 500);
+            dated(&d, IMAGE, 900);
+            assert_eq!(bad(&d), [format!("linux-one {IMAGE} is older than the installed kernel")], "{kver}");
+        }
+        // emptied: nothing is made of it
+        assert!(with_preset("").is_empty());
+        // mkinitcpio's older word for the unified image, which counts without the newer one only
+        let older = format!("ALL_kver={KERNEL}\nPRESETS=(a b)\na_efi_image=/boot/a.efi\nb_efi_image=/boot/b.efi\nb_uki=\n");
+        assert_eq!(with_preset(&older), [gone("/boot/a.efi")]);
+        // one file for all kernels, which goes by its own name
+        let d = system();
+        put(
+            &d,
+            "/etc/mkinitcpio.d/all",
+            "b=${BASH_SOURCE[0]##*/}\nb=${b%.preset}\nPRESETS=(a)\na_kver=/boot/vmlinuz-$b\na_image=/boot/$b.img\n",
+        );
+        remove(&d, PRESET);
+        std::os::unix::fs::symlink("all", at(&d.p(""), PRESET)).unwrap();
+        assert_eq!(bad(&d), [gone("/boot/linux-one.img")]);
+        // one that goes by the name that mkinitcpio has for it
+        let own = "ALL_kver=/boot/vmlinuz-$(basename \"$preset\" .preset)\nPRESETS=(a)\na_image=/boot/a.img\n";
+        assert_eq!(with_preset(own), [gone("/boot/a.img")]);
+        // it skips a name without a kernel
+        let skips = format!("PRESETS=(b a)\nb_image=/boot/b.img\na_kver={KERNEL}\na_image=/boot/a.img\n");
+        assert_eq!(with_preset(&skips), [gone("/boot/a.img")]);
+        // one that never ends: pacman, its lock and the hold do not wait for it without end
+        let begun = std::time::Instant::now();
+        assert_eq!(with_preset("sleep 60"), [format!("linux-one {PRESET} cannot be read")]);
+        assert!(begun.elapsed().as_secs() < 40);
+        // mkinitcpio stops at it
+        assert_eq!(with_preset("PRESETS=('default'\n"), [format!("linux-one {PRESET} cannot be read")]);
+        assert_eq!(["/boot//a.img", "/boot/./x/../a.img", "/../boot/a.img/"].map(plain), ["/boot/a.img"; 3]);
+    }
+
+    #[test]
+    fn a_kernel_whose_preset_the_update_took_away_needs_them_too() {
+        let d = system();
+        for f in [KERNEL, IMAGE, SPARE] {
+            remove(&d, f);
+        }
+        // kept, because it was changed
+        fs::rename(at(&d.p(""), PRESET), at(&d.p(""), &format!("{PRESET}.pacsave"))).unwrap();
+        assert_eq!(bad(&d).len(), 3);
+        remove(&d, &format!("{PRESET}.pacsave"));
+        assert_eq!(bad(&d), [format!("linux-one {KERNEL} is missing"), format!("linux-one {IMAGE} is missing")]);
+    }
+
+    #[test]
+    fn the_kernels_are_those_that_pacman_knows() {
+        // left behind by Arch's kernel-modules-hook, another one's build, and one without a pkgbase
+        let d = system();
+        test_system(&d.p(""), "labyrinth", &[("linux-one", "7.2-9"), ("linux-mine", "7.3-1-mine")]);
+        dated(&d, IMAGE, 1020);
+        put(&d, "/var/lib/pacman/local/linux-odd-7-1/desc", "%INSTALLDATE%\n1000\n");
+        put(&d, "/var/lib/pacman/local/linux-odd-7-1/files", "%FILES%\nusr/lib/modules/7-odd/vmlinuz\n");
+        assert_eq!(bad(&d), Vec::<String>::new());
+        // the package has another name than the files
+        fs::rename(d.p("var/lib/pacman/local/linux-one-7.3-1"), d.p("var/lib/pacman/local/linux-one-bin-7.3-1")).unwrap();
+        remove(&d, IMAGE);
+        assert_eq!(bad(&d), [format!("linux-one-bin {IMAGE} is missing")]);
+        // killed while it took the old kernel away
+        for f in ["vmlinuz", "pkgbase"] {
+            remove(&d, &format!("/usr/lib/modules/7.3-1/{f}"));
+        }
+        assert_eq!(bad(&d), ["linux-one-bin /usr/lib/modules/7.3-1/vmlinuz is missing"]);
+    }
+
+    #[test]
+    fn a_kernel_signed_in_its_place_is_the_kernel() {
+        let d = system();
+        let kernel = pe::tests::stub();
+        put(&d, "/usr/lib/modules/7.3-1/vmlinuz", "");
+        fs::write(d.p("usr/lib/modules/7.3-1/vmlinuz"), &kernel).unwrap();
+        let copy = |bytes: &[u8]| {
+            fs::write(at(&d.p(""), KERNEL), bytes).unwrap();
+            dated(&d, KERNEL, 1010);
+            bad(&d)
+        };
+        assert_eq!(copy(&kernel), Vec::<String>::new());
+        let mut signed = kernel.clone();
+        pe::tests::sign(&mut signed);
+        assert!(signed.len() > kernel.len() && signed[..kernel.len()] != kernel);
+        assert_eq!(copy(&signed), Vec::<String>::new());
+        let other = [format!("linux-one {KERNEL} is not the installed kernel")];
+        let mut changed = signed.clone();
+        changed[kernel.len() - 1] ^= 1;
+        assert_eq!(copy(&changed), other);
+        assert_eq!(copy(&signed[..kernel.len() - 1]), other);
+        // as long as the kernel, so nothing was added
+        assert_eq!(copy(&signed[..kernel.len()]), other);
+    }
+
+    #[test]
+    fn another_builder_is_not_judged() {
+        // a hook of the same name in /etc is there in place of mkinitcpio's (a link to /dev/null: nothing is made)
+        let d = system();
+        for f in [KERNEL, IMAGE] {
+            remove(&d, f);
+        }
+        let own = d.p("etc/pacman.d/hooks");
+        fs::create_dir_all(&own).unwrap();
+        std::os::unix::fs::symlink("/dev/null", format!("{own}/{MAKER}")).unwrap();
+        assert!(bad(&d).is_empty() && !hook_runs(&d.p(""), MAKER));
+        fs::remove_file(format!("{own}/{MAKER}")).unwrap();
+        assert!(bad(&d).len() == 2 && hook_runs(&d.p(""), MAKER));
+        remove(&d, &format!("{}/{MAKER}", HOOKS[0]));
+        assert!(bad(&d).is_empty() && !hook_runs(&d.p(""), MAKER));
+        // the package itself is
+        remove(&d, "/usr/lib/modules/7.3-1/vmlinuz");
+        assert_eq!(bad(&d), ["linux-one /usr/lib/modules/7.3-1/vmlinuz is missing"]);
+    }
+
+    #[test]
+    fn an_image_older_than_its_kernel_is_not_its_image() {
+        let old = "is older than the installed kernel";
+        let d = system();
+        dated(&d, IMAGE, 990);
+        assert_eq!(bad(&d), [format!("linux-one {IMAGE} {old}")]);
+        // a rollback writes the copy again and leaves the image inside the system
+        dated(&d, IMAGE, 1001);
+        assert_eq!(bad(&d), Vec::<String>::new());
+        // the clock was an hour ahead when the kernel came in, and was put right before the images were made
+        put(&d, "/var/lib/pacman/local/linux-one-7.3-1/desc", "%INSTALLDATE%\n4600\n");
+        for (f, time) in [(KERNEL, 1010), (IMAGE, 1020), (SPARE, 1030)] {
+            dated(&d, f, time);
+        }
+        assert_eq!(bad(&d), Vec::<String>::new());
+        dated(&d, SPARE, 1000);
+        assert_eq!(bad(&d), [format!("linux-one {SPARE} {old}")]);
+    }
+
+    /// pacman's log of the hook that makes the images: LINES of mkinitcpio's, each with its second after 1970-01-01T00:17:00, and
+    /// when the NEXT hook runs.
+    fn logged(lines: &[(i64, &str)], next: Option<i64>) -> String {
+        let line = |s: i64, said: String| format!("[1970-01-01T02:{:02}:{:02}+0200] {said}\n", 17 + s / 60, s % 60);
+        let hook = |s: i64, name: &str| line(s, format!("[ALPM] running '{name}.hook'..."));
+        let said: String = lines.iter().map(|(s, l)| line(*s, format!("[ALPM-SCRIPTLET] {l}"))).collect();
+        format!("half a line\n{}{said}{}", hook(0, "90-mkinitcpio-install"), next.map_or(String::new(), |s| hook(s, "zz-sbctl")))
+    }
+
+    const FROM: &str = "==> Building image from preset: /etc/mkinitcpio.d/linux-one.preset: 'default'";
+    const SECOND: &str = "==> Building image from preset: /etc/mkinitcpio.d/linux-one.preset: 'fallback'";
+    const TO: &str = "==> Creating zstd-compressed initcpio image: '/boot/initramfs-linux-one.img'";
+    const TO_SPARE: &str = "==> Creating zstd-compressed initcpio image: '/boot/initramfs-linux-one-fallback.img'";
+    const EARLY: &str = "  -> Early uncompressed CPIO image generation successful";
+    const DONE: &str = "==> Initcpio image generation successful";
+    const FULL: &str = "==> ERROR: Initcpio image generation FAILED: 'zstd' reported an error";
+    const ERRORS: &str = "==> WARNING: errors were encountered during the build. The image may not be complete.";
+    const UKI: &str = "==> Creating unified kernel image: '/boot/EFI/Linux/one.efi'";
+
+    fn unfinished(file: &str) -> [String; 1] {
+        [format!("linux-one {file} is not finished")]
+    }
+
+    #[test]
+    fn an_image_that_mkinitcpio_did_not_finish_is_not_one() {
+        // the image is from second 0 of the log, the spare one from second 10
+        let says = |lines: &[(i64, &str)]| {
+            let d = system();
+            put(&d, LOG, &logged(lines, Some(59)));
+            bad(&d)
+        };
+        let well: [String; 0] = [];
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, EARLY), (0, DONE)]), well);
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, EARLY)]), unfinished(IMAGE));
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, FULL)]), unfinished(IMAGE));
+        // with a warning, which some computers get each time
+        assert_eq!(says(&[(0, FROM), (0, "==> ERROR: module not found: 'nvidia_drm'"), (0, TO), (0, EARLY), (0, ERRORS)]), well);
+        // (its date is from the end of the writing)
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, DONE), (1, SECOND), (1, TO_SPARE), (10, FULL)]), unfinished(SPARE));
+        // what mkinitcpio does with it afterwards says nothing of it
+        let failed = "==> ERROR: Unified kernel image generation FAILED";
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, DONE), (0, UKI), (0, failed)]), well);
+        assert_eq!(
+            says(&[(0, FROM), (0, TO), (0, FULL), (0, UKI), (0, "==> Unified kernel image generation successful")]),
+            unfinished(IMAGE)
+        );
+        // what comes after it is another hook's
+        let d = system();
+        let others = "[1970-01-01T00:17:00+0000] [ALPM-SCRIPTLET] ==> Another image generation successful\n";
+        put(&d, LOG, &(logged(&[(0, FROM), (0, TO)], Some(0)) + others));
+        assert_eq!(bad(&d), unfinished(IMAGE));
+        // the last try counts, and each file for itself
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, FULL), (0, FROM), (0, TO), (0, DONE)]), well);
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, DONE), (0, FROM), (0, TO), (0, FULL)]), unfinished(IMAGE));
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, DONE), (10, SECOND), (10, TO_SPARE), (10, FULL)]), unfinished(SPARE));
+        // cut short in the middle of the first, and the second was made
+        assert_eq!(says(&[(0, FROM), (0, TO), (10, SECOND), (10, TO_SPARE), (10, DONE)]), unfinished(IMAGE));
+        // a later run that did not touch it, or stopped before it wrote anything, changes nothing about it
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, FULL), (40, FROM), (40, TO), (41, FULL)]), unfinished(IMAGE));
+        let nothing = "==> ERROR: Invalid config: No hooks found";
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, FULL), (40, FROM), (41, nothing)]), unfinished(IMAGE));
+        assert_eq!(says(&[(0, FROM), (0, TO), (0, DONE), (40, FROM), (41, nothing)]), well);
+        // however the preset writes its path
+        let d = system();
+        put(&d, PRESET, &TEXT.replace("=\"/boot/initramfs", "=\"/boot//initramfs"));
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO), (0, FULL)], Some(59)));
+        assert_eq!(bad(&d), unfinished(IMAGE));
+        // nor does an image that is not there any more
+        assert_eq!(says(&[(40, FROM), (40, TO), (41, FULL)]), well);
+    }
+
+    #[test]
+    fn an_image_made_again_since_or_started_with_is_well() {
+        let d = system();
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO)], Some(2)));
+        for (time, is_bad) in [(1020, true), (1022, true), (1024, true), (1025, false)] {
+            dated(&d, IMAGE, time);
+            assert_eq!(bad(&d) == unfinished(IMAGE), is_bad, "{time}: {:?}", bad(&d));
+        }
+        // pacman was killed as well, and mkinitcpio went on for a while: until somebody runs pacman again
+        let next = |time: &str| format!("[1970-01-01T{time}+0000] [PACMAN] Running 'pacman -Syu'\n");
+        for (log, last) in [(String::new(), 1322), (next("00:20:00"), 1202), (next("03:00:00"), 1322)] {
+            put(&d, LOG, &(logged(&[(0, FROM), (0, TO)], None) + &log));
+            for (time, is_bad) in [(1020, true), (last, true), (last + 1, false)] {
+                dated(&d, IMAGE, time);
+                assert_eq!(bad(&d) == unfinished(IMAGE), is_bad, "{time}: {:?}", bad(&d));
+            }
+        }
+        // one that was finished is, whatever happened then, and a later run without an image changes nothing
+        dated(&d, IMAGE, 1050);
+        let nothing = logged(&[(40, FROM), (41, "==> ERROR: Invalid config: No hooks found")], Some(59));
+        for log in [
+            logged(&[(0, FROM), (0, TO), (0, ERRORS)], None),
+            logged(&[(0, FROM), (0, TO), (0, ERRORS)], None) + &next("00:20:00"),
+            logged(&[(0, FROM), (0, TO)], None) + &next("00:17:05") + &nothing,
+        ] {
+            put(&d, LOG, &log);
+            assert!(bad(&d).is_empty(), "{log}");
+        }
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO)], None));
+        // it came to its end after pacman's, or was made by hand since: it is whole
+        fs::write(at(&d.p(""), IMAGE), good_image()).unwrap();
+        dated(&d, IMAGE, 1020);
+        assert!(bad(&d).is_empty());
+        put(&d, IMAGE, "an image");
+        // the computer has started with it since; not when it started with another kernel
+        dated(&d, IMAGE, 1020);
+        assert_eq!(started(&d, 1020, "7.3-1"), unfinished(IMAGE));
+        assert!(started(&d, 1021, "7.3-1").is_empty());
+        assert_eq!(started(&d, 1021, "6.18-1"), unfinished(IMAGE));
+        // and nothing was killed when all is said
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO), (0, DONE)], None));
+        assert!(bad(&d).is_empty());
+    }
+
+    #[test]
+    fn mkinitcpio_still_says_it_so() {
+        // Where it is installed: a new version's words are seen here first.
+        let Ok(program) = fs::read_to_string("/usr/bin/mkinitcpio") else { return };
+        for words in [
+            "msg \"Building image from preset: $preset: '$p'\"",
+            "msg \"Creating %s-compressed initcpio image: '%s'\"",
+            "msg \"Creating uncompressed initcpio image: '%s'\"",
+            "msg \"Creating unified kernel image: '%s'\"",
+            "msg \"Initcpio image generation successful\"",
+            "\"Initcpio image generation FAILED: ",
+            "\"errors were encountered during the build.",
+            "Deprecated option '%s' found. Update '%s' to use '%s' instead.\" \"${p}_efi_image\"",
+        ] {
+            assert!(program.contains(words), "{words}");
+        }
+        assert!(fs::read_to_string("/usr/lib/initcpio/functions").unwrap().contains("warning \"No modules were added to the image."));
+        // who speaks there, by its name (update_end's `made`)
+        assert!(fs::read_to_string("/usr/lib/initcpio/functions").unwrap().contains("\n    depmod -b \"$BUILDROOT\" \"$KERNELVERSION\"\n"));
+        assert!(fs::metadata(format!("{}/{MAKER}", HOOKS[0])).is_ok());
+    }
+
+    /// The kernel's package lists these modules too, and depmod wrote LIST and came to its end or not.
+    fn with_modules(d: &TempDir, modules: &str, list: &str, ended: bool) {
+        put(d, &format!("{LOCAL}/linux-one-7.3-1/files"), &{
+            let own = ["", "pkgbase", "vmlinuz"].map(|f| format!("usr/lib/modules/7.3-1/{f}\n")).concat();
+            let all: String = modules.split_whitespace().map(|m| format!("usr/lib/modules/7.3-1/kernel/{m}\n")).collect();
+            format!("%FILES%\n{own}{all}\n")
+        });
+        for m in modules.split_whitespace() {
+            put(d, &format!("/usr/lib/modules/7.3-1/kernel/{m}"), "");
+        }
+        put(d, "/usr/lib/modules/7.3-1/modules.dep", list);
+        let last = "/usr/lib/modules/7.3-1/modules.devname";
+        if ended {
+            put(d, last, "");
+        } else if sh::exists(&at(&d.p(""), last)) {
+            remove(d, last);
+        }
+    }
+
+    #[test]
+    fn a_kernel_whose_modules_nobody_finds_does_not_start() {
+        let d = system();
+        let (two, list) =
+            ("a/nvme-core.ko.zst b/ext4.ko.zst", "kernel/a/nvme-core.ko.zst:\nkernel/b/ext4.ko.zst: kernel/a/nvme-core.ko.zst\n");
+        let not = ["linux-one /usr/lib/modules/7.3-1/modules.dep does not list the kernel's modules"];
+        with_modules(&d, two, list, true);
+        assert!(bad(&d).is_empty());
+        // depmod was stopped by a full disk in its first file, or after it
+        with_modules(&d, two, &list[..40], true);
+        assert_eq!(bad(&d), not);
+        with_modules(&d, two, list, false);
+        assert_eq!((bad(&d), spare(&d)), (names(&not), vec![]));
+        // it never ran
+        remove(&d, "/usr/lib/modules/7.3-1/modules.dep");
+        assert_eq!(bad(&d), not);
+        // another package has a newer one of the same name
+        with_modules(&d, two, "updates/dkms/nvme_core.ko:\nkernel/b/ext4.ko.zst:\n", true);
+        assert!(bad(&d).is_empty());
+        // NoExtract keeps one away
+        with_modules(&d, two, "kernel/b/ext4.ko.zst:\n", true);
+        assert_eq!(bad(&d), not);
+        remove(&d, "/usr/lib/modules/7.3-1/kernel/a/nvme-core.ko.zst");
+        assert!(bad(&d).is_empty());
+        // another builder needs them as well
+        remove(&d, &format!("{}/{MAKER}", HOOKS[0]));
+        with_modules(&d, two, "", true);
+        assert_eq!(bad(&d), not);
+    }
+
+    /// An image with a module, and with the list by which modprobe finds it.
+    fn good_image() -> Vec<u8> {
+        cpio(&[("init", b""), ("usr/lib/modules/7.3-1/kernel/nvme.ko", b""), ("usr/lib/modules/7.3-1/modules.dep.bin", b"")])
+    }
+
+    #[test]
+    fn an_image_made_without_any_module_does_not_start() {
+        let d = system();
+        let (none, some) = (cpio(&[("init", b"")]), good_image());
+        let is = |image: &[u8], time| {
+            fs::write(at(&d.p(""), IMAGE), image).unwrap();
+            dated(&d, IMAGE, time);
+        };
+        let bare = "==> WARNING: No modules were added to the image. This is probably not what you want.";
+        with_modules(&d, "nvme.ko", "kernel/nvme.ko:\n", true);
+        put(&d, LOG, &logged(&[(0, FROM), (0, bare), (0, TO), (0, DONE), (5, SECOND), (5, TO_SPARE), (6, DONE)], Some(59)));
+        is(&none, 1020);
+        let cannot = [format!("linux-one {IMAGE} cannot load the kernel's modules")];
+        assert_eq!(bad(&d), cannot);
+        // made again by hand, whenever that was
+        is(&some, 1020);
+        assert!(bad(&d).is_empty());
+        // the computer has started with it
+        is(&none, 1020);
+        assert!(started(&d, 1021, "7.3-1").is_empty() && started(&d, 1021, "6.18-1").len() == 1);
+        // depmod could not make their list in it, because /tmp was full or because depmod does not start
+        let unlisted = cpio(&[("init", b""), ("usr/lib/modules/7.3-1/kernel/nvme.ko", b"")]);
+        for words in [
+            "depmod: ERROR: Could not create index 'modules.dep'. Output is truncated: No space left on device",
+            "depmod: error while loading shared libraries: libcrypto.so.4: cannot open shared object file",
+            "/usr/lib/initcpio/functions: line 1351: depmod: command not found",
+            // (killed, as memory ran out: mkinitcpio's own line comes at the end)
+            "/usr/lib/initcpio/functions: line 1351:  4711 Killed                  depmod -b \"$BUILDROOT\" \"$KERNELVERSION\"",
+            "",
+        ] {
+            let end = if words.contains("depmod: ") { DONE } else { ERRORS };
+            put(&d, LOG, &logged(&[(0, FROM), (0, words), (0, TO), (0, end), (5, SECOND), (5, TO_SPARE), (6, DONE)], Some(59)));
+            is(&unlisted, 1020);
+            assert_eq!(bad(&d), cannot, "{words}");
+            // it warned of something, and the list is there
+            is(&some, 1020);
+            assert!(bad(&d).is_empty(), "{words}");
+        }
+        is(&none, 1020);
+        // a kernel that has none
+        with_modules(&d, "", "", false);
+        assert!(bad(&d).is_empty());
+        // in a unified image
+        let d = with_unified_images();
+        with_modules(&d, "nvme.ko", "kernel/nvme.ko:\n", true);
+        let kernel = fs::read(at(&d.p(""), "/usr/lib/modules/7.3-1/vmlinuz")).unwrap();
+        let line = format!("==> Creating unified kernel image: '{LABYRINTHS}'");
+        put(&d, LOG, &logged(&[(0, FROM), (0, bare), (0, TO), (0, DONE), (1, &line)], Some(59)));
+        for (image, how) in [(some, None), (none, Some(format!("linux-one {LABYRINTHS} cannot load the kernel's modules")))] {
+            let mut program = vec![];
+            let parts = [(".linux", pe::Source::Bytes(kernel.clone())), (".initrd", pe::Source::Bytes(image))];
+            pe::write(&pe::tests::stub(), &parts, &mut program).unwrap();
+            fs::write(at(&d.p(""), LABYRINTHS), &program).unwrap();
+            assert_eq!(bad(&d), how.into_iter().collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_computer_without_any_kernel_is_told() {
+        // mkinitcpio takes its preset away with the kernel, unless a person or Labyrinth changed it: then it stays as .pacsave
+        let d = system();
+        remove(&d, &format!("{LOCAL}/linux-one-7.3-1"));
+        remove(&d, PRESET);
+        let none = |kernel: &str| [format!("{kernel} /usr/lib/modules has no kernel")];
+        assert_eq!((bad(&d), spare(&d)), (none(OURS).into(), vec![]), "nothing says which it was");
+        assert!(!look(&d.p(""), End::Unbegun, &[], Some(&d.p("problem.json"))));
+        let text = said(&d.p("problem.json")).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("No kernel is installed. Please do not restart, "), "{text}");
+        // and the repair brings it
+        let known = || vec![OURS.to_string()];
+        assert_eq!(repaired_with(&d, &|_| 0, &|| false, &known, true).1, ["-Su", &format!("-S --overwrite * {OURS}")]);
+        put(&d, "/etc/mkinitcpio.d/linux-old.preset.pacsave", TEXT);
+        assert_eq!(bad(&d), none(OURS), "one that went long ago");
+        // the last one there, by the log; what else went is no kernel
+        let line = |said: &str| format!("[1970-01-01T00:17:00+0000] [ALPM] {said}\n");
+        let built = |base: &str| {
+            format!(
+                "[1970-01-01T00:17:00+0000] [ALPM-SCRIPTLET] ==> Building image from preset: /etc/mkinitcpio.d/{base}.preset: 'default'\n"
+            )
+        };
+        let old = [built("linux-old"), line("removed linux-old (1-1)"), built("linux-one")].concat();
+        for then in [
+            line("removed linux-one (7.3-1)") + &line("removed nvidia (1-1)"),
+            // lost between two versions: nothing says that it went
+            line("transaction started") + &line("upgraded nvidia (1-1 -> 2-1)"),
+        ] {
+            put(&d, LOG, &(old.clone() + &then));
+            assert_eq!(bad(&d), none("linux-one"), "{then}");
+        }
+        // the one that went last, though its image was made before the other's
+        put(
+            &d,
+            LOG,
+            &[built("linux-one"), built("linux-old"), line("removed linux-old (1-1)"), line("removed linux-one (7.3-1)")].concat(),
+        );
+        assert_eq!(bad(&d), none("linux-one"));
+        // another builder makes what they start with, and nobody here knows what
+        remove(&d, &format!("{}/{MAKER}", HOOKS[0]));
+        assert!(bad(&d).is_empty());
+    }
+
+    #[test]
+    fn a_kernel_whose_name_begins_as_another_s_is_not_that_one() {
+        let d = system();
+        for (base, version) in [("linux-cachyos", "7.3-2"), ("linux-cachyos-lts", "6.18-1")] {
+            test_system(&d.p(""), "labyrinth", &[(base, version)]);
+            test_installed(&d.p(""), base, version);
+            put(&d, &format!("{LOCAL}/{base}-{version}/desc"), "%INSTALLDATE%\n1000\n\n");
+            put(
+                &d,
+                &format!("/etc/mkinitcpio.d/{base}.preset"),
+                &format!("ALL_kver=/boot/vmlinuz-{base}\nPRESETS=(a)\na_image=/boot/{base}.img\n"),
+            );
+            put(&d, &format!("/boot/vmlinuz-{base}"), &format!("kernel {version}"));
+        }
+        remove(&d, &format!("{LOCAL}/linux-one-7.3-1"));
+        let images = ["/boot/linux-cachyos.img", "/boot/linux-cachyos-lts.img"];
+        for (starts, second) in [("linux-cachyos", images[1]), ("linux-cachyos-lts", images[0])] {
+            put(&d, "/boot/grub/grub.cfg", &format!("set default=\"0\"\nlinux /@/boot/vmlinuz-{starts} rw\n"));
+            assert_eq!((bad(&d).len(), spare(&d)), (2, names(&[second])), "{starts}");
+        }
+    }
+
+    const LABYRINTHS: &str = "/boot/EFI/Linux/labyrinth-linux-one.efi";
+
+    /// Two kernels with Labyrinth's own presets, and their unified images made, with the date of the stub in them.
+    fn with_unified_images() -> TempDir {
+        let d = system();
+        let root = d.p("");
+        test_system(&root, "labyrinth", &[("linux-one", "7.3-1"), ("linux-two", "6.18-1")]);
+        put(&d, "/etc/kernel/cmdline", "root=UUID=1 rw\n");
+        for (base, version) in [("linux-one", "7.3-1"), ("linux-two", "6.18-1")] {
+            test_installed(&root, base, version);
+            put(&d, &format!("{LOCAL}/{base}-{version}/desc"), "%INSTALLDATE%\n1000\n\n");
+            uki_preset(&root, base).unwrap();
+            put(&d, &boot::kernel_copy(base), &format!("kernel {version}"));
+        }
+        assert_eq!(bad(&d).len(), 2, "no unified image yet: {:?}", bad(&d));
+        test_build(&root);
+        for base in ["linux-one", "linux-two"] {
+            dated(&d, &format!("/boot/EFI/Linux/labyrinth-{base}.efi"), 100);
+        }
+        d
+    }
+
+    #[test]
+    fn a_unified_image_and_a_second_kernel_count_too() {
+        let d = with_unified_images();
+        assert_eq!(bad(&d), Vec::<String>::new());
+        // the one of the kernel before
+        for (file, text) in [("/usr/lib/modules/7.3-1/vmlinuz", "kernel 7.3-1 again"), (KERNEL, "kernel 7.3-1 again")] {
+            put(&d, file, text);
+        }
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not made of the installed kernel")]);
+        put(&d, LABYRINTHS, "MZ");
+        remove(&d, "/boot/EFI/Linux/labyrinth-linux-two.efi");
+        let two = "linux-two /boot/EFI/Linux/labyrinth-linux-two.efi is missing".to_string();
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image"), two.clone()]);
+        // mkinitcpio's own have the start-up image behind the kernel: that can be cut short while the kernel is whole
+        let mut program = vec![];
+        let kernel = fs::read(at(&d.p(""), "/usr/lib/modules/7.3-1/vmlinuz")).unwrap();
+        pe::write(
+            &pe::tests::stub(),
+            &[(".linux", pe::Source::Bytes(kernel)), (".initrd", pe::Source::Bytes(vec![7; 5000]))],
+            &mut program,
+        )
+        .unwrap();
+        fs::write(at(&d.p(""), LABYRINTHS), &program).unwrap();
+        assert_eq!(bad(&d), std::slice::from_ref(&two));
+        fs::write(at(&d.p(""), LABYRINTHS), &program[..program.len() - 4000]).unwrap();
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image"), two]);
+    }
+
+    /// A second kernel on GRUB, with all its files, and GRUB's menu, whose first entry starts FIRST.
+    fn with_two(first: &str) -> TempDir {
+        let d = system();
+        test_system(&d.p(""), "labyrinth", &[("linux-lts", "6.18-1")]);
+        test_installed(&d.p(""), "linux-lts", "6.18-1");
+        put(&d, &format!("{LOCAL}/linux-lts-6.18-1/desc"), "%INSTALLDATE%\n1000\n\n");
+        put(&d, "/etc/mkinitcpio.d/linux-lts.preset", &TEXT.replace("linux-one", "linux-lts"));
+        put(&d, "/boot/vmlinuz-linux-lts", "kernel 6.18-1");
+        for f in [LTS, "/boot/initramfs-linux-lts-fallback.img"] {
+            put(&d, f, "an image");
+        }
+        let entry = |k: &str| format!("menuentry 'Labyrinth' {{\n\tlinux_gfx on\n\tlinux\t/@/boot/vmlinuz-{k} root=UUID=1 rw\n}}\n");
+        let menu = "if [ \"${next_entry}\" ] ; then\n   set default=\"${next_entry}\"\nelse\n   set default=\"0\"\nfi\n";
+        put(&d, "/boot/grub/grub.cfg", &[menu, &entry(first), &entry("linux-lts"), &entry("linux-one")].concat());
+        d
+    }
+    const LTS: &str = "/boot/initramfs-linux-lts.img";
+
+    #[test]
+    fn what_the_computer_does_not_start_with_by_itself_is_spare() {
+        let d = with_two("linux-one");
+        assert!(bad(&d).is_empty());
+        for f in [IMAGE, SPARE, LTS] {
+            remove(&d, f);
+        }
+        assert_eq!((bad(&d).len(), spare(&d)), (3, names(&[LTS, SPARE])));
+        put(&d, "/usr/lib/modules/6.18-1/vmlinuz", "");
+        remove(&d, "/usr/lib/modules/6.18-1/vmlinuz");
+        assert_eq!(spare(&d), names(&["/usr/lib/modules/6.18-1/vmlinuz", SPARE]));
+        // the other way round, and when a person chose the entry or nobody knows: then either may be it
+        let menu = at(&d.p(""), "/boot/grub/grub.cfg");
+        let text = fs::read_to_string(&menu).unwrap();
+        for (menu_is, first) in [
+            (text.replacen("vmlinuz-linux-one", "vmlinuz-linux-lts", 1), vec![SPARE, IMAGE]),
+            (text.replace("default=\"0\"", "default=\"${saved_entry}\""), vec![SPARE]),
+            (text.replace("vmlinuz-linux", "vmlinuz-windows"), vec![SPARE]),
+        ] {
+            fs::write(&menu, menu_is).unwrap();
+            assert_eq!(spare(&d), names(&first));
+        }
+        // a unified image is what GRUB does not start
+        let d = with_two("linux-one");
+        put(&d, PRESET, &format!("{TEXT}default_uki=/efi/EFI/Linux/a.efi\n"));
+        assert_eq!(spare(&d), ["/efi/EFI/Linux/a.efi"]);
+        remove(&d, "/boot/grub/grub.cfg");
+        assert!(bad(&d).len() == 1 && spare(&d).is_empty());
+        // systemd-boot says it in its settings; without them it is Labyrinth's own kernel, and when that is not there each may be it
+        let d = with_unified_images();
+        for k in ["one", "two"] {
+            remove(&d, &format!("/boot/EFI/Linux/labyrinth-linux-{k}.efi"));
+        }
+        assert!(bad(&d).len() == 2 && spare(&d).is_empty());
+        put(&d, "/boot/loader/loader.conf", "timeout 3\ndefault labyrinth-linux-two.efi\n");
+        assert_eq!(spare(&d), [LABYRINTHS]);
+        // the menu's d key comes before that, and with two of them, or a word that names none, each may be it
+        let chosen = |name: &str, entry: &str| {
+            let variable = format!("/sys/firmware/efi/efivars/{name}-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f");
+            put(&d, &variable, "");
+            fs::write(at(&d.p(""), &variable), crate::testutil::efi_variable(entry)).unwrap();
+            spare(&d)
+        };
+        let two = LABYRINTHS.replace("one", "two");
+        assert_eq!(chosen("LoaderEntryDefault", "Labyrinth-linux-one.efi"), [two]);
+        assert!(chosen("LoaderEntryLastBooted", "labyrinth-linux-two.efi").is_empty());
+        assert_eq!(chosen("LoaderEntryDefault", "labyrinth-linux-two.efi"), [LABYRINTHS]);
+        assert!(chosen("LoaderEntryDefault", "@saved").is_empty() && chosen("LoaderEntryLastBooted", "@saved").is_empty());
+    }
+
+    #[test]
+    fn what_is_spare_is_said_after_its_own_update_and_holds_nobody_back() {
+        let d = with_two("linux-one");
+        let (root, path) = (d.p(""), d.p("problem.json"));
+        let look = |end, targets: &[&str]| {
+            let well = super::look(&root, end, &names(targets), Some(&path));
+            // programs go by this key, not by the words
+            let key = said(&path).and_then(|v| v.get("may_restart").cloned());
+            assert_eq!((may_restart(&path), key), (well, (well && sh::exists(&path)).then_some(json!(true))));
+            (well, said(&path).map(|v| v["title"].clone()))
+        };
+        let calm = Some(json!("Some start-up files are not finished"));
+        // no room for the fallback image: mkinitcpio says so, in this transaction or in one before
+        let log = |then: &str| {
+            let begun = "[1970-01-01T00:16:59+0000] [ALPM] transaction started\n";
+            put(&d, LOG, &format!("{begun}{}{then}", logged(&[(9, SECOND), (9, TO_SPARE), (10, FULL)], Some(59))));
+        };
+        log("");
+        assert_eq!(bad(&d), unfinished(SPARE));
+        assert_eq!(look(End::Whole, &["mkinitcpio"]), (true, calm.clone()));
+        assert_eq!(look(End::Unbegun, &[]), (true, calm.clone()), "looked at by hand");
+        assert_eq!(look(End::Repaired, &["linux-one"]), (true, None), "tried again: it is not to be had");
+        look(End::Whole, &["mkinitcpio"]);
+        log("[1970-01-01T01:00:00+0000] [ALPM] transaction started\n");
+        assert_eq!(look(End::Whole, &["htop"]), (true, None), "the next update has nothing to do with it");
+        assert_eq!(look(End::Whole, &["linux-one"]), (true, calm.clone()));
+        assert_eq!(look(End::Cut, &["htop"]), (false, Some(json!("An update was cut short"))));
+        assert_eq!(look(End::Whole, &["htop"]), (true, None));
+        // a second kernel
+        remove(&d, LTS);
+        assert_eq!((look(End::Whole, &["linux-one-headers"]), look(End::Whole, &["linux-lts"])), ((true, None), (true, calm)));
+        // and never what the computer starts with
+        remove(&d, IMAGE);
+        for (end, targets) in [(End::Whole, &["htop"][..]), (End::Repaired, &["linux-one"]), (End::Unbegun, &[])] {
+            assert_eq!(look(end, targets), (false, Some(json!("This computer may not start again"))));
+        }
+    }
+
+    #[test]
+    fn only_a_note_that_says_so_lets_a_restart_pass() {
+        let d = TempDir::new();
+        assert!(may_restart(&d.p("none")));
+        for (note, passes) in [
+            (r#"{"may_restart": true}"#, true),
+            (r#"{"may_restart": false}"#, false),
+            (r#"{"may_restart": "true"}"#, false),
+            (r#"{"may_restart": 1}"#, false),
+            (r#"{"title": "", "text": "", "command": "", "packages": []}"#, false),
+            (r#"{"may_restart": true"#, false),
+            ("[true]", false),
+            ("", false),
+        ] {
+            fs::write(d.p("note"), note).unwrap();
+            assert_eq!(may_restart(&d.p("note")), passes, "{note}");
+        }
+    }
+
+    #[test]
+    fn a_system_that_starts_next_is_looked_at_where_it_is() {
+        let d = with_two("linux-one");
+        let log = d.p("another.log");
+        assert!(misses(&d.p(""), &log).is_empty());
+        remove(&d, LTS);
+        assert!(misses(&d.p(""), &log).is_empty(), "spare");
+        fs::write(&log, logged(&[(0, FROM), (0, TO), (0, FULL)], Some(59))).unwrap();
+        assert_eq!(misses(&d.p(""), &log), [format!("linux-one: {IMAGE} is not finished")]);
+        // on a partition of its own, which is not there now
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot/ vfat umask=0077 0 2\n");
+        assert!(misses(&d.p(""), &log).is_empty());
+        remove(&d, "/usr/lib/modules/7.3-1/vmlinuz");
+        assert_eq!(misses(&d.p(""), &log), ["linux-one: /usr/lib/modules/7.3-1/vmlinuz is missing"]);
+    }
+
+    #[test]
+    fn secure_boot_wants_the_unified_image_signed() {
+        let d = with_unified_images();
+        let unsigned = |file: &str| format!("{file} is not signed");
+        fs::create_dir_all(at(&d.p(""), crate::sbctl::KEYS)).unwrap();
+        for (on, count) in [("\u{6}\0\0\0\0", 0), ("\u{6}\0\0\0\u{1}", 2)] {
+            put(&d, SECURE_BOOT, on);
+            assert_eq!(bad(&d).len(), count, "{:?}", bad(&d));
+        }
+        assert_eq!(bad(&d)[0], unsigned(&format!("linux-one {LABYRINTHS}")));
+        let path = at(&d.p(""), LABYRINTHS);
+        let mut program = fs::read(&path).unwrap();
+        pe::tests::sign(&mut program);
+        fs::write(&path, program).unwrap();
+        assert_eq!(bad(&d).len(), 1);
+        // no keys of ours: another way of signing, which is not looked at
+        remove(&d, crate::sbctl::KEYS);
+        assert!(bad(&d).is_empty());
+    }
+
+    fn said(path: &str) -> Option<Value> {
+        fs::read_to_string(path).ok().map(|t| serde_json::from_str(&t).unwrap())
+    }
+
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// Package NAME 1-1, installed.
+    fn put_in(d: &TempDir, name: &str) {
+        put(d, &format!("{LOCAL}/{name}-1-1/desc"), &format!("%NAME%\n{name}\n\n"));
+        put(d, &format!("{LOCAL}/{name}-1-1/files"), "");
+    }
+
+    #[test]
+    fn the_note_says_what_to_do_and_goes_when_all_is_well() {
+        let d = system();
+        let (root, path) = (d.p(""), d.p("problem.json"));
+        for name in ["bash", "mesa", "zlib"] {
+            put_in(&d, name);
+        }
+        let look = |end, targets: &[&str]| {
+            let well = super::look(&root, end, &names(targets), Some(&path));
+            assert_eq!(well, said(&path).is_none());
+            assert_eq!(words(&path).is_some(), !well);
+            said(&path)
+        };
+        assert_eq!((look(End::Whole, &["mesa"]), look(End::Unbegun, &["mesa"])), (None, None));
+        let short = look(End::Cut, &["zlib", "mesa", "zlib"]).unwrap();
+        assert_eq!((&short["title"], &short["command"]), (&json!("An update was cut short"), &json!("run0 labyrinth-package-hold repair")));
+        assert_eq!(short["packages"], json!(["mesa", "zlib"]));
+        assert!(!short["text"].as_str().unwrap().contains(" what "), "{short}");
+        // one that changed nothing repairs nothing, and a second one that was cut short adds its own
+        assert_eq!(look(End::Unbegun, &["mesa"]).unwrap(), short);
+        assert_eq!(look(End::Cut, &["bash", "mesa"]).unwrap()["packages"], json!(["bash", "mesa", "zlib"]));
+        // a kernel that cannot start is worse
+        remove(&d, IMAGE);
+        for end in [End::Cut, End::Whole, End::Unbegun] {
+            let v = look(end, &[]).unwrap();
+            assert_eq!((&v["title"], &v["packages"]), (&json!("This computer may not start again"), &json!(["bash", "mesa", "zlib"])));
+            assert!(
+                v["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("The kernel linux-one does not have all of the files to start with. Please do not restart, switch off"),
+                "{v}"
+            );
+        }
+        // The next update repairs that; the hooks for the packages of the ones before have still not run.
+        put(&d, IMAGE, "made again");
+        let v = look(End::Whole, &["bash", "linux-one"]).unwrap();
+        assert_eq!((&v["title"], &v["packages"]), (&short["title"], &json!(["mesa", "zlib"])));
+        // (one of them removed)
+        assert_eq!(look(End::Whole, &["mesa", "zlib"]), None);
+        // of a removal that was cut short nothing is left to repair
+        assert_eq!(look(End::Cut, &[]), None);
+        // put right without pacman, by hand
+        remove(&d, IMAGE);
+        assert!(look(End::Whole, &[]).is_some());
+        assert!(!super::look(&root, End::Unbegun, &[], None), "it is said where no note is left");
+        put(&d, IMAGE, "made again");
+        assert_eq!(look(End::Unbegun, &[]), None);
+    }
+
+    #[test]
+    fn names_in_words() {
+        assert_eq!([in_words(&["a"]), in_words(&["a", "b"]), in_words(&["a", "b", "c"])], ["a", "a and b", "a, b and c"]);
+        let bad = |kernel: &str, spare| Bad { kernel: kernel.into(), file: format!("/boot/{kernel}"), how: "", spare, now: true };
+        let text = |bad: &[&Bad], left: &[&str]| {
+            let v = note(bad, &[], &names(left));
+            format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap())
+        };
+        let (one, two, three) = (&bad("one", false), &bad("two", false), &bad("three", true));
+        let stay = "Please do not restart, switch off or hibernate before that is repaired.";
+        let worst = "This computer may not start again: The kernel";
+        assert_eq!(text(&[one, one, three], &[]), format!("{worst} one does not have all of the files to start with. {stay}"));
+        assert_eq!(text(&[one, two], &["a"]), format!("{worst}s one and two do not have all of the files to start with. {stay}"));
+        let calm =
+            "Some start-up files are not finished: The update could not finish /boot/three. This computer starts by itself without that.";
+        assert_eq!(text(&[three], &[]), calm);
+        assert_eq!(text(&[three], &["a"]), format!("An update was cut short: Some programs may be only half updated. {stay}"));
+    }
+
+    /// Package NAME 2-1 as pacman leaves it when it is killed while it unpacks it.
+    fn cut_in(d: &TempDir, name: &str) {
+        put(d, &format!("{LOCAL}/{name}-2-1/mtree"), "");
+    }
+
+    #[test]
+    fn a_half_unpacked_package_is_named_until_it_is_installed_again() {
+        let d = system();
+        let (root, path) = (d.p(""), d.p("problem.json"));
+        let look = |end| {
+            super::look(&root, end, &[], Some(&path));
+            said(&path)
+        };
+        assert_eq!((half(&root), look(End::Whole)), (vec![], None));
+        cut_in(&d, "lib32-mesa");
+        // `desc` is written first
+        put(&d, &format!("{LOCAL}/zlib-1:1.3-4/desc"), "%NAME%\nzlib\n");
+        let v = look(End::Whole).unwrap();
+        assert_eq!(v["title"], "This computer may not start again");
+        assert!(v["text"].as_str().unwrap().starts_with("An update was cut short in the middle of lib32-mesa and zlib. "), "{v}");
+        // a repair that was killed after it had taken one out
+        set_aside(&root, &names(&["zlib"])).unwrap();
+        assert_eq!(installed(&root), ["lib32-mesa", "linux-one", "linux-one-headers"]);
+        assert_eq!(look(End::Unbegun).unwrap(), v);
+        // pacman has installed them again
+        remove(&d, &format!("{LOCAL}/lib32-mesa-2-1"));
+        for name in ["lib32-mesa", "zlib"] {
+            put_in(&d, name);
+        }
+        assert_eq!(look(End::Whole), None);
+        assert!(!sh::exists(&at(&root, ASIDE)), "so that nobody misses zlib when it is removed one day");
+    }
+
+    #[test]
+    fn a_package_whose_entry_was_cut_short_is_half_there() {
+        let d = system();
+        let is_half = |desc: &str, files: Option<&str>| {
+            put(&d, &format!("{LOCAL}/zlib-1-1/desc"), desc);
+            let path = format!("{LOCAL}/zlib-1-1/files");
+            match files {
+                Some(text) => put(&d, &path, text),
+                None => remove(&d, &path),
+            }
+            half(&d.p("")) == ["zlib"]
+        };
+        let (desc, files) = ("%NAME%\nzlib\n\n%SIZE%\n9\n\n", "%FILES%\nusr/\nusr/lib/\nusr/lib/z\n\n");
+        assert!(!is_half(desc, Some(files)));
+        assert!(!is_half(desc, Some(&format!("{files}%BACKUP%\netc/z\t0\n\n"))));
+        // a full disk or a power cut in the middle of either, or before its first byte is on the disk
+        for cut in 0..files.len() {
+            assert!(is_half(desc, Some(&files[..cut])), "{:?}", &files[..cut]);
+        }
+        for cut in ["", "%NAME%\nzl", "%NAME%\nzlib\n"] {
+            assert!(is_half(cut, Some(files)), "{cut:?}");
+        }
+        assert!(is_half(desc, None));
+        // one that only needs others has no files and no size
+        assert!(!is_half("%NAME%\nzlib\n\n%DEPENDS%\na\n\n", Some("")));
+        assert!(!is_half("%NAME%\nzlib\n\n%DESC%\nsays %SIZE%\n\n", Some("")));
+    }
+
+    /// Package NAME 1-1 with FILES, installed at that second.
+    fn owns(d: &TempDir, name: &str, second: u32, files: &str) {
+        put(d, &format!("{LOCAL}/{name}-1-1/desc"), &format!("%NAME%\n{name}\n\n%INSTALLDATE%\n{second}\n\n"));
+        put(d, &format!("{LOCAL}/{name}-1-1/files"), &format!("%FILES%\n{files}\n\n%BACKUP%\netc/{name}\t0\n\n"));
+    }
+
+    #[test]
+    fn a_file_that_moved_to_another_package() {
+        let d = system();
+        owns(&d, "gcc-libs", 100, "usr/\nusr/lib/\nusr/lib/a\nusr/lib/b");
+        owns(&d, "libgcc", 200, "usr/\nusr/lib/\nusr/lib/a");
+        owns(&d, "zlib", 200, "usr/\nusr/lib/\nusr/lib/z");
+        assert_eq!(moved(&d.p("")), ["libgcc"]);
+        // both came in the same transaction
+        owns(&d, "gcc-libs", 200, "usr/\nusr/lib/\nusr/lib/a\nusr/lib/b");
+        assert!(moved(&d.p("")).is_empty());
+    }
+
+    /// What pacman does when it is run with ARGV and ends with CODE: with 0 it has installed what it was asked for.
+    fn installs(d: &TempDir, argv: &[&str], code: i32) -> i32 {
+        assert!(!sh::exists(&d.p(&PACMAN_LOCK[1..])), "pacman takes its lock itself");
+        // (the kernel stays the one it is)
+        for name in argv.iter().skip(2).filter(|n| code == 0 && !["--overwrite", "*", "linux-one"].contains(n)) {
+            for (_, folder) in entries(&d.p(""), LOCAL).into_iter().filter(|p| p.0 == **name) {
+                assert!(is_whole(&folder), "pacman refuses to install it again");
+                fs::remove_dir_all(folder).unwrap();
+            }
+            put_in(d, name);
+        }
+        code
+    }
+
+    /// `repair` with that PACMAN: its exit code and what pacman was asked.
+    fn repaired_by(d: &TempDir, pacman: &dyn Fn(&[&str]) -> i32, stopped: &dyn Fn() -> bool) -> (i32, Vec<String>) {
+        let known = || names(&["bash", "libgcc", "linux-one", "mesa", "mesa-old", "needed", "zlib"]);
+        repaired_with(d, pacman, stopped, &known, true)
+    }
+
+    /// The same with the packages KNOWN to the repositories, and the answer YES to whether to go on with new lists ("?" in what was
+    /// asked).
+    fn repaired_with(
+        d: &TempDir,
+        pacman: &dyn Fn(&[&str]) -> i32,
+        stopped: &dyn Fn() -> bool,
+        known: &dyn Fn() -> Vec<String>,
+        yes: bool,
+    ) -> (i32, Vec<String>) {
+        let (root, path) = (d.p(""), d.p("problem.json"));
+        let whole = noted(&path).is_empty() && moved(&root).is_empty() && look(&root, End::Unbegun, &[], None);
+        let asked = std::cell::RefCell::new(vec![]);
+        let run = |argv: &[&str], snapshot: bool| {
+            // one of a damaged system would be the one that `last-update` goes back to
+            assert_eq!(snapshot, whole || argv[1] == "-Sy", "{argv:?}");
+            asked.borrow_mut().push(argv[1..].join(" "));
+            pacman(argv)
+        };
+        let replaced = |new: &[&str]| if new.contains(&"mesa") { names(&["mesa-old"]) } else { vec![] };
+        let again = || {
+            asked.borrow_mut().push("?".into());
+            yes
+        };
+        let look = |end, targets: &[String]| look(&root, end, targets, Some(&path));
+        let lost = || fs::read_to_string(d.p("lost")).unwrap_or_default().lines().map(String::from).collect();
+        let told = std::cell::RefCell::new(String::new());
+        let say = |line: &str| *told.borrow_mut() += &format!("{line}\n");
+        let around = Around { known, replaced: &replaced, lost: &lost, run: &run, stopped, again: &again, look: &look, say: &say };
+        let code = repair(&root, &path, &around);
+        put(d, "/told", &told.take());
+        (code, asked.into_inner())
+    }
+
+    fn repaired(d: &TempDir, code: i32) -> (i32, Vec<String>) {
+        repaired_by(d, &|argv| installs(d, argv, code), &|| false)
+    }
+
+    /// The names of what is in the folder PATH.
+    fn there(d: &TempDir, path: &str) -> Vec<String> {
+        entries(&d.p(""), path).into_iter().map(|p| p.1.file_name().unwrap().to_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn the_repair_installs_again_what_was_left_undone() {
+        let d = system();
+        // nothing is known to be wrong
+        assert_eq!(repaired(&d, 0), (0, names(&["-Su"])));
+        remove(&d, IMAGE);
+        let (first, second) = ("-Su --overwrite * linux-one", "-Sy");
+        assert_eq!(repaired(&d, 1), (1, names(&[first, "?", second])), "without a network the lists stay");
+        // pacman ends with 0 also when no image could be made
+        assert_eq!(repaired_by(&d, &|_| 0, &|| false), (1, names(&[first])));
+        assert_eq!(said(&d.p("problem.json")).unwrap()["title"], "This computer may not start again");
+        put(&d, IMAGE, "made again");
+        // the packages whose hooks have not run, and then those that had not come; one of them comes with another. What is in no
+        // repository is left, but for one that the update replaced.
+        for name in ["bash", "mesa-old", "mine", "old"] {
+            put_in(&d, name); // (mesa takes the place of mesa-old: pacman would keep one that it is asked for)
+        }
+        put(&d, "/problem.json", r#"{"packages": ["bash", "linux-one", "mesa", "mesa-old", "mine", "needed", "old"]}"#);
+        let with_needed = |argv: &[&str]| {
+            if argv[1] == "-Su" {
+                put_in(&d, "needed");
+                remove(&d, &format!("{LOCAL}/old-1-1"));
+            }
+            installs(&d, argv, 0)
+        };
+        assert_eq!(repaired(&d, 1).0, 1);
+        let all = json!(["bash", "linux-one", "mesa", "mesa-old", "mine", "needed", "old"]);
+        assert_eq!(said(&d.p("problem.json")).unwrap()["packages"], all, "a repair that failed has done none of them");
+        let asks = names(&["-Su --overwrite * bash linux-one", "-S --overwrite * mesa"]);
+        assert_eq!(repaired_by(&d, &with_needed, &|| false), (1, asks));
+        assert_eq!(said(&d.p("problem.json")).unwrap()["packages"], json!(["mine"]));
+        // nobody is to install the one that was replaced
+        let by_hand = "Please install it again from where it came: pacman -U --overwrite '*' FILE\n";
+        let told = || fs::read_to_string(d.p("told")).unwrap();
+        assert!(told().ends_with(&format!("mine is in no repository. {by_hand}")) && !told().contains("old is"), "{}", told());
+        assert_eq!(repaired(&d, 0), (1, names(&["-Su"])), "and it is still named");
+        assert_eq!(told(), format!("mine is in no repository. {by_hand}"));
+    }
+
+    #[test]
+    fn a_package_that_was_lost_comes_back_as_it_was() {
+        // with those that are there: `-Su` would bring it for one that needs it, and it would go with that one
+        let d = system();
+        put_in(&d, "bash");
+        put(&d, "/problem.json", r#"{"packages": ["bash", "mesa", "zlib"]}"#);
+        put(&d, "/lost", "gone\nzlib\n");
+        assert_eq!(repaired(&d, 0), (0, names(&["-Su --overwrite * bash zlib", "-S --overwrite * mesa"])));
+        // one that the update replaces does not come back in the way of the new one, and is not missed
+        let d = system();
+        put(&d, "/problem.json", r#"{"packages": ["mesa", "mesa-old"]}"#);
+        put(&d, "/lost", "mesa-old\n");
+        assert_eq!(repaired(&d, 0), (0, names(&["-Su", "-S --overwrite * mesa"])));
+        assert_eq!(there(&d, LOCAL), ["linux-one-7.3-1", "linux-one-headers-7.3-1", "mesa-1-1"]);
+    }
+
+    #[test]
+    fn only_what_has_come_leaves_the_note() {
+        // "foo is in IgnorePkg. Install anyway?" no: pacman goes on without it, and ends with 0
+        let d = system();
+        let says_no = |argv: &[&str]| installs(&d, &argv.iter().filter(|a| **a != "zlib").copied().collect::<Vec<_>>(), 0);
+        for lost in ["", "zlib\n"] {
+            put(&d, "/problem.json", r#"{"packages": ["bash", "zlib"]}"#);
+            put(&d, "/lost", lost);
+            assert_eq!(repaired_by(&d, &says_no, &|| false).0, 1, "{lost}");
+            assert_eq!(noted(&d.p("problem.json")), ["zlib"], "{lost}");
+            remove(&d, &format!("{LOCAL}/bash-1-1"));
+        }
+        // half there again, or still: the same
+        let halves = |argv: &[&str]| {
+            let code = installs(&d, &argv.iter().filter(|a| **a != "zlib").copied().collect::<Vec<_>>(), 0);
+            cut_in(&d, "zlib");
+            code
+        };
+        assert_eq!(repaired_by(&d, &halves, &|| false).0, 1);
+        assert_eq!(noted(&d.p("problem.json")), ["zlib"]);
+        assert_eq!((repaired(&d, 0).0, said(&d.p("problem.json"))), (0, None));
+    }
+
+    #[test]
+    fn a_package_from_a_file_that_is_not_there_is_named_once() {
+        // `pacman -U one mine`, killed before `mine`: pacman does not know it, so no `pacman -R mine` could take it out of the note
+        let d = system();
+        put_in(&d, "own");
+        for lost in ["", "mine\n"] {
+            put(&d, "/lost", lost);
+            put(&d, "/problem.json", r#"{"packages": ["bash", "mine", "own"]}"#);
+            assert_eq!(repaired(&d, 1).0, 1);
+            assert_eq!(noted(&d.p("problem.json")), ["bash", "own"], "also when nothing else came");
+        }
+        assert_eq!(repaired(&d, 0).0, 1);
+        assert_eq!(noted(&d.p("problem.json")), ["own"], "that one is there, and its hooks have not run");
+        // without lists nobody knows whose they are
+        put(&d, "/problem.json", r#"{"packages": ["mine"]}"#);
+        assert_eq!(repaired_with(&d, &|_| 1, &|| false, &Vec::new, false).0, 1);
+        assert_eq!(noted(&d.p("problem.json")), ["mine"]);
+    }
+
+    #[test]
+    fn new_lists_are_fetched_when_the_old_ones_do_not_do() {
+        let d = system();
+        cut_in(&d, "zlib");
+        let fetched = std::cell::Cell::new(false);
+        let pacman = |argv: &[&str]| {
+            fetched.set(fetched.get() || argv[1] == "-Sy");
+            installs(&d, argv, i32::from(!fetched.get()))
+        };
+        let again = "-Su --overwrite * zlib";
+        let known = || names(&["bash", "zlib"]);
+        // pacman ends with 1 as well when a person says no to it
+        assert_eq!(repaired_with(&d, &pacman, &|| false, &known, false), (1, names(&[again, "?"])));
+        assert_eq!(repaired_by(&d, &pacman, &|| false), (0, names(&[again, "?", "-Sy", again])));
+        assert_eq!(there(&d, LOCAL), ["linux-one-7.3-1", "linux-one-headers-7.3-1", "zlib-1-1"]);
+        // What the first step has brought is not taken out again when the second one fails, whatever version it is.
+        put(&d, "/problem.json", r#"{"packages": ["mesa", "zlib"]}"#);
+        remove(&d, &format!("{LOCAL}/zlib-1-1"));
+        cut_in(&d, "zlib");
+        fetched.set(false);
+        let pacman = |argv: &[&str]| {
+            fetched.set(fetched.get() || argv[1] == "-Sy");
+            installs(&d, argv, i32::from(argv[1] == "-S" && !fetched.get()))
+        };
+        let asks = names(&[again, "-S --overwrite * mesa", "?", "-Sy", "-Su", "-S --overwrite * mesa"]);
+        assert_eq!(repaired_by(&d, &pacman, &|| false), (0, asks));
+        assert_eq!((there(&d, LOCAL).len(), there(&d, ASIDE)), (4, vec![]));
+        // or there are none: nothing to ask about
+        cut_in(&d, "bash");
+        fetched.set(false);
+        let known = || if fetched.get() { known() } else { vec![] };
+        assert_eq!(repaired_with(&d, &|_| 1, &|| false, &known, false), (1, names(&["-Sy"])), "no network");
+        assert_eq!((half(&d.p("")), there(&d, ASIDE)), (names(&["bash"]), vec![]), "which says nothing about the package");
+        put(&d, "/problem.json", r#"{"packages": ["mesa"]}"#);
+        remove(&d, &format!("{LOCAL}/bash-2-1"));
+        assert_eq!(repaired_with(&d, &|_| 1, &|| false, &known, false), (1, names(&["-Sy"])));
+        assert_eq!(noted(&d.p("problem.json")), ["mesa"], "and none of them has come");
+        remove(&d, "/problem.json");
+        cut_in(&d, "bash");
+        assert_eq!(repaired_with(&d, &pacman, &|| false, &known, false), (0, names(&["-Sy", "-Su --overwrite * bash"])));
+    }
+
+    #[test]
+    fn a_half_unpacked_package_leaves_the_database_for_the_repair() {
+        let d = system();
+        cut_in(&d, "zlib");
+        let all = ["linux-one-7.3-1", "linux-one-headers-7.3-1", "zlib-2-1"];
+        // not while another one is at it; a killed one's lock is no reason
+        put(&d, PACMAN_LOCK, "");
+        let open = fs::File::open(at(&d.p(""), PACMAN_LOCK)).unwrap();
+        assert_eq!(repaired(&d, 1), (1, vec![]));
+        drop(open);
+        let ask = "-Su --overwrite * zlib";
+        let fails = |_: &[&str]| {
+            assert_eq!((there(&d, LOCAL).len(), there(&d, ASIDE)), (2, names(&["zlib-2-1"])));
+            1
+        };
+        assert_eq!(repaired_by(&d, &fails, &|| false), (1, names(&[ask, "?", "-Sy"])));
+        assert_eq!(there(&d, LOCAL), all, "it did not come: as before");
+        // also when pacman was killed and has left its lock
+        let killed = |argv: &[&str]| {
+            assert!(!sh::exists(&at(&d.p(""), PACMAN_LOCK)), "{argv:?}");
+            put(&d, PACMAN_LOCK, "");
+            137
+        };
+        assert_eq!(repaired_by(&d, &killed, &|| false).0, 1);
+        assert_eq!(there(&d, LOCAL), all);
+        assert!(!sh::exists(&at(&d.p(""), ASIDE)));
+        // stopped: then pacman says that all is well, or not. While the lists are fetched too.
+        put(&d, "/problem.json", "{}");
+        for code in [0, 1] {
+            assert_eq!(repaired_by(&d, &|_| code, &|| true), (130, names(&[ask])));
+        }
+        let count = std::cell::Cell::new(0);
+        let later = || count.replace(count.get() + 1) > 0;
+        assert_eq!(repaired_by(&d, &|argv| i32::from(argv[1] != "-Sy"), &later), (130, names(&[ask, "?", "-Sy"])));
+        assert_eq!((there(&d, LOCAL).len(), said(&d.p("problem.json"))), (3, Some(json!({}))), "nobody looked");
+        put(&d, "/problem.json", r#"{"packages": ["mesa"]}"#);
+        assert_eq!(repaired_by(&d, &|_| 0, &|| true), (130, names(&[ask])), "and it does not go on to those that had not come");
+        remove(&d, "/problem.json");
+        // one that was killed had it out
+        set_aside(&d.p(""), &names(&["zlib"])).unwrap();
+        assert_eq!(repaired(&d, 0), (0, names(&[ask])));
+        assert_eq!(there(&d, LOCAL), ["linux-one-7.3-1", "linux-one-headers-7.3-1", "zlib-1-1"]);
+        assert!(!sh::exists(&at(&d.p(""), ASIDE)));
+        // one that a file moved to, also when no note tells of it
+        owns(&d, "gcc-libs", 100, "usr/lib/a");
+        owns(&d, "libgcc", 200, "usr/lib/a");
+        assert_eq!(repaired(&d, 0), (0, names(&["-Su --overwrite * libgcc"])));
+        // but not out when it would not come back
+        owns(&d, "mine", 300, "usr/lib/a");
+        let still = |_: &[&str]| {
+            assert_eq!((there(&d, ASIDE), there(&d, LOCAL).contains(&"mine-1-1".to_string())), (names(&["libgcc-1-1"]), true));
+            1
+        };
+        owns(&d, "libgcc", 200, "usr/lib/a");
+        assert_eq!(repaired_by(&d, &still, &|| false).0, 1);
+        for name in ["libgcc", "mine"] {
+            remove(&d, &format!("{LOCAL}/{name}-1-1"));
+        }
+        // a half unpacked one that is in no repository is left out, for a person to install it, and named until then
+        cut_in(&d, "mine");
+        for _ in 0..2 {
+            assert_eq!(repaired(&d, 0), (1, names(&["-Su"])));
+            assert_eq!((there(&d, ASIDE), half(&d.p(""))), (names(&["mine-2-1"]), names(&["mine"])));
+            let told = fs::read_to_string(d.p("told")).unwrap();
+            assert!(told.starts_with("mine is ") && told.ends_with(&format!("delete {}/mine-2-1\n", at(&d.p(""), ASIDE))), "{told}");
+        }
+        put_in(&d, "mine");
+        assert_eq!(repaired(&d, 0), (0, names(&["-Su"])));
+        assert!(!sh::exists(&at(&d.p(""), ASIDE)));
+    }
+}

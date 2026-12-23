@@ -124,6 +124,35 @@ fn it_says_what_is_coming_asks_once_and_says_when_it_is_done() {
     assert_eq!(s.run(), (0, vec![]));
 }
 
+/// An update left something unfinished: the next one would not repair that, and its snapshot would be one of the damaged system.
+#[test]
+fn nothing_is_installed_while_an_update_is_unfinished() {
+    let s = Session::new(ALPHA);
+    let mut c = Command::new("/usr/bin/bwrap");
+    c.args(["--dev-bind", "/", "/", "--tmpfs", "/run", "--ro-bind", &s.d.p("note"), "/run/labyrinth-update-problem.json"]);
+    let plain = s.command();
+    c.env_clear().envs(plain.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    if !Command::new("/usr/bin/bwrap").args(["--dev-bind", "/", "/", "/usr/bin/true"]).output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: bubblewrap cannot make a sandbox here");
+        return;
+    }
+    c.arg(plain.get_program());
+    let mut run = |note: &str| {
+        write(&s.d.p("note"), note);
+        let _ = std::fs::remove_file(s.d.p("said"));
+        let out = c.output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        read(&s.d.p("said"))
+    };
+    let said = run(r#"{"title": "This computer may not start again", "text": "It is not finished.", "command": "run0 this repair"}"#);
+    assert_eq!(said, "SAID This computer may not start again: It is not finished. In a terminal: run0 this repair\n");
+    assert_eq!(s.list(), ALPHA);
+    // a note about something spare holds nothing back
+    let said = run(r#"{"title": "Some start-up files are not finished", "text": "Spare.", "command": "c", "may_restart": true}"#);
+    assert!(said.contains(ASK) && said.contains("SAID Installed: Alpha is ready."), "{said}");
+    assert!(!s.list().contains("alpha"), "{}", s.list());
+}
+
 #[test]
 fn it_waits_on_while_the_update_replaces_systemctl() {
     let s = Session::new(ALPHA);

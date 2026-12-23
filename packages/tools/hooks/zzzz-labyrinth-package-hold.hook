@@ -1,0 +1,15 @@
+# The last hook of every transaction (its name comes after all others). By now the start-up images are built
+# (90-mkinitcpio-install.hook) and signed (zz-sbctl.hook): when one is missing the program says so, here and in a note for the
+# desktop (src/update_end.rs, docs/CONTRACTS.md). In pacman's log the hook shows that pacman came to its end: when it is not
+# there, labyrinth-package-hold@.service looks once pacman has ended.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Checking that every kernel can start...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-package-hold end hook

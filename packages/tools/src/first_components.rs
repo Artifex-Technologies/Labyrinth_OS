@@ -33,9 +33,11 @@ use crate::kernel_modules;
 use crate::package_hold::{self, Going};
 use crate::py::{self, Crash, Value, R};
 use crate::sh;
+use crate::update_end;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -288,18 +290,25 @@ pub fn set_up(path: &str, ids: &[String], user: &str) {
 /// pacman's LOCK removed when a power cut or a kill left it behind: no process has it open, as libalpm does for as long as it holds
 /// it, and pacman-db-upgrade, which only makes the file, is not running. Nothing could be installed or updated with it there.
 pub fn let_go_of(lock: &str) {
-    // as the kernel names it for the process that has it open, whatever link leads there
-    let Ok(real) = fs::canonicalize(lock) else { return };
-    let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
-    let holds = |p: fs::DirEntry| {
-        let files = fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten();
-        // (the kernel keeps 15 characters of a name)
-        fs::read(p.path().join("comm")).is_ok_and(|n| n == b"pacman-db-upgra\n")
-            || files.into_iter().any(|f| fs::read_link(f.path()).is_ok_and(|to| to == real))
-    };
-    if !processes.into_iter().any(holds) && fs::remove_file(lock).is_ok() {
+    let Ok(file) = fs::metadata(lock) else { return };
+    let mut processes = fs::read_dir("/proc").into_iter().flatten().flatten();
+    if !processes.any(|p| holds(&p.path(), &file, 0)) && fs::remove_file(lock).is_ok() {
         println!("removed {lock}, which a pacman that was ended left behind");
     }
+}
+
+/// Whether the process with the folder PROCESS in /proc has the file LOCK open, by whatever path (a chroot has another one for it, and
+/// a container has another file at the same one), or is the pacman-db-upgrade of UPGRADER, root: anybody can call a program that.
+fn holds(process: &Path, lock: &fs::Metadata, upgrader: u32) -> bool {
+    let is_it = |fd: &Path| {
+        // (only one that is called so is asked for more: that waits for ever on a network folder that does not answer)
+        let named = fs::read_link(fd).is_ok_and(|to| to.to_string_lossy().contains("db.lck"));
+        named && fs::metadata(fd).is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
+    };
+    // (the kernel keeps 15 characters of a name)
+    let upgrades =
+        fs::read(process.join("comm")).is_ok_and(|n| n == b"pacman-db-upgra\n") && fs::metadata(process).is_ok_and(|m| m.uid() == upgrader);
+    upgrades || fs::read_dir(process.join("fd")).into_iter().flatten().flatten().any(|f| is_it(&f.path()))
 }
 
 /// The system as `install` finds it: each is asked after the update, which may bring another list of components.
@@ -392,12 +401,19 @@ fn at_work() -> bool {
     !(says("ActiveState=inactive") || says("ActiveState=failed")) || said.lines().any(|l| l.starts_with("Job=") && l != "Job=")
 }
 
-/// Said at the end when the update replaced the running kernel (kernel_modules.rs).
+/// Said at the end: what the update left unfinished (update_end.rs), and that it replaced the running kernel (kernel_modules.rs).
 fn restart_wanted() -> R<()> {
-    if sh::exists(kernel_modules::REPLACED) {
-        notify("Please restart the computer when it suits you", "The update brought a new kernel.")?;
+    for (title, body) in about_a_restart(update_end::PROBLEM, sh::exists(kernel_modules::REPLACED)) {
+        notify(&title, &body)?;
     }
     Ok(())
+}
+
+/// What to say, title and text each, after an update that left the note at PATH, or none, and that REPLACED the running kernel or
+/// not. Nobody is asked to restart when the note is a reason against it.
+fn about_a_restart(path: &str, replaced: bool) -> Vec<(String, String)> {
+    let restart = ("Please restart the computer when it suits you".into(), "The update brought a new kernel.".into());
+    update_end::words(path).into_iter().chain((replaced && update_end::may_restart(path)).then_some(restart)).collect()
 }
 
 /// Whether LOG, labyrinth-apps' output under the program of before LAB-197, shows the component NAME set up with all of COMMANDS:
@@ -544,6 +560,11 @@ fn session() -> R<i32> {
             return Ok(0); // failed earlier in this session: not again until the next login (no password box at every reconnect)
         }
         settle();
+        // Another update would not repair that, and the snapshot from before it would be one of the damaged system.
+        if !update_end::may_restart(update_end::PROBLEM) {
+            restart_wanted()?;
+            return Ok(0);
+        }
         if tries(&list) >= TRIES {
             return let_go(&list, &missing, &open, &m, "");
         }
@@ -658,7 +679,27 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{script, TempDir};
+    use crate::testutil::TempDir;
+
+    #[test]
+    fn an_update_left_unfinished_is_no_time_for_a_restart() {
+        let d = TempDir::new();
+        let path = d.p("problem.json");
+        let titles = |replaced| about_a_restart(&path, replaced).into_iter().map(|s| s.0).collect::<Vec<_>>();
+        let restart = "Please restart the computer when it suits you";
+        assert_eq!((titles(false), titles(true)), (vec![], vec![restart.to_string()]));
+        let (serious, mild) = (
+            r#"{"title": "Not now", "text": "t", "command": "c"}"#,
+            r#"{"title": "Spare", "text": "t", "command": "c", "may_restart": true}"#,
+        );
+        std::fs::write(&path, serious).unwrap();
+        assert_eq!((titles(false), titles(true)), (vec!["Not now".to_string()], vec!["Not now".to_string()]));
+        std::fs::write(&path, mild).unwrap();
+        assert_eq!((titles(false), titles(true)), (vec!["Spare".to_string()], vec!["Spare".to_string(), restart.to_string()]));
+        // one that cannot be read may be a serious one
+        std::fs::write(&path, "{").unwrap();
+        assert!(titles(true).is_empty());
+    }
 
     /// tests/test_install_system.py's test_the_first_login_list_is_only_the_new_users, carried over.
     #[test]
@@ -840,18 +881,23 @@ mod tests {
         std::os::unix::fs::symlink(d.p(""), d.p("var/pacman")).unwrap();
         let_go_of(&d.p("var/pacman/db.lck"));
         assert!(sh::exists(&lock));
-        drop(held);
-        // pacman-db-upgrade makes the file and does not keep it open
-        script(&d.p("pacman-db-upgrade"), "read -r _");
-        let mut upgrade = Command::new(d.p("pacman-db-upgrade")).stdin(Stdio::piped()).spawn().unwrap();
-        let name = format!("/proc/{}/comm", upgrade.id());
-        while fs::read_to_string(&name).unwrap() != "pacman-db-upgra\n" {
-            std::thread::sleep(Duration::from_millis(5));
+        // the same file by another path is the same lock, and another file of that name is another system's
+        let (here, me) = (Path::new("/proc/self"), py::geteuid());
+        fs::create_dir(d.p("chroot")).unwrap();
+        fs::hard_link(&lock, d.p("chroot/db.lck")).unwrap();
+        fs::write(d.p("var/db.lck"), "").unwrap();
+        for (path, its) in [("chroot/db.lck", true), ("var/db.lck", false)] {
+            assert_eq!(holds(here, &fs::metadata(d.p(path)).unwrap(), 0), its, "{path}");
         }
-        let_go_of(&lock);
-        assert!(sh::exists(&lock));
-        upgrade.kill().unwrap();
-        upgrade.wait().unwrap();
+        drop(held);
+        let file = fs::metadata(&lock).unwrap();
+        assert!(!holds(here, &file, 0));
+        // pacman-db-upgrade makes the file and does not keep it open (none is started here: every other test's locks would be its);
+        // a program that somebody else calls so is none
+        for (name, upgrader, its) in [("pacman-db-upgra\n", me, true), ("pacman-db-upgra\n", me + 1, false), ("pacman\n", me, false)] {
+            fs::write(d.p("comm"), name).unwrap();
+            assert_eq!(holds(Path::new(&d.p("")), &file, upgrader), its, "{name} {upgrader}");
+        }
         let_go_of(&lock);
         assert!(!sh::exists(&lock));
         let_go_of(&lock);

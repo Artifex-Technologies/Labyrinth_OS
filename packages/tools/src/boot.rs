@@ -14,6 +14,7 @@
 //! partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again (`write_loader_conf`); a word for
 //! the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
+pub mod initramfs;
 pub mod pe;
 
 use crate::sh;

@@ -13,6 +13,9 @@ last-update takes the newest snapshot that says it is from before an update of t
 its own since then does not count. A description that is cut off too early to tell counts as well. Without one it takes the newest
 from before any change of the packages. It says which one it is, and how sure that is, before it asks.
 
+A snapshot can miss a file that its system needs to start: one from the middle of an update that was cut short does. That is said
+before the question and at the end, as far as it can be seen (not what lies on a boot partition of its own).
+
 A rollback or an undo refuses while the system is hibernated: changing its files then would damage the file system when it
 comes back. Start the computer once and shut it down first, or discard the image; what was open and not saved is then lost.
 

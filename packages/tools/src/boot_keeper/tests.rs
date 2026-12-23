@@ -899,7 +899,8 @@ fn the_device_of_the_root() {
 
 /// Whether a restart could start something else than the system itself, with the firmware holding VARS (name, value).
 fn else_with(vars: &[(&str, &str)]) -> bool {
-    starts_something_else("labyrinth", &|name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| efi_variable(v)))
+    let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| efi_variable(v));
+    starts_something_else("labyrinth", &chosen(&var))
 }
 
 #[test]
