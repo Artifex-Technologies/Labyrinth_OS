@@ -11,7 +11,7 @@
 # kernel image presets, and no package transaction while a rollback waits for the restart; run by snapper as its plugin, a path
 # unit and two pacman hooks), and labyrinth-kernel-modules (the running kernel's modules kept until the restart when an update
 # replaces that kernel; run by four pacman hooks and a system unit), and labyrinth-package-hold (no restart, shutdown or sleep while
-# pacman changes packages; run by a pacman hook and a system unit), and labyrinth-etc-refresh (files in /etc that the image wrote over
+# pacman changes packages, and whether the kernels can start afterwards; two pacman hooks and a system unit), and labyrinth-etc-refresh (files in /etc that the image wrote over
 # another package's and nobody changed, brought up to date; run by a pacman hook). Their units come with them, and labyrinth-boot-menu.service
 # (systemd-boot's one-shot timeout removed by each start that reaches the login screen, so the next start hides the menu as
 # loader.conf says; labyrinth-install-bootfinish enables it; the unit that sets that timeout to 2 s early in every start is
@@ -129,6 +129,7 @@ package() {
   install -Dm644 "$_src/hooks/80-labyrinth-uki-preset.hook" "$pkgdir/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook"
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
   install -Dm644 "$_src/hooks/01-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook"
+  install -Dm644 "$_src/hooks/zzzz-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook"
   for h in 15-labyrinth-kernel-modules-save.hook 15-labyrinth-kernel-modules-restore.hook 65-labyrinth-kernel-modules-index.hook \
            zzz-labyrinth-kernel-modules-sign.hook; do
     install -Dm644 "$_src/hooks/$h" "$pkgdir/usr/share/libalpm/hooks/$h"

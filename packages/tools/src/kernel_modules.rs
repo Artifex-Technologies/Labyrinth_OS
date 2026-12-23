@@ -24,8 +24,8 @@
 //! kernel-modules-hook (10, where it is installed: it puts the whole old folder back, and nothing is left to do here) and
 //! before systemd's (30 to 36), which start services again and load the modules that packages name. kmod's hook (60) then
 //! clears the index files out of the folder a kernel's package left, so `index` (65) links them there again, before DKMS (70),
-//! the presets (80), mkinitcpio (90) and snap-pac's second snapshot (zz). `sign` (zzz) is the last of all: once it has run, the
-//! new kernel's start-up images are built and signed, and the computer can be restarted.
+//! the presets (80), mkinitcpio (90) and snap-pac's second snapshot (zz). `sign` (zzz) comes after those: once it has run, the
+//! new kernel's start-up images are built and signed. Whether they are all there is seen after it (update_end.rs).
 //!
 //! A transaction that fails or is cut short runs no hook after it. What was put aside then stays (`ASIDE`; `UNFINISHED` while
 //! it is made, so it is always the whole set, and it is never made again from a folder that has lost files) for the next
@@ -58,7 +58,7 @@ pub const DOC: &str = include_str!("doc/labyrinth-kernel-modules.txt");
 const PROG: &str = "labyrinth-kernel-modules";
 
 /// The kernels' folders, one for each version.
-const MODULES: &str = "/usr/lib/modules";
+pub const MODULES: &str = "/usr/lib/modules";
 /// What is kept of a version, in its folder.
 const KEPT: &str = "labyrinth-kept";
 /// In a folder this program made: the start of the computer (its boot ID) it was made in, and the version, a line each. A `KEPT`
@@ -423,7 +423,7 @@ fn touches(paths: &[u8], version: &OsStr) -> bool {
 
 /// Whether this program sees the system that runs, not one in a chroot, whose kernel does not run: the first process has the
 /// same root. Without /proc it is a chroot; a sandbox that hides that process is not.
-fn running_system() -> bool {
+pub fn running_system() -> bool {
     let id = |p: &str| fs::metadata(p).map(|m| (m.dev(), m.ino()));
     same_system(id("/proc/1/root/"), id("/"))
 }
@@ -437,7 +437,7 @@ fn same_system(first: io::Result<(u64, u64)>, own: io::Result<(u64, u64)>) -> bo
 }
 
 /// Whether PATH is on an overlay, where a link first copies the file into its upper layer (in memory).
-fn on_overlay(path: &str) -> bool {
+pub fn on_overlay(path: &str) -> bool {
     let Ok(c) = CString::new(path) else { return false };
     let mut s: libc::statfs = unsafe { std::mem::zeroed() };
     unsafe { libc::statfs(c.as_ptr(), &mut s) == 0 && s.f_type == libc::OVERLAYFS_SUPER_MAGIC }

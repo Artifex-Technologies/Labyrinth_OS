@@ -125,6 +125,18 @@ pub fn signed_file(path: &str) -> bool {
     fs::File::open(path).and_then(|f| f.take(HEADERS_MAX).read_to_end(&mut head)).is_ok() && signed(&head)
 }
 
+/// Whether the PE program at PATH has all that its headers name: one whose writing was cut short ends before.
+pub fn whole(path: &str) -> bool {
+    let read = || -> io::Result<(Vec<u8>, u64)> {
+        let f = fs::File::open(path)?;
+        let (mut head, len) = (vec![], f.metadata()?.len());
+        f.take(HEADERS_MAX).read_to_end(&mut head)?;
+        Ok((head, len))
+    };
+    let Ok((head, len)) = read() else { return false };
+    headers(&head).is_ok_and(|all| all.iter().all(|h| u64::from(h.3) + u64::from(h.4) <= len))
+}
+
 /// Section NAME of the PE program at PATH as the firmware loads it: its virtual size, at most its raw size (a virtual size of
 /// 0 is the raw size).
 pub fn section(path: &str, name: &str) -> Result<Vec<u8>, String> {
@@ -243,6 +255,17 @@ fn unsigned(head: &mut [u8]) {
     {
         head[entry..entry + 8].fill(0);
     }
+}
+
+/// Whether FILE is the program ORIGINAL, or that program signed since: a signature comes after its end.
+pub fn same_or_signed(original: &[u8], file: &[u8]) -> bool {
+    if file.len() <= original.len() {
+        return file == original;
+    }
+    let (mut a, mut b) = (original.to_vec(), file[..original.len()].to_vec());
+    unsigned(&mut a);
+    unsigned(&mut b);
+    a == b
 }
 
 /// Whether the file at PATH holds what `write` writes for STUB and SECTIONS, signed since or not: the stub with the headers
@@ -523,8 +546,14 @@ pub mod tests {
         put_u32(&mut zero, h + 8, 0);
         fs::write(&p, &zero).unwrap();
         assert_eq!(super::section(&p, ".cmdline").unwrap().len(), 0x200);
+        // (one cut short may have the kernel, and not the image behind it)
+        assert!(whole(&p));
         fs::write(&p, &b[..0x800 + 4]).unwrap();
         assert!(super::section(&p, ".cmdline").unwrap_err().contains("its .cmdline section"), "cut short");
+        assert!(super::section(&p, ".text").is_ok() && !whole(&p) && !whole(&t.p("missing.efi")));
+        let last = uki(&[(".linux", Source::Bytes(vec![9; 0x10]))]);
+        fs::write(&p, &last[..last.len() - 1]).unwrap();
+        assert!(!whole(&p), "its start is there");
         fs::write(&p, b"not a program").unwrap();
         assert!(super::section(&p, ".cmdline").unwrap_err().contains("no MZ"));
         assert!(super::section(&t.p("missing.efi"), ".cmdline").is_err());

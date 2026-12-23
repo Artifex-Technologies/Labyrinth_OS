@@ -687,18 +687,28 @@ pub fn efi_string(raw: &[u8]) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
+/// The variables of these with an entry that systemd-boot starts before loader.conf's default: set in the firmware
+/// (LoaderEntryDefault, from the menu's `d` key or `bootctl set-default`; LoaderEntryPreferred, from `bootctl set-preferred`), or
+/// started last, which systemd-boot keeps only for `@saved` (LoaderEntryLastBooted, before every other default).
+const CHOSEN: [&str; 3] = ["LoaderEntryDefault", "LoaderEntryPreferred", "LoaderEntryLastBooted"];
+
+/// The entries that VAR, which reads one of systemd-boot's variables by its name, gives for `CHOSEN`, in small letters: systemd-boot
+/// compares their names without case.
+fn chosen(var: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+    CHOSEN.into_iter().filter_map(|name| Some(efi_string(&var(name)?)?.to_ascii_lowercase())).collect()
+}
+
+/// The same from the firmware of the computer whose system is at ROOT.
+pub fn chosen_at(root: &str) -> Vec<String> {
+    chosen(&|name| fs::read(at(root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok())
+}
+
 /// Whether the next start could be something else than the system with this ID: an older version again, which the guard would
-/// restart for ever, or another system on the computer. VAR reads one of systemd-boot's variables by its name. The default set in
-/// the firmware (LoaderEntryDefault, from the menu's `d` key or `bootctl set-default`; LoaderEntryPreferred, from `bootctl
-/// set-preferred`), or the entry started last, which systemd-boot keeps only for `@saved` (LoaderEntryLastBooted, before every
-/// other default), is not one of the system's own unified kernel images (ID-*.efi). Without any of them loader.conf's default
-/// starts. Entry names compare without case, as systemd-boot's.
-pub fn starts_something_else(id: &str, var: &dyn Fn(&str) -> Option<Vec<u8>>) -> bool {
-    let ours = |e: String| e.strip_prefix(id).is_some_and(|rest| rest.starts_with('-') && rest.ends_with(".efi"));
-    ["LoaderEntryDefault", "LoaderEntryPreferred", "LoaderEntryLastBooted"]
-        .into_iter()
-        .filter_map(|name| efi_string(&var(name)?))
-        .any(|e| !ours(e.to_ascii_lowercase()))
+/// restart for ever, or another system on the computer. One of the CHOSEN entries is not one of the system's own unified kernel images
+/// (ID-*.efi). Without any of them loader.conf's default starts.
+pub fn starts_something_else(id: &str, chosen: &[String]) -> bool {
+    let ours = |e: &String| e.strip_prefix(id).is_some_and(|rest| rest.starts_with('-') && rest.ends_with(".efi"));
+    !chosen.iter().all(ours)
 }
 
 /// How long the guard waits for the disk of a swap area that is not there yet
@@ -729,10 +739,8 @@ impl Guard<'_> {
     /// The next start pointed at the system itself when it could be something else (`starts_something_else`), one firmware variable
     /// for that start alone. False: it could be something else, and that did not work.
     fn system_next(&mut self) -> bool {
-        let root = self.root.clone();
-        let var = |name: &str| fs::read(at(&root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok();
-        let Ok(id) = boot::os_id(&root) else { return false };
-        !starts_something_else(&id, &var) || (self.run)(&["bootctl", "set-oneshot", &format!("{id}-*.efi")]) == 0
+        let Ok(id) = boot::os_id(&self.root) else { return false };
+        !starts_something_else(&id, &chosen_at(&self.root)) || (self.run)(&["bootctl", "set-oneshot", &format!("{id}-*.efi")]) == 0
     }
 
     pub fn guard(&mut self) {

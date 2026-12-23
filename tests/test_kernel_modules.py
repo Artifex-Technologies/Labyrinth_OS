@@ -24,6 +24,7 @@ SAVE = "15-labyrinth-kernel-modules-save.hook"
 RESTORE = "15-labyrinth-kernel-modules-restore.hook"
 INDEX = "65-labyrinth-kernel-modules-index.hook"
 SIGN = "zzz-labyrinth-kernel-modules-sign.hook"
+LAST = "zzzz-labyrinth-package-hold.hook"
 HOOKS = {SAVE: ("PreTransaction", "save"), RESTORE: ("PostTransaction", "restore"), INDEX: ("PostTransaction", "index"),
          SIGN: ("PostTransaction", "sign")}
 STOCK = Path("/usr/share/libalpm/hooks")
@@ -31,7 +32,7 @@ STOCK = Path("/usr/share/libalpm/hooks")
 BEFORE = ["05-snap-pac-pre.hook", SAVE, "70-dkms-upgrade.hook", "71-dkms-remove.hook"]
 AFTER = ["10-linux-modules-post.hook", RESTORE, "35-systemd-enqueue-marked.hook", "36-systemd-modules-load.hook",
          "60-depmod.hook", INDEX, "70-dkms-install.hook", "80-labyrinth-uki-preset.hook", "90-mkinitcpio-install.hook",
-         "zz-sbctl.hook", "zz-snap-pac-post.hook", SIGN]
+         "zz-sbctl.hook", "zz-snap-pac-post.hook", SIGN, LAST]
 
 
 def lines(text):
@@ -70,7 +71,8 @@ class TheHooks(unittest.TestCase):
                 else:
                     self.assertNotIn("labyrinth", name)
         if STOCK.exists():
-            self.assertEqual(max([SIGN, *(h.name for h in STOCK.glob("*.hook"))]), SIGN, "the sign is the last hook's work")
+            names = sorted({SIGN, LAST, *(h.name for h in STOCK.glob("*.hook"))})
+            self.assertEqual(names[-2:], [SIGN, LAST], "the sign comes after all but the look at how it ended")
 
 
 class TheUnit(unittest.TestCase):

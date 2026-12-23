@@ -37,6 +37,7 @@
 //!   small            labyrinth-claude-code, labyrinth-install, labyrinth-notify-activate
 //!   os_release       labyrinth-os-release          the system version in /etc/os-release (from the package's scriptlet)
 //!   package_hold     labyrinth-package-hold        no restart, shutdown or sleep while pacman changes packages (hook, service)
+//!   update_end       (labyrinth-package-hold's)     whether the installed kernels can start and pacman came to its end
 //!   etc_refresh      labyrinth-etc-refresh         files in /etc that our image wrote over another package's, brought up to date (hook)
 //!   bt_privacy       labyrinth-bluetooth-privacy   Bluetooth address privacy on in BlueZ's main.conf (scriptlet and hook)
 //!   fwupd_secure_boot labyrinth-fwupd-secure-boot  fwupd's EFI program signed with the Secure Boot keys (pacman hooks)
@@ -94,6 +95,7 @@ pub mod security_setting;
 pub mod selfcheck;
 pub mod sh;
 pub mod small;
+pub mod update_end;
 
 #[cfg(test)]
 pub mod testutil;

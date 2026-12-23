@@ -87,6 +87,15 @@ pub fn status<S: AsRef<OsStr>>(argv: &[S]) -> i32 {
     run(argv, Io::Inherit, Io::Inherit)
 }
 
+/// `status` with ENV set for it.
+pub fn status_with<S: AsRef<OsStr>>(argv: &[S], env: &[(&str, &str)]) -> i32 {
+    let _ = io::stdout().flush();
+    match command(argv).envs(env.iter().copied()).status() {
+        Ok(st) => code_of(st),
+        Err(e) => not_started(argv[0].as_ref(), &e, Io::Inherit),
+    }
+}
+
 /// `cmd >/dev/null 2>&1`: did it succeed?
 pub fn quiet<S: AsRef<OsStr>>(argv: &[S]) -> bool {
     run(argv, Io::Null, Io::Null) == 0

@@ -19,6 +19,22 @@ changes in it is gone at the next start. To keep it, start normally and run `run
 there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
 is read-only.
 
+## When an update was cut short
+
+pacman was killed in the middle of an update, or a kernel's start-up image could not be made, and the computer still runs:
+do not restart it, and do not let it hibernate. `/run/labyrinth-update-problem.json` says what is wrong, as far as it was
+noticed ([CONTRACTS.md](CONTRACTS.md), "How it ended", has what is looked at). When it says that the computer starts by
+itself all the same, only a fallback image or a second kernel is unfinished, and a restart is fine. This installs the
+packages again and makes their images:
+
+    run0 labyrinth-package-hold repair
+
+Another update does not do that: pacman takes a package that is only half there for installed, and leaves it out. The
+command helps after a restart too, as long as the computer still starts: with a package that is half there and with a kernel
+that misses something. Which other packages were cut short is not known any more by then, so run it before. When pacman
+stops all the same, or the computer no longer starts, roll back to the snapshot from before the update: with `run0
+labyrinth-rollback last-update`, or from the stick (below); on GRUB an older version from the boot menu can do that too.
+
 ## The stick
 
 The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md#1-flash-the-usb-stick-on-windows) says. Start it through UEFI

@@ -56,6 +56,7 @@
 use crate::boot::{self, at, Loader};
 use crate::hibernation::{self, Found, Looked};
 use crate::sh::{self, Io};
+use crate::update_end::{self, End, PROBLEM};
 use std::fs;
 use std::io::Write;
 
@@ -126,6 +127,10 @@ trait Ops {
     fn keeper(&mut self, root: &str) -> i32;
     /// Package transactions made to wait for the restart when the running system is SET_ASIDE (`waiting`): whether they do.
     fn hold(&mut self, next: &str, set_aside: &str, what: &str) -> bool;
+    /// What the system at ROOT misses to start (`update_end::misses`), with TOP for its log.
+    fn misses(&self, root: &str, top: &str) -> Vec<String>;
+    /// The note that an update left (`problem`), after a switch to NEXT, WELL when that one can start.
+    fn problem(&mut self, next: &str, set_aside: &str, well: bool) -> Option<bool>;
     /// Whether a Ctrl+C, a closed terminal or a kill came since the "yes" (`sh::catch_signals`).
     fn interrupted(&self) -> bool;
     /// A line in the log (on @log, so it survives the rollback) and the journal.
@@ -794,6 +799,14 @@ impl Ops for Real {
         sh::status(&["arch-chroot", root, "labyrinth-boot-keeper", "sync"])
     }
 
+    fn misses(&self, root: &str, top: &str) -> Vec<String> {
+        update_end::misses(root, &format!("{top}/@log/pacman.log"))
+    }
+
+    fn problem(&mut self, next: &str, set_aside: &str, well: bool) -> Option<bool> {
+        problem(PROBLEM, "/", next, set_aside, well, &|| update_end::look("", End::Unbegun, &[], Some(PROBLEM)))
+    }
+
     fn hold(&mut self, next: &str, set_aside: &str, what: &str) -> bool {
         waiting(PENDING, "/", next, set_aside, what)
     }
@@ -1074,14 +1087,46 @@ fn switch_grub(st: &mut St, next: &str, aside: &str, now: &Now) -> Res<()> {
     switch(st, next, aside, now, &|| ())
 }
 
+/// Whether A and B are the same subvolume: btrfs gives each its own device number, whatever the mount it is seen through.
+fn same(a: &str, b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
+/// The note that this computer may not start again (update_end.rs) is about the system that runs, its root at RUNNING. When that
+/// is set aside (as SET_ASIDE, or by a rollback before this one, on the same btrfs) and the next one can start (WELL), the restart is
+/// right now: the note, at PATH, is put away, and until then nobody writes one. When an undo puts that system back as NEXT, the note
+/// is back, and LOOK looks at the system anew: Some says so, and whether it can start.
+fn problem(path: &str, running: &str, next: &str, set_aside: &str, well: bool, look: &dyn Fn() -> bool) -> Option<bool> {
+    let away = update_end::put_away(path);
+    let beside = std::path::Path::new(set_aside).parent().and_then(|top| fs::read_dir(top).ok());
+    if same(running, next) {
+        let had_one = fs::metadata(&away).is_ok_and(|m| m.len() > 0);
+        let _ = if had_one { fs::rename(&away, path) } else { sh::rm_f(&away) };
+        return Some(look());
+    }
+    if well && beside.into_iter().flatten().flatten().any(|e| same(running, &e.path().to_string_lossy())) {
+        // (one that is put away already stays)
+        if fs::rename(path, &away).is_err() && !sh::exists(&away) {
+            let _ = fs::write(&away, "");
+        }
+    }
+    None
+}
+
+/// What the end of a rollback or an undo says when the system that starts next MISSES something; OR what else can be done.
+fn beware(misses: &[String], or: &str) -> String {
+    format!(
+        "Done, but that system may not start either. {}. Please do not restart. Take another snapshot (labyrinth-rollback list){or}.",
+        misses.join("; ")
+    )
+}
+
 /// After a rollback or an undo on systemd-boot: the mark that the restart is awaited (`PENDING`, at MARK), saying WHAT, written
 /// when the system running (its root at RUNNING) is the one set aside (SET_ASIDE), removed when it is the system that starts
 /// next (NEXT: an undo put it back), and left as it is when it is neither (the rescue stick, a system on another disk). Whether
 /// the running system now waits for the restart.
 fn waiting(mark: &str, running: &str, next: &str, set_aside: &str, what: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    // the same subvolume: btrfs gives each its own device number, whatever the mount it is seen through
-    let same = |a: &str, b: &str| matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino());
     if same(running, next) {
         let _ = sh::rm_f(mark);
         return false;
@@ -1335,6 +1380,9 @@ fn rollback(st: &mut St) -> Res<()> {
         say(&step);
     }
     say("Your home folder, /var/cache and /var/log are not touched. 'labyrinth-rollback undo' reverses this.");
+    for miss in st.ops.misses(&snap, &top) {
+        say(&format!("This snapshot may not start. {miss}. An older one may be better: labyrinth-rollback list"));
+    }
     if st.dry {
         say("Dry run: nothing was changed.");
         return Ok(());
@@ -1360,6 +1408,9 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
         mark(st, Some(&format!("from {from} at {at_now}; previous system: {kept}\n")));
     }
     let files = rolled?;
+    let misses = st.ops.misses(&format!("{top}/@"), &top);
+    let well = st.unfinished.is_none() && misses.is_empty();
+    st.ops.problem(&format!("{top}/@"), &format!("{top}/{kept}"), well);
     let wait = sd && {
         keeper_sync(st);
         let what = format!("the rollback to snapshot {n} on {} at {at_now}", st.device);
@@ -1370,11 +1421,15 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
         return die(&why);
     }
     st.ops.note(&format!("rollback to snapshot {n} done"));
-    let mut done = vec![format!("Done. Restart to start the system as it was in snapshot {n}.")];
+    let mut done = vec![if well {
+        format!("Done. Restart to start the system as it was in snapshot {n}.")
+    } else {
+        beware(&misses, ", or go back: labyrinth-rollback undo")
+    }];
     if let Some(files) = files {
         done.push(format!("Its boot files: {files}; the ones they replaced are kept in {}/{kept}.", boot::ROLLBACK));
     }
-    if wait {
+    if wait && well {
         done.push(RESTART_FIRST.into());
     }
     done.push(deletable(kept, st.ops.is_subvol(&format!("{top}/{kept}/{SWAP}"))));
@@ -1452,6 +1507,9 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
     st.ops.note(&format!("undo: {name} becomes the system again; the current one is kept as {aside}"));
     let files = put_last(st, name, aside, sd)?;
     mark(st, None);
+    let misses = st.ops.misses(&format!("{top}/@"), &top);
+    let well = st.unfinished.is_none() && misses.is_empty();
+    let runs = st.ops.problem(&format!("{top}/@"), &format!("{top}/{aside}"), well);
     let wait = sd && {
         keeper_sync(st);
         let what = format!("the undo on {} at {}, which puts back {name}", st.device, sh::date("%Y-%m-%d %H:%M:%S"));
@@ -1462,11 +1520,17 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
         return die(&why);
     }
     st.ops.note("undo done");
-    let mut done = vec!["Done. Restart to start the system that was set aside.".to_string()];
+    let first = match runs {
+        None if !well => beware(&misses, ""),
+        None => "Done. Restart to start the system that was set aside.".to_string(),
+        Some(true) => "Done. That is the system that runs now, so no restart is needed.".into(),
+        Some(false) => format!("Done. That is the system that runs now. Do not restart before it is repaired: {}", update_end::command()),
+    };
+    let mut done = vec![first];
     if let Some(files) = files {
         done.push(format!("Its boot files: {files}; the ones they replaced are kept in {}/{aside}.", boot::ROLLBACK));
     }
-    if wait {
+    if wait && well {
         done.push(RESTART_FIRST.into());
     }
     Ok(done)
@@ -1788,6 +1852,10 @@ mod tests {
         asked: Cell<usize>,
         mounted: Option<fs::File>,
         hibernated: Looked,
+        /// what `problem` says
+        runs: Option<bool>,
+        /// what `misses` says
+        misses: Vec<String>,
         seen: Rc<Seen>,
     }
 
@@ -1884,6 +1952,16 @@ mod tests {
         fn keeper(&mut self, _root: &str) -> i32 {
             self.log("keeper".into());
             0
+        }
+
+        fn misses(&self, _root: &str, _top: &str) -> Vec<String> {
+            self.misses.clone()
+        }
+
+        fn problem(&mut self, next: &str, set_aside: &str, well: bool) -> Option<bool> {
+            assert!(self.is_subvol(next) && self.is_subvol(set_aside), "{next} {set_aside}");
+            self.log(format!("note about an update, {}", if well { "it is well" } else { "half changed" }));
+            self.runs
         }
 
         fn hold(&mut self, _next: &str, _set_aside: &str, what: &str) -> bool {
@@ -2292,7 +2370,8 @@ mod tests {
     fn after_the_switch(seen: &Seen) -> Vec<String> {
         let log = seen.log.borrow();
         let first = |l: &String| l.split(" on /dev/test").next().unwrap().to_string();
-        log.iter().filter(|l| *l == "keeper" || l.starts_with("hold ") || l.ends_with(" done")).map(first).collect()
+        let step = |l: &&String| *l == "keeper" || ["hold ", "note about"].iter().any(|s| l.starts_with(s)) || l.ends_with(" done");
+        log.iter().filter(step).map(first).collect()
     }
 
     #[test]
@@ -2304,14 +2383,39 @@ mod tests {
         assert_eq!(done[0], "Done. Restart to start the system as it was in snapshot 1.");
         assert!(done[1].ends_with(&format!("are kept in /boot/rollback/{KEPT}.")) && done[2] == RESTART_FIRST, "{done:?}");
         assert!(fs::read_to_string(&note).unwrap().starts_with("from snapshot 1 (then, update) at "));
-        assert_eq!(after_the_switch(&seen), ["keeper", "hold the rollback to snapshot 1", "note rollback to snapshot 1 done"]);
+        let well = "note about an update, it is well";
+        assert_eq!(after_the_switch(&seen), [well, "keeper", "hold the rollback to snapshot 1", "note rollback to snapshot 1 done"]);
         unmount_root(&mut st);
         seen.log.borrow_mut().clear();
         let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
         assert_eq!(done[0], "Done. Restart to start the system that was set aside.");
         assert!(done[1].ends_with(&format!("are kept in /boot/rollback/{ASIDE}.")) && done[2] == RESTART_FIRST, "{done:?}");
         assert!(!Path::new(&note).exists());
-        assert_eq!(after_the_switch(&seen), ["keeper", "hold the undo", "note undo done"]);
+        assert_eq!(after_the_switch(&seen), [well, "keeper", "hold the undo", "note undo done"]);
+        // an undo before the restart: the system put back is the one that runs, and an update may have left it unfinished
+        for (well, says) in [(true, "no restart is needed."), (false, "repaired: run0 labyrinth-package-hold repair")] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, _) = before(&t, false, Fake { runs: Some(well), ..Fake::default() });
+            roll_to_the_end(&mut st, "1", "snapshot 1 (then, update)", KEPT, true).unwrap();
+            unmount_root(&mut st);
+            let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
+            assert!(done[0].ends_with(says) && !done[0].contains("Restart to"), "{done:?}");
+        }
+    }
+
+    #[test]
+    fn a_system_that_may_not_start_is_not_called_done() {
+        let t = crate::testutil::TempDir::new();
+        let miss = "linux-cachyos: /var/lib/labyrinth/boot/initramfs-linux-cachyos.img is not finished";
+        let (mut st, seen) = before(&t, false, Fake { misses: vec![miss.into()], ..Fake::default() });
+        let done = roll_to_the_end(&mut st, "1", "snapshot 1 (then, update)", KEPT, true).unwrap();
+        let either = format!("Done, but that system may not start either. {miss}. Please do not restart. Take another snapshot");
+        assert_eq!(done[0], format!("{either} (labyrinth-rollback list), or go back: labyrinth-rollback undo."));
+        unmount_root(&mut st);
+        let undone = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
+        assert_eq!(undone[0], format!("{either} (labyrinth-rollback list)."));
+        assert!(done.iter().chain(&undone).all(|l| l != RESTART_FIRST), "{done:?} {undone:?}");
+        assert_eq!(after_the_switch(&seen).iter().filter(|l| *l == "note about an update, half changed").count(), 2);
     }
 
     #[test]
@@ -2325,7 +2429,8 @@ mod tests {
         let note = format!("{}/@/{MARK}", st.top);
         assert_eq!(roll_to_the_end(&mut st, "1", "snapshot 1 (then, update)", KEPT, true), Err(1), "never 'Done'");
         assert!(fs::read_to_string(&note).unwrap().starts_with("from snapshot 1 (then, update) at "));
-        assert_eq!(after_the_switch(&seen), ["hold the rollback to snapshot 1"], "no keeper, and it is not logged as done");
+        let half = "note about an update, half changed";
+        assert_eq!(after_the_switch(&seen), [half, "hold the rollback to snapshot 1"], "no keeper, and it is not logged as done");
 
         // an undo: the LTS image cannot come back, and the system's main image (aside already) cannot go back; the folder with the
         // images it did not put back moves into that of the system set aside, or cannot move either
@@ -2343,7 +2448,7 @@ mod tests {
             assert_eq!(undo_to_the_end(&mut st, KEPT, ASIDE, true), Err(1), "never 'Done'");
             assert_eq!((which(&format!("{top}/@")).as_str(), names(&top)), ("previous", vec!["@".into(), ASIDE.to_string()]));
             assert!(!Path::new(&format!("{top}/@/{MARK}")).exists());
-            assert_eq!(after_the_switch(&seen), ["hold the undo"], "no keeper, and it is not logged as done");
+            assert_eq!(after_the_switch(&seen), [half, "hold the undo"], "no keeper, and it is not logged as done");
             assert!(unlocked(&t.p("boot")));
             let place = if moves { format!("boot/rollback/{ASIDE}/{KEPT}") } else { format!("boot/rollback/{KEPT}") };
             assert_eq!(fs::read(t.p(&format!("{place}/labyrinth-linux-cachyos.efi"))).unwrap(), main_uki);
@@ -2778,6 +2883,43 @@ mod tests {
         // an undo that puts the running system back: nothing waits any more
         assert!(!waiting(&mark, &running, &running, &next, "an undo"));
         assert!(!Path::new(&mark).exists());
+    }
+
+    #[test]
+    fn the_note_about_the_system_set_aside_goes_with_it() {
+        let t = crate::testutil::TempDir::new();
+        let (running, next, note) = (t.p("running"), t.p("next"), t.p("problem.json"));
+        for d in [&running, &next] {
+            fs::create_dir(d).unwrap();
+        }
+        let after = |next: &str, set_aside: &str, well: bool| {
+            let looked = problem(&note, &running, next, set_aside, well, &|| false);
+            (fs::read_to_string(&note).ok(), looked == Some(false))
+        };
+        let text = "about the system that runs";
+        let there = Some(text.to_string());
+        fs::write(&note, text).unwrap();
+        assert_eq!(after(&next, &t.p(""), true), (there.clone(), false), "from the stick, or on another disk");
+        assert_eq!(after(&next, &running, false), (there.clone(), false), "the next one may not start either");
+        assert!(!Path::new(&update_end::put_away(&note)).exists());
+        assert_eq!(after(&next, &running, true), (None, false));
+        // a second rollback after that changes nothing about it
+        let third = t.p("third");
+        fs::create_dir(&third).unwrap();
+        assert_eq!(after(&third, &next, true), (None, false));
+        // an undo puts the running system back, with what the update left undone in it
+        assert_eq!(after(&running, &next, true), (there.clone(), true));
+        // the first rollback ended badly and the second one well
+        assert_eq!(after(&next, &running, false), (there.clone(), false));
+        assert_eq!(after(&third, &next, true), (None, false));
+        assert_eq!(after(&running, &third, true), (there, true));
+        fs::remove_dir(&third).unwrap();
+        fs::remove_file(&note).unwrap();
+        // and nobody writes one meanwhile when there was none
+        assert_eq!(after(&next, &running, true), (None, false));
+        assert!(Path::new(&update_end::put_away(&note)).exists());
+        assert_eq!(after(&running, &next, false), (None, true));
+        assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 2, "nothing of it is left");
     }
 
     #[test]
