@@ -82,6 +82,54 @@ pub fn recipe_pkgnames(pkgbuild: &str) -> Vec<String> {
     split_ws(list).into_iter().map(|n| n.trim_matches(['\'', '"', ' '])).filter(|n| !n.is_empty()).map(str::to_string).collect()
 }
 
+/// What a recipe's arrays called `key` list, in every place it sets them (`provides=(...)`, with +=, inside package()): quotes and
+/// comments taken off.
+pub fn recipe_list(pkgbuild: &str, key: &str) -> Vec<String> {
+    let text = universal_newlines(pkgbuild);
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in text.split('\n') {
+        let line = line.trim_start();
+        let rest = match line.strip_prefix(key).and_then(|r| r.strip_prefix("+=(").or_else(|| r.strip_prefix("=("))) {
+            Some(r) => {
+                inside = true;
+                r
+            }
+            None if inside => line,
+            None => continue,
+        };
+        for word in split_ws(rest) {
+            if word.starts_with('#') {
+                break;
+            }
+            let (item, last) = word.split_once(')').map_or((word, false), |(i, _)| (i, true));
+            let item = item.trim_matches(['\'', '"']);
+            if !item.is_empty() {
+                out.push(item.to_string());
+            }
+            if last {
+                inside = false;
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// A name with a version bound, as a .PKGINFO writes a dependency or a provided name: `name`, `name>=1.0`, `name=1.0-2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound<'a> {
+    pub name: &'a str,
+    /// the comparison (`>=`, `<=`, `=`, `>`, `<`) and the version
+    pub version: Option<(&'a str, &'a str)>,
+}
+
+pub fn bound(text: &str) -> Bound<'_> {
+    let Some(at) = text.find(['<', '>', '=']) else { return Bound { name: text, version: None } };
+    let len = if text[at + 1..].starts_with('=') { 2 } else { 1 };
+    Bound { name: &text[..at], version: Some((&text[at..at + len], &text[at + len..])) }
+}
+
 /// The file's name in the release. A package with an epoch (the store's apps have epoch=1 since 2026-11-07) is named
 /// name-1:ver-rel-arch by makepkg, and GitHub turns the colon into a dot; so the repository gives it that name itself (pacman
 /// downloads the name the database lists, and the version inside the package keeps its epoch).
@@ -145,6 +193,25 @@ mod tests {
         assert_eq!(recipe_pkgnames("pkgname=(a\r\nb)\r\n"), vec!["a"]);
         assert_eq!(recipe_pkgnames("  pkgname=x\n"), Vec::<String>::new());
         assert_eq!(recipe_pkgnames("pkgname=\"\"\n"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_a_recipe_lists() {
+        let r = "pkgname=x\nprovides=('a' \"b=1\") # old names\nmakedepends=('m')\noptdepends=('o: why (really)')\n\
+                 package() {\n  depends+=('c')\n  provides+=(\n    'd' # one\n    e)\n}\n";
+        assert_eq!(recipe_list(r, "provides"), ["a", "b=1", "d", "e"]);
+        assert_eq!(recipe_list(r, "depends"), ["c"], "neither makedepends nor optdepends");
+        assert!(recipe_list(r, "replaces").is_empty());
+        assert_eq!(recipe_list("provides=()\nx=('y')\n", "provides"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn names_with_a_version_bound() {
+        assert_eq!(bound("yggdrasil-panel"), Bound { name: "yggdrasil-panel", version: None });
+        assert_eq!(bound("a>=1:2.0-3"), Bound { name: "a", version: Some((">=", "1:2.0-3")) });
+        assert_eq!(bound("a=2"), Bound { name: "a", version: Some(("=", "2")) });
+        assert_eq!(bound("a<2").version, Some(("<", "2")));
+        assert_eq!(bound("libx.so=1-64").name, "libx.so");
     }
 
     #[test]

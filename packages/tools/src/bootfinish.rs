@@ -1,8 +1,9 @@
 //! labyrinth-install-bootfinish: the installer's last step, run inside the installed system as Yggdrasil's installer's
 //! `finish` program, once the start-up images, systemd-boot and Secure Boot's signatures are in place. Its exit code 1 stops
-//! the install; a `WARNING:` line in its output becomes a note on the Done page. It runs at install only, and the system
-//! starts through systemd-boot and unified kernel images (UKIs; src/boot.rs, and Yggdrasil's docs/CONTRACTS.md, "systemd-boot
-//! installs"), so it knows no other boot loader. The steps:
+//! the install; a `WARNING:` line in its output becomes a note on the Done page. The system starts through systemd-boot and
+//! unified kernel images (UKIs; src/boot.rs, and Yggdrasil's docs/CONTRACTS.md, "systemd-boot installs"), so it knows no other
+//! boot loader. It runs at install only, but for `labyrinth-install-bootfinish hibernation` (`later`), steps 4 and 5 alone, with
+//! which hibernation is set up on a system in use. Its help is src/doc/labyrinth-install-bootfinish.txt. The steps:
 //!
 //! 1. the boot files must be usable (`check`, the first fatal check): systemd-boot's program and loader.conf on the EFI
 //!    partition, and the UKI of every preset;
@@ -12,8 +13,9 @@
 //!    in /etc/cmdline.d/labyrinth-usb.conf, and memtest86+'s entry when the installer copied it from the medium; then
 //!    systemd-boot's one-shot timeout set to 2 s (`menu_at_first_start`), so the first start shows the menu for 2 s although
 //!    loader.conf hides it;
-//! 4. hibernation: a swap file on its own subvolume, nested in the root's (/swap), and its resume words in
-//!    /etc/cmdline.d/labyrinth-resume.conf;
+//! 4. hibernation (`hibernation`): a swap file on its own subvolume, nested in the root's (/swap), and its resume words in
+//!    /etc/cmdline.d/labyrinth-resume.conf. Without a swap file they name the swap partition picked in the installer, on an
+//!    unencrypted system, or else the file says `noresume`. Resume words of somebody else's on the line stay as they are;
 //! 5. one `mkinitcpio -P` (`last_steps`), whatever hibernation did, so that every UKI carries the words of the drop-ins above
 //!    (mkinitcpio's sbctl hook signs each UKI when the Secure Boot keys are there); a failed build, a UKI whose command line is
 //!    not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal;
@@ -29,9 +31,13 @@
 //! with bytes that are not UTF-8 is replaced whole.
 
 use crate::boot::{self, at, Loader};
-use crate::sh;
+use crate::hibernation::{self, Header};
+use crate::{rollback, sh};
 use std::fs;
 use std::io;
+use std::path::Path;
+
+const DOC: &str = include_str!("doc/labyrinth-install-bootfinish.txt");
 
 /// The system services enabled at install; ratbagd only with libratbag (gaming mice, on the full image only; D-Bus starts it
 /// when Piper asks).
@@ -52,8 +58,14 @@ pub const SERVICES: [&str; 7] = [
 pub const USB: &str = "labyrinth-usb.conf";
 const USB_TEXT: &str = "# labyrinth-install-bootfinish: USB power saving off, for wireless keyboards and mice\n\
                         usbcore.autosuspend=-1\n";
-/// The resume words of the swap file that holds a hibernated system's memory: a drop-in in /etc/cmdline.d.
+/// What the start-up image takes a hibernated system's memory from, or that it takes none: a drop-in in /etc/cmdline.d.
 pub const RESUME: &str = "labyrinth-resume.conf";
+/// The drop-in where hibernation is not set up. Without a word on the line the start-up image would take a memory image from
+/// wherever the firmware variable HibernateLocation says, and that can be any drive.
+const NO_RESUME_TEXT: &str = "# labyrinth-install-bootfinish: hibernation is not set up, so no memory image is ever taken up\n\
+                              noresume\n";
+/// The swap file that a hibernated system's memory is written into, on a subvolume of its own (no snapshot holds it).
+const SWAP_FILE: &str = "/swap/swapfile";
 /// memtest86+'s program, where the installer copies it from the medium (`boot_files_from_medium`), signed with the Secure
 /// Boot keys when they are there; and its entry in the boot menu, on the same partition.
 pub const MEMTEST: &str = "/boot/memtest86+/memtest86x64.efi";
@@ -76,12 +88,6 @@ fn set_lines(path: &str, rules: &[(&[&str], &str)]) {
     let r = sh::sed_i(path, |l| rules.iter().find(|(ps, _)| ps.iter().any(|p| sh::starts(l, p))).map(|(_, new)| new.as_bytes().to_vec()));
     if let Err(e) = r {
         warn(&format!("could not edit {path} ({e})"));
-    }
-}
-
-fn add_line(path: &str, line: &str) {
-    if let Err(e) = sh::append_line(path, line) {
-        warn(&format!("could not add {line} to {path} ({e})"));
     }
 }
 
@@ -150,21 +156,96 @@ fn root_fstype() -> String {
     sh::output(&["findmnt", "-no", "FSTYPE", "/"])
 }
 
-/// The resume drop-in's text: the file system's UUID and the swap file's offset in it.
-pub fn resume_text(uuid: &str, offset: &str) -> String {
-    format!(
-        "# labyrinth-install-bootfinish: the swap file that holds a hibernated system's memory (/swap/swapfile)\n\
-         resume=UUID={uuid} resume_offset={offset}\n"
-    )
+/// Where the start-up image finds the swap file's file system, which is the root's: LINE's last `root=`. On an encrypted
+/// install that is /dev/mapper/NAME, which a drive that only carries the file system's UUID does not get.
+/// None for a word of another form.
+fn resume_device(line: &str) -> Option<&str> {
+    let device = line.split_whitespace().filter_map(|w| w.strip_prefix("root=")).next_back()?;
+    let name_ok = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c));
+    let known = device.strip_prefix("UUID=").is_some_and(uuid_ok) || device.strip_prefix("/dev/mapper/").is_some_and(name_ok);
+    known.then_some(device)
 }
 
-/// Hibernate: a swap file on btrfs the size of RAM, plus the resume words (`RESUME`, in the UKIs from the rebuild that
-/// follows). Any step failing removes what was made, and the power menu simply does not offer Hibernate. Err: not set up
-/// (said why).
-fn hibernate() -> Result<(), ()> {
+/// The resume drop-in's text for the swap file of the system that LINE starts: its device (`resume_device`) and the file's
+/// OFFSET there, as `btrfs inspect-internal map-swapfile` says it. None when one of the two is not known.
+fn swap_file_text(line: &str, offset: &str) -> Option<String> {
+    let device = resume_device(line).filter(|_| sh::digits(offset))?;
+    Some(format!(
+        "# labyrinth-install-bootfinish: the swap file that holds a hibernated system's memory ({SWAP_FILE})\n\
+         resume={device} resume_offset={offset}\n"
+    ))
+}
+
+/// The resume drop-in's text for a swap partition in FSTAB (one picked in the installer) of the system that LINE starts. None
+/// without one, and on an encrypted system, whose memory would lie there unencrypted. A swap partition may be on a disk that
+/// is taken out one day: the start-up image waits 2 minutes for it, as systemd does for a place it noted itself, where it
+/// would wait forever for a device that only `resume=` names.
+fn swap_partition_text(line: &str, fstab: &str) -> Option<String> {
+    resume_device(line).filter(|d| d.starts_with("UUID="))?;
+    let swap = |f: &Vec<String>| f.get(2).is_some_and(|t| t == "swap") && f[0].strip_prefix("UUID=").is_some_and(uuid_ok);
+    let partition = boot::fstab_fields(fstab).find(swap)?.swap_remove(0);
+    Some(format!(
+        "# labyrinth-install-bootfinish: the swap partition that holds a hibernated system's memory\n\
+         resume={partition} resumeflags=x-systemd.device-timeout=2min\n"
+    ))
+}
+
+/// Whether a word of a command line says where a memory image is taken from, or that none is.
+fn resume_word(w: &str) -> bool {
+    w == "noresume" || w.starts_with("resume=")
+}
+
+/// Whether a system that LINE starts takes its memory image back, so that systemd offers to hibernate.
+fn resumes(line: &str) -> bool {
+    let has = |test: fn(&str) -> bool| line.split_whitespace().any(test);
+    has(|w| w.starts_with("resume=")) && !has(|w| w == "noresume")
+}
+
+/// Whether a word of a command line forbids hibernation (the kernel's nohibernate= in hibernate.c, which reads the beginnings).
+fn forbids_hibernation(w: &str) -> bool {
+    let value = w.strip_prefix("hibernate=").unwrap_or_default();
+    w == "nohibernate" || value.starts_with("no") && !value.starts_with("noresume") && !value.starts_with("nocompress")
+}
+
+/// The swap file's line in the fstab of the system at ROOT, unless it is there: a lower priority than zram, so ordinary swapping
+/// stays in memory.
+fn swap_in_fstab(root: &str) -> Result<(), String> {
+    let fstab = at(root, "/etc/fstab");
+    let text = fs::read(&fstab).unwrap_or_default();
+    if boot::fstab_fields(&String::from_utf8_lossy(&text)).any(|f| f[0] == SWAP_FILE) {
+        return Ok(());
+    }
+    sh::append_line(&fstab, &format!("{SWAP_FILE} none swap defaults,pri=1 0 0"))
+        .map_err(|e| format!("could not add it to /etc/fstab ({e})"))
+}
+
+/// Puts a swap file with this offset into fstab and on the command line; Err: why not.
+type Words<'a> = &'a mut dyn FnMut(&str) -> Result<(), String>;
+/// Has that done for the swap file that is there, or makes it first; Err: why there is none, with nothing left of one it made.
+type SwapFile<'a> = &'a mut dyn FnMut(Words) -> Result<(), String>;
+
+/// Whether the swap file is there and has a swap area in it.
+fn swap_area() -> bool {
+    hibernation::head(SWAP_FILE, 0).is_ok_and(|b| hibernation::header(&b) == Header::Swap)
+}
+
+/// The swap file (`SwapFile`) of the running system: on btrfs, the size of the memory. The power menu offers Hibernate once a
+/// start has it and the words.
+fn swap_file(words: Words) -> Result<(), String> {
     if root_fstype() != "btrfs" {
-        warn("root is not btrfs; no hibernate");
-        return Err(());
+        return Err("no swap file for hibernation: / is not btrfs".into());
+    }
+    let offset = || sh::output(&["btrfs", "inspect-internal", "map-swapfile", "-r", SWAP_FILE]);
+    if swap_area() {
+        // it may have been made anew since the words were written, so where it is now counts
+        return words(&offset()).map_err(|why| format!("the swap file for hibernation is there ({SWAP_FILE}), but {why}"));
+    }
+    // an empty folder is what a snapshot has in the place of the subvolume
+    let _ = fs::remove_dir("/swap");
+    if sh::exists("/swap") {
+        return Err("no swap file for hibernation: there is a /swap already, without a swap file that can be used. Delete it first: \
+                    swapoff /swap/swapfile, then btrfs subvolume delete /swap"
+            .into());
     }
     let gib = match std::env::var("LABYRINTH_SWAP_GIB") {
         Ok(g) if !g.is_empty() => g,
@@ -172,50 +253,87 @@ fn hibernate() -> Result<(), ()> {
     };
     let n: u128 = match (sh::digits(&gib), gib.parse::<u128>()) {
         (true, Ok(n)) if n >= 1 => n,
-        _ => {
-            warn("could not work out the swap size");
-            return Err(());
-        }
+        _ => return Err("no swap file for hibernation: could not work out its size".into()),
     };
     // leave room: no swap file bigger than a third of the free space
     if let Some(free) = free_gib("/") {
         if n.saturating_mul(3) > free {
-            warn(&format!("only {free} GiB free; a {gib} GiB swap file would not fit comfortably, skipping hibernate"));
-            return Err(());
+            return Err(format!("no swap file for hibernation: it needs {gib} GiB, and three times that free; {free} GiB are free"));
         }
     }
     if !sh::quiet(&["btrfs", "subvolume", "create", "/swap"]) {
-        warn("could not create the /swap subvolume");
-        return Err(());
+        return Err("no swap file for hibernation: could not create the /swap subvolume".into());
     }
-    let undo = || {
-        let _ = sh::rm_f("/swap/swapfile");
-        sh::quiet(&["btrfs", "subvolume", "delete", "/swap"]);
+    // its exit code is 0 after some errors too, so what is in the file counts
+    let made = if sh::quiet(&["btrfs", "filesystem", "mkswapfile", "--size", &format!("{gib}g"), SWAP_FILE]) && swap_area() {
+        words(&offset())
+    } else {
+        Err("could not create it".into())
     };
-    if !sh::quiet(&["btrfs", "filesystem", "mkswapfile", "--size", &format!("{gib}g"), "/swap/swapfile"]) {
-        warn("could not create the swap file");
-        undo();
-        return Err(());
+    if let Err(why) = made {
+        let _ = sh::rm_f(SWAP_FILE);
+        sh::quiet(&["btrfs", "subvolume", "delete", "/swap"]);
+        return Err(format!("no swap file for hibernation: {why}"));
     }
-    // the UUID goes into the command line: only a UUID's characters
-    let uuid = sh::output(&["findmnt", "-no", "UUID", "/"]);
-    let offset = sh::output(&["btrfs", "inspect-internal", "map-swapfile", "-r", "/swap/swapfile"]);
-    if !uuid_ok(&uuid) || !sh::digits(&offset) {
-        warn("could not read the swap file's resume offset");
-        undo();
-        return Err(());
-    }
-    if let Err(e) = boot::cmdline_drop_in("/", RESUME, &resume_text(&uuid, &offset)) {
-        warn(&format!("could not write {}/{RESUME} ({e})", boot::CMDLINE_D));
-        undo();
-        return Err(());
-    }
-    // fstab: a lower priority than zram, so ordinary swapping stays in memory
-    if !sh::grep("/etc/fstab", |l| sh::starts(l, "/swap/swapfile")) {
-        add_line("/etc/fstab", "/swap/swapfile none swap defaults,pri=1 0 0");
-    }
-    say(&format!("hibernate ready: {gib} GiB swap file, resume offset {offset}"));
+    say(&format!("made the swap file for hibernation ({gib} GiB, {SWAP_FILE})"));
     Ok(())
+}
+
+/// Step 4 on the system at ROOT, whose swap file MAKE makes or finds: its line in fstab and the resume words in `RESUME`, from
+/// which hibernation works, or `noresume`. They get into the images with step 5.
+///
+/// Words of another file on the command line stay as they are, and the drop-in goes when its own would take their place: always
+/// beside their `resume=` (the last one counts, and an offset of the other's with it), and beside their `noresume`, which counts
+/// in any place, when they name nothing. False: a swap file that is there and named could not be looked at, so its words are
+/// left as they were.
+fn hibernation(root: &str, make: SwapFile) -> bool {
+    let drop_in = format!("{}/{RESUME}", boot::CMDLINE_D);
+    let ours = fs::read_to_string(at(root, &drop_in)).unwrap_or_default();
+    let names = |line: &str| line.split_whitespace().any(|w| w.starts_with("resume="));
+    let set_up = ours.lines().any(|l| !l.starts_with('#') && names(l)) && Path::new(&at(root, SWAP_FILE)).exists();
+    let line = boot::cmdline_without(root, RESUME).unwrap_or_default();
+    if let Some(word) = line.split_whitespace().rfind(|w| resume_word(w)) {
+        say(&format!("the command line has {word} from another file, which stays as it is"));
+        if !set_up || names(&line) {
+            if let Err(e) = sh::rm_f(&at(root, &drop_in)) {
+                warn(&format!("could not remove {drop_in} ({e}), whose words count too"));
+            }
+        }
+        return true;
+    }
+    let write = |text: &str| boot::cmdline_drop_in(root, RESUME, text).map_err(|e| format!("could not write {drop_in} ({e})"));
+    let mut words = |offset: &str| {
+        let text = swap_file_text(&line, offset);
+        let text = text.ok_or("it cannot be said where it is (the command line's root= and its resume offset)")?;
+        // the file's line first: with the words alone the system would look for a memory image that it can never write
+        swap_in_fstab(root)?;
+        if text == ours {
+            say(&format!("hibernation is set up already ({SWAP_FILE}, {drop_in})"));
+            return Ok(());
+        }
+        write(&text)
+    };
+    let Err(why) = make(&mut words) else { return true };
+    if set_up {
+        warn(&format!("{why}; {drop_in} stays as it is"));
+        return false;
+    }
+    let text = match swap_partition_text(&line, &fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default()) {
+        Some(text) => {
+            say(&why);
+            say("hibernation uses the swap partition that /etc/fstab names");
+            text
+        }
+        None => {
+            warn(&why);
+            warn("hibernate not set up");
+            NO_RESUME_TEXT.into()
+        }
+    };
+    if let Err(e) = write(&text) {
+        warn(&e);
+    }
+    true
 }
 
 /// A file that is there and not empty (no folder).
@@ -337,15 +455,9 @@ fn snapshots(run: Run) {
     }
 }
 
-/// Steps 4 to 6 on the system at ROOT, whose programs RUN starts: HIBERNATE, then one `mkinitcpio -P` whatever it did, the
-/// check of what it built (`rebuilt`), the snapshots, and the keeper's entries for them. The exit code: 1 when the images
-/// could not be built or are not what the system's files say.
-pub fn last_steps(root: &str, hibernate: &mut dyn FnMut() -> Result<(), ()>, run: Run) -> i32 {
-    if hibernate().is_err() {
-        warn("hibernate not set up");
-    }
-    // 5. the UKIs built again with the drop-ins of steps 3 and 4: without this the machines where hibernation was not set up
-    // would start without the USB words
+/// Step 5: every UKI built again (mkinitcpio -P, which RUN starts), then CHECK of what it built, which counts them. False when
+/// they could not be built or are not what the system's files say (said).
+fn images(run: Run, check: &dyn Fn() -> Result<usize, String>) -> bool {
     let (code, said) = run(&["mkinitcpio", "-P"]);
     if code != 0 {
         let said = String::from_utf8_lossy(&said);
@@ -354,14 +466,24 @@ pub fn last_steps(root: &str, hibernate: &mut dyn FnMut() -> Result<(), ()>, run
             println!("  {l}");
         }
         say(&format!("error: the start-up images could not be built again (mkinitcpio -P, exit code {code})"));
-        return 1;
+        return false;
     }
-    match rebuilt(root) {
+    let built = check();
+    match &built {
         Ok(n) => say(&format!("rebuilt {n} unified kernel images with the system's command line")),
-        Err(e) => {
-            say(&format!("error: {e}"));
-            return 1;
-        }
+        Err(e) => say(&format!("error: {e}")),
+    }
+    built.is_ok()
+}
+
+/// Steps 4 to 6 on the system at ROOT, whose swap file MAKE makes and whose programs RUN starts: `hibernation`, then one
+/// `mkinitcpio -P` whatever it did (without this the machines where hibernation was not set up would start without step 3's USB
+/// words), the check of what it built (`rebuilt`), the snapshots, and the keeper's entries for them. The exit code: 1 when the
+/// images could not be built or are not what the system's files say.
+fn last_steps(root: &str, make: SwapFile, run: Run) -> i32 {
+    hibernation(root, make);
+    if !images(run, &|| rebuilt(root)) {
+        return 1;
     }
     // 6. snapshots, then the boot menu's older versions: the fresh-install snapshot's entry (in the installer's chroot the path
     // unit on /.snapshots does not run, and systemctl ignores the start snapper's plugin asks for)
@@ -376,8 +498,88 @@ pub fn last_steps(root: &str, hibernate: &mut dyn FnMut() -> Result<(), ()>, run
     0
 }
 
-pub fn main() -> i32 {
+/// `labyrinth-install-bootfinish hibernation` on the system at ROOT, in use, with the mark of a rollback at PENDING: steps 4 and
+/// 5, and nothing else, as a person may have changed what the install set. The images are built again only when they do not
+/// carry the line as it is then, and what loader.conf starts is not asked: it may be the person's own choice by now. The exit
+/// code: 0 when the system hibernates from the next start on.
+fn later(root: &str, pending: &str, make: SwapFile, run: Run) -> i32 {
+    let stop = |why: String| {
+        say(&format!("error: {why}; nothing was changed"));
+        1
+    };
+    if let Err(e) = check(root) {
+        return stop(format!("hibernation can be set up on a system that starts through systemd-boot only: {e}"));
+    }
+    if boot::volatile_session(&fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default()) {
+        return stop("this is an older version started from the boot menu. Start the system itself first".into());
+    }
+    if let Some(word) = boot::cmdline(root).unwrap_or_default().split_whitespace().find(|w| forbids_hibernation(w)) {
+        return stop(format!("{word} on the kernel's command line forbids hibernation, so take it out first"));
+    }
+    if let Ok(what) = fs::read_to_string(pending) {
+        return stop(format!(
+            "restart first: {} waits for the restart, and start-up images built now would take the place of the next system's",
+            what.trim()
+        ));
+    }
+    let can = hibernation(root, make) && boot::cmdline(root).is_ok_and(|l| resumes(&l));
+    let built = || boot::ukis_carry_cmdline(root);
+    if built().is_err() {
+        if !images(run, &built) {
+            return 1;
+        }
+        if can {
+            say("the system can hibernate from the next start on. An older version from before now may not notice that the system is \
+                 hibernated, so shut the system down, do not hibernate it, before you start one from the boot menu");
+        }
+    }
+    i32::from(!can)
+}
+
+/// What the program is asked for.
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Finish,
+    Hibernation,
+    Help,
+    Unknown,
+}
+
+/// What ARGS (the program's name first) ask for: the installer's whole step only without any, since on a system in use it would
+/// set again what a person changed.
+fn asked(args: &[String]) -> Asked {
+    match args.get(1..).unwrap_or_default() {
+        [] => Asked::Finish,
+        [c] if c == "hibernation" => Asked::Hibernation,
+        [h] if h == "-h" || h == "--help" => Asked::Help,
+        _ => Asked::Unknown,
+    }
+}
+
+pub fn main(args: &[String]) -> i32 {
     sh::set_prog("labyrinth-install-bootfinish");
+    match asked(args) {
+        Asked::Finish => finish(),
+        Asked::Hibernation => {
+            if sh::euid() != 0 {
+                eprintln!("labyrinth-install-bootfinish: {}", sh::needs_root());
+                return 1;
+            }
+            later("", rollback::PENDING, &mut swap_file, &mut |argv| sh::combined(argv))
+        }
+        Asked::Help => {
+            print!("{DOC}");
+            0
+        }
+        Asked::Unknown => {
+            eprint!("{DOC}");
+            2
+        }
+    }
+}
+
+/// The installer's last step whole.
+fn finish() -> i32 {
     // 1. the system must start: systemd-boot and its settings on the EFI partition, a UKI for every preset
     match check("/") {
         Ok(n) => say(&format!("systemd-boot and {n} unified kernel images are in place")),
@@ -498,7 +700,7 @@ pub fn main() -> i32 {
     menu_at_first_start(&mut |argv| sh::combined(argv));
 
     // 4.-6. hibernation, the one rebuild, snapshots
-    last_steps("/", &mut hibernate, &mut |argv| sh::combined(argv))
+    last_steps("/", &mut swap_file, &mut |argv| sh::combined(argv))
 }
 
 #[cfg(test)]
@@ -506,7 +708,6 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
     use std::cell::RefCell;
-    use std::path::Path;
 
     const KERNELS: [(&str, &str); 2] = [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-cachyos-lts")];
     const LINE: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw\n";
@@ -616,11 +817,43 @@ mod tests {
         assert!(menu(&root).unwrap_err().contains("loader.conf"), "loader.conf that cannot be written stops the install");
     }
 
+    /// A command line's words that say where a memory image is taken from.
+    fn resume_words(line: &str) -> Vec<&str> {
+        line.split_whitespace().filter(|w| w.starts_with("resume") || *w == "noresume").collect()
+    }
+
     #[test]
-    fn the_resume_words() {
-        let text = resume_text("0b5e8f9c-1d2e-4f3a-9b8c-7d6e5f4a3b2c", "533760");
-        let words: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
-        assert_eq!(words, ["resume=UUID=0b5e8f9c-1d2e-4f3a-9b8c-7d6e5f4a3b2c resume_offset=533760"]);
+    fn the_resume_words_of_a_swap_file() {
+        // the device is the one the line finds / by: on an encrypted disk its mapper, never a UUID another drive can have
+        let words = |line: &str, offset: &str| swap_file_text(line, offset).map(|t| t.lines().last().unwrap().to_string());
+        let encrypted = "quiet root=/dev/mapper/labyrinth-root rootflags=subvol=@ rw usbcore.autosuspend=-1";
+        assert_eq!(words(encrypted, "533760").unwrap(), "resume=/dev/mapper/labyrinth-root resume_offset=533760");
+        assert!(swap_file_text(encrypted, "533760").unwrap().starts_with("# labyrinth-install-bootfinish: "));
+        let uuid = "UUID=0b5e8f9c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
+        let plain = format!("quiet root={uuid} rootflags=subvol=@ rw ");
+        assert_eq!(words(&plain, "1").unwrap(), format!("resume={uuid} resume_offset=1"));
+        let last = format!("root=/dev/sda2 root={uuid}");
+        assert_eq!(words(&last, "1").unwrap(), format!("resume={uuid} resume_offset=1"), "the last one counts, as for the kernel");
+        for odd in ["quiet rw", "root=", "root=UUID=", "root=UUID=x,y", "root=/dev/mapper/", "root=/dev/mapper/a/b", "root=/dev/sda2"] {
+            assert_eq!(words(odd, "533760"), None, "{odd}");
+        }
+        for odd in ["", "-1", "0x10", "533760 rw", "ERROR: not a btrfs filesystem"] {
+            assert_eq!(words(&plain, odd), None, "offset {odd}");
+        }
+    }
+
+    #[test]
+    fn a_picked_swap_partition_holds_the_memory_of_an_unencrypted_system_only() {
+        let fstab = "UUID=1 / ext4 noatime 0 1\n#UUID=9 none swap defaults 0 0\n/swap/swapfile none swap defaults,pri=1 0 0\n\
+                     UUID=5a5a none swap defaults 0 0\nUUID=6b6b none swap defaults 0 0\n";
+        let text = swap_partition_text("quiet root=UUID=1 rw", fstab).unwrap();
+        // the start-up image waits for the partition for a time, not forever
+        assert_eq!(text.lines().last().unwrap(), "resume=UUID=5a5a resumeflags=x-systemd.device-timeout=2min");
+        assert_eq!(swap_partition_text("quiet root=/dev/mapper/labyrinth-root rw", fstab), None, "never in the clear");
+        assert_eq!(swap_partition_text("quiet rw", fstab), None);
+        for none in ["", "UUID=1 / ext4 noatime 0 1\n", "UUID=1 /swap btrfs subvol=@swap 0 0\n", "UUID=x,y none swap defaults 0 0\n"] {
+            assert_eq!(swap_partition_text("quiet root=UUID=1 rw", none), None, "{none}");
+        }
     }
 
     #[test]
@@ -645,17 +878,15 @@ mod tests {
         assert!(!SERVICES.iter().any(|s| s.contains("grub")), "no grub-btrfsd");
     }
 
-    /// The last steps on ROOT with HIBERNATED as hibernation's result (it writes the resume drop-in when Ok), FSTYPE as the
-    /// root's file system and MKINITCPIO as the build's exit code (it builds for 0); the exit code and the programs run, in
-    /// order.
-    fn steps(root: &str, hibernated: bool, fstype: &str, mkinitcpio: i32) -> (i32, Vec<String>) {
+    /// What is asked of the system: the swap file, whose resume offset is OFFSET (none: it cannot be made or read), and
+    /// programs, with FSTYPE as the root's file system and MKINITCPIO as the build's exit code (it builds for 0). STEPS gets
+    /// both; its result, and all that was done, in order.
+    fn on(root: &str, offset: Option<&str>, fstype: &str, mkinitcpio: i32, steps: fn(&str, SwapFile, Run) -> i32) -> (i32, Vec<String>) {
         let log = RefCell::new(vec![]);
-        let mut hibernate = || {
-            log.borrow_mut().push("hibernate".to_string());
-            if !hibernated {
-                return Err(());
-            }
-            boot::cmdline_drop_in(root, RESUME, &resume_text("1-2", "533760")).unwrap();
+        let mut make = |words: Words| {
+            log.borrow_mut().push("swap file".to_string());
+            words(offset.ok_or("only 3 GiB are free")?)?;
+            put(root, SWAP_FILE, b"swap");
             Ok(())
         };
         let mut run = |argv: &[&str]| {
@@ -671,8 +902,18 @@ mod tests {
                 _ => (0, vec![]),
             }
         };
-        let code = last_steps(root, &mut hibernate, &mut run);
+        let code = steps(root, &mut make, &mut run);
         (code, log.into_inner())
+    }
+
+    /// The install's last steps (`last_steps`) on ROOT.
+    fn steps(root: &str, offset: Option<&str>, fstype: &str, mkinitcpio: i32) -> (i32, Vec<String>) {
+        on(root, offset, fstype, mkinitcpio, last_steps)
+    }
+
+    /// `labyrinth-install-bootfinish hibernation` on ROOT.
+    fn hibernation_later(root: &str, offset: Option<&str>, mkinitcpio: i32) -> (i32, Vec<String>) {
+        on(root, offset, "btrfs", mkinitcpio, |root, make, run| later(root, &at(root, "/run/pending"), make, run))
     }
 
     const SNAPSHOTS: [&str; 5] = [
@@ -685,24 +926,214 @@ mod tests {
 
     #[test]
     fn the_images_are_built_once_after_hibernation_whatever_it_did() {
-        for hibernated in [true, false] {
+        // every UKI carries the drop-ins: the USB words always, and the resume words or, without hibernation, noresume
+        for (device, offset, resume) in [
+            ("UUID=1", Some("533760"), "resume=UUID=1 resume_offset=533760"),
+            ("/dev/mapper/labyrinth-root", Some("533760"), "resume=/dev/mapper/labyrinth-root resume_offset=533760"),
+            ("UUID=1", None, "noresume"),
+            ("/dev/mapper/labyrinth-root", Some("no number"), "noresume"),
+            ("/dev/sda2", Some("533760"), "noresume"),
+        ] {
             let t = TempDir::new();
             let root = installed(&t, "/boot");
+            put(&root, boot::CMDLINE, format!("quiet splash root={device} rootflags=subvol=@ rw\n").as_bytes());
             menu(&root).unwrap();
-            let (code, ran) = steps(&root, hibernated, "btrfs", 0);
+            let (code, ran) = steps(&root, offset, "btrfs", 0);
             assert_eq!(code, 0);
-            let mut want = vec!["hibernate", "mkinitcpio -P"];
+            let mut want = vec!["swap file", "mkinitcpio -P"];
             want.extend(SNAPSHOTS);
-            assert_eq!(ran, want, "hibernated: {hibernated}");
-            // every UKI carries the drop-ins: the USB words always, the resume words when hibernation was set up
-            let resume = if hibernated { "resume=UUID=1-2 resume_offset=533760 " } else { "" };
+            assert_eq!(ran, want, "{device} {offset:?}");
             for (base, _) in KERNELS {
                 assert_eq!(
                     boot::uki_cmdline(&at(&root, &format!("/boot/EFI/Linux/labyrinth-{base}.efi"))).unwrap(),
-                    format!("quiet splash root=UUID=1 rootflags=subvol=@ rw {resume}usbcore.autosuspend=-1 ")
+                    format!("quiet splash root={device} rootflags=subvol=@ rw {resume} usbcore.autosuspend=-1 ")
                 );
             }
         }
+    }
+
+    #[test]
+    fn without_a_swap_file_a_picked_swap_partition_is_used() {
+        for (device, want) in [
+            ("UUID=1", vec!["resume=UUID=5a5a", "resumeflags=x-systemd.device-timeout=2min"]),
+            ("/dev/mapper/labyrinth-root", vec!["noresume"]),
+        ] {
+            let t = TempDir::new();
+            let root = installed(&t, "/boot");
+            put(&root, boot::CMDLINE, format!("quiet root={device} rw\n").as_bytes());
+            put(&root, "/etc/fstab", b"UUID=1 / ext4 noatime 0 1\nUUID=2 /boot vfat umask=0077 0 2\nUUID=5a5a none swap defaults 0 0\n");
+            menu(&root).unwrap();
+            // the same again when it runs a second time
+            for _ in 0..2 {
+                assert_eq!(steps(&root, None, "ext4", 0).0, 0);
+                assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), want, "{device}");
+            }
+        }
+    }
+
+    /// The drop-in as an earlier run left it, with the swap file of the system in it.
+    const OURS: &str = "# labyrinth-install-bootfinish\nresume=/dev/mapper/labyrinth-root resume_offset=1\n";
+
+    #[test]
+    fn resume_words_that_are_there_stay_while_they_hold() {
+        let kept = ["resume=/dev/mapper/labyrinth-root", "resume_offset=1"];
+        // the drop-in, a file of somebody else's and its text, whether /swap/swapfile is there; the words after a run in which
+        // no swap file could be made, and whether one was asked for
+        type Case<'a> = (Option<&'a str>, Option<(&'a str, &'a str)>, bool, &'a [&'a str], bool);
+        let cases: [Case; 14] = [
+            (None, None, false, &["noresume"], true),
+            (Some(""), None, false, &["noresume"], true),
+            (Some("# off\n"), None, false, &["noresume"], true),
+            (Some("noresume\n"), None, true, &["noresume"], true),
+            // a swap file that is there and named, and now cannot be looked at
+            (Some(OURS), None, true, &kept, true),
+            (Some(OURS), None, false, &["noresume"], true),
+            (Some("# resume=UUID=1\n"), None, true, &["noresume"], true),
+            // another file's words: nothing of ours takes their place
+            (None, Some(("/etc/cmdline.d/my-own.conf", "resume=UUID=5a\n")), false, &["resume=UUID=5a"], false),
+            (Some("noresume\n"), Some(("/etc/cmdline.d/my-own.conf", "resume=UUID=5a\n")), false, &["resume=UUID=5a"], false),
+            (Some(OURS), Some((boot::CMDLINE, "quiet root=UUID=1 resume=UUID=5a\n")), false, &["resume=UUID=5a"], false),
+            // also when ours still hold: two places for one image, and the last offset counts for both
+            (Some(OURS), Some(("/etc/cmdline.d/my-own.conf", "resume=UUID=5a\n")), true, &["resume=UUID=5a"], false),
+            (Some(OURS), Some(("/etc/cmdline.d/a.conf", "resume=UUID=5a noresume\n")), true, &["resume=UUID=5a", "noresume"], false),
+            (None, Some((boot::CMDLINE, "quiet root=UUID=1 noresume\n")), false, &["noresume"], false),
+            (Some(OURS), Some((boot::CMDLINE, "quiet root=UUID=1 noresume\n")), true, &["noresume", kept[0], kept[1]], false),
+        ];
+        for (n, (ours, other, swap, want, asked)) in cases.into_iter().enumerate() {
+            let t = TempDir::new();
+            let root = installed(&t, "/boot");
+            menu(&root).unwrap();
+            for (rel, text) in ours.map(|o| ("/etc/cmdline.d/labyrinth-resume.conf", o)).into_iter().chain(other) {
+                put(&root, rel, text.as_bytes());
+            }
+            if swap {
+                put(&root, SWAP_FILE, b"swap");
+            }
+            let (code, ran) = steps(&root, None, "btrfs", 0);
+            assert_eq!(code, 0, "{n}");
+            assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), want, "{n}");
+            assert_eq!(ran[0] == "swap file", asked, "{n}: {ran:?}");
+        }
+        // a link that leads nowhere is no drop-in
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        std::os::unix::fs::symlink("/nowhere", at(&root, "/etc/cmdline.d/labyrinth-resume.conf")).unwrap();
+        assert_eq!(steps(&root, None, "btrfs", 0).0, 0);
+        assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), ["noresume"]);
+    }
+
+    #[test]
+    fn hibernation_later_sets_that_up_alone() {
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        assert_eq!(steps(&root, None, "btrfs", 0).0, 0);
+        // the person's own choice of what starts since then
+        put(&root, "/boot/loader/loader.conf", b"timeout 5\ndefault @saved\n");
+        // still no room: nothing to build, and the exit code says so
+        assert_eq!(hibernation_later(&root, None, 0), (1, vec!["swap file".to_string()]));
+        assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), ["noresume"]);
+        // room now, but the images cannot be built
+        let built = vec!["swap file".to_string(), "mkinitcpio -P".to_string()];
+        assert_eq!(hibernation_later(&root, Some("533760"), 1), (1, built));
+        // the next run finds the words and the swap file, and the images without them
+        let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
+        let (looked, both) = (vec!["swap file".to_string()], vec!["swap file".to_string(), "mkinitcpio -P".to_string()]);
+        assert_eq!(resume_words(&boot::uki_cmdline(&uki).unwrap()), ["noresume"]);
+        assert_eq!(hibernation_later(&root, Some("533760"), 0), (0, both.clone()));
+        assert_eq!(resume_words(&boot::uki_cmdline(&uki).unwrap()), ["resume=UUID=1", "resume_offset=533760"]);
+        // and with that done nothing is left to do
+        assert_eq!(hibernation_later(&root, Some("533760"), 0), (0, looked.clone()));
+        assert_eq!(fs::read(at(&root, "/boot/loader/loader.conf")).unwrap(), b"timeout 5\ndefault @saved\n");
+        // the swap file made anew by hand lies elsewhere
+        assert_eq!(hibernation_later(&root, Some("777"), 0), (0, both));
+        assert_eq!(resume_words(&boot::uki_cmdline(&uki).unwrap()), ["resume=UUID=1", "resume_offset=777"]);
+        // where it lies cannot be read: nothing is changed, and it is no success
+        assert_eq!(hibernation_later(&root, None, 0), (1, looked.clone()));
+        assert_eq!(hibernation_later(&root, Some("ERROR: not a btrfs filesystem"), 0), (1, looked));
+        assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), ["resume=UUID=1", "resume_offset=777"]);
+        // somebody else's noresume: the system will not hibernate, whatever this program does
+        put(&root, "/etc/cmdline.d/my-own.conf", b"noresume\n");
+        assert_eq!(hibernation_later(&root, Some("1"), 0), (1, vec!["mkinitcpio -P".to_string()]));
+    }
+
+    #[test]
+    fn the_swap_file_is_in_fstab_once() {
+        let line = "/swap/swapfile none swap defaults,pri=1 0 0";
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        let count = || fs::read_to_string(at(&root, "/etc/fstab")).unwrap().lines().filter(|l| *l == line).count();
+        // not for a swap file that could not be made; a line that is a comment, and one of another file, are none
+        put(&root, "/etc/fstab", format!("UUID=1 / btrfs subvol=/@ 0 0\n#{line}\n/swap/swapfile2 none swap defaults 0 0").as_bytes());
+        assert_eq!(hibernation_later(&root, None, 0).0, 1);
+        assert_eq!(count(), 0);
+        for _ in 0..2 {
+            assert_eq!(hibernation_later(&root, Some("533760"), 0).0, 0);
+            assert_eq!(count(), 1);
+        }
+        // the words and the file are there, the line is gone
+        put(&root, "/etc/fstab", b"UUID=1 / btrfs subvol=/@ 0 0\n");
+        assert_eq!(hibernation_later(&root, Some("533760"), 0), (0, vec!["swap file".to_string()]));
+        assert_eq!(count(), 1);
+        // a line of the person's own for it stays the only one
+        put(&root, "/etc/fstab", b"/swap/swapfile none swap defaults,pri=5 0 0\n");
+        assert_eq!(hibernation_later(&root, Some("533760"), 0).0, 0);
+        assert_eq!(fs::read(at(&root, "/etc/fstab")).unwrap(), b"/swap/swapfile none swap defaults,pri=5 0 0\n");
+        // without the line there are no words: an fstab that cannot be written
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        menu(&root).unwrap();
+        let _ = fs::remove_file(at(&root, "/etc/fstab"));
+        fs::create_dir(at(&root, "/etc/fstab")).unwrap();
+        assert_eq!(hibernation_later(&root, Some("533760"), 0).0, 1);
+        assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), ["noresume"]);
+    }
+
+    #[test]
+    fn the_words_that_forbid_hibernation() {
+        for w in ["nohibernate", "hibernate=no", "hibernate=nonsense"] {
+            assert!(forbids_hibernation(w), "{w}");
+        }
+        for w in ["noresume", "hibernate=noresume", "hibernate=nocompress", "hibernate=protect_image", "hibernate=", "quiet", "resume=no"] {
+            assert!(!forbids_hibernation(w), "{w}");
+        }
+    }
+
+    #[test]
+    fn only_a_call_without_words_is_the_installer_s_step() {
+        let ask = |words: &[&str]| asked(&["labyrinth-install-bootfinish"].iter().chain(words).map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(ask(&[]), Asked::Finish);
+        assert_eq!(ask(&["hibernation"]), Asked::Hibernation);
+        assert_eq!((ask(&["-h"]), ask(&["--help"])), (Asked::Help, Asked::Help));
+        for odd in [&["x"][..], &["hibernation", "x"], &["--help", "x"], &[""], &["Hibernation"]] {
+            assert_eq!(ask(odd), Asked::Unknown, "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn hibernation_later_refuses_where_the_boot_files_are_not_this_system_s() {
+        let refused = |change: fn(&str)| {
+            let t = TempDir::new();
+            let root = installed(&t, "/boot");
+            menu(&root).unwrap();
+            put(&root, "/proc/cmdline", LINE.as_bytes());
+            change(&root);
+            let before = boot::cmdline(&root).ok();
+            let r = hibernation_later(&root, Some("533760"), 0);
+            assert_eq!(boot::cmdline(&root).ok(), before);
+            r
+        };
+        let nothing = (1, vec![]);
+        // GRUB (no /etc/kernel/cmdline), /boot not mounted
+        assert_eq!(refused(|root| fs::remove_file(at(root, boot::CMDLINE)).unwrap()), nothing);
+        assert_eq!(refused(|root| fs::remove_dir_all(at(root, "/boot/EFI")).unwrap()), nothing);
+        // the kernel would not hibernate, whatever else is set up
+        assert_eq!(refused(|root| put(root, "/etc/cmdline.d/my-own.conf", b"nohibernate\n")), nothing);
+        // an older version from the menu, a rollback that waits for the restart
+        assert_eq!(refused(|root| put(root, "/proc/cmdline", b"root=UUID=1 ro systemd.volatile=overlay noresume")), nothing);
+        assert_eq!(refused(|root| put(root, "/run/pending", b"the rollback to snapshot 5\n")), nothing);
     }
 
     #[test]
@@ -711,7 +1142,7 @@ mod tests {
         let root = installed(&t, "/boot");
         menu(&root).unwrap();
         // mkinitcpio failed: nothing after it runs
-        assert_eq!(steps(&root, true, "btrfs", 1), (1, vec!["hibernate".to_string(), "mkinitcpio -P".to_string()]));
+        assert_eq!(steps(&root, Some("533760"), "btrfs", 1), (1, vec!["swap file".to_string(), "mkinitcpio -P".to_string()]));
         // it exited 0 but left the UKIs as the installer built them, without the drop-ins' words
         let t = TempDir::new();
         let root = installed(&t, "/boot");
@@ -720,7 +1151,7 @@ mod tests {
             assert_eq!(argv, ["mkinitcpio", "-P"], "nothing runs after a stale build");
             (0, vec![])
         };
-        assert_eq!(last_steps(&root, &mut || Ok(()), &mut stale), 1);
+        assert_eq!(last_steps(&root, &mut |words| words("533760"), &mut stale), 1);
         assert_eq!(
             rebuilt(&root).unwrap_err(),
             "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi was not built with the system's command line: it carries \
@@ -736,7 +1167,7 @@ mod tests {
         fs::remove_file(at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset")).unwrap();
         fs::remove_file(at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi")).unwrap();
         assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-linux-cachyos.efi) names no unified kernel image"));
-        assert_eq!(steps(&root, true, "btrfs", 0).0, 1, "a build that leaves the default's UKI out stops the install");
+        assert_eq!(steps(&root, None, "btrfs", 0).0, 1, "a build that leaves the default's UKI out stops the install");
     }
 
     #[test]
@@ -744,9 +1175,9 @@ mod tests {
         let t = TempDir::new();
         let root = installed(&t, "/boot");
         menu(&root).unwrap();
-        let (code, ran) = steps(&root, false, "ext4", 0);
+        let (code, ran) = steps(&root, None, "ext4", 0);
         assert_eq!(code, 0);
-        assert_eq!(ran, ["hibernate", "mkinitcpio -P", "findmnt -no FSTYPE /", "labyrinth-boot-keeper sync"]);
+        assert_eq!(ran, ["swap file", "mkinitcpio -P", "findmnt -no FSTYPE /", "labyrinth-boot-keeper sync"]);
         let log = RefCell::new(vec![]);
         let mut run = |argv: &[&str]| {
             log.borrow_mut().push(argv.join(" "));
@@ -760,7 +1191,7 @@ mod tests {
                 _ => (0, vec![]),
             }
         };
-        assert_eq!(last_steps(&root, &mut || Err(()), &mut run), 0, "snapshots may fail with a warning only");
+        assert_eq!(last_steps(&root, &mut |_| Err("no room".into()), &mut run), 0, "snapshots may fail with a warning only");
         assert_eq!(
             log.into_inner(),
             ["mkinitcpio -P", "findmnt -no FSTYPE /", "snapper --no-dbus -c root create-config /", "labyrinth-boot-keeper sync"]

@@ -10,6 +10,8 @@
 //! Not 1:1 otherwise: a tool's output that is not UTF-8 has its bad bytes replaced (the script stopped); kernel module folders whose names
 //! are not UTF-8 have their bad bytes replaced; JSON with NaN, Infinity or a lone surrogate counts as not JSON.
 
+use crate::boot::at;
+use crate::kernel_modules;
 use crate::py::{self, Crash, Value, R};
 use crate::pycompat::decimal;
 use std::os::unix::fs::MetadataExt;
@@ -220,18 +222,40 @@ pub fn version_sorted(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// The installed kernels' module folders, sorted by version.
-pub fn kernel_module_dirs(base: &str) -> R<Vec<String>> {
-    if !py::isdir(base) {
+/// The kernels installed at ROOT, by their folders in /usr/lib/modules, sorted by version: not what stays there of one that an
+/// update replaced, until the restart (`kernel_modules::replaced`).
+pub fn installed_kernels(root: &str) -> R<Vec<String>> {
+    let base = at(root, "/usr/lib/modules");
+    if !py::isdir(&base) {
         return Ok(vec![]);
     }
-    let rd = std::fs::read_dir(base).map_err(|e| py::os_err(e, base))?;
+    let rd = std::fs::read_dir(&base).map_err(|e| py::os_err(e, &base))?;
     let mut names = vec![];
     for e in rd {
-        let e = e.map_err(|e| py::os_err(e, base))?;
-        names.push(e.file_name().to_string_lossy().into_owned());
+        let name = e.map_err(|e| py::os_err(e, &base))?.file_name();
+        if !kernel_modules::replaced(root, &name) {
+            names.push(name.to_string_lossy().into_owned());
+        }
     }
     Ok(version_sorted(names))
+}
+
+/// The check of the running kernel REL (`uname -r`) against those installed at ROOT, the ones of its flavour (its name's last
+/// part) when there are any.
+fn kernel(root: &str, rel: &str) -> R<(Status, &'static str, String)> {
+    let installed = installed_kernels(root)?;
+    let flavour = rel.rsplit('-').next().unwrap_or("");
+    let same: Vec<String> = installed.iter().filter(|m| m.ends_with(flavour)).cloned().collect();
+    let shown = if same.is_empty() { &installed } else { &same };
+    Ok(match shown.last() {
+        Some(_) if !installed.iter().any(|m| m == rel) => {
+            (Status::Warn, "running kernel is not installed any more", format!("running {rel}; installed: {}. Reboot.", shown.join(", ")))
+        }
+        Some(newest) if newest != rel => {
+            (Status::Warn, "a newer kernel is installed", format!("running {rel}, installed {newest}. Reboot when convenient."))
+        }
+        _ => (Status::Ok, "kernel", rel.to_string()),
+    })
 }
 
 /// What is wrong with the login screen, or None. `display_manager` is where display-manager.service points (empty when it
@@ -331,16 +355,8 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     }
 
     // kernel
-    let rel = uname_release();
-    let flavour = rel.rsplit('-').next().unwrap_or("").to_string();
-    let mods: Vec<String> = kernel_module_dirs("/usr/lib/modules")?.into_iter().filter(|m| m.ends_with(&flavour)).collect();
-    if !mods.is_empty() && !mods.contains(&rel) {
-        add(warn, "running kernel is not installed any more", &format!("running {rel}; installed: {}. Reboot.", mods.join(", ")));
-    } else if !mods.is_empty() && *mods.last().unwrap() != rel {
-        add(warn, "a newer kernel is installed", &format!("running {rel}, installed {}. Reboot when convenient.", mods.last().unwrap()));
-    } else {
-        add(ok, "kernel", &rel);
-    }
+    let (status, name, detail) = kernel("", &kernel_modules::release().to_string_lossy())?;
+    add(status, name, &detail);
     let (status, detail) = apparmor("/sys");
     add(status, "AppArmor", &detail);
 
@@ -434,12 +450,6 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         }
     }
     Ok(out)
-}
-
-fn uname_release() -> String {
-    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
-    unsafe { libc::uname(&mut u) };
-    unsafe { std::ffi::CStr::from_ptr(u.release.as_ptr()) }.to_string_lossy().into_owned()
 }
 
 /// The screens the compositor listed (`ctl outputs`: `NAME WxH scale=S at=X,Y logical=WxH`, then ` power=off` for one asleep
@@ -651,6 +661,53 @@ mod tests {
     fn kernels_sort_by_version() {
         let v = version_sorted(vec!["7.9.2-1-cachyos".into(), "7.10.0-1-cachyos".into(), "7.10.0-2-cachyos".into()]);
         assert_eq!(v, vec!["7.9.2-1-cachyos", "7.10.0-1-cachyos", "7.10.0-2-cachyos"]);
+    }
+
+    #[test]
+    fn the_running_kernel_against_the_installed_ones() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = TempDir::new();
+        let root = d.p("root");
+        let modules = |v: &str| format!("{root}/usr/lib/modules/{v}");
+        let check = |running: &str| -> (&'static str, String) {
+            let (status, name, detail) = kernel(&root, running).unwrap();
+            assert_eq!(status == Status::Ok, name == "kernel", "{detail}");
+            (name, detail)
+        };
+        let install = |base: &str, v: &str| {
+            crate::boot::test_system(&root, "labyrinth", &[(base, v)]);
+            crate::boot::test_installed(&root, base, v);
+            std::fs::write(modules(v) + "/modules.order", "").unwrap();
+        };
+        let (old, new, lts) = ("7.3.9-1-cachyos", "7.3.10-1-cachyos", "6.18.68-1-cachyos-lts");
+        assert_eq!(check(old), ("kernel", old.into()), "nothing to compare it with");
+        install("linux-cachyos", old);
+        install("linux-cachyos-lts", lts);
+        assert_eq!(check(old), ("kernel", old.into()), "another kernel is not a newer one");
+        assert_eq!(check(lts), ("kernel", lts.into()));
+        // a second package with a newer one, both installed
+        install("linux-cachyos-next", new);
+        assert_eq!(check(old), ("a newer kernel is installed", format!("running {old}, installed {new}. Reboot when convenient.")));
+        // an update: Arch's kernel-modules-hook put the old folder back whole
+        std::fs::remove_dir_all(format!("{root}/var/lib/pacman/local/linux-cachyos-{old}")).unwrap();
+        install("linux-cachyos", new);
+        let gone = ("running kernel is not installed any more", format!("running {old}; installed: {new}. Reboot."));
+        assert_eq!(check(old), gone);
+        assert_eq!(check(new), ("kernel", new.into()), "the old folder is no kernel for the new one either");
+        // or labyrinth-kernel-modules kept its modules
+        std::fs::remove_dir_all(modules(old)).unwrap();
+        std::fs::create_dir_all(modules(old) + "/labyrinth-kept/kernel").unwrap();
+        std::fs::write(modules(old) + "/modules.dep", "").unwrap();
+        assert_eq!(check(old), gone);
+        // removed on purpose, with no other kernel of its kind
+        std::fs::remove_dir_all(modules(new)).unwrap();
+        let detail = format!("running {old}; installed: {lts}. Reboot.");
+        assert_eq!(check(old), ("running kernel is not installed any more", detail));
+        // a folder whose name is not UTF-8 is looked at under its own name
+        let odd = std::path::Path::new(&modules("")).join(std::ffi::OsStr::from_bytes(b"7.4-\xff"));
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("modules.order"), "").unwrap();
+        assert_eq!(installed_kernels(&root).unwrap(), [lts, "7.4-\u{fffd}"]);
     }
 
     /// Fixed 2026-11-11: a warning before a failure left the exit status at 2 (a warning); a failure is 1 wherever it comes.

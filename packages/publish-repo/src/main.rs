@@ -25,10 +25,12 @@ fn main() {
             2
         }
         Parsed::Run { force, dry_run } => match publish(&Options { force, dry_run }) {
-            Ok(failed) if failed.is_empty() => 0,
-            Ok(failed) => {
+            Ok(left) if left.failed.is_empty() && left.held.is_empty() => 0,
+            Ok(left) => {
                 let rest = if dry_run { "the others are in the dry run's repository" } else { "the others were published" };
-                eprintln!("error: {} did not build (each is named above with why); {rest}", failed.join(", "));
+                let of = |names: &[String], what: &str| (!names.is_empty()).then(|| format!("{} {what}", names.join(", ")));
+                let what: Vec<String> = [of(&left.failed, "did not build"), of(&left.held, "held back")].into_iter().flatten().collect();
+                eprintln!("error: {} (each is named above with why); {rest}", what.join("; "));
                 1
             }
             Err(msg) => {
@@ -43,7 +45,7 @@ fn main() {
         },
         Parsed::Pins => match labyrinth_publish_repo::build::labyrinth_here() {
             Ok(root) => {
-                labyrinth_publish_repo::pins::report(&root.join("packages").join("pkgbuilds"), &labyrinth_publish_repo::pins::ask_github)
+                labyrinth_publish_repo::pins::report(&root.join("packages").join("pkgbuilds"), &labyrinth_publish_repo::pins::ask_newest)
             }
             Err(msg) => {
                 eprintln!("{msg}");

@@ -228,6 +228,7 @@ fn run(r: &str) -> Res {
     removed.into_iter().collect::<Res>()?;
     let mut installed: Vec<String> = vec![];
     let modules = format!("{r}/usr/lib/modules");
+    let kernels = boot::kernels(r);
     for dir in sh::glob(&modules, |_| true).into_iter().filter(|d| sh::is_dir(d)).map(|d| d + "/") {
         if !sh::readable(&format!("{dir}pkgbase")) || !sh::readable(&format!("{dir}vmlinuz")) {
             continue;
@@ -236,6 +237,11 @@ fn run(r: &str) -> Res {
         if !pkgbase_ok(&base) {
             say(&format!("error: odd kernel pkgbase '{base}' in {dir}"));
             return Err(1);
+        }
+        // of two versions of one package only the installed one
+        let versions: Vec<&str> = kernels.iter().filter(|(b, _)| *b == base).map(|(_, v)| v.as_str()).collect();
+        if !versions.is_empty() && !versions.contains(&sh::base(dir.trim_end_matches('/'))) {
+            continue;
         }
         // 4. the kernel back in /boot (mkarchiso emptied it; the package's own copy in /usr/lib/modules survives)
         let dst = format!("{r}/boot/vmlinuz-{base}");

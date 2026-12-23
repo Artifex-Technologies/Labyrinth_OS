@@ -347,11 +347,11 @@ udisksctl unmount --no-user-interaction -b "$BLOOP" >/dev/null 2>&1 || true   # 
 sd_system() {
   local d=$1 kv base ver
   shift
-  mkdir -p "$d/etc/kernel" "$d/usr/lib/systemd/boot/efi" "$d/var/lib/labyrinth/boot" "$d"/{boot,proc,sys,dev,run,tmp}
+  mkdir -p "$d/etc/kernel" "$d/usr/lib/initcpio/labyrinth" "$d/var/lib/labyrinth/boot" "$d"/{boot,proc,sys,dev,run,tmp}
   echo "quiet root=UUID=1 rootflags=subvol=@ rw" >"$d/etc/kernel/cmdline"
   printf 'NAME="Labyrinth OS"\nID=labyrinth\n' >"$d/etc/os-release"
   printf '%s /boot vfat umask=0077 0 2\n' "$BLOOP" >"$d/etc/fstab"
-  cp "$STUB" "$d/usr/lib/systemd/boot/efi/"
+  cp "$STUB" "$d/usr/lib/initcpio/labyrinth/"
   for kv in "$@"; do
     base=${kv%%=*} ver=${kv#*=}
     mkdir -p "$d/usr/lib/modules/$ver"

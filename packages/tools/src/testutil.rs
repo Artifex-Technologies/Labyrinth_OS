@@ -34,9 +34,27 @@ impl Drop for TempDir {
     }
 }
 
+/// A stand-in program at PATH: `#!/bin/sh` and the body. A program of its own writes it, so that no thread here ever holds it
+/// open for writing: a child another test starts at that moment would inherit that handle, and running the script would then
+/// fail with "Text file busy" (ETXTBSY).
+pub fn script(path: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let text = format!("#!/bin/sh\n{body}\n");
+    let written = std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$1\" > \"$0\"", path, &text]).status();
+    assert!(written.is_ok_and(|s| s.success()), "{path} is written");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 static ENV: Mutex<()> = Mutex::new(());
 
 /// Held while a test sets and reads environment variables.
 pub fn env_lock() -> MutexGuard<'static, ()> {
     ENV.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A string variable of the firmware as efivarfs gives it: four bytes of attributes, then UTF-16LE up to a NUL.
+pub fn efi_variable(text: &str) -> Vec<u8> {
+    let mut raw = vec![6, 0, 0, 0];
+    raw.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    raw
 }

@@ -140,6 +140,10 @@ name = "labyrinth-sarina-warm"
 path = "src/bin/labyrinth-sarina-warm.rs"
 
 [[bin]]
+name = "labyrinth-sarina-rest"
+path = "src/bin/labyrinth-sarina-rest.rs"
+
+[[bin]]
 name = "labyrinth-sarina-ask"
 path = "src/bin/labyrinth-sarina-ask.rs"
 
@@ -181,6 +185,12 @@ path = "src/bin/labyrinth-boot-keeper.rs"
 [[bin]]
 name = "labyrinth-boot-generator"
 path = "src/bin/labyrinth-boot-generator.rs"
+
+# the running kernel's modules kept until the restart (src/kernel_modules.rs): run as root by four pacman hooks
+# (hooks/*-labyrinth-kernel-modules-*.hook) and at a start by labyrinth-kernel-modules.service
+[[bin]]
+name = "labyrinth-kernel-modules"
+path = "src/bin/labyrinth-kernel-modules.rs"
 
 [dependencies]
 libc = "0.2"

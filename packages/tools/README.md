@@ -14,14 +14,14 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-apps` | installs and removes Labyrinth's optional components ([COMPONENTS.md](../../docs/COMPONENTS.md)); Agora's component installer; `joined` prints what joined the base system and this one still lacks ([PACKAGE_REPO.md](../../docs/PACKAGE_REPO.md)) | `apps.rs`, `apps/joined.rs` |
 | `labyrinth-first-components` | at the first sign-in, the optional parts chosen in the installer that the medium did not carry | `first_components.rs` |
 | `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
-| `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last enables `units/system/labyrinth-boot-menu.service`, which removes systemd-boot's one-shot timeout once a start reaches the login screen, so the next start hides the menu as `loader.conf` says (labyrinth-system-files' `labyrinth-boot-menu-initrd.service`, in the start-up image, sets it to 2 s early in every start), and sets that one-shot timeout for the first start | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
+| `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last also sets hibernation up later (`labyrinth-install-bootfinish hibernation`), and at the install it enables `units/system/labyrinth-boot-menu.service`, which removes systemd-boot's one-shot timeout once a start reaches the login screen, so the next start hides the menu as `loader.conf` says (labyrinth-system-files' `labyrinth-boot-menu-initrd.service`, in the start-up image, sets it to 2 s early in every start), and sets that one-shot timeout for the first start | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
 | `labyrinth-hardware-setup` | only the drivers and device tools this computer needs | `hardware.rs` |
 | `labyrinth-rollback` | the whole system back to a snapshot in one command, and undone if needed; on systemd-boot with the boot files of the system that starts next, the replaced ones kept in `/boot/rollback` ([RESCUE.md](../../docs/RESCUE.md)) | `rollback.rs`, `rollback/boot_files.rs` |
 | `labyrinth-rescue` | the rescue from the USB stick: the boot loader repaired (systemd-boot, or GRUB on a system installed before it), a rollback, a shell ([RESCUE.md](../../docs/RESCUE.md)) | `rescue.rs` |
 | `labyrinth-agent`, `labyrinth-agent-rec`, `labyrinth-agent-setup`, `labyrinth-agent-window` | the engineering agent's account: the gate, the recorder, the setup and the owner's window ([AGENT_ACCOUNT.md](../../docs/AGENT_ACCOUNT.md)) | `agent.rs`, `agent_rec.rs`, `agent_setup.rs`, `agent_window.rs` |
 | `labyrinth-ecosystem-setup` | wires Ollama, Sarina, Heimdall and Limbo together (as root) | `ecosystem.rs` |
 | `labyrinth-security-setting`, `labyrinth-sarina-setting` | the settings Settings > Security and Settings > Sarina ask for | `security_setting.rs`, `sarina_setting.rs` |
-| `labyrinth-sarina`, `labyrinth-sarina-reflect`, `labyrinth-sarina-warm`, `labyrinth-sarina-voice-setup` | Sarina with a model server behind Sarina, Sarina's daily look at the talks, the models loaded before a spoken question ends, Sarina's voice installed | `sarina.rs`, `sarina_small.rs` |
+| `labyrinth-sarina`, `labyrinth-sarina-reflect`, `labyrinth-sarina-warm`, `labyrinth-sarina-rest`, `labyrinth-sarina-voice-setup` | Sarina with a model server behind Sarina, Sarina's daily look at the talks, the models loaded before a spoken question ends, the graphics card given back to a game, Sarina's voice installed | `sarina.rs`, `sarina_small.rs` |
 | `labyrinth-sarina-ask`, `labyrinth-sarina-speak` | a spoken question from the recording to the answer, and the answer said aloud ([SARINA_VOICE.md](../../docs/SARINA_VOICE.md)) | `sarina_voice.rs` |
 | `labyrinth-rea`, `labyrinth-rea-setup` | REA and Ghidra in a sandbox, and their setup ([REA.md](../../docs/REA.md)) | `rea.rs` |
 | `labyrinth-claude-code` | Claude Code installed, updated and checked ([CLAUDE_CODE.md](../../docs/CLAUDE_CODE.md)) | `small.rs` |
@@ -29,6 +29,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-bluetooth-privacy` | `Privacy = device` in BlueZ's `main.conf`, from the scriptlet and `hooks/labyrinth-bluetooth-privacy.hook` | `bt_privacy.rs` |
 | `labyrinth-fwupd-secure-boot` | fwupd's EFI program signed with the Secure Boot keys, with fwupd told to start it without shim, when the keys are there; run by two pacman hooks: once fwupd-efi's program is installed (`hooks/labyrinth-fwupd-secure-boot.hook`) and, with `--remove`, before it is removed (`hooks/labyrinth-fwupd-secure-boot-remove.hook`) ([INSTALLER.md](../../docs/INSTALLER.md#secure-boot)) | `fwupd_secure_boot.rs` |
 | `labyrinth-boot-keeper`, `labyrinth-boot-generator` | on a system that starts through systemd-boot: an entry in the boot menu, with its own unified kernel image per kernel, for each of the two newest snapshots from before an update (`sync`, started by snapper after every snapshot it makes, changes or deletes, through the program's link in its plugin folder, and by `units/system/labyrinth-boot-keeper.path` when `/.snapshots` changes); each new kernel's unified kernel image preset (`preset`, run by `hooks/80-labyrinth-uki-preset.hook` before mkinitcpio's own hook); in an older version started from the menu, the restart of a hibernated system instead (`guard`, `labyrinth-boot-guard.service`) and `/boot` and `/efi` mounted read-only (the generator); no package transaction while a rollback waits for the restart (`hold`, run by `hooks/00-labyrinth-rollback-hold.hook`). On GRUB they do nothing ([CONTRACTS.md](../../docs/CONTRACTS.md)) | `boot_keeper.rs`, `boot.rs` |
+| `labyrinth-kernel-modules` | an update that replaces the running kernel leaves its modules usable until the restart, so a USB stick, a phone, a printer or a VPN still gets its driver; run by four pacman hooks, before a kernel's transaction (`hooks/15-labyrinth-kernel-modules-save.hook`: put aside as hard links, which take no room) and after it (`hooks/15-labyrinth-kernel-modules-restore.hook`, `hooks/65-labyrinth-kernel-modules-index.hook`: given back in `/usr/lib/modules/<version>/labyrinth-kept`, with modprobe's index; `hooks/zzz-labyrinth-kernel-modules-sign.hook`, the last of all: `/run/labyrinth-kernel-replaced` tells the desktop that a restart is wanted, [CONTRACTS.md](../../docs/CONTRACTS.md)), and at the next start by `units/system/labyrinth-kernel-modules.service`, which removes them | `kernel_modules.rs` |
 | `labyrinth-notify-activate` | starts the panel when a notification arrives before it is up | `small.rs` |
 | `labyrinth-os-release` | the system version in `/etc/os-release`, from the scriptlet ([VERSIONING.md](../../docs/VERSIONING.md)) | `os_release.rs` |
 | `ipconfig` | Windows' `ipconfig`, from `ip` and NetworkManager | `ipconfig.rs` |
@@ -42,18 +43,21 @@ stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pyc
 `src/boot.rs` holds what the boot programs (the keeper, the finishing step, the rollback, the rescue and `--fix-apparmor`)
 share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
 mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines, the unified kernel image preset, and unified
-kernel images built by its own PE writer (`src/boot/pe.rs`: systemd's stub with the sections after it, laid out as ukify
+kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
 beside their place, synced and renamed into it.
 
-`src/hibernation.rs` is what the rescue and the rollback share: whether a hibernated system's image waits in its swap, looked
-for before either mounts the system read-write, and the image discarded on purpose.
+`src/hibernation.rs` is what the rescue, the rollback and the keeper's guard share: whether a hibernated system's image waits in
+its swap, looked for before any of them has the system mounted read-write, and the image discarded on purpose.
 
 `integrations/` holds the integration file that names `labyrinth-apps joined` to Agora.
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is
 labyrinth-system-files', beside its mkinitcpio hook), the hook and the package lines; `tests/test_boot_menu_hook.sh` the
-mkinitcpio hook that puts the boot menu's early unit in the start-up image.
+mkinitcpio hook that puts the boot menu's early unit in the start-up image; `tests/test_hibernate_rng.py` the unit that takes
+the TPM out of the kernel's random number sources before a hibernation, which runs no program of this package.
+`tests/test_kernel_modules.py` checks the four hooks of `labyrinth-kernel-modules`, their places among the other packages'
+hooks, its unit and the desktop's sign.
 
 ## Building and testing
 

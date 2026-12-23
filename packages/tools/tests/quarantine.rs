@@ -150,6 +150,7 @@ fn a_certain_find_in_downloads_is_quarantined_and_announced() {
     assert!(note.contains("Malware quarantined"));
     assert!(note.contains("-A restore=Restore"));
     assert!(note.contains("-A delete=Delete"));
+    assert!(note.contains(" -t 0 "), "a question, not a message that goes by: {note}");
     assert!(read(&format!("{}/.local/state/labyrinth/scan.log", f.home)).contains("QUARANTINED"));
 }
 

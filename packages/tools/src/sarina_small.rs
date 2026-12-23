@@ -1,10 +1,13 @@
-//! Three small Sarina helpers, each the bash or sh script of the same name with the same output, calls and exit codes:
+//! Four small Sarina helpers; all but labyrinth-sarina-rest (2026-12-22) are the bash or sh script of the same name with the same
+//! output, calls and exit codes:
 //!
 //!   labyrinth-sarina-reflect      once a day (a user timer), Sarina reads the talks in her vault and updates what she has
 //!                                 learned about you, and turns files dropped in the vault's Inbox/ into notes; skipped (exit 75,
 //!                                 the unit tries again) while a game uses the graphics card or the model server is down
 //!   labyrinth-sarina-warm         asks Ollama (and labyrinth-voiced, when it runs) to load Sarina's models now, so a spoken
 //!                                 question finds them ready (the panel runs it when Super+S starts recording)
+//!   labyrinth-sarina-rest         the opposite: the graphics card's memory given back now, for a game that begins or goes on
+//!                                 after a question (the integration file's `rest`)
 //!   labyrinth-sarina-voice-setup  gives Sarina a voice: Piper in a venv of its own (pinned, hash-checked wheels) and the voices
 //!
 //! nvidia-smi, curl, sarina, python3 (the venv) and its pip are still those programs; reading sarina.env, the niceness (nice),
@@ -212,26 +215,63 @@ pub fn warm() -> i32 {
             sh::quiet(&["curl", "-fsS", "-m", "30", "http://127.0.0.1:11434/api/embed", "-d", &body]);
         })
     });
-    // the voice too (labyrinth-voiced, if it runs): its models load while the question is being said
+    // the voice too: its models load while the question is being said
+    let voiced = tell_voiced("warm");
+    if crate::ecosystem::model_ok(&model) {
+        sh::quiet(&["curl", "-fsS", "-m", "30", "http://127.0.0.1:11434/api/generate", "-d", &chat_warm_body(&model)]);
+    }
+    for t in [voiced, embedder].into_iter().flatten() {
+        let _ = t.join();
+    }
+    0
+}
+
+/// The voice service (labyrinth-voiced), if it runs, told to do OP; its answer is waited for 5 s at most.
+fn tell_voiced(op: &'static str) -> Option<std::thread::JoinHandle<()>> {
     let sock = format!("{}/labyrinth-sarina/voiced.sock", env_nonempty("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into()));
-    let voiced = sh::is_socket(&sock).then(|| {
+    sh::is_socket(&sock).then(|| {
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             let t = Some(std::time::Duration::from_secs(5));
             if let Ok(mut s) = std::os::unix::net::UnixStream::connect(&sock) {
                 let _ = s.set_read_timeout(t);
                 let _ = s.set_write_timeout(t);
-                if s.write_all(b"{\"op\":\"warm\"}\n").is_ok() {
+                if s.write_all(format!("{{\"op\":\"{op}\"}}\n").as_bytes()).is_ok() {
                     let mut b = [0u8; 200];
                     let _ = s.read(&mut b);
                 }
             }
         })
-    });
-    if crate::ecosystem::model_ok(&model) {
-        sh::quiet(&["curl", "-fsS", "-m", "30", "http://127.0.0.1:11434/api/generate", "-d", &chat_warm_body(&model)]);
+    })
+}
+
+// ---- labyrinth-sarina-rest
+
+/// The models Ollama has on the graphics card, by its answer to /api/ps. Whoever asked for them: Ollama loads a model again by
+/// itself at the next question. One in the computer's own memory takes nothing from a game and stays.
+pub fn on_the_card(ps: &[u8]) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_slice(ps).unwrap_or_default();
+    let models = v["models"].as_array().into_iter().flatten();
+    models.filter(|m| m["size_vram"].as_u64() > Some(0)).filter_map(|m| m["model"].as_str()).map(String::from).collect()
+}
+
+/// The request that ends a model's stay, as `ollama stop` sends it. An answer it is giving is finished first.
+pub fn unload_body(model: &str) -> String {
+    let mut body = String::from("{\"model\":");
+    crate::pycompat::json::string(&mut body, model);
+    body.push_str(",\"keep_alive\":0}");
+    body
+}
+
+/// The graphics card's memory given back: what Ollama has there and the voice. Quiet, and exit 0, when there is neither.
+pub fn rest() -> i32 {
+    sh::set_prog("labyrinth-sarina-rest");
+    let voiced = tell_voiced("unload");
+    let (_, ps) = sh::capture(&["curl", "-fsS", "-m", "5", "http://127.0.0.1:11434/api/ps"], Io::Null);
+    for model in on_the_card(&ps) {
+        sh::quiet(&["curl", "-fsS", "-m", "5", "http://127.0.0.1:11434/api/generate", "-d", &unload_body(&model)]);
     }
-    for t in [voiced, embedder].into_iter().flatten() {
+    if let Some(t) = voiced {
         let _ = t.join();
     }
     0
@@ -329,5 +369,17 @@ mod tests {
         assert_eq!(embed_model(None, b"X=1\nSARINA_EMBED_MODEL=mxbai-embed-large\n"), "mxbai-embed-large");
         assert_eq!(embed_model(Some("bge-m3".into()), b"SARINA_EMBED_MODEL=mxbai-embed-large\n"), "bge-m3");
         assert_eq!(embed_model(None, b"SARINA_EMBED_MODEL=\n"), "nomic-embed-text");
+    }
+
+    #[test]
+    fn only_what_is_on_the_card_goes() {
+        let ps = br#"{"models":[{"name":"qwen3:8b","model":"qwen3:8b","size":7000000000,"size_vram":7000000000},
+            {"name":"half:latest","model":"half:latest","size":9000000000,"size_vram":10},
+            {"name":"nomic-embed-text:latest","model":"nomic-embed-text:latest","size":300000000,"size_vram":0},{"model":"odd"}]}"#;
+        assert_eq!(on_the_card(ps), ["qwen3:8b", "half:latest"]);
+        for nothing in [&b""[..], b"{\"models\":[]}", b"{\"models\":null}", b"not JSON", b"[]"] {
+            assert!(on_the_card(nothing).is_empty());
+        }
+        assert_eq!(unload_body("a\"b"), r#"{"model":"a\"b","keep_alive":0}"#);
     }
 }

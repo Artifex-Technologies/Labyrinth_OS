@@ -12,7 +12,9 @@ pub enum Extra {
     Commands,
     /// Erase disk encryption keys and secrets, and/or shut down (see `wipe_keys` and `shutdown`).
     WipeKeys,
-    /// Remove every account and its data, and the system's settings, then restart into first-boot setup.
+    /// Remove every account and its data, and the system's settings, then restart. No longer offered: nothing makes a first
+    /// account after it. Still read and carried out where it was saved before, because a setting that could not be read would
+    /// turn the distress password off without a word.
     FactoryReset,
     /// Destroy the partition tables and encryption headers of every internal disk, then power off. No OS afterwards.
     WipeSystem,
@@ -81,6 +83,11 @@ impl Config {
         if self.extra == Extra::Commands && self.commands.iter().all(|c| c.trim().is_empty()) {
             p.push("Add at least one command, or choose something else".to_string());
         }
+        if self.extra == Extra::FactoryReset {
+            p.push(
+                "Factory reset is no longer offered: it leaves no account to sign in with. Choose something else in Section 2".to_string(),
+            );
+        }
         if self.extra == Extra::WipeKeys && !self.wipe_keys && !self.shutdown {
             p.push("Choose wiping the keys, shutting down, or both".to_string());
         }
@@ -138,6 +145,15 @@ mod tests {
         let c = Config { silent_login: false, ..Config::default() };
         assert!(!c.problems().is_empty());
         assert!(Config::default().problems().is_empty());
+    }
+
+    /// LAB-113: it cannot be saved any more, and one saved before is still read, so its password still works.
+    #[test]
+    fn factory_reset_is_read_and_not_offered() {
+        let saved: Config = serde_json::from_str(r#"{"enabled":true,"hash":"x","extra":"factory_reset"}"#).unwrap();
+        assert_eq!(saved.extra, Extra::FactoryReset);
+        assert!(saved.active(0));
+        assert!(saved.problems().concat().contains("no longer offered"));
     }
 
     #[test]

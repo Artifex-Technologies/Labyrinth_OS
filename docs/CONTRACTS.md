@@ -163,6 +163,29 @@ tell the other side.
   actions).
 - **Where:** `packages/tools/src/agent.rs`, `agent_rec.rs`, `agent_setup.rs`, `agent_window.rs`; `docs/AGENT_ACCOUNT.md`.
 
+## A restart wanted because the kernel was replaced (`/run/labyrinth-kernel-replaced`)
+
+- **What:** the file exists while the running kernel is not installed any more and another one is there to start: from the end
+  of the package transaction that updated, downgraded or removed it until the restart, which empties `/run`. Whether it exists
+  is the whole question (no root, no package list, nothing to compare); its one line is the running kernel's version, as
+  `uname -r` gives it. The last of all pacman hooks writes it, so the new kernel's start-up images are built and signed by
+  then; a later update can still be running while it is there (pacman holds `/var/lib/pacman/db.lck` as long), which it says
+  nothing about. It goes when the running version is installed again before the restart. It is not written for any other
+  update, in a chroot, on the live medium or in an older version started from the boot menu, whose changes go with the
+  restart; after a transaction that was cut short, the next one with a kernel in it writes it. One case is missed: with Arch's
+  kernel-modules-hook installed, a kernel that another package replaces in the same transaction still counts as installed.
+  Until the restart the running kernel's modules stay usable: `/usr/lib/modules/<version>/labyrinth-kept` holds them, with
+  modprobe's index in the version's folder; that goes at the next start with another kernel. It has no `pkgbase` and no
+  `vmlinuz`, so it is no installed kernel: whoever lists those goes by these two files, never by a folder's name, and of two
+  versions of one package takes the one whose `vmlinuz` is in pacman's file lists (Arch's kernel-modules-hook, where it is
+  installed, puts the old folder back whole).
+- **Who uses it:** the notice "Restart to finish the update" that Yggdrasil will show (not built yet).
+- **Where:** `packages/tools/src/kernel_modules.rs` (`REPLACED`); on a system, from `labyrinth-tools`:
+  `/usr/bin/labyrinth-kernel-modules`, `/usr/share/libalpm/hooks/15-labyrinth-kernel-modules-save.hook`,
+  `15-labyrinth-kernel-modules-restore.hook`, `65-labyrinth-kernel-modules-index.hook` and
+  `zzz-labyrinth-kernel-modules-sign.hook` (which writes the file), and `labyrinth-kernel-modules.service` (in
+  `multi-user.target.wants`); `tests/test_kernel_modules.py`.
+
 ## The boot menu's older versions on systemd-boot (`labyrinth-boot-keeper`)
 
 - **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),
@@ -170,8 +193,9 @@ tell the other side.
   fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
   lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N/<pkgbase>.efi`. Its unified
   kernel image is `/boot/snapshots/N/<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
-  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay` and
-  `noresume`, and without the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
+  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
+  `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
+  the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
   starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
   one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
   under `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay` or `uki`
@@ -180,7 +204,8 @@ tell the other side.
   read-only and the keeper changes nothing. `labyrinth-boot-keeper preset` (a pacman hook, before mkinitcpio's) writes
   `/etc/mkinitcpio.d/<pkgbase>.preset` for a kernel that has none: `default_uki="/boot/EFI/Linux/<id>-<pkgbase>.efi"`,
   `default_image="/var/lib/labyrinth/boot/initramfs-<pkgbase>.img"` (a folder only root reads), `ALL_kver="/boot/vmlinuz-<pkgbase>"`
-  and `default_options="--no-ukify"`. A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
+  and `default_options="--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub"` (labyrinth-boot-stub's stub, which
+  labyrinth-tools depends on; the keeper's own images start with it too). A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
   before the transaction (its version changed, or it was removed and is installed again) gets that file back as its preset
   instead, so the preset a kernel had stays and no `.pacsave` is left. On a system that starts through GRUB the keeper writes
   nothing.
@@ -207,10 +232,14 @@ tell the other side.
     and `editor no`; `labyrinth-rescue` writes the same three lines when the file is missing or empty
     (`boot::write_loader_conf`, one function for both).
   - **The command line's drop-ins** in `/etc/cmdline.d`, each read by mkinitcpio after `/etc/kernel/cmdline`:
-    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=UUID=...` and `resume_offset=`,
-    when hibernation was set up), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P` once and checks
-    that every image's `.cmdline` is the merged line; `labyrinth-apparmor.conf` from `labyrinth-selfcheck --fix-apparmor`.
-    Another program that adds words writes a drop-in of its own name, then runs `mkinitcpio -P`.
+    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=`, the device of the line's
+    `root=`, and `resume_offset=` for the swap file, which it also adds to `/etc/fstab`; without that file, on an unencrypted system, `resume=` for the swap
+    partition in `/etc/fstab`; else `noresume`), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P`
+    once and checks that every image's `.cmdline` is the merged line. `labyrinth-install-bootfinish hibernation` writes the
+    second alone on a system in use, and leaves `resume=` or `noresume` in any other file as it is: beside another file's
+    `resume=` it removes its own.
+    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`. Another program that adds words writes a drop-in
+    of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
     installer copied memtest86+'s program from the medium.
   - **The hidden menu.** `loader.conf`'s `timeout menu-hidden` hides it, and systemd-boot's one-shot timeout

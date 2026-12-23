@@ -7,7 +7,12 @@
   `profile/airootfs/etc/pacman.conf` for the installed system). The `-v3` repositories need an x86-64-v3 processor (AVX2).
 - **Kernels:** `linux-cachyos` by default and `linux-cachyos-lts` always installed as the bootable fallback, each with
   NVIDIA's open modules prebuilt for it (`-nvidia-open`), so no module is rebuilt at a kernel update. I do not build a kernel
-  of my own: CachyOS tracks and patches Linux.
+  of my own: CachyOS tracks and patches Linux. An update deletes the modules of the version it replaces while that kernel
+  still runs, and from then on no driver could load that is not loaded yet: a USB stick with another file system, a phone, a
+  printer or a VPN would wait for the restart. `labyrinth-kernel-modules` keeps them until then, as hard links that take no
+  room of their own, and removes them at the next start (its pacman hooks and unit: [packages/tools](../packages/tools/README.md)).
+  Arch's kernel-modules-hook, which copies the whole folder instead, can stay beside it, but is better removed: with it pacman
+  refuses to install the running version again before the restart, which is the way back from a bad update.
 - **Labyrinth's own packages** come from the signed `[labyrinth]` repository (`SigLevel = Required`): the desktop, Labyrinth's
   tools, the Artifex apps and a few fonts ([PACKAGE_REPO.md](PACKAGE_REPO.md)). A package of the same name in Arch's or
   CachyOS's repositories always wins, except `coreutils` and `sudo`, which `[labyrinth]` swaps for their packaged Rust
@@ -50,15 +55,16 @@ system partition is encrypted with LUKS2 by default. Swap is zram, plus a swap f
 hibernation.
 
 The boot loader is systemd-boot, with unified kernel images: each kernel, its start-up image and the kernel's command line in
-one EFI program, which mkinitcpio builds from Labyrinth's presets and which is signed when Secure Boot is set up. They live on
-`/boot`, outside the encryption: the EFI partition (2 GiB on a whole disk), or beside Windows a 1 GiB boot partition next to
-Windows' EFI partition. The start-up image opens the encrypted disk with the password, typed once at its prompt. I chose
-systemd-boot after trying it in virtual machines against GRUB and Limine: under Secure Boot the firmware checks each image
-whole, kernel, start-up image and command line together, where GRUB checked the kernel only, and it needs no TPM; the menu
-has no editor; the start times were within a second of each other. The menu is hidden (hold the space bar while the computer
-starts), and shows for 2 seconds after a start that did not reach the login screen: early in every start the start-up image
-asks systemd-boot, once, for the menu at the next start, and a start that reaches the login screen takes that back
-([INSTALLER.md](INSTALLER.md#the-start-up-image)).
+one EFI program, which mkinitcpio builds from Labyrinth's presets and which is signed when Secure Boot is set up. They live
+on `/boot`, outside the encryption: the EFI partition (2 GiB on a whole disk), or beside Windows a 1 GiB boot partition next
+to Windows' EFI partition. The start-up image opens the encrypted disk with the password, typed once at its prompt. I chose
+systemd-boot after trying it in virtual machines against GRUB and Limine: under Secure Boot the firmware checks each image's
+file, with the kernel, start-up image and command line inside it, where GRUB checked the kernel only, and it needs no TPM;
+the image's stub takes no start-up image, credentials or add-ons from outside it ([HARDENING.md](HARDENING.md#the-start));
+the menu has no editor; the start times were within a second of each other. The menu is hidden (hold the space bar while the
+computer starts), and shows for 2 seconds after a start that did not reach the login screen: early in every start the
+start-up image asks systemd-boot, once, for the menu at the next start, and a start that reaches the login screen takes that
+back ([INSTALLER.md](INSTALLER.md#the-start-up-image)).
 
 With the kernels outside the snapshotted root, a snapshot needs its own kernel beside it: started with the newer kernel, its
 modules would not match. `labyrinth-boot-keeper` gives the two newest snapshots from before an update an entry each in the
@@ -69,7 +75,8 @@ the system: it gives the system that starts next its own boot files while that s
 renames the subvolumes and puts the files in place, and keeps the replaced ones in `/boot/rollback` until the system they
 belong to is deleted ([RESCUE.md](RESCUE.md)); package installs and updates wait for the restart. A snapshot leaves the `/swap`
 subvolume out, so a rollback moves it into the system it puts back, as it does the snapshot collection; the swap file keeps
-its place on the disk, and so its resume offset.
+its place on the disk, and so its resume offset. When the swap file was made anew after that snapshot, the offset on the older
+command line does not fit any more: `labyrinth-install-bootfinish hibernation` writes it again.
 
 Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the
 snapshotted root; the rescue, the rollback and `labyrinth-selfcheck --fix-apparmor` still handle them the GRUB way.

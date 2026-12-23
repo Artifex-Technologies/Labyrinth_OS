@@ -12,6 +12,10 @@ builds on from others is listed here.
   where possible. Add attribution for any copied configuration.
 - **YARA-X** (BSD-3-Clause, VirusTotal): built unmodified from its release source into the `yara-x` package
   (`packages/pkgbuilds/yara-x`); the package installs its licence at `/usr/share/licenses/yara-x/LICENSE`.
+- **systemd** (LGPL-2.1-or-later, the systemd authors): its EFI stub, built from its release source with my patch into the
+  `labyrinth-boot-stub` package and part of every unified kernel image an install builds. The recipe names the source and holds
+  the patch (`packages/pkgbuilds/labyrinth-boot-stub`); the package installs the licence at
+  `/usr/share/licenses/labyrinth-boot-stub/LICENSE.LGPL2.1`.
 - **Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono** (SIL OFL 1.1, Braille Institute of America), **Lexend** (SIL OFL
   1.1, The Lexend Project Authors) and **OpenDyslexic** (SIL OFL 1.1, Abbie Gonzalez): packaged unmodified from Google Fonts and
   the OpenDyslexic release (`packages/pkgbuilds/ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`,

@@ -8,8 +8,9 @@
 //!
 //! In three steps: `plan` says what goes where; `stage` checks that /boot has room and makes every new file beside its place,
 //! a UKI signed when a signer is given (and then never unsigned), while nothing a start reads changes; `Staged::commit` does
-//! the renames, and when one fails it undoes those done, last first. Until a commit has gone through, /boot is as it was,
-//! apart from the temporary files of an earlier run that was cut short, which `stage` removes first.
+//! the renames and flushes /boot to the disk, and when one of these fails it undoes the renames done, last first. Until a
+//! commit has gone through, /boot is as it was, apart from the temporary files of an earlier run that was cut short, which
+//! `stage` removes first.
 
 use crate::boot::{self, at};
 use crate::sh;
@@ -20,7 +21,7 @@ use std::os::unix::fs::OpenOptionsExt;
 /// Where a kernel's UKI comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// built from the system's own files: its stub, kernel, start-up image, os-release and command line
+    /// built from the system's own files: its kernel, start-up image, os-release and command line, and its stub (`stub_for`)
     Build,
     /// the one it had, put back from its folder in /boot/rollback (an undo): only one built for the kernel it holds now, and
     /// never an unsigned one where the system signs them
@@ -36,6 +37,19 @@ pub struct Plan {
     /// What goes into the folder of the system set aside, as paths under /boot: every UKI of the system's ID in
     /// /boot/EFI/Linux and every kernel copy in /boot, the replaced ones and those of kernels it does not hold.
     pub aside: Vec<String>,
+    /// The stub of the UKIs that are built (`stub_for`).
+    stub: String,
+}
+
+/// The stub of the system at ROOT, or that of the system this runs on, at RUNNING, when it has none: a snapshot from before
+/// labyrinth-boot-stub was installed, the one before that very update among them.
+fn stub_for(root: &str, running: &str) -> String {
+    let own = at(root, boot::STUB);
+    if sh::exists(&own) {
+        own
+    } else {
+        at(running, boot::STUB)
+    }
 }
 
 /// The folder in /boot/rollback of the subvolume NAME, on the system at ROOT.
@@ -85,7 +99,7 @@ pub fn plan(root: &str, id: &str, kernels: &[(String, String)], back: Option<&st
             (base.clone(), ver.clone(), if back { Source::Back } else { Source::Build })
         })
         .collect();
-    Plan { kernels, aside }
+    Plan { kernels, aside, stub: stub_for(root, "") }
 }
 
 /// The plan in words, kernel by kernel: where its UKI came from (built and SIGNED or not, or put back).
@@ -155,7 +169,7 @@ pub fn stage(
     let mut built = vec![];
     for (base, _, source) in &plan.kernels {
         if *source == Source::Build {
-            let uki = boot::Uki::of(root, base, &line)?;
+            let uki = boot::Uki::with_stub(&plan.stub, root, base, &line)?;
             built.push((base.as_str(), uki.size()?, uki));
         }
     }
@@ -217,39 +231,39 @@ pub const STOPPED: &str = "stopped before its boot files were all made";
 /// What renames a file that is not there yet (`sh::rename_new`; a stand-in in the tests).
 pub type Rename<'a> = &'a dyn Fn(&str, &str) -> io::Result<()>;
 
+/// What puts everything written to the file system that holds a path on the disk (`boot::sync_fs`; a stand-in in the tests).
+pub type Flush<'a> = &'a dyn Fn(&str) -> io::Result<()>;
+
 impl Staged {
-    /// The renames (by RENAME), in order, then the folders flushed to the disk and the folder of the system that starts next
-    /// removed (what is left in it are its old kernel copies, written anew). When a rename fails, those done are undone, last
-    /// first, what was made is removed and the folders are flushed: Err with why, and whether /boot is as it was again.
-    pub fn commit(self, rename: Rename) -> Result<(), (String, bool)> {
-        for (k, (from, to)) in self.moves.iter().enumerate() {
-            if let Err(e) = rename(from, to) {
-                let mut why = format!("could not move {from} to {to}: {e}");
-                let mut undone = true;
-                for (from, to) in self.moves[..k].iter().rev() {
-                    if let Err(e) = rename(to, from) {
-                        why += &format!("; and {to} could not go back to {from}: {e}");
-                        undone = false;
-                    }
+    /// The renames (by RENAME), in order, then /boot put on the disk (by FLUSH: the whole file system, since on FAT a renamed
+    /// file is an empty one until it is flushed itself) and the folder of the system that starts next removed (what is left in
+    /// it are its old kernel copies, written anew). When a rename or the flush fails, the renames done are undone, last first,
+    /// what was made is removed and /boot is flushed: Err with why, and whether /boot is as it was again.
+    pub fn commit(self, rename: Rename, flush: Flush) -> Result<(), (String, bool)> {
+        let mut done = 0;
+        let moved = self.moves.iter().try_for_each(|(from, to)| {
+            rename(from, to).map_err(|e| format!("could not move {from} to {to}: {e}"))?;
+            done += 1;
+            Ok(())
+        });
+        if let Err(mut why) =
+            moved.and_then(|()| flush(&self.boot).map_err(|e| format!("{} could not be written to the disk: {e}", self.boot)))
+        {
+            let mut undone = true;
+            for (from, to) in self.moves[..done].iter().rev() {
+                if let Err(e) = rename(to, from) {
+                    why += &format!("; and {to} could not go back to {from}: {e}");
+                    undone = false;
                 }
-                self.discard();
-                self.sync();
-                return Err((why, undone));
             }
+            self.discard();
+            let _ = flush(&self.boot);
+            return Err((why, undone));
         }
-        self.sync();
         if let Some(back) = &self.back {
             let _ = sh::rm_rf(back);
         }
         Ok(())
-    }
-
-    /// The folders the renames change flushed to the disk.
-    fn sync(&self) {
-        let dirs = [Some(self.boot.clone()), Some(format!("{}/EFI/Linux", self.boot)), Some(self.aside.clone()), self.back.clone()];
-        for dir in dirs.into_iter().flatten().filter(|d| sh::is_dir(d)) {
-            let _ = boot::sync_dir(&dir);
-        }
     }
 
     /// What was made removed, and the folder of the system set aside when nothing is in it, and /boot/rollback then too.
@@ -352,6 +366,7 @@ mod tests {
     }
 
     const RENAME: Rename = &sh::rename_new;
+    const FLUSH: Flush = &|_| Ok(());
 
     /// The UKI the system at ROOT has for kernel BASE, as `Uki` builds it, written at REL (under ROOT).
     fn uki_at(root: &str, base: &str, rel: &str) -> Vec<u8> {
@@ -399,6 +414,42 @@ mod tests {
         assert_eq!(plan(&root, "labyrinth", &[], None, false).aside.len(), 4);
     }
 
+    /// A snapshot from before labyrinth-boot-stub was installed has no stub: its UKI is built with the running system's, so the
+    /// update that brought the package can be undone too. One that has its own keeps it.
+    #[test]
+    fn a_snapshot_without_a_stub_takes_the_running_system_s() {
+        let t = TempDir::new();
+        let (root, running) = (rolled(&t), t.p("running"));
+        put(&running, boot::STUB, &boot::pe::tests::stub());
+        let own = at(&root, boot::STUB);
+        assert_eq!((stub_for(&root, &running), plan(&root, "labyrinth", &[], None, false).stub), (own.clone(), own.clone()));
+        fs::remove_file(&own).unwrap();
+        let mut p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        assert_eq!(p.stub, boot::STUB, "the program's own system is at /");
+        p.stub = stub_for(&root, &running);
+        assert_eq!(p.stub, at(&running, boot::STUB));
+        let made = stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap();
+        made.commit(RENAME, FLUSH).unwrap();
+        assert!(fs::read(at(&root, &boot::main_uki("labyrinth", "linux-cachyos"))).unwrap().starts_with(b"MZ"));
+    }
+
+    #[test]
+    fn a_rollback_takes_the_installed_kernel_where_an_updated_one_s_folder_is_still_there() {
+        // a snapshot from before the restart that finished an update, with Arch's kernel-modules-hook: by name the old
+        // version comes last
+        let t = TempDir::new();
+        let root = rolled(&t);
+        fs::remove_dir_all(at(&root, "/usr/lib/modules")).unwrap();
+        boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.9-1-cachyos"), ("linux-cachyos", "6.18.10-1-cachyos")]);
+        boot::test_installed(&root, "linux-cachyos", "6.18.10-1-cachyos");
+        let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        assert_eq!(described(&p, false), "linux-cachyos 6.18.10-1-cachyos (built)");
+        stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap().commit(RENAME, FLUSH).unwrap();
+        let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
+        assert_eq!(boot::pe::section(&uki, ".uname").unwrap(), b"6.18.10-1-cachyos");
+        assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.18.10-1-cachyos");
+    }
+
     #[test]
     fn a_rollback_puts_the_new_system_s_boot_files_in_place_and_keeps_the_old_ones() {
         let t = TempDir::new();
@@ -420,7 +471,7 @@ mod tests {
             tree(&at(&root, "/boot")).iter().filter(|f| !sh::base(f).starts_with('.')).collect::<Vec<_>>(),
             before.iter().collect::<Vec<_>>()
         );
-        staged.commit(RENAME).unwrap();
+        staged.commit(RENAME, FLUSH).unwrap();
         let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
         assert_eq!(
             boot::uki_cmdline(&uki).unwrap(),
@@ -468,7 +519,7 @@ mod tests {
         assert!(p.kernels.iter().all(|k| k.2 == Source::Back));
         stage(&old, &p, "@rolled-back-2026-12-17-110000", Some("@broken-2026-12-17-101500"), None, &plenty, &never)
             .unwrap()
-            .commit(RENAME)
+            .commit(RENAME, FLUSH)
             .unwrap();
         assert_eq!(read(&old, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi"), main);
         assert_eq!(read(&old, "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi"), lts);
@@ -526,7 +577,7 @@ mod tests {
         // a rename that fails in the commit (something in the way in the folder): those done are undone, last first
         let staged = stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap();
         put(&root, "/boot/rollback/@broken-1/vmlinuz-linux-cachyos-lts", b"in the way");
-        let (why, undone) = staged.commit(RENAME).unwrap_err();
+        let (why, undone) = staged.commit(RENAME, FLUSH).unwrap_err();
         assert!(
             why.starts_with("could not move ")
                 && why.ends_with("/boot/rollback/@broken-1/vmlinuz-linux-cachyos-lts: File exists (os error 17)"),
@@ -535,6 +586,19 @@ mod tests {
         assert!(undone);
         assert_eq!(tree(&at(&root, boot::ROLLBACK)), ["@broken-1/vmlinuz-linux-cachyos-lts"]);
         fs::remove_dir_all(at(&root, boot::ROLLBACK)).unwrap();
+        assert!(same(), "{:?}", tree(&at(&root, "/boot")));
+        // every rename went, and the partition cannot be written: undone too, the first time /boot is flushed only after all of
+        // them, the second time after they are undone
+        let staged = stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap();
+        let seen = std::cell::RefCell::new(vec![]);
+        let flush = |p: &str| {
+            assert_eq!(p, at(&root, "/boot"));
+            seen.borrow_mut().push(same());
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        };
+        let (why, undone) = staged.commit(RENAME, &flush).unwrap_err();
+        assert!(why.ends_with("/boot could not be written to the disk: Input/output error (os error 5)") && undone, "{why}");
+        assert_eq!(*seen.borrow(), [false, true]);
         assert!(same(), "{:?}", tree(&at(&root, "/boot")));
     }
 
@@ -573,7 +637,7 @@ mod tests {
         boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.20.0-1-cachyos")]);
         assert_eq!(source(&root), Source::Build);
         let p = plan(&root, "labyrinth", &boot::kernels(&root), Some("@broken-1"), false);
-        stage(&root, &p, "@rolled-back-1", Some("@broken-1"), None, &plenty, &never).unwrap().commit(RENAME).unwrap();
+        stage(&root, &p, "@rolled-back-1", Some("@broken-1"), None, &plenty, &never).unwrap().commit(RENAME, FLUSH).unwrap();
         let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
         assert_eq!(boot::pe::section(&uki, ".uname").unwrap(), b"6.20.0-1-cachyos");
         assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.20.0-1-cachyos");
@@ -612,7 +676,7 @@ mod tests {
             }
             sh::rename_new(from, to)
         };
-        let (why, undone) = staged.commit(&rename).unwrap_err();
+        let (why, undone) = staged.commit(&rename, FLUSH).unwrap_err();
         assert!(!undone, "{why}");
         assert!(why.contains("/boot/vmlinuz-linux-cachyos to ") && why.contains("; and ") && why.contains("could not go back"), "{why}");
         // the image that could not go back stays in the folder, the one whose way back was open is in its place again, and
@@ -649,7 +713,7 @@ mod tests {
             put(&root, f, &[0; 100_000]);
         }
         let free = move |d: &str| Some(room.saturating_sub(boot::tree_bytes(d)));
-        stage(&root, &p, "@broken-1", None, None, &free, &never).unwrap().commit(RENAME).unwrap();
+        stage(&root, &p, "@broken-1", None, None, &free, &never).unwrap().commit(RENAME, FLUSH).unwrap();
         for f in left {
             assert!(!Path::new(&at(&root, f)).exists(), "{f}");
         }

@@ -228,9 +228,7 @@ fn question_notification_answer_and_set_update() {
     });
     let notify = d.p("notify");
     let seen = d.p("seen");
-    std::fs::write(&notify, format!("#!/bin/sh\nprintf \"%s\\n\" \"$*\" > {seen}\necho allow\n")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&notify, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testutil::script(&notify, &format!("printf \"%s\\n\" \"$*\" > {seen}\necho allow"));
     let mut c = UnixStream::connect(&sock).unwrap();
     c.write_all(b"{\"op\":\"subscribe\"}\n").unwrap();
     std::thread::sleep(Duration::from_millis(100));

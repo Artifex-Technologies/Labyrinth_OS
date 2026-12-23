@@ -93,8 +93,28 @@ An adapter plugged in while the installer's Network page is open shows up within
 Wi-Fi adapters the page lists the networks both see and joins on the one that hears the chosen network best. Settings >
 Wi-Fi & Network does the same afterwards. `tests/test_install_system.py` checks that the firmware stays on the ISO.
 
+## Hibernation on a computer with a TPM
+
+The kernel keeps a key of the TPM's in memory, so it is in a hibernated system's memory image too. When the chip is reset
+before that system comes back (another system started and shut down in between, or an older version chosen in the boot menu),
+the kernel takes the chip's new key for a forgery and uses the TPM no more until the next normal start. systemd's last
+measurement then fails at the power-off (`systemd-pcrphase.service`), and the computer restarts instead of switching off.
+
+Only one part of the kernel asks the TPM by itself: its random number generator, where the TPM is its hardware source.
+`labyrinth-hibernate-rng.service` takes the TPM out of it before each hibernation (`none` in
+`/sys/class/misc/hw_random/rng_current`), on a computer where that file names a TPM (`tpm-rng-0`) and on no other. When it
+fails, the computer hibernates all the same and the journal has a line about it. The generator then has no hardware source until
+the next normal start. It is seeded long before, and the processor's own instruction still feeds it. Nothing puts the TPM back
+after the resume, since nothing can tell there whether the chip was reset.
+
+`cat /sys/class/misc/hw_random/rng_current` says `none` in a system that came back from hibernation, and `tpm-rng-0` after the
+next normal start. `tests/test_hibernate_rng.py` checks the unit, its order and what it writes with made-up files.
+
 ## Known limitations
 
 - The laptop's fingerprint reader cannot be used yet: a finger can be added only with Secure Boot on and the system disk
   encrypted, and the installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)).
 - The lock screen and password dialogs take the password only; a fingerprint works for sudo.
+- After a resume with the TPM reset in between, anything else that has the kernel itself talk to the chip still ends its use
+  until the next normal start. A key of the kernel's `trusted` type that the TPM seals does that (the `trusted` module). Nothing
+  of Labyrinth's makes one, and both kernels come without IMA and EVM, which would.

@@ -418,7 +418,7 @@ pub mod tests {
     /// leaves, the sections follow each other at its alignments after its own, and the image ends where .linux ends.
     #[test]
     fn the_installed_systemd_stub_takes_the_sections() {
-        let Ok(stub) = fs::read(crate::boot::STUB) else { return };
+        let Ok(stub) = fs::read(crate::boot::SYSTEMD_STUB) else { return };
         let bytes = |n: usize, seed: u8| (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect::<Vec<u8>>();
         let added = [
             (".osrel", Source::Bytes(bytes(97, 1))),

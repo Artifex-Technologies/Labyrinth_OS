@@ -18,11 +18,12 @@
 //! partition, outside the subvolumes, so the system that starts next gets its own (rollback/boot_files.rs): its unified kernel
 //! images and kernel copies are made from its files before the switch, inside it (arch-chroot, with the boot partition its
 //! /etc/fstab names mounted at its /boot), signed by its own sbctl when it has sbctl's keys, with the boot partition locked
-//! against the keeper. After it, once the btrfs is on the disk, the boot files take their places; the ones they replace go to
-//! /boot/rollback/<the subvolume set aside>/, and the keeper (labyrinth-boot-keeper sync, in the same chroot) brings the menu's
-//! older versions up to date. It never leaves an unsigned image where the system signs them, and a system whose kernel is not
-//! its own only when a rename on /boot fails and cannot be undone either, or the previous system cannot be put back, which it
-//! says with the way out (the keeper does not run then, `keeper_sync`). Until the restart the running system and the one that starts next share /boot, so a package
+//! against the keeper, and flushed to the disk. After it, once the btrfs is on the disk, the boot files take their places and
+//! are flushed again, before anything else; the ones they replace go to /boot/rollback/<the subvolume set aside>/, and the
+//! keeper (labyrinth-boot-keeper sync, in the same chroot) brings the menu's older versions up to date. It never leaves an
+//! unsigned image where the system signs them, and a system whose kernel is not its own only when a rename on /boot fails and
+//! cannot be undone either, or the previous system cannot be put back, which it says with the way out (the keeper does not run
+//! then, `keeper_sync`). Until the restart the running system and the one that starts next share /boot, so a package
 //! transaction waits for it (`PENDING`, labyrinth-boot-keeper hold). From an older version started from the boot menu
 //! (systemd.volatile, where /boot is read-only) it does not run on systemd-boot. From the rescue stick it runs the same way,
 //! signing with the installed system's keys. After the "yes", Ctrl+C, a closed terminal or a kill no longer ends it midway
@@ -113,8 +114,8 @@ trait Ops {
     fn rename(&self, from: &str, to: &str) -> std::io::Result<()>;
     /// The folder FROM copied with all it holds to TO, which is not there: whether it went.
     fn copy(&self, from: &str, to: &str) -> bool;
-    /// What was written to the file system that holds P flushed to the disk (syncfs).
-    fn flush(&self, p: &str);
+    /// What was written to the file system that holds P flushed to the disk (`boot::sync_fs`).
+    fn flush(&self, p: &str) -> std::io::Result<()>;
     /// The system at SYS (the new @) mounted for a chroot, with its boot partition: Ok(its root), Err why not.
     fn mount(&mut self, sys: &str) -> Result<String, String>;
     /// What `mount` mounted undone, and its folder removed.
@@ -543,7 +544,8 @@ fn move_nested(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), St
 
 /// The swap subvolume from `from` (the system set aside as `kept` on `dev`) into `to`. The kernel renames a subvolume whose
 /// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on and
-/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits. The
+/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
+/// the file was made anew after the snapshot (docs/RESCUE.md). The
 /// swap file is not needed to start, so when it cannot move the command goes on: it says where the file stays and how to move it.
 fn carry_swap(ops: &mut dyn Ops, from: &str, to: &str, kept: &str, dev: &str) {
     if let Err(e) = move_nested(ops, from, to, SWAP) {
@@ -748,11 +750,8 @@ impl Ops for Real {
         sh::run_alone(&["cp", "-a", "--", from, to], Io::Inherit, Io::Inherit) == 0
     }
 
-    fn flush(&self, p: &str) {
-        if let Ok(f) = fs::File::open(p) {
-            use std::os::fd::AsRawFd;
-            unsafe { libc::syncfs(f.as_raw_fd()) };
-        }
+    fn flush(&self, p: &str) -> std::io::Result<()> {
+        boot::sync_fs(p)
     }
 
     /// The system that starts next (@) for a chroot: mounted at a folder of its own in /run, with the boot partition its
@@ -901,7 +900,10 @@ fn switch(st: &mut St, next: &str, aside: &str, now: &Now, discard: &dyn Fn()) -
         return put_back(st, aside, now, &e);
     }
     carry_swap(&mut *st.ops, &set, &cur, aside, &dev);
-    st.ops.flush(&top);
+    if let Err(e) = st.ops.flush(&top) {
+        discard();
+        return put_back(st, aside, now, &format!("the change could not be written to {dev}: {e}"));
+    }
     Ok(())
 }
 
@@ -949,7 +951,7 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str) -> Res<T> {
         if Loader::of(&was) == Loader::SystemdBoot {
             why += ", and /boot still holds its boot files";
         }
-        ops.flush(&top);
+        let _ = ops.flush(&top);
         ops.note(&why);
         return die(&format!("{why} (see the recovery guide)"));
     }
@@ -957,7 +959,9 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str) -> Res<T> {
     if matches!(now, Now::Copy) && left.is_empty() && !ops.delete(&off) && sh::exists(&off) {
         left.push(format!("the unfinished copy {off} could not be deleted (the next rollback deletes it)"));
     }
-    ops.flush(&top);
+    if let Err(e) = ops.flush(&top) {
+        left.push(format!("this could not be written to {dev}, which may be failing: {e}"));
+    }
     let end = if left.is_empty() {
         "the system was put back as it was".into()
     } else {
@@ -970,9 +974,9 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str) -> Res<T> {
 /// On systemd-boot: the system that starts next, the subvolume NEXT at the top (a rollback's copy of a snapshot, or the system
 /// an undo puts back, by its own name), made @ with its own boot files. First, while nothing a start reads has changed: it is
 /// mounted for a chroot with its boot partition, the boot partition is locked (`lock_boot`), and its boot files are made
-/// beside their places (`boot_files::stage`). When that fails or the run is stopped, nothing changes (`let_go`). Then it becomes
-/// @ (`switch`; the system now becomes ASIDE), and the boot files are put in place (`Staged::commit`), so /boot changes only
-/// once the subvolumes it belongs to are on the disk. When one of these fails, the previous system is put back (`put_back`;
+/// beside their places (`boot_files::stage`) and flushed to the disk. When that fails or the run is stopped, nothing changes
+/// (`let_go`). Then it becomes @ (`switch`; the system now becomes ASIDE), and the boot files are put in place and flushed
+/// (`Staged::commit`), so /boot changes only once the subvolumes it belongs to are on the disk. When one of these fails, the previous system is put back (`put_back`;
 /// NOW says what @ is then), unless /boot holds part of the new files and cannot be put back itself: the systems then stay as
 /// they are and the run does its other steps (`St::unfinished`). BACK: the folder in /boot/rollback of the system an undo puts
 /// back. Ok: its boot files, in words; the lock is let go.
@@ -1009,14 +1013,21 @@ fn switch_boot(st: &mut St, next: &str, aside: &str, now: &Now, back: Option<&st
             s.discard();
             return let_go(st, next, now, STOPPED);
         }
-        Ok(s) => s,
+        // on the disk before anything changes: a start after a power cut finds them whole, or as it was
+        Ok(s) => match st.ops.flush(&at(&root, boot::BOOT)) {
+            Ok(()) => s,
+            Err(e) => {
+                s.discard();
+                return let_go(st, next, now, &format!("its boot files could not be written to the disk: {e}"));
+            }
+        },
         // a Ctrl+C also ends the signing (it runs in the terminal's group), whose failure is then the stop's
         Err(_) if st.ops.interrupted() => return let_go(st, next, now, STOPPED),
         Err(e) => return let_go(st, next, now, &format!("its boot files could not be made: {e}")),
     };
     switch(st, next, aside, now, &|| staged.discard())?;
     let ops = &*st.ops;
-    match staged.commit(&|from, to| ops.rename(from, to)) {
+    match staged.commit(&|from, to| ops.rename(from, to), &|p| ops.flush(p)) {
         Ok(()) => {}
         Err((e, true)) => return put_back(st, aside, now, &format!("its boot files could not be put in place: {e}")),
         Err((e, false)) => {
@@ -1665,7 +1676,8 @@ mod tests {
     #[derive(Default)]
     struct Seen {
         log: RefCell<Vec<String>>,
-        /// at each flush: what a start reads on /boot then (no temporary file), and whether the snapshot collection was in @ by then
+        /// at each flush: what a start reads on /boot then (no temporary file), and whether the copy was @ by then, with the
+        /// snapshot collection in it
         flushes: RefCell<Vec<(Files, bool)>>,
         /// whether /boot was locked while an image was signed
         locked: Cell<Option<bool>>,
@@ -1687,6 +1699,8 @@ mod tests {
         copy_fails: bool,
         /// renames that fail: (a part of FROM, the end of TO)
         rename_fails: Vec<(String, String)>,
+        /// flushes that fail: (the end of the path, which one of that path's: 1 the first)
+        flush_fails: Vec<(&'static str, usize)>,
         /// `interrupted` says yes from this question on (1: the first); 0: never
         stop_at: usize,
         asked: Cell<usize>,
@@ -1745,11 +1759,19 @@ mod tests {
             !self.copy_fails && sh::status(&["cp", "-a", "--", from, to]) == 0
         }
 
-        fn flush(&self, p: &str) {
-            self.log(format!("flush {p}"));
-            let moved = Path::new(&format!("{}/@/.snapshots/1/info.xml", self.top)).is_file();
+        fn flush(&self, p: &str) -> std::io::Result<()> {
+            // the boot partition is reached through the mounted system
+            let what = format!("flush {}", if p.starts_with("/proc/self/fd/") { &p[p.find("/boot").unwrap()..] } else { p });
+            self.log(what.clone());
+            let nth = self.seen.log.borrow().iter().filter(|l| **l == what).count();
+            let system = fs::read_to_string(format!("{}/@/which", self.top)).unwrap_or_default();
+            let moved = system == "copy" && Path::new(&format!("{}/@/.snapshots/1/info.xml", self.top)).is_file();
             let boot = contents(&self.boot).into_iter().filter(|(p, _)| !sh::base(p).starts_with('.')).collect();
             self.seen.flushes.borrow_mut().push((boot, moved));
+            if self.flush_fails.iter().any(|(end, n)| p.ends_with(end) && *n == nth) {
+                return Err(std::io::Error::from_raw_os_error(libc::EIO));
+            }
+            Ok(())
         }
 
         fn mount(&mut self, sys: &str) -> Result<String, String> {
@@ -1923,14 +1945,57 @@ mod tests {
                 format!("snapshot {top}/@/.snapshots/1/snapshot {top}/{NEXT}"),
                 format!("mount {top}/{NEXT}"),
                 "sign".into(),
-                format!("flush {top}")
+                "flush /boot".into(),
+                format!("flush {top}"),
+                "flush /boot".into()
             ]
         );
         assert_eq!(seen.locked.get(), Some(true), "/boot is locked against the keeper while the images are made");
         assert!(unlocked(&t.p("boot")), "and let go before the keeper runs");
-        // the subvolumes are on the disk before /boot changes
-        assert_eq!(*seen.flushes.borrow(), [(boot, true)]);
+        // the images are on the disk before the subvolumes change, the subvolumes before /boot does, and then /boot itself
+        assert_eq!(*seen.flushes.borrow(), [(boot.clone(), false), (boot, true), (contents(&t.p("boot")), true)]);
         assert_eq!(fs::read_to_string(format!("{}/which", st.root)).unwrap(), "copy", "the keeper runs in it next");
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_written_leaves_the_previous_system() {
+        for undo in [false, true] {
+            // the images before anything changed; the subvolumes; the boot files in their places
+            for (fails, why) in [
+                (("/boot", 1), "its boot files could not be written to the disk: "),
+                (("/top", 1), "the change could not be written to /dev/test: "),
+                (("/boot", 2), "its boot files could not be put in place: "),
+            ] {
+                let t = crate::testutil::TempDir::new();
+                let fake = Fake { flush_fails: vec![fails], ..Fake::default() };
+                let (mut st, seen) = if undo {
+                    let (st, seen, _, _) = rolled_back(&t, true, fake);
+                    (st, seen)
+                } else {
+                    before(&t, true, fake)
+                };
+                let (top, boot) = (st.top.clone(), contents(&t.p("boot")));
+                let (which, there) = (fs::read_to_string(format!("{top}/@/which")).unwrap(), names(&top));
+                let end = if undo { put_last(&mut st, KEPT, ASIDE, true) } else { roll(&mut st, "1", KEPT, true) };
+                assert_eq!(end, Err(1), "{fails:?}");
+                assert_eq!(names(&top), there, "{fails:?}");
+                assert_eq!(fs::read_to_string(format!("{top}/@/which")).unwrap(), which, "{fails:?}");
+                assert_eq!(fs::read_to_string(format!("{top}/@/.snapshots/1/info.xml")).unwrap(), "1/info.xml");
+                assert_eq!(fs::read_to_string(format!("{top}/@/swap/swapfile")).unwrap(), "swapfile");
+                assert_eq!(contents(&t.p("boot")), boot, "{fails:?}: nothing made for it is left on /boot");
+                let log = seen.log.borrow();
+                assert!(log.last().unwrap().starts_with(&format!("note {why}")), "{log:?}");
+                assert!(log.last().unwrap().contains("Input/output error"), "{log:?}");
+                // the images could not be written: nothing was moved
+                assert_eq!(log.iter().any(|l| l.starts_with("flush /") && !l.ends_with("/boot")), fails != ("/boot", 1), "{log:?}");
+            }
+        }
+        // nor can the way back be written: the last words say so
+        let t = crate::testutil::TempDir::new();
+        let (mut st, seen) = before(&t, false, Fake { flush_fails: vec![("/top", 1), ("/top", 2)], ..Fake::default() });
+        assert_eq!(roll(&mut st, "1", KEPT, true), Err(1));
+        previous_is_back(&st.top);
+        assert!(seen.log.borrow().last().unwrap().contains("which may be failing"), "{:?}", seen.log.borrow());
     }
 
     #[test]

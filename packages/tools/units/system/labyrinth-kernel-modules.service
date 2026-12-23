@@ -1,0 +1,26 @@
+[Unit]
+Description=Labyrinth: remove the modules kept of a kernel that an update replaced
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# only when something was kept, or put aside by an update that was cut short (labyrinth-kernel-modules, src/kernel_modules.rs),
+# and never in an older version started from the boot menu
+ConditionPathExistsGlob=|/usr/lib/modules/*/labyrinth-kept
+ConditionPathExistsGlob=|/usr/lib/modules/.labyrinth-kept*
+ConditionPathIsReadWrite=/usr/lib/modules
+ConditionKernelCommandLine=!systemd.volatile=overlay
+# Arch's kernel-modules-hook, where it is installed, would copy what is kept to a folder of its own first
+Before=linux-modules-cleanup.service
+
+[Service]
+Type=oneshot
+# exits 0 also when it could not do its work; what it did and why not is in the journal
+ExecStart=/usr/bin/labyrinth-kernel-modules clean
+Nice=19
+IOSchedulingClass=idle
+# it writes /usr/lib/modules (ProtectKernelModules would hide that folder), nothing of the users'
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
