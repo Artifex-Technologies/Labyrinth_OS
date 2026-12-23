@@ -1,0 +1,21 @@
+# The programs that open a kind of file in Yggdrasil while nobody has chosen another. /etc/xdg/mimeapps.list and a user's own
+# choice (Settings > Default apps, ~/.config/mimeapps.list) come before this one, and a program that is not installed is skipped.
+# New defaults go here and not into /etc: the installer writes the chosen browser into the list there, so an update leaves that
+# file alone on every computer with another browser than Vivaldi.
+[Default Applications]
+# Music and other sound in the player (yggdrasil-player), as videos
+audio/mpeg=yggdrasil-player.desktop
+audio/flac=yggdrasil-player.desktop
+audio/ogg=yggdrasil-player.desktop
+audio/x-vorbis+ogg=yggdrasil-player.desktop
+audio/x-opus+ogg=yggdrasil-player.desktop
+audio/x-flac+ogg=yggdrasil-player.desktop
+audio/vnd.wave=yggdrasil-player.desktop
+audio/x-wav=yggdrasil-player.desktop
+audio/mp4=yggdrasil-player.desktop
+audio/x-m4b=yggdrasil-player.desktop
+audio/aac=yggdrasil-player.desktop
+audio/x-ms-wma=yggdrasil-player.desktop
+audio/x-aiff=yggdrasil-player.desktop
+audio/matroska=yggdrasil-player.desktop
+audio/x-matroska=yggdrasil-player.desktop
