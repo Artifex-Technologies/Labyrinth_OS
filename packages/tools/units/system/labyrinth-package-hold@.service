@@ -1,0 +1,22 @@
+# Started by the pacman hook 01-labyrinth-package-hold.hook for each transaction, as labyrinth-package-hold@PID-COUNT.service
+# (src/package_hold.rs). The desktop knows the hold by its name (docs/CONTRACTS.md).
+[Unit]
+Description=Labyrinth: no restart, shutdown or sleep while pacman changes packages
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# not after sysinit.target: started from the emergency shell, where a kernel may be under repair, that would end the shell and the
+# pacman in it. There is no logind there, so it fails at once and pacman goes on
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+# `systemctl isolate` leaves the login that pacman runs in alone too
+IgnoreOnIsolate=yes
+
+[Service]
+# ready once logind holds; pacman waits that long
+Type=notify
+TimeoutStartSec=10
+ExecStart=/usr/bin/labyrinth-package-hold wait %i
+# how far it is, for the bar; labyrinth-first-install.service uses the folder too, so no unit removes it
+RuntimeDirectory=labyrinth-update
+RuntimeDirectoryPreserve=yes
+ExecStopPost=-/usr/bin/rm -f /run/labyrinth-update/state.json

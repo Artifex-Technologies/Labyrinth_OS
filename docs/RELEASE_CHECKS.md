@@ -143,6 +143,23 @@ These need a built ISO, a VM or real hardware:
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a
      newer program, and `bootctl list` shows Windows' boot manager. Real Windows with BitLocker is a check on hardware.
 
+- **An update that must not be cut**, in a VM, after an install with a part ticked that the stick does not carry and a stick
+  older than the repositories, so that the first sign-in updates the whole system:
+  1. At the first sign-in a notification says what is coming and the password box asks. Once the top bar counts packages,
+     `systemd-inhibit --list` shows "Software update" with mode `block`; `systemctl reboot` and `sudo systemctl reboot` are
+     refused, and so is a restart from the start menu.
+  2. Sign out and in again during the download: `systemctl is-active labyrinth-first-install` still says `active`, no second
+     password box comes, and the notification comes when it is done. Then `systemd-inhibit --list` has no "Software update",
+     the computer restarts and starts, and the next sign-in asks for nothing
+     (`/var/lib/labyrinth/first-login-components.json` is gone).
+  3. In another such VM, `sudo loginctl terminate-user` of the account once packages change (the desktop does not sign out then):
+     the update goes on, and the login screen is there at the latest when it is done. Ctrl+Alt+Del on a text screen (Ctrl+Alt+F3)
+     restarts nothing meanwhile, and restarts the computer afterwards.
+  4. In another, a restart during the download: after it `/var/lib/pacman/db.lck` is not there, and the next sign-in's password
+     box updates the whole system.
+  5. `sudo pacman -S --noconfirm` of a larger package, and `sudo kill -9` of that pacman while it runs: the hold and the top bar's
+     item are gone within two seconds.
+
 - **The images' stub**, after a new `labyrinth-boot-stub`: `scripts/vm/boot-stub.sh STUB` with the built stub says
   `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
   word from outside the signed image, this one none of them).
