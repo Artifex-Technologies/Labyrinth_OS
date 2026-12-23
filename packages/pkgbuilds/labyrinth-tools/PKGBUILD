@@ -12,7 +12,8 @@
 # unit and two pacman hooks). Their units come with them, and labyrinth-boot-menu.service (systemd-boot's one-shot timeout
 # removed by each start that reaches the login screen, so the next start hides the menu as loader.conf says;
 # labyrinth-install-bootfinish enables it; the unit that sets that timeout to 2 s early in every start is
-# labyrinth-system-files', beside the mkinitcpio hook that puts it in the start-up image).
+# labyrinth-system-files', beside the mkinitcpio hook that puts it in the start-up image). labyrinth-hibernate-rng.service runs
+# no program of ours: it takes the TPM out of the kernel's random number sources before a hibernation (docs/HARDWARE.md).
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1
@@ -87,7 +88,8 @@ package() {
   # systemd runs a generator at every start and reload: in an older version started from the boot menu, /boot and /efi read-only
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
-           labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service labyrinth-boot-menu.service; do
+           labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service labyrinth-boot-menu.service \
+           labyrinth-hibernate-rng.service; do
     install -Dm644 "$_src/units/system/$u" "$pkgdir/usr/lib/systemd/system/$u"
   done
   # the drivers follow the chips: at each start, doing nothing while they match the last run (labyrinth-hardware-setup)
@@ -98,6 +100,12 @@ package() {
   install -dm755 "$pkgdir/usr/lib/systemd/system/paths.target.wants" "$pkgdir/usr/lib/systemd/system/sysinit.target.wants"
   ln -s ../labyrinth-boot-keeper.path "$pkgdir/usr/lib/systemd/system/paths.target.wants/labyrinth-boot-keeper.path"
   ln -s ../labyrinth-boot-guard.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-boot-guard.service"
+  # before each way to hibernate, the TPM out of the kernel's random number sources; wanted and never required, so that its
+  # failure stops no hibernation
+  for t in systemd-hibernate systemd-hybrid-sleep systemd-suspend-then-hibernate; do
+    install -dm755 "$pkgdir/usr/lib/systemd/system/$t.service.wants"
+    ln -s ../labyrinth-hibernate-rng.service "$pkgdir/usr/lib/systemd/system/$t.service.wants/labyrinth-hibernate-rng.service"
+  done
   # snapper runs the programs in its plugin folder after every snapshot it makes, changes or deletes: under this name the
   # keeper only starts its service, without waiting (deleting the newest snapshot changes nothing the path unit sees)
   install -dm755 "$pkgdir/usr/lib/snapper/plugins"

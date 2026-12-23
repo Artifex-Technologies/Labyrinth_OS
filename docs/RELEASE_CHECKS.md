@@ -134,6 +134,14 @@ These need a built ISO, a VM or real hardware:
   `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
   word from outside the signed image, this one none of them).
 
+- **Hibernation on a computer with a TPM** ([HARDWARE.md](HARDWARE.md#hibernation-on-a-computer-with-a-tpm)), on one whose
+  `/sys/class/misc/hw_random/rng_current` names it (`tpm-rng-0`), or in a VM whose software TPM keeps its state from one start
+  to the next, installed with its swap file for hibernation:
+  1. Hibernate, start another system on the same computer (a stick's), shut that down, and start the disk: the session is back,
+     and `rng_current` says `none`. Two minutes later `journalctl -k -b | grep -E 'NULL Seed|null key'` still lists nothing.
+  2. Shut it down: the computer switches off and stays off. A restart in its place is the fault this unit is there for.
+  3. At the next start `rng_current` names the TPM again, and `systemctl --failed` lists nothing of `systemd-pcrphase`.
+
 - **Secure Boot set-up**, in a VM, once with an encrypted disk and once without. Not while a build runs, and never with a
   real TPM. systemd-boot needs no TPM for it, so one run is without `TPM=1`. Every start of the VM, in this order, with
   `SECBOOT=1` (and `TPM=1` or not, the same each time). The image leaves the set-up out, so in step 2 it is switched on in the

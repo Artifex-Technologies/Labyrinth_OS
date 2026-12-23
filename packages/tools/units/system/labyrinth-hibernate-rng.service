@@ -1,0 +1,19 @@
+[Unit]
+Description=Labyrinth: the TPM taken out of the kernel's random number sources before the memory is written to the disk
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/HARDWARE.md
+# The kernel keeps a key of the TPM's in memory, so it is in a hibernated system's memory image too. When the chip is reset
+# before that system comes back (another system started in between, or an older version from the boot menu), the kernel takes
+# the chip's new key for a forgery and uses the TPM no more until the next start, and the power-off becomes a restart. Only its
+# random number generator asks the TPM by itself. Nothing puts it back after the resume, as nothing can tell there whether the
+# chip was reset; the next start has it again.
+# The package links this into the sleep services' .wants, not their .requires: whatever becomes of it, the computer hibernates
+ConditionPathExists=/sys/class/misc/hw_random/rng_current
+Before=systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service
+
+[Service]
+Type=oneshot
+# only where the source is a TPM: with another one (a virtual machine's, a board's own) grep's exit code ends it here
+ExecCondition=/usr/bin/grep -q ^tpm-rng- /sys/class/misc/hw_random/rng_current
+ExecStart=/usr/bin/echo none
+StandardOutput=file:/sys/class/misc/hw_random/rng_current
+TimeoutStartSec=10
