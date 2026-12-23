@@ -57,14 +57,32 @@ names it under `Current Stub` (`...-labyrinth`). It is built from the systemd re
 `scripts/vm/boot-stub.sh` shows in a virtual machine that systemd's stub takes each of these and mine none. When the stub is
 updated, the images are built again in the same update, and the older versions' images the next time the keeper runs.
 
-That closes the way through the stub, not every way past the start. The system in the start-up image still reads credentials
-from the board's SMBIOS strings and a hibernation image, and opens a disk without knowing whether it is this install's own
-([Known limitations](#known-limitations)). The stub itself still adds a `console=` word when the firmware has a serial or
-VirtIO console, from a fixed list.
+That closes the way through the stub, not every way past the start. What the system in the start-up image could still take
+from outside is kept out by [the kernel command line](#the-kernel-command-line), but for one thing: it opens a disk, and
+takes up a hibernated memory on it, without knowing whether it is this install's own ([Known
+limitations](#known-limitations)). The stub itself still adds a `console=` word when the firmware has a serial or VirtIO
+console, from a fixed list.
 
 A test install from before this package keeps building its images with systemd's stub, because its presets do not name this
 one: it has to be installed again, with new keys, since an image signed before stays startable while its key is in the
 firmware.
+
+## The kernel command line
+
+The installed system's command line is inside each unified kernel image, so under Secure Boot the image's signature covers it,
+and [the stub](#the-start) takes no other word from outside. These words keep three things out that the system in the start-up
+image would take from beside it: systemd credentials, partitions, and a memory image on another drive.
+
+| Word | What it does |
+| --- | --- |
+| `systemd.import_credentials=no` and `systemd.imds=no` | the start takes no systemd credentials from the board's SMBIOS strings or a virtual machine's host, and asks no cloud's metadata service for them. A credential can add a service, and so run a program, before the disk's password and after it |
+| `systemd.gpt_auto=no` | no partition is mounted or used as swap only because its type says so. `/etc/fstab`, which the installer writes, names every partition the system uses, a swap partition picked in the installer included. Without the word, a system that does not hibernate takes any swap partition on its disk, unencrypted ones and another Linux system's too: that system's hibernated memory would be overwritten |
+| `resume=` and `resume_offset=`, or `noresume` | where a hibernated system's memory is taken from. On an encrypted install that is `/dev/mapper/labyrinth-root`, the opened disk, so a drive that only carries the same file system UUID is not taken for it. Where hibernation is not set up, `noresume`: without either word the start would look where the firmware variable `HibernateLocation` says, which any system on the computer can write |
+
+The words of the first two rows are in `kernel_options` (`labyrinth-installer.conf`), those of the third in
+`/etc/cmdline.d/labyrinth-resume.conf` (`labyrinth-install-bootfinish`). An older version from the menu has the first ones from
+its own copy of the line, and always `noresume`. A system installed before the installer wrote these words keeps the line it was
+installed with, without them.
 
 ## The firewall
 
@@ -115,10 +133,16 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
 
 - Nothing of Labyrinth's own is confined by an AppArmor profile; the profiles loaded are the package's, in complain mode where
   they would enforce.
-- Secure Boot is not set up for now, and has to stay off ([INSTALLER.md](INSTALLER.md#secure-boot)): whoever can write to the boot
-  partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install that sets it up, it
-  checks the program files the firmware starts (systemd-boot, the unified kernel images with the start-up image and command line
-  inside them, memtest), not what the system reads after that: a hibernation image, credentials in the board's SMBIOS strings,
-  whether the disk that opens is this install's own, and the system's files. On an unencrypted disk, anyone who holds the disk can
-  change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down under it, and
-  module signing is not enforced.
+- While Secure Boot is off, the words on [the kernel command line](#the-kernel-command-line) do not hold against somebody who can
+  set the board's SMBIOS strings (in its firmware, or as a virtual machine's host): the stub adds such a string to the line
+  then, and the last word of a kind counts. Only `noresume` cannot be taken back.
+- The start knows the system's disk by its UUID. Another encrypted disk with the same UUID in its place opens under the same
+  name, without asking when it brings a key for this computer's TPM, and is then taken for the system's, a hibernated memory on
+  it included. On an unencrypted install any drive with the file system's UUID can take the system's place, for `resume=` too.
+- Secure Boot is not set up for now, and has to stay off ([INSTALLER.md](INSTALLER.md#secure-boot)): whoever can write to
+  the boot partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install
+  that sets it up, it checks the program files the firmware starts (systemd-boot, the unified kernel images with the
+  start-up image and command line inside them, memtest), not what the system reads after that: whether the disk that opens
+  is this install's own, a hibernated memory on it, and the system's files. On an unencrypted disk, anyone who holds the
+  disk can change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down
+  under it, and module signing is not enforced.

@@ -118,7 +118,7 @@ pub fn unknown(dev: &str, why: &str) -> String {
 }
 
 /// The first 64 KiB from byte START of a file or a device (less at its end), from the disk rather than from memory where it can.
-fn head(path: &str, start: u64) -> std::io::Result<Vec<u8>> {
+pub fn head(path: &str, start: u64) -> std::io::Result<Vec<u8>> {
     let f = fs::File::open(path)?;
     unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     let mut b = vec![0; 65536];

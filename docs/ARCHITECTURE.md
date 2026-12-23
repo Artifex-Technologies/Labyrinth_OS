@@ -69,7 +69,8 @@ the system: it gives the system that starts next its own boot files while that s
 renames the subvolumes and puts the files in place, and keeps the replaced ones in `/boot/rollback` until the system they
 belong to is deleted ([RESCUE.md](RESCUE.md)); package installs and updates wait for the restart. A snapshot leaves the `/swap`
 subvolume out, so a rollback moves it into the system it puts back, as it does the snapshot collection; the swap file keeps
-its place on the disk, and so its resume offset.
+its place on the disk, and so its resume offset. When the swap file was made anew after that snapshot, the offset on the older
+command line does not fit any more: `labyrinth-install-bootfinish hibernation` writes it again.
 
 Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the
 snapshotted root; the rescue, the rollback and `labyrinth-selfcheck --fix-apparmor` still handle them the GRUB way.

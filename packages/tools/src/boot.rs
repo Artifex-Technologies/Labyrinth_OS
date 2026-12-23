@@ -187,6 +187,11 @@ fn conf_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// not empty, each followed by a space, runs of spaces made one (`grep '^[^#]' | tr -s '\n' ' '`). NotFound when there is no
 /// file at all: mkinitcpio would then take the running system's /proc/cmdline, which is never right for an image.
 pub fn cmdline(root: &str) -> io::Result<String> {
+    cmdline_without(root, "")
+}
+
+/// `cmdline` without /etc/cmdline.d/NAME: what every other file says.
+pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
     let mut files = vec![];
     if let Some(f) = [CMDLINE, CMDLINE_USR].iter().map(|f| at(root, f)).find(|f| Path::new(f).exists() && !Path::new(f).is_dir()) {
         files.push(f);
@@ -199,6 +204,7 @@ pub fn cmdline(root: &str) -> io::Result<String> {
     drop_ins.sort();
     drop_ins.sort_by(|a, b| version_order(a, b));
     drop_ins.dedup_by(|a, b| version_order(a, b) == Ordering::Equal);
+    drop_ins.retain(|p| *p != format!("{CMDLINE_D}/{name}"));
     files.extend(drop_ins.iter().map(|p| at(root, p)));
     if files.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no {CMDLINE}")));

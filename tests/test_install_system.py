@@ -56,6 +56,10 @@ class TheIntegrationFile(unittest.TestCase):
         # /etc/cmdline.d/yggdrasil-bootscreen.conf, YGG-453). mkinitcpio's drop-ins only add words, so with splash in
         # kernel_options (the installer's /etc/kernel/cmdline) the boot screen could never decide the images' command line
         self.assertNotIn("splash", c["kernel_options"].split())
+        # LAB-180: nothing from beside a signed image: no credentials passed in at the start, no partition used for its type
+        # (systemd reads the words in the start-up image and in the system, so none needs its rd. form)
+        for word in ("systemd.import_credentials=no", "systemd.imds=no", "systemd.gpt_auto=no"):
+            self.assertIn(word, c["kernel_options"].split())
         self.assertEqual(set(c["reserved_logins"].split()), {"heimdall", "sarina"})
         # the window fetches the install's downloads beforehand while the choices are made (Yggdrasil's INSTALLER.md)
         self.assertEqual(c["prefetch"], "yes")

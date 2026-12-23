@@ -308,8 +308,8 @@ class ThePackage(unittest.TestCase):
         self.assertTrue(once, "bootfinish.rs' MENU_ONCE")
         argv = re.findall(r'"([^"]*)"', once.group(1))
         self.assertEqual(["/usr/bin/" + argv[0], *argv[1:]], EARLY_EXEC.partition("=-")[2].split(), "the early unit's command")
-        main = finish[finish.index("pub fn main() -> i32"):finish.index("#[cfg(test)]")]
-        self.assertEqual(main.count("menu_at_first_start("), 1, "main sets it once")
+        main = finish[finish.index("fn finish() -> i32"):finish.index("#[cfg(test)]")]
+        self.assertEqual(main.count("menu_at_first_start("), 1, "the install sets it once")
         self.assertLess(main.index("menu(\"/\")"), main.index("menu_at_first_start("), "after loader.conf is written")
         self.assertIn("timeout menu-hidden", (TOOLS / "src" / "boot.rs").read_text(encoding="utf-8"), "loader.conf hides the menu")
 

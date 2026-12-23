@@ -141,11 +141,13 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   snapshot. To make an older version the system, start normally and run `run0 labyrinth-rollback N` ([RESCUE.md](RESCUE.md)).
 - **Boot:** `bootctl status` names systemd-boot and says Secure Boot is disabled; `bootctl list` marks
   `labyrinth-linux-cachyos.efi` as the default and lists the LTS kernel, the older versions and memtest86+.
-- **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` and `resume_offset=`. Choose
-  Hibernate in the power menu: the machine powers off, and on the next start it comes back to the same windows. Shut the system
-  down normally before you try an older version. One that you start while the system is hibernated says so on the screen and
-  restarts the computer into the hibernated system after ten seconds; when it says that it cannot check this, do what it says
-  ([RESCUE.md](RESCUE.md#known-limitations) has the limits).
+- **Hibernate:** `swapon --show` lists `/swap/swapfile` and zram; `cat /proc/cmdline` has `resume=` (the same device as its
+  `root=`) and `resume_offset=`. Where the install made no swap file it has `noresume`, and the power menu has no Hibernate
+  ([INSTALLER.md](INSTALLER.md#hibernation-later) sets it up later), except on an unencrypted system with a swap partition
+  picked in the installer: `resume=UUID=` names that partition. Choose Hibernate in the power menu: the machine powers off, and
+  on the next start it comes back to the same windows. Shut the system down normally before you try an older version. One that
+  you start while the system is hibernated says so on the screen and restarts the computer into the hibernated system after ten
+  seconds; when it says that it cannot check this, do what it says ([RESCUE.md](RESCUE.md#known-limitations) has the limits).
 - Vivaldi (or the default you chose) opens web links, Minos previews files, sound and the network work, and wireless keyboards do
   not drop keys.
 

@@ -142,7 +142,8 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    set aside when its own package transaction was cut short; when the copy's lock cannot be removed, nothing changes.
    A snapshot leaves out the subvolumes nested in the system: the snapshot collection and `/swap`, which holds the swap file
    for hibernation. So both move into the new system, and back again on undo. A move keeps the swap file in its place on the
-   disk, so the resume offset on the kernel line still fits. When `/swap` cannot move, the rollback still finishes: it says
+   disk, so the resume offset on the kernel line still fits (unless the swap file was made anew after the snapshot: then run
+   `run0 labyrinth-install-bootfinish hibernation` once in the new system, [INSTALLER.md](INSTALLER.md#hibernation-later)). When `/swap` cannot move, the rollback still finishes: it says
    where the swap file stays and how to move it by hand, and `labyrinth-rollback status` says it again. Until it is moved,
    the system starts without it and cannot hibernate. Deleting the kept system before that would delete the swap file too.
 
