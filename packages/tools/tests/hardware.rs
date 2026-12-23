@@ -368,6 +368,20 @@ fn a_start_that_looks_again_sees_only_to_the_drivers() {
     }
 }
 
+/// Somebody installs the driver by hand meanwhile, or the power goes when pacman has just put it in: its sleep services came with it.
+#[test]
+fn a_driver_that_came_another_way_gets_its_sleep_services() {
+    let w = world(&[NVIDIA], &["nvidia-open-dkms", "nvidia-settings", "nvidia-utils"], true);
+    write(&w.d.p("record"), "0x10de:0x1e07\nnot finished\n");
+    w.run(&["--if-changed"]);
+    assert_eq!(w.calls(), ["systemctl enable nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service"]);
+    assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n");
+    // once: from then on they are the user's
+    std::fs::remove_file(w.d.p("calls")).unwrap();
+    assert_eq!(w.run(&["--if-changed"]), "");
+    assert!(!exists(&w.d.p("calls")));
+}
+
 /// A restart or a power cut during the download: with pacman's lock left behind nothing could be installed or updated any more.
 #[test]
 fn no_lock_of_pacmans_stays_behind() {

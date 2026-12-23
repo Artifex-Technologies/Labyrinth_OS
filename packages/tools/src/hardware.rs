@@ -220,8 +220,8 @@ pub fn main(args: &[String]) -> i32 {
     }
     let finished = done && modules;
     if chips.nvidia {
-        // (the units are nvidia-utils', so they may have come just now)
-        if all || !plan.install.is_empty() && done {
+        // (the units are nvidia-utils', which may have come since the first look, by hand too)
+        if all || finished {
             c.run(&["systemctl", "enable", "nvidia-suspend.service", "nvidia-hibernate.service", "nvidia-resume.service"]);
         }
     } else if finished && plan.remove.iter().any(|p| p == "nvidia-utils") {
