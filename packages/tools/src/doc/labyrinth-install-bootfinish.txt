@@ -1,0 +1,14 @@
+labyrinth-install-bootfinish: the installer's last step, inside the installed system.
+
+  labyrinth-install-bootfinish               everything the install sets at its end: services, firewall, zram, the boot menu,
+                                             hibernation, the start-up images, the first snapshot. The installer runs it. On a
+                                             system in use it would set all of that again, also what was switched off since
+  labyrinth-install-bootfinish hibernation   hibernation set up later, and nothing else: a swap file the size of the memory
+                                             (/swap/swapfile; it needs three times that free), where the next start finds it on
+                                             the kernel's command line (/etc/cmdline.d/labyrinth-resume.conf), and the start-up
+                                             images built again. Exit code 0 when the system can hibernate from the next start on
+
+The second is for systems that start through systemd-boot. It takes a swap file that is there as it is and changes nothing on one
+that hibernates into it already; run it again when that file was made anew. A system that hibernates into the swap partition
+picked in the installer gets the swap file in its place, and must be restarted before it hibernates again. Until an older version
+from before it is gone from the boot menu, shut the system down, do not hibernate it, before you start one. Run as root.

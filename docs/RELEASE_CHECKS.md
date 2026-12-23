@@ -82,7 +82,9 @@ These need a built ISO, a VM or real hardware:
   the VM then starts the snapshot's system with the snapshot's own kernel (`uname -r`); the installed system has no
   `labyrinth-rescue.service`.
 - **A really hibernated system met by the stick** ([RESCUE.md](RESCUE.md#the-steps), step 3), in a VM installed with its swap
-  file for hibernation, once with an encrypted disk and once without:
+  file for hibernation, once with an encrypted disk and once without. `scripts/vm/run-iso.sh` switches off the restart by the
+  virtual chipset's watchdog; any other QEMU `q35` machine that hibernates needs the same `-global ICH9-LPC.noreboot=true`, or
+  it is reset within half a minute of coming back:
   1. With a text not saved in an open editor, `systemctl hibernate`, then start the stick's Rescue entry. Once the disk is open
      the rescue says that the system is hibernated and names `/swap/swapfile`; a no ends it with nothing changed. From the live
      desktop, with the disk open, `run0 labyrinth-rollback --device DEV last-update --yes` is refused too. Then start the disk:
@@ -124,11 +126,26 @@ These need a built ISO, a VM or real hardware:
      brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,
      `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. Deleting a kept
      system as RESCUE.md says, then `labyrinth-boot-keeper sync`, removes its folder in `/boot/rollback`.
-  6. Hibernate, hold the space bar and start an older version: the computer restarts into the hibernated system instead.
+  6. Hibernate, hold the space bar and start an older version: it says on the screen that the system is hibernated, and after
+     ten seconds the computer restarts into the hibernated system. The same with the boot screen on (Settings > Appearance) and
+     an older version from after the switch: install a package first, so that its `pre` snapshot has the boot screen.
+     `cat /proc/cmdline` has `systemd.import_credentials=no`, `systemd.imds=no`, `systemd.gpt_auto=no` and, encrypted,
+     `resume=/dev/mapper/labyrinth-root`; an older version has the first three words and `noresume`. Then on an install with too
+     little space for the swap file: `noresume` in the place of `resume=`, no Hibernate in the power menu, and a swap partition
+     added to the system's disk, which its fstab does not name, is not in `swapon --show` at the next start (on an install with
+     the swap file this shows nothing: systemd looks for no other swap when fstab names one). With one of Labyrinth's services
+     switched off and three times the memory free there, `run0 labyrinth-install-bootfinish hibernation` and a restart: it
+     hibernates and comes back, and the service is still off. Hibernate it and start an older version from before the command:
+     it restarts into the hibernated system too. On an unencrypted install on ext4 with a swap partition picked in the installer,
+     `resume=UUID=` names the partition, and the system hibernates into it and comes back.
   7. Beside a made-up Windows (a GPT disk with a 100 MB EFI partition holding `EFI/Microsoft/Boot/bootmgfw.efi` and an
      `EFI/BOOT/BOOTX64.EFI`, and an NTFS partition), encrypted and not: a 1 GiB boot partition at `/boot`, the EFI partition at
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a
      newer program, and `bootctl list` shows Windows' boot manager. Real Windows with BitLocker is a check on hardware.
+
+- **The images' stub**, after a new `labyrinth-boot-stub`: `scripts/vm/boot-stub.sh STUB` with the built stub says
+  `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
+  word from outside the signed image, this one none of them).
 
 - **Secure Boot set-up**, in a VM, once with an encrypted disk and once without. Not while a build runs, and never with a
   real TPM. systemd-boot needs no TPM for it, so one run is without `TPM=1`. Every start of the VM, in this order, with
@@ -150,7 +167,7 @@ These need a built ISO, a VM or real hardware:
      `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sudo sbctl verify`
      shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
      signed, and each `/boot/vmlinuz-*` unsigned. From the start after it Secure Boot is on (OVMF turns it on once a platform
-     key exists; `bootctl status` says so), and systemd-boot, the image and the desktop start. A main image with one byte
+     key exists; `bootctl status` says so, and names the stub with `-labyrinth` at the end), and systemd-boot, the image and the desktop start. A main image with one byte
      changed does not start, and neither does a hand-written entry that names `/boot/vmlinuz-linux-cachyos`; an older version
      still starts. With a boot partition (the systemd-boot check's item 7: the EFI partition at `/efi`, the boot partition at
      `/boot`) the check, here and in steps 4 and 5, is `sudo env ESP_PATH=/boot sbctl verify`, and its first line must read

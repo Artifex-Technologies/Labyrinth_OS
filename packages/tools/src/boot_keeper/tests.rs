@@ -1,6 +1,8 @@
 use super::*;
 use crate::boot::pe::tests::{section, sections};
-use crate::testutil::TempDir;
+use crate::hibernation::Place;
+use crate::testutil::{efi_variable, TempDir};
+use std::cell::RefCell;
 use std::path::Path;
 
 fn put(root: &str, rel: &str, text: &[u8]) {
@@ -16,7 +18,7 @@ fn snap(n: u64, kind: &str, description: &str) -> Snap {
 const LINE: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw resume=UUID=1 resume_offset=533760\n";
 /// A normal start's command line, and an older version's (boot::snapshot_line)
 const NORMAL: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw resume=UUID=1 resume_offset=533760";
-const OLDER: &str = "quiet root=UUID=1 rootflags=subvol=@/.snapshots/7/snapshot ro systemd.volatile=overlay noresume";
+const OLDER: &str = "quiet root=UUID=1 rootflags=subvol=@/.snapshots/7/snapshot ro systemd.volatile=overlay noresume systemd.swap=no";
 
 /// A system that starts through systemd-boot, its own UKI in /boot/EFI/Linux, and snapper's snapshots N (kind, description),
 /// each a system with two kernels; `old` ones from before systemd-boot (no /etc/kernel/cmdline).
@@ -208,7 +210,8 @@ fn entries_follow_the_snapshots() {
     assert_eq!(section(&uki, ".initrd"), b"image of linux-cachyos 6.18.5-1-cachyos");
     assert_eq!(
         section(&uki, ".cmdline"),
-        b"quiet splash root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot usbcore.autosuspend=-1 ro systemd.volatile=overlay noresume\n\0"
+        b"quiet splash root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot usbcore.autosuspend=-1 ro systemd.volatile=overlay \
+          noresume systemd.swap=no\n\0"
     );
     // nothing to do the second time
     let before: Vec<(String, std::time::SystemTime)> = entries(&root)
@@ -436,6 +439,33 @@ fn signed_with_the_keys_or_not_at_all() {
     assert_eq!(k.said, Vec::<String>::new());
 }
 
+/// The stub is this system's own: a snapshot from before labyrinth-boot-stub was installed has its entries all the same, and
+/// once the stub changes, the older versions' images are built again with it, signed.
+#[test]
+fn an_older_version_starts_with_this_system_s_stub() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    fs::remove_file(at(&root, "/.snapshots/3/snapshot/usr/lib/initcpio/labyrinth/linuxx64.efi.stub")).unwrap();
+    let sign = |i: &str, o: &str| -> Result<(), String> {
+        let mut b = fs::read(i).map_err(|e| e.to_string())?;
+        crate::boot::pe::tests::sign(&mut b);
+        fs::write(o, b).map_err(|e| e.to_string())
+    };
+    keeper(&root, Some(&sign), &plenty, &none).sync();
+    let (made, file) = (entries(&root), at(&root, "/boot/snapshots/3/linux-cachyos.efi"));
+    assert!(made.iter().any(|e| e.contains("snapshot-3-linux-cachyos.conf")), "{made:?}");
+    // a byte of the old program's header that nothing reads
+    let mut stub = boot::pe::tests::stub();
+    assert_eq!(fs::read(&file).unwrap()[0x30], stub[0x30]);
+    stub[0x30] ^= 0xff;
+    put(&root, boot::STUB, &stub);
+    let mut k = keeper(&root, Some(&sign), &plenty, &none);
+    k.sync();
+    let image = fs::read(&file).unwrap();
+    assert!(image[0x30] == stub[0x30] && boot::pe::signed(&image), "{:?}", k.said);
+    assert_eq!(entries(&root), made);
+}
+
 #[test]
 fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     let t = TempDir::new();
@@ -599,7 +629,7 @@ fn a_pacsave_beside_a_preset_in_use_is_left_alone() {
 }
 
 #[test]
-fn the_generator_and_the_guard_act_only_in_an_older_version_on_systemd_boot() {
+fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
     let t = TempDir::new();
     let root = t.p("root");
     put(
@@ -610,12 +640,10 @@ fn the_generator_and_the_guard_act_only_in_an_older_version_on_systemd_boot() {
     // GRUB (no /etc/kernel/cmdline): nothing, not even from a line with systemd.volatile
     assert_eq!(session(&root, OLDER), Session::Grub);
     assert_eq!(generator_drop_ins(&root, OLDER), Vec::<(String, String)>::new());
-    assert_eq!(guard_plan(&root, OLDER), None);
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
-    // a normal start on systemd-boot: /boot stays writable, nothing is looked for
+    // a normal start on systemd-boot: /boot stays writable
     assert_eq!(session(&root, NORMAL), Session::Main);
     assert_eq!(generator_drop_ins(&root, NORMAL), Vec::<(String, String)>::new());
-    assert_eq!(guard_plan(&root, NORMAL), None);
     assert_eq!(session(&root, "quiet systemd.volatile=overlay systemd.volatile=no"), Session::Main, "the last word decides");
     // an older version on systemd-boot
     assert_eq!(session(&root, OLDER), Session::Older);
@@ -623,7 +651,6 @@ fn the_generator_and_the_guard_act_only_in_an_older_version_on_systemd_boot() {
         generator_drop_ins(&root, OLDER),
         [("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro"))]
     );
-    assert_eq!(guard_plan(&root, OLDER), Some(("/dev/disk/by-uuid/1".to_string(), vec!["@/swap/swapfile".to_string()])));
     assert_eq!(generator_main(&["labyrinth-boot-generator".to_string()]), 2, "not started by systemd: no output folder");
 }
 
@@ -644,40 +671,225 @@ fn the_boot_files_are_read_only_from_an_older_version() {
     assert_eq!(boot::unoctal("/my\\040swap\\101\\9"), "/my swapA\\9");
 }
 
-/// A swap area's first page as mkswap leaves it, and as the kernel leaves it when it hibernated into it.
-fn swap_page(hibernated: bool) -> Vec<u8> {
-    let mut b = vec![0u8; 4096 + 512];
-    b[4086..4096].copy_from_slice(b"SWAPSPACE2");
-    if hibernated {
-        b[4076..4086].copy_from_slice(b"SWAPSPACE2");
-        b[4086..4096].copy_from_slice(b"S1SUSPEND\0");
+/// An older version's session started with LINE, at T/root: the firmware holds VARS (efivarfs' names and the variables' text).
+fn older_session(t: &TempDir, line: &str, vars: &[(&str, &str)]) -> String {
+    let root = t.p("root");
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    put(&root, "/proc/cmdline", line.as_bytes());
+    put(&root, "/usr/lib/os-release", b"ID=labyrinth\nVERSION_ID=1.1.0\n");
+    for (name, text) in vars {
+        put(&root, &format!("/sys/firmware/efi/efivars/{name}"), &efi_variable(text));
     }
-    b
+    root
+}
+
+/// What the guard does at ROOT, in order: its look (which finds FOUND), its words with their seconds on the screen, and its
+/// programs, of which those that start with one of FAILS fail.
+fn guarded(root: &str, found: Found, fails: &[&str]) -> Vec<String> {
+    let log = RefCell::new(vec![]);
+    let look = |device: &str, system: &str| {
+        log.borrow_mut().push(format!("look: {device} /{system}"));
+        found.clone()
+    };
+    let mut run = |argv: &[&str]| {
+        log.borrow_mut().push(argv.join(" "));
+        fails.iter().any(|f| argv.join(" ").starts_with(f)) as i32
+    };
+    let mut show = |words: &str, time: Duration| {
+        let time = if time == Duration::MAX { "for good".to_string() } else { format!("{} s", time.as_secs()) };
+        log.borrow_mut().push(format!("{time}: {words}"));
+    };
+    Guard { root: root.to_string(), patience: Duration::ZERO, look: &look, run: &mut run, show: &mut show }.guard();
+    log.into_inner()
+}
+
+const LOOK: &str = "look: /dev/disk/by-uuid/1 /@";
+const REBOOT: &str = "systemctl --no-block reboot";
+const AGENT: &str = "systemctl --no-block start systemd-ask-password-console.path";
+const ONE_SHOT: &str = "bootctl set-oneshot labyrinth-*.efi";
+const DEFAULT: &str = "LoaderEntryDefault-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+const NOTE: &str = "HibernateLocation-8cf2644b-4b0b-428f-9387-6d876050dc67";
+const CHOOSE: &str = "in the boot menu choose the system itself, not an entry that begins with \"Older version\"";
+
+fn image() -> Found {
+    Found::Image("the swap file /swap/swapfile".into(), Place::File("/x".into()))
 }
 
 #[test]
-fn the_guard_finds_a_hibernated_system() {
-    assert!(hibernated(&swap_page(true)));
-    assert!(!hibernated(&swap_page(false)), "a plain swap file");
-    assert!(!hibernated(&[]) && !hibernated(&swap_page(true)[..4000]), "none, or too short");
-    let mut big = vec![0u8; 16384];
-    big[16364..16374].copy_from_slice(b"SWAP-SPACE");
-    big[16374..16384].copy_from_slice(b"S1SUSPEND\0");
-    assert!(hibernated(&big), "16 KiB pages");
-    let mut odd = swap_page(false);
-    odd[4086..4096].copy_from_slice(b"S1SUSPEND\0");
-    assert!(!hibernated(&odd), "no swap signature kept beside it");
-
+fn the_guard_does_nothing_outside_an_older_version_on_systemd_boot() {
     let t = TempDir::new();
-    let root = t.p("root");
-    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
-    let fstab = "UUID=1 / btrfs subvol=@ 0 0\n/swap/swapfile none swap defaults,pri=1 0 0\nUUID=9 none swap defaults 0 0\n";
-    put(&root, "/etc/fstab", fstab.as_bytes());
-    assert_eq!(guard_plan(&root, OLDER), Some(("/dev/disk/by-uuid/1".to_string(), vec!["@/swap/swapfile".to_string()])));
-    assert_eq!(guard_plan(&root, NORMAL), None, "not a session from a snapshot entry");
-    put(&root, "/etc/fstab", b"UUID=1 / btrfs subvol=@ 0 0\n");
-    assert_eq!(guard_plan(&root, OLDER), None, "no swap file");
-    assert_eq!(swap_files(fstab), ["/swap/swapfile"]);
+    let root = older_session(&t, NORMAL, &[]);
+    assert_eq!(guarded(&root, image(), &[]), Vec::<String>::new(), "a normal start");
+    put(&root, "/proc/cmdline", OLDER.as_bytes());
+    assert_eq!(guarded(&root, image(), &[]).len(), 3, "an older version");
+    fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
+    assert_eq!(guarded(&root, image(), &[]), Vec::<String>::new(), "GRUB");
+    // the system itself, set up by hand to forget what is written: also with an image or a note, which its own start did not take
+    // up, so that a restart would go on for ever
+    for line in ["root=UUID=1 systemd.volatile=overlay", "root=UUID=1 rootflags=subvol=@ systemd.volatile=overlay"] {
+        let t = TempDir::new();
+        let root = older_session(&t, line, &[(NOTE, &note("labyrinth"))]);
+        for found in [image(), Found::Unknown("x".into())] {
+            assert_eq!(guarded(&root, found, &[]), Vec::<String>::new(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn an_image_restarts_the_computer_once_its_words_were_read() {
+    let t = TempDir::new();
+    assert_eq!(
+        guarded(&older_session(&t, OLDER, &[]), image(), &[]),
+        [
+            LOOK,
+            "10 s: The system is hibernated: the swap file /swap/swapfile holds what was open. Starting it again instead of the \
+             older version, so that nothing of it is lost. To start an older version, shut the system down normally first.",
+            REBOOT,
+        ]
+    );
+}
+
+#[test]
+fn nothing_found_starts_nothing_and_says_nothing() {
+    let t = TempDir::new();
+    // also when the older version is the menu's default
+    let root = older_session(&t, OLDER, &[(DEFAULT, "snapshot-7-linux-cachyos.conf")]);
+    assert_eq!(guarded(&root, Found::Nothing, &[]), [LOOK]);
+}
+
+#[test]
+fn a_swap_that_cannot_be_checked_lets_the_older_version_go_on_and_says_what_to_do() {
+    let t = TempDir::new();
+    let done = guarded(&older_session(&t, OLDER, &[]), Found::Unknown("the swap partition UUID=9 is encrypted".into()), &[]);
+    assert_eq!(
+        done,
+        [
+            LOOK.to_string(),
+            format!(
+                "20 s: It cannot be checked whether the system was hibernated: the swap partition UUID=9 is encrypted. The older \
+                 version goes on. If you hibernated the computer and did not shut it down since, switch it off now and start it \
+                 again ({CHOOSE}): using the older version could damage your files."
+            ),
+            // a password that the boot screen was asking for is asked for again on the console
+            AGENT.to_string(),
+        ]
+    );
+    // a line that does not say where the system is: said too, never passed over
+    for line in [
+        "rootflags=subvol=@/.snapshots/7/snapshot systemd.volatile=overlay",
+        "root=gpt-auto rootflags=subvol=@/.snapshots/7/snapshot systemd.volatile=overlay",
+    ] {
+        let done = guarded(&older_session(&t, line, &[]), image(), &[]);
+        assert!(
+            done[0].starts_with("20 s: It cannot be checked") && done[0].contains("does not name the disk of the root"),
+            "{line}: {done:?}"
+        );
+        assert_eq!(done[1..], [AGENT], "{line}");
+    }
+}
+
+#[test]
+fn the_guard_looks_at_the_system_the_snapshot_belongs_to() {
+    let t = TempDir::new();
+    for (root, system) in [("@", "@"), ("/@", "@"), ("root", "root"), ("/systems/one", "systems/one"), ("", "")] {
+        let line = format!("root=/dev/mapper/labyrinth-root rootflags=subvol={root}/.snapshots/7/snapshot systemd.volatile=overlay");
+        let done = guarded(&older_session(&t, &line, &[]), Found::Nothing, &[]);
+        assert_eq!(done, [format!("look: /dev/mapper/labyrinth-root /{system}")], "{line}");
+    }
+}
+
+/// systemd's note of a hibernation into the swap file at page 3 of the disk UUID=ab, by a system with this ID.
+fn note(id: &str) -> String {
+    format!("{{\"uuid\":\"ab\",\"offset\":3,\"osReleaseId\":\"{id}\"}}")
+}
+
+/// A disk whose fourth page ends with SIGNATURE.
+fn disk(signature: &[u8; 10]) -> Vec<u8> {
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize };
+    let mut d = vec![0; page * 4];
+    d[page * 4 - 10..].copy_from_slice(signature);
+    d
+}
+
+#[test]
+fn systemd_s_note_in_the_firmware_decides_first() {
+    let t = TempDir::new();
+    let ours = note("labyrinth");
+    let root = older_session(&t, OLDER, &[(NOTE, &ours)]);
+    let unknown = || Found::Unknown("x".into());
+    // the disk it names is not there: no look, the normal start is the one that can tell
+    let done = guarded(&root, Found::Nothing, &[]);
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert!(
+        done[0].starts_with(
+            "10 s: The system was hibernated, as systemd noted in the firmware, but the disk with its swap (UUID=ab) is not there (if it \
+             is gone for good, start the computer once from the USB stick: after that an older version starts again). Starting it \
+             again instead of the older version"
+        ),
+        "{done:?}"
+    );
+    assert_eq!(done[1], REBOOT);
+    // an image there, whatever the fstab names
+    put(&root, "/dev/disk/by-uuid/ab", &disk(b"S1SUSPEND\0"));
+    let done = guarded(&root, Found::Nothing, &[]);
+    assert!(done.len() == 2 && done[0].starts_with("10 s: The system is hibernated: its swap holds what was open. "), "{done:?}");
+    assert_eq!(done[1], REBOOT);
+    // something else there: it cannot be read, so not "no image"
+    put(&root, "/dev/disk/by-uuid/ab", &disk(b"something."));
+    let done = guarded(&root, Found::Nothing, &[]);
+    assert!(done[0].contains("but its swap (UUID=ab, page 3) does not start as a swap area does. ") && done[1] == REBOOT, "{done:?}");
+    // no image there any more: what the fstab names decides
+    put(&root, "/dev/disk/by-uuid/ab", &disk(b"SWAPSPACE2"));
+    assert_eq!(guarded(&root, Found::Nothing, &[]), [LOOK]);
+    let done = guarded(&root, image(), &[]);
+    assert_eq!((done.len(), done[0].as_str(), done[2].as_str()), (3, LOOK, REBOOT));
+    assert_eq!(guarded(&root, unknown(), &[]).len(), 3, "the look, the words and the password's agent");
+    // another system's note
+    let root = older_session(&t, OLDER, &[(NOTE, &note("arch"))]);
+    put(&root, "/dev/disk/by-uuid/ab", &disk(b"S1SUSPEND\0"));
+    assert_eq!(guarded(&root, Found::Nothing, &[]), [LOOK]);
+}
+
+#[test]
+fn an_older_version_as_the_menu_s_default_is_passed_over_for_the_next_start() {
+    let t = TempDir::new();
+    let root = older_session(&t, OLDER, &[(DEFAULT, "snapshot-7-linux-cachyos.conf")]);
+    let done = guarded(&root, image(), &[]);
+    assert_eq!((done.len(), done[1].as_str(), done[3].as_str()), (4, ONE_SHOT, REBOOT), "{done:?}");
+    assert!(!done[2].contains("in the boot menu"), "nothing for a person to do: {done:?}");
+    // another system on the computer as the default: the words say that this one starts
+    let done = guarded(&older_session(&TempDir::new(), OLDER, &[(DEFAULT, "auto-windows")]), image(), &[]);
+    assert_eq!((done.len(), done[1].as_str()), (4, ONE_SHOT), "{done:?}");
+    // it cannot be passed over (bootctl fails, or the system's ID cannot be read): the words say what to choose
+    let told = format!(" If something else starts, restart the computer and {CHOOSE}.");
+    let done = guarded(&root, image(), &["bootctl"]);
+    assert!(done.len() == 4 && done[2].ends_with(&told) && done[3] == REBOOT, "{done:?}");
+    put(&root, "/usr/lib/os-release", b"NAME=x\n");
+    let done = guarded(&root, image(), &[]);
+    assert!(done.len() == 3 && done[1].ends_with(&told) && done[2] == REBOOT, "{done:?}");
+}
+
+#[test]
+fn a_restart_that_fails_is_tried_at_once_and_then_the_older_version_never_goes_on() {
+    let t = TempDir::new();
+    let root = older_session(&t, OLDER, &[]);
+    let done = guarded(&root, image(), &[REBOOT]);
+    assert_eq!(done[2..], [REBOOT, "systemctl --force --force reboot"]);
+    let done = guarded(&root, image(), &["systemctl"]);
+    let told = format!("for good: The computer could not be restarted. Switch it off now and start it again ({CHOOSE}).");
+    assert_eq!(done[2..], [REBOOT, "systemctl --force --force reboot", told.as_str()]);
+}
+
+#[test]
+fn the_words_are_broken_into_lines_between_words() {
+    assert_eq!(lines("one two  three\nfour", 8), "one two\nthree\nfour");
+    assert_eq!(lines("one two", 7), "one two");
+    assert_eq!(lines("a-word-longer-than-a-line b", 8), "a-word-longer-than-a-line\nb");
+    assert_eq!(lines("", 8), "");
+}
+
+#[test]
+fn the_device_of_the_root() {
     assert_eq!(root_device("root=/dev/mapper/labyrinth-root rw").as_deref(), Some("/dev/mapper/labyrinth-root"));
     assert_eq!(root_device("root=PARTUUID=AB-1 root=UUID=2").as_deref(), Some("/dev/disk/by-uuid/2"));
     assert_eq!(root_device("root=PARTUUID=AB-1").as_deref(), Some("/dev/disk/by-partuuid/ab-1"));
@@ -685,37 +897,32 @@ fn the_guard_finds_a_hibernated_system() {
     assert_eq!(root_device("rw"), None);
 }
 
-/// A systemd-boot string variable as efivarfs gives it.
-fn variable(entry: &str) -> Vec<u8> {
-    let mut raw = vec![6, 0, 0, 0];
-    raw.extend(entry.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    raw
-}
-
-/// Whether a restart could start an older version again, with the firmware holding VARS (name, value).
-fn older_with(vars: &[(&str, &str)]) -> bool {
-    default_is_older(&|name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| variable(v)))
+/// Whether a restart could start something else than the system itself, with the firmware holding VARS (name, value).
+fn else_with(vars: &[(&str, &str)]) -> bool {
+    starts_something_else("labyrinth", &|name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| efi_variable(v)))
 }
 
 #[test]
-fn the_guard_restarts_into_an_older_version_never() {
-    assert_eq!(loader_string(&variable("labyrinth-linux-cachyos.efi")).as_deref(), Some("labyrinth-linux-cachyos.efi"));
-    assert_eq!(loader_string(&[6, 0]), None, "cut short");
-    assert!(older_with(&[("LoaderEntryDefault", "snapshot-12-linux-cachyos.conf")]), "made the default with the menu's d key");
-    assert!(older_with(&[("LoaderEntryDefault", "Snapshot-12-Linux-Cachyos.conf")]), "entry names compare without case");
-    assert!(!older_with(&[("LoaderEntryDefault", "labyrinth-linux-cachyos.efi")]));
-    assert!(!older_with(&[("LoaderEntryDefault", "auto-windows")]));
-    assert!(!older_with(&[]), "no default set in the firmware: loader.conf's");
-    assert!(older_with(&[("LoaderEntryPreferred", "snapshot-12-linux-cachyos.conf")]), "bootctl set-preferred");
-    assert!(!older_with(&[("LoaderEntryPreferred", "labyrinth-linux-cachyos.efi")]));
-    assert!(older_with(&[("LoaderEntryDefault", "@saved")]), "the entry started last starts again");
-    assert!(older_with(&[("LoaderEntryDefault", "snapshot-*")]) && older_with(&[("LoaderEntryDefault", "*")]), "a pattern");
+fn a_restart_starts_the_system_itself() {
+    assert_eq!(efi_string(&efi_variable("labyrinth-linux-cachyos.efi")).as_deref(), Some("labyrinth-linux-cachyos.efi"));
+    assert_eq!(efi_string(&[6, 0]), None, "cut short");
+    for name in ["LoaderEntryDefault", "LoaderEntryPreferred", "LoaderEntryLastBooted"] {
+        // the system's own images, whichever kernel's (the one that was hibernated has to take the image up)
+        for ours in ["labyrinth-linux-cachyos.efi", "Labyrinth-Linux-CachyOS-LTS.efi"] {
+            assert!(!else_with(&[(name, ours)]), "{name} {ours}");
+        }
+        // an older version's entry, made the default with the menu's d key; the entry started last; a pattern; another system
+        for other in ["snapshot-12-linux-cachyos.conf", "@saved", "snapshot-*", "*", "auto-windows", "labyrinthos-x.efi", "labyrinth.conf"]
+        {
+            assert!(else_with(&[(name, other)]), "{name} {other}");
+        }
+    }
+    assert!(!else_with(&[]), "no default set in the firmware: loader.conf's");
     // loader.conf's `default @saved`: systemd-boot keeps the entry started last, and starts it before any other default
-    assert!(older_with(&[
+    assert!(else_with(&[
         ("LoaderEntryDefault", "labyrinth-linux-cachyos.efi"),
         ("LoaderEntryLastBooted", "snapshot-12-linux-cachyos.conf")
     ]));
-    assert!(!older_with(&[("LoaderEntryLastBooted", "labyrinth-linux-cachyos.efi")]));
 }
 
 #[test]

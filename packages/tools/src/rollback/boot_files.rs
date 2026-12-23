@@ -20,7 +20,7 @@ use std::os::unix::fs::OpenOptionsExt;
 /// Where a kernel's UKI comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// built from the system's own files: its stub, kernel, start-up image, os-release and command line
+    /// built from the system's own files: its kernel, start-up image, os-release and command line, and its stub (`stub_for`)
     Build,
     /// the one it had, put back from its folder in /boot/rollback (an undo): only one built for the kernel it holds now, and
     /// never an unsigned one where the system signs them
@@ -36,6 +36,19 @@ pub struct Plan {
     /// What goes into the folder of the system set aside, as paths under /boot: every UKI of the system's ID in
     /// /boot/EFI/Linux and every kernel copy in /boot, the replaced ones and those of kernels it does not hold.
     pub aside: Vec<String>,
+    /// The stub of the UKIs that are built (`stub_for`).
+    stub: String,
+}
+
+/// The stub of the system at ROOT, or that of the system this runs on, at RUNNING, when it has none: a snapshot from before
+/// labyrinth-boot-stub was installed, the one before that very update among them.
+fn stub_for(root: &str, running: &str) -> String {
+    let own = at(root, boot::STUB);
+    if sh::exists(&own) {
+        own
+    } else {
+        at(running, boot::STUB)
+    }
 }
 
 /// The folder in /boot/rollback of the subvolume NAME, on the system at ROOT.
@@ -85,7 +98,7 @@ pub fn plan(root: &str, id: &str, kernels: &[(String, String)], back: Option<&st
             (base.clone(), ver.clone(), if back { Source::Back } else { Source::Build })
         })
         .collect();
-    Plan { kernels, aside }
+    Plan { kernels, aside, stub: stub_for(root, "") }
 }
 
 /// The plan in words, kernel by kernel: where its UKI came from (built and SIGNED or not, or put back).
@@ -155,7 +168,7 @@ pub fn stage(
     let mut built = vec![];
     for (base, _, source) in &plan.kernels {
         if *source == Source::Build {
-            let uki = boot::Uki::of(root, base, &line)?;
+            let uki = boot::Uki::with_stub(&plan.stub, root, base, &line)?;
             built.push((base.as_str(), uki.size()?, uki));
         }
     }
@@ -397,6 +410,25 @@ mod tests {
         put(&root, "/boot/.vmlinuz-linux-cachyos.1a2b", b"half");
         put(&root, "/boot/EFI/Linux/.labyrinth-linux-cachyos.efi.3c4d", b"half");
         assert_eq!(plan(&root, "labyrinth", &[], None, false).aside.len(), 4);
+    }
+
+    /// A snapshot from before labyrinth-boot-stub was installed has no stub: its UKI is built with the running system's, so the
+    /// update that brought the package can be undone too. One that has its own keeps it.
+    #[test]
+    fn a_snapshot_without_a_stub_takes_the_running_system_s() {
+        let t = TempDir::new();
+        let (root, running) = (rolled(&t), t.p("running"));
+        put(&running, boot::STUB, &boot::pe::tests::stub());
+        let own = at(&root, boot::STUB);
+        assert_eq!((stub_for(&root, &running), plan(&root, "labyrinth", &[], None, false).stub), (own.clone(), own.clone()));
+        fs::remove_file(&own).unwrap();
+        let mut p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+        assert_eq!(p.stub, boot::STUB, "the program's own system is at /");
+        p.stub = stub_for(&root, &running);
+        assert_eq!(p.stub, at(&running, boot::STUB));
+        let made = stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap();
+        made.commit(RENAME).unwrap();
+        assert!(fs::read(at(&root, &boot::main_uki("labyrinth", "linux-cachyos"))).unwrap().starts_with(b"MZ"));
     }
 
     #[test]

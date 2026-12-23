@@ -4,31 +4,33 @@
 //! `LABYRINTH_PUBLISH_NOTIFY` names another program to call the same way (the tests' stand-in).
 
 use crate::build::Failure;
+use crate::publish::Held;
 use std::process::Command;
 
 /// At most this many packages are named; the rest are counted.
 const NAMED: usize = 8;
 
-/// The title and text for packages that did not build: each named with the line of its log that says why.
-pub fn failures_text(failed: &[Failure]) -> (String, String) {
-    let title = match failed {
-        [one] => format!("Labyrinth packages: {} did not build", one.name),
+/// The title and text for what a publish left behind: the packages that did not build, each named with the line of its log that
+/// says why, and those held back because of them.
+pub fn left_text(failed: &[Failure], held: &[Held]) -> (String, String) {
+    let title = match (failed, held) {
+        ([], [one]) => format!("Labyrinth packages: {} held back", one.name),
+        ([], _) => format!("Labyrinth packages: {} held back", held.len()),
+        ([one], _) => format!("Labyrinth packages: {} did not build", one.name),
         _ => format!("Labyrinth packages: {} did not build", failed.len()),
     };
-    let mut lines: Vec<String> = failed
-        .iter()
+    let causes = failed.iter().map(|f| {
+        let cause = f.lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or(f.why.trim());
+        format!("{}: {cause}", f.name)
+    });
+    let all = causes.chain(held.iter().map(|h| format!("{}: held back, {}", h.name, h.why)));
+    let mut lines: Vec<String> = all
         .take(NAMED)
-        .map(|f| {
-            let cause = f.lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or(f.why.trim());
-            let mut line = format!("{}: {cause}", f.name);
-            if line.chars().count() > 160 {
-                line = line.chars().take(159).collect::<String>() + "…";
-            }
-            line
-        })
+        .map(|line| if line.chars().count() > 160 { line.chars().take(159).collect::<String>() + "…" } else { line })
         .collect();
-    if failed.len() > NAMED {
-        lines.push(format!("and {} more", failed.len() - NAMED));
+    let count = failed.len() + held.len();
+    if count > NAMED {
+        lines.push(format!("and {} more", count - NAMED));
     }
     lines.push("The others were published. Their logs: journalctl --user -u labyrinth-publish".into());
     (title, lines.join("\n"))
@@ -58,14 +60,27 @@ mod tests {
 
     #[test]
     fn each_failed_package_is_named_with_its_cause() {
-        let (t, b) =
-            failures_text(&[failure("argus-git", "A failure occurred in prepare().", &["", "fatal: unable to access 'https://...': 403"])]);
+        let (t, b) = left_text(
+            &[failure("argus-git", "A failure occurred in prepare().", &["", "fatal: unable to access 'https://...': 403"])],
+            &[],
+        );
         assert_eq!(t, "Labyrinth packages: argus-git did not build");
         assert!(b.starts_with("argus-git: fatal: unable to access"), "{b}");
         let many: Vec<Failure> = (0..10).map(|i| failure(&format!("p{i}"), "A failure occurred in build().", &[])).collect();
-        let (t, b) = failures_text(&many);
+        let (t, b) = left_text(&many, &[]);
         assert_eq!(t, "Labyrinth packages: 10 did not build");
         assert!(b.contains("p7: A failure occurred in build().") && !b.contains("p8:") && b.contains("and 2 more"), "{b}");
+    }
+
+    #[test]
+    fn what_is_held_back_is_named_with_what_it_needs() {
+        let held = |name: &str, needs: &str| Held { name: name.into(), why: format!("needs {needs}, which was not built"), kept: true };
+        let stub = [failure("labyrinth-boot-stub", "makepkg: missing build dependencies: meson", &[])];
+        let (t, b) = left_text(&stub, &[held("labyrinth-tools", "labyrinth-boot-stub")]);
+        assert_eq!(t, "Labyrinth packages: labyrinth-boot-stub did not build");
+        assert!(b.contains("\nlabyrinth-tools: held back, needs labyrinth-boot-stub, which was not built\n"), "{b}");
+        let (t, _) = left_text(&[], &[held("a", "b")]);
+        assert_eq!(t, "Labyrinth packages: a held back");
     }
 
     #[test]

@@ -543,7 +543,8 @@ fn move_nested(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), St
 
 /// The swap subvolume from `from` (the system set aside as `kept` on `dev`) into `to`. The kernel renames a subvolume whose
 /// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on and
-/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits. The
+/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
+/// the file was made anew after the snapshot (docs/RESCUE.md). The
 /// swap file is not needed to start, so when it cannot move the command goes on: it says where the file stays and how to move it.
 fn carry_swap(ops: &mut dyn Ops, from: &str, to: &str, kept: &str, dev: &str) {
     if let Err(e) = move_nested(ops, from, to, SWAP) {

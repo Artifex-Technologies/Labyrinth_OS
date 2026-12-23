@@ -46,7 +46,7 @@ MENU_EXEC = 'ExecStart=/usr/bin/bootctl set-timeout-oneshot ""'
 # the computer reads it, the USB stick's too, so nothing of Labyrinth's may write it
 PERSISTENT = re.compile(r"\bset-timeout\b(?!-oneshot)|LoaderConfigTimeout(?!OneShot)")
 # a snapshot entry's command line (boot::snapshot_line) and the system's own
-SNAPSHOT_LINE = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume"
+SNAPSHOT_LINE = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume systemd.swap=no"
 SYSTEM_LINE = "root=UUID=1 rootflags=subvol=@ rw quiet resume=UUID=1 resume_offset=533760"
 
 
@@ -97,10 +97,15 @@ class TheUnits(unittest.TestCase):
     def test_the_guard_runs_in_an_older_version_before_the_local_file_systems(self):
         guard = unit(GUARD)
         for line in ("ConditionKernelCommandLine=systemd.volatile=overlay", "ConditionPathExists=/etc/kernel/cmdline",
-                     "DefaultDependencies=no", "Before=local-fs-pre.target shutdown.target", "Wants=local-fs-pre.target",
-                     "Conflicts=shutdown.target", "Type=oneshot", "ExecStart=/usr/bin/labyrinth-boot-keeper guard",
-                     "WantedBy=sysinit.target"):
+                     "DefaultDependencies=no", "Wants=local-fs-pre.target", "Conflicts=shutdown.target", "Type=oneshot",
+                     "ExecStart=/usr/bin/labyrinth-boot-keeper guard", "WantedBy=sysinit.target"):
             self.assertIn(line, guard)
+        before = " ".join(l.partition("=")[2] for l in guard if l.startswith("Before=")).split()
+        # systemd-hibernate-clear.service removes the note in the firmware that the guard reads; plymouth's screen, started
+        # after the guard's words, would cover them
+        self.assertEqual(sorted(before), ["local-fs-pre.target", "plymouth-start.service", "shutdown.target",
+                                          "systemd-hibernate-clear.service"])
+        self.assertFalse([l for l in guard if l.startswith(("After=", "Requires=", "BindsTo="))], "it waits for nothing")
 
     def test_a_start_that_reaches_the_login_screen_hides_the_menu_for_the_next_one(self):
         """loader.conf hides the menu; the start-up image set the one-shot timeout early in this start (EARLY), and this
@@ -303,8 +308,8 @@ class ThePackage(unittest.TestCase):
         self.assertTrue(once, "bootfinish.rs' MENU_ONCE")
         argv = re.findall(r'"([^"]*)"', once.group(1))
         self.assertEqual(["/usr/bin/" + argv[0], *argv[1:]], EARLY_EXEC.partition("=-")[2].split(), "the early unit's command")
-        main = finish[finish.index("pub fn main() -> i32"):finish.index("#[cfg(test)]")]
-        self.assertEqual(main.count("menu_at_first_start("), 1, "main sets it once")
+        main = finish[finish.index("fn finish() -> i32"):finish.index("#[cfg(test)]")]
+        self.assertEqual(main.count("menu_at_first_start("), 1, "the install sets it once")
         self.assertLess(main.index("menu(\"/\")"), main.index("menu_at_first_start("), "after loader.conf is written")
         self.assertIn("timeout menu-hidden", (TOOLS / "src" / "boot.rs").read_text(encoding="utf-8"), "loader.conf hides the menu")
 

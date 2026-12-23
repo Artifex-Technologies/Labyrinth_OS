@@ -14,7 +14,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-apps` | installs and removes Labyrinth's optional components ([COMPONENTS.md](../../docs/COMPONENTS.md)); Agora's component installer | `apps.rs` |
 | `labyrinth-first-components` | at the first sign-in, the optional parts chosen in the installer that the medium did not carry | `first_components.rs` |
 | `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
-| `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last enables `units/system/labyrinth-boot-menu.service`, which removes systemd-boot's one-shot timeout once a start reaches the login screen, so the next start hides the menu as `loader.conf` says (labyrinth-system-files' `labyrinth-boot-menu-initrd.service`, in the start-up image, sets it to 2 s early in every start), and sets that one-shot timeout for the first start | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
+| `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last also sets hibernation up later (`labyrinth-install-bootfinish hibernation`), and at the install it enables `units/system/labyrinth-boot-menu.service`, which removes systemd-boot's one-shot timeout once a start reaches the login screen, so the next start hides the menu as `loader.conf` says (labyrinth-system-files' `labyrinth-boot-menu-initrd.service`, in the start-up image, sets it to 2 s early in every start), and sets that one-shot timeout for the first start | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
 | `labyrinth-hardware-setup` | only the drivers and device tools this computer needs | `hardware.rs` |
 | `labyrinth-rollback` | the whole system back to a snapshot in one command, and undone if needed; on systemd-boot with the boot files of the system that starts next, the replaced ones kept in `/boot/rollback` ([RESCUE.md](../../docs/RESCUE.md)) | `rollback.rs`, `rollback/boot_files.rs` |
 | `labyrinth-rescue` | the rescue from the USB stick: the boot loader repaired (systemd-boot, or GRUB on a system installed before it), a rollback, a shell ([RESCUE.md](../../docs/RESCUE.md)) | `rescue.rs` |
@@ -43,12 +43,12 @@ stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pyc
 `src/boot.rs` holds what the boot programs (the keeper, the finishing step, the rollback, the rescue and `--fix-apparmor`)
 share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
 mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines, the unified kernel image preset, and unified
-kernel images built by its own PE writer (`src/boot/pe.rs`: systemd's stub with the sections after it, laid out as ukify
+kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
 beside their place, synced and renamed into it.
 
-`src/hibernation.rs` is what the rescue and the rollback share: whether a hibernated system's image waits in its swap, looked
-for before either mounts the system read-write, and the image discarded on purpose.
+`src/hibernation.rs` is what the rescue, the rollback and the keeper's guard share: whether a hibernated system's image waits in
+its swap, looked for before any of them has the system mounted read-write, and the image discarded on purpose.
 
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is

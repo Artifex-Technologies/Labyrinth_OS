@@ -163,8 +163,9 @@ tell the other side.
   fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
   lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N/<pkgbase>.efi`. Its unified
   kernel image is `/boot/snapshots/N/<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
-  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay` and
-  `noresume`, and without the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
+  command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
+  `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
+  the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
   starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
   one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
   under `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay` or `uki`
@@ -173,7 +174,8 @@ tell the other side.
   read-only and the keeper changes nothing. `labyrinth-boot-keeper preset` (a pacman hook, before mkinitcpio's) writes
   `/etc/mkinitcpio.d/<pkgbase>.preset` for a kernel that has none: `default_uki="/boot/EFI/Linux/<id>-<pkgbase>.efi"`,
   `default_image="/var/lib/labyrinth/boot/initramfs-<pkgbase>.img"` (a folder only root reads), `ALL_kver="/boot/vmlinuz-<pkgbase>"`
-  and `default_options="--no-ukify"`. A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
+  and `default_options="--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub"` (labyrinth-boot-stub's stub, which
+  labyrinth-tools depends on; the keeper's own images start with it too). A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
   before the transaction (its version changed, or it was removed and is installed again) gets that file back as its preset
   instead, so the preset a kernel had stays and no `.pacsave` is left. On a system that starts through GRUB the keeper writes
   nothing.
@@ -200,10 +202,14 @@ tell the other side.
     and `editor no`; `labyrinth-rescue` writes the same three lines when the file is missing or empty
     (`boot::write_loader_conf`, one function for both).
   - **The command line's drop-ins** in `/etc/cmdline.d`, each read by mkinitcpio after `/etc/kernel/cmdline`:
-    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=UUID=...` and `resume_offset=`,
-    when hibernation was set up), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P` once and checks
-    that every image's `.cmdline` is the merged line; `labyrinth-apparmor.conf` from `labyrinth-selfcheck --fix-apparmor`.
-    Another program that adds words writes a drop-in of its own name, then runs `mkinitcpio -P`.
+    `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=`, the device of the line's
+    `root=`, and `resume_offset=` for the swap file, which it also adds to `/etc/fstab`; without that file, on an unencrypted system, `resume=` for the swap
+    partition in `/etc/fstab`; else `noresume`), both from `labyrinth-install-bootfinish`, which then runs `mkinitcpio -P`
+    once and checks that every image's `.cmdline` is the merged line. `labyrinth-install-bootfinish hibernation` writes the
+    second alone on a system in use, and leaves `resume=` or `noresume` in any other file as it is: beside another file's
+    `resume=` it removes its own.
+    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`. Another program that adds words writes a drop-in
+    of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
     installer copied memtest86+'s program from the medium.
   - **The hidden menu.** `loader.conf`'s `timeout menu-hidden` hides it, and systemd-boot's one-shot timeout

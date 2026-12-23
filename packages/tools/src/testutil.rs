@@ -51,3 +51,10 @@ static ENV: Mutex<()> = Mutex::new(());
 pub fn env_lock() -> MutexGuard<'static, ()> {
     ENV.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// A string variable of the firmware as efivarfs gives it: four bytes of attributes, then UTF-16LE up to a NUL.
+pub fn efi_variable(text: &str) -> Vec<u8> {
+    let mut raw = vec![6, 0, 0, 0];
+    raw.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    raw
+}

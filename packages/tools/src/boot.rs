@@ -6,7 +6,8 @@
 //! its own /etc/cmdline.d/<owner>.conf, and mkinitcpio puts both into each unified kernel image (UKI) it builds from the
 //! presets (`cmdline`). A preset written here (`uki_preset`) keeps the start-up image inside the root subvolume, in
 //! /var/lib/labyrinth/boot, so that every snapshot holds the image that belongs to its kernel, and pins mkinitcpio to its own
-//! builder (`--no-ukify`). The keeper builds a snapshot's UKI itself from that snapshot's files (`Uki`, with the PE writer in
+//! builder (`--no-ukify`) and to labyrinth-boot-stub's stub (`STUB`). The keeper builds a snapshot's UKI itself from that
+//! snapshot's files and the running system's stub (`Uki`, with the PE writer in
 //! boot/pe.rs: no binutils at run time), signs it when sbctl's keys are there (`sign`: `sbctl sign -o`, never `-s`, so the
 //! file never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does), and
 //! writes every file whole (`write_synced`, `place`, `stage`). The menu's settings are one file on the EFI
@@ -32,8 +33,13 @@ pub const CMDLINE_D: &str = "/etc/cmdline.d";
 pub const IMAGES: &str = "/var/lib/labyrinth/boot";
 /// mkinitcpio's presets.
 pub const PRESETS: &str = "/etc/mkinitcpio.d";
-/// systemd's EFI stub, the start of every UKI.
-pub const STUB: &str = "/usr/lib/systemd/boot/efi/linuxx64.efi.stub";
+/// The EFI stub, the start of every UKI: systemd's, built by labyrinth-boot-stub with a patch that leaves out what it takes from
+/// outside the signed image (a start-up image a menu entry names, credentials, extension images and add-ons from the EFI
+/// partition). It is under /usr/lib/initcpio so that mkinitcpio's pacman hook builds the images again when it changes.
+pub const STUB: &str = "/usr/lib/initcpio/labyrinth/linuxx64.efi.stub";
+/// systemd's own, which the tests build with where it is installed.
+#[cfg(test)]
+pub const SYSTEMD_STUB: &str = "/usr/lib/systemd/boot/efi/linuxx64.efi.stub";
 /// $BOOT, where the UKIs and the menu's entries are (the EFI partition, or the boot partition beside it).
 pub const BOOT: &str = "/boot";
 /// The installed system as it was at the end of the install: labyrinth-install-bootfinish's snapshot.
@@ -181,6 +187,11 @@ fn conf_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// not empty, each followed by a space, runs of spaces made one (`grep '^[^#]' | tr -s '\n' ' '`). NotFound when there is no
 /// file at all: mkinitcpio would then take the running system's /proc/cmdline, which is never right for an image.
 pub fn cmdline(root: &str) -> io::Result<String> {
+    cmdline_without(root, "")
+}
+
+/// `cmdline` without /etc/cmdline.d/NAME: what every other file says.
+pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
     let mut files = vec![];
     if let Some(f) = [CMDLINE, CMDLINE_USR].iter().map(|f| at(root, f)).find(|f| Path::new(f).exists() && !Path::new(f).is_dir()) {
         files.push(f);
@@ -193,6 +204,7 @@ pub fn cmdline(root: &str) -> io::Result<String> {
     drop_ins.sort();
     drop_ins.sort_by(|a, b| version_order(a, b));
     drop_ins.dedup_by(|a, b| version_order(a, b) == Ordering::Equal);
+    drop_ins.retain(|p| *p != format!("{CMDLINE_D}/{name}"));
     files.extend(drop_ins.iter().map(|p| at(root, p)));
     if files.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no {CMDLINE}")));
@@ -236,11 +248,23 @@ pub fn root_subvolume(line: &str) -> Option<String> {
 
 /// A snapshot's line: LINE (the snapshot's own, merged) with its root on SUBVOLUME (one rootflags word, in the place of the
 /// first, its other options kept, subvol and subvolid replaced), no resume words and no `rw`, and at the end `ro` (the root's
-/// file system is mounted read-only, so nothing is written to it before the hibernation guard has looked; the local file
-/// systems after it make it writable), `systemd.volatile=overlay` (a root that is thrown away at shutdown, over the read-only
-/// snapshot) and `noresume` (a hibernated image is never taken up there).
+/// file system is mounted read-only, so nothing but btrfs' replayed log is written to it before the hibernation guard has
+/// looked; the local file systems after it make it writable), `systemd.volatile=overlay` (a root that is thrown away at
+/// shutdown, over the read-only snapshot), `noresume` (a hibernated image is never taken up there) and `systemd.swap=no`
+/// (no swap on a disk that fstab names is used there: turning one on erases the hibernated image in it, and nothing orders that
+/// after the guard; zram stays). The words that asked for such a swap go with the resume words.
 pub fn snapshot_line(line: &str, subvolume: &str) -> String {
-    let resume = ["resume", "resume_offset", "resumeflags", "resumedelay", "resumewait", "noresume"];
+    let swap = [
+        "resume",
+        "resume_offset",
+        "resumeflags",
+        "resumedelay",
+        "resumewait",
+        "noresume",
+        "systemd.swap",
+        "systemd.swap-extra",
+        "rd.systemd.swap-extra",
+    ];
     let mut words: Vec<String> = vec![];
     let (mut flags, mut place) = (vec![format!("subvol={subvolume}")], None);
     for w in line.split_whitespace() {
@@ -250,12 +274,12 @@ pub fn snapshot_line(line: &str, subvolume: &str) -> String {
             flags.extend(
                 f.split(',').filter(|o| !o.is_empty() && !o.starts_with("subvol=") && !o.starts_with("subvolid=")).map(str::to_string),
             );
-        } else if !resume.contains(&key) && key != "systemd.volatile" && w != "rw" && w != "ro" {
+        } else if !swap.contains(&key) && key != "systemd.volatile" && w != "rw" && w != "ro" {
             words.push(w.to_string());
         }
     }
     words.insert(place.unwrap_or(words.len()), format!("rootflags={}", flags.join(",")));
-    words.extend(["ro", "systemd.volatile=overlay", "noresume"].map(str::to_string));
+    words.extend(["ro", "systemd.volatile=overlay", "noresume", "systemd.swap=no"].map(str::to_string));
     words.join(" ")
 }
 
@@ -273,15 +297,15 @@ pub fn os_release(root: &str) -> io::Result<Vec<u8>> {
     Err(io::Error::new(io::ErrorKind::NotFound, "no os-release"))
 }
 
+/// The value of KEY in the text of an os-release file, without its quotes; None when it has none.
+pub fn os_field(text: &str, key: &str) -> Option<String> {
+    let value = text.lines().filter_map(|l| l.strip_prefix(key)?.strip_prefix('=')).next_back()?;
+    Some(value.trim().trim_matches(|c| c == '"' || c == '\'').to_string()).filter(|v| !v.is_empty())
+}
+
 /// The system's ID in os-release (labyrinth): the first part of its UKIs' names and of its snapshot entries' sort-key.
 pub fn os_id(root: &str) -> io::Result<String> {
-    let text = os_release(root)?;
-    let id = String::from_utf8_lossy(&text)
-        .lines()
-        .filter_map(|l| l.strip_prefix("ID="))
-        .next_back()
-        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
-        .unwrap_or_default();
+    let id = os_field(&String::from_utf8_lossy(&os_release(root)?), "ID").unwrap_or_default();
     if id.is_empty() || !id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "os-release has no usable ID"));
     }
@@ -337,7 +361,8 @@ pub fn kernel_copy(base: &str) -> String {
 }
 
 /// The preset of kernel BASE on a system with the ID: its UKI (`main_uki`), its start-up image inside the root subvolume,
-/// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey), the kernel's copy (`kernel_copy`).
+/// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey) with our stub (`STUB`: mkinitcpio would
+/// take systemd's), the kernel's copy (`kernel_copy`).
 pub fn preset_text(id: &str, base: &str) -> String {
     format!(
         "# mkinitcpio preset file for the '{base}' package: a unified kernel image for systemd-boot (labyrinth-tools, boot.rs)\n\
@@ -348,7 +373,7 @@ pub fn preset_text(id: &str, base: &str) -> String {
          \n\
          default_image=\"{IMAGES}/initramfs-{base}.img\"\n\
          default_uki=\"{}\"\n\
-         default_options=\"--no-ukify\"\n",
+         default_options=\"--no-ukify --uefistub {STUB}\"\n",
         kernel_copy(base),
         main_uki(id, base)
     )
@@ -477,7 +502,7 @@ pub fn loader_default(text: &str) -> Option<String> {
 
 // ---- unified kernel images
 
-/// The parts of one UKI: systemd's stub and the sections after it, in ukify's order (.linux last).
+/// The parts of one UKI: the stub (`STUB`) and the sections after it, in ukify's order (.linux last).
 #[derive(Debug)]
 pub struct Uki {
     stub: Vec<u8>,
@@ -496,9 +521,9 @@ pub fn osrel(os_release: &[u8], version: &str) -> Vec<u8> {
 }
 
 impl Uki {
-    /// Kernel BASE of the system at ROOT, everything from ROOT itself: systemd's stub, os-release, the kernel in
-    /// /usr/lib/modules and its start-up image in /var/lib/labyrinth/boot; LINE is the command line.
-    pub fn of(root: &str, base: &str, line: &str) -> Result<Uki, String> {
+    /// Kernel BASE of the system at ROOT with the file STUB before it: ROOT's os-release, the kernel in its /usr/lib/modules and
+    /// its start-up image in /var/lib/labyrinth/boot; LINE is the command line.
+    pub fn with_stub(stub: &str, root: &str, base: &str, line: &str) -> Result<Uki, String> {
         let mut found = kernels(root).into_iter().filter(|(b, _)| b == base).map(|(_, v)| v);
         let version = match (found.next(), found.next()) {
             (Some(v), None) => v,
@@ -509,8 +534,7 @@ impl Uki {
         if !fs::metadata(&image).is_ok_and(|m| m.is_file()) {
             return Err(format!("{base}: no start-up image at {image}"));
         }
-        let stub_path = at(root, STUB);
-        let stub = fs::read(&stub_path).map_err(|e| format!("{stub_path}: {e}"))?;
+        let stub = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
         let release = os_release(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
         let sections = vec![
             (".osrel", pe::Source::Bytes(osrel(&release, &version))),
@@ -520,6 +544,12 @@ impl Uki {
             (".linux", pe::Source::File(at(root, &format!("/usr/lib/modules/{version}/vmlinuz")))),
         ];
         Ok(Uki { stub, sections })
+    }
+
+    /// The same with ROOT's own stub.
+    #[cfg(test)]
+    pub fn of(root: &str, base: &str, line: &str) -> Result<Uki, String> {
+        Uki::with_stub(&at(root, STUB), root, base, line)
     }
 
     /// The file's size.
@@ -841,18 +871,22 @@ mod tests {
     #[test]
     fn the_snapshot_line_replaces_rootflags_once_and_drops_resume() {
         let line = "quiet splash root=UUID=1 rootflags=subvol=@,compress=zstd rw resume=UUID=1 resume_offset=533760 \
-                    rootflags=subvolid=256 lsm=landlock,apparmor noresume systemd.volatile=no";
+                    rootflags=subvolid=256 lsm=landlock,apparmor noresume systemd.volatile=no systemd.swap=yes systemd.swap-extra=/dev/sdb1 \
+                    rd.systemd.swap-extra=/dev/sdb1";
         assert_eq!(root_subvolume(line).as_deref(), Some("@"));
         // the root's file system read-only: `rw` goes, `ro` comes with the overlay
         assert_eq!(
             snapshot_line(line, "@/.snapshots/7/snapshot"),
             "quiet splash root=UUID=1 rootflags=subvol=@/.snapshots/7/snapshot,compress=zstd lsm=landlock,apparmor \
-             ro systemd.volatile=overlay noresume"
+             ro systemd.volatile=overlay noresume systemd.swap=no"
         );
-        assert_eq!(snapshot_line("root=/dev/sda2 rw", "@/x"), "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume");
+        assert_eq!(
+            snapshot_line("root=/dev/sda2 rw", "@/x"),
+            "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume systemd.swap=no"
+        );
         assert_eq!(
             snapshot_line("ro root=/dev/sda2 rw", "@/x"),
-            "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume"
+            "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume systemd.swap=no"
         );
         assert_eq!(root_subvolume("root=/dev/sda2 rw"), None);
         assert_eq!(root_subvolume("rootflags=subvol=@ rootflags=subvol=/@other").as_deref(), Some("/@other"));
@@ -875,7 +909,7 @@ mod tests {
             "PRESETS=('default')\n",
             "default_image=\"/var/lib/labyrinth/boot/initramfs-linux-cachyos.img\"\n",
             "default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos.efi\"\n",
-            "default_options=\"--no-ukify\"\n",
+            "default_options=\"--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub\"\n",
         ] {
             assert!(preset.contains(line), "{line}");
         }
@@ -1120,6 +1154,8 @@ mod tests {
         put(&t, "etc/os-release", "NAME=\"Labyrinth OS\"\nVERSION_ID=1.1.0\nID=\"labyrinth\"\n");
         assert_eq!(os_id(&root).unwrap(), "labyrinth", "/etc's first, as mkinitcpio reads it");
         assert_eq!(osrel(b"A=1\nVERSION_ID=1\nB=2", "6.1"), b"VERSION_ID=6.1\nA=1\nB=2\n");
+        assert_eq!(os_field("ID=a\nVERSION_ID=1\nID='b'\n", "ID").as_deref(), Some("b"), "the last one, whole keys only");
+        assert_eq!((os_field("ID=\"\"\n", "ID"), os_field("IMAGE_ID=x\n", "ID")), (None, None));
         fs::remove_file(t.p("etc/os-release")).unwrap();
         std::os::unix::fs::symlink("/usr/lib/os-release", t.p("etc/os-release")).unwrap();
         assert_eq!(os_id(&root).unwrap(), "arch", "a link is not followed out of the root");
