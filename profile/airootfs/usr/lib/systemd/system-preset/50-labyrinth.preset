@@ -2,3 +2,7 @@
 # before our ctrl-alt-del.target in /usr/local/lib/systemd/system, and Ctrl+Alt+Del would restart in the middle of an update again.
 # systemd applies the presets at a first start without a machine-id; `systemctl preset-all` does too, and with this line removes it.
 disable reboot.target
+# The network is NetworkManager's. systemd's own presets enable networkd too, which then manages nothing on the live medium (its first
+# start has no machine-id), and network-online.target came only when networkd's wait had given up after two minutes.
+disable systemd-networkd.service
+disable systemd-networkd-wait-online.service
