@@ -169,6 +169,11 @@ path = "src/bin/labyrinth-os-release.rs"
 name = "labyrinth-bluetooth-privacy"
 path = "src/bin/labyrinth-bluetooth-privacy.rs"
 
+# run as root by the package's pacman hook (hooks/labyrinth-etc-refresh.hook): files in /etc that our image wrote and nobody changed
+[[bin]]
+name = "labyrinth-etc-refresh"
+path = "src/bin/labyrinth-etc-refresh.rs"
+
 # run as root by the package's pacman hooks (hooks/labyrinth-fwupd-secure-boot.hook and -remove.hook): fwupd's EFI program signed for Secure Boot
 [[bin]]
 name = "labyrinth-fwupd-secure-boot"
@@ -180,6 +185,10 @@ path = "src/bin/labyrinth-fwupd-secure-boot.rs"
 [[bin]]
 name = "labyrinth-boot-keeper"
 path = "src/bin/labyrinth-boot-keeper.rs"
+
+[[bin]]
+name = "labyrinth-package-hold"
+path = "src/bin/labyrinth-package-hold.rs"
 
 # a systemd generator (installed in /usr/lib/systemd/system-generators): /boot and /efi read-only in an older version
 [[bin]]

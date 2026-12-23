@@ -106,7 +106,8 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
 - **The same program under another name** (`installed_as` in components.json: a package name mapped to the names that stand
   in for it): when the component's package is missing and one of them is installed, the component counts as installed,
   nothing is installed over it, and removing the component removes the one that is there. Proton Pass uses it: CachyOS
-  packages `proton-pass`, which conflicts with the AUR's `proton-pass-bin`.
+  packages `proton-pass`, which conflicts with the AUR's `proton-pass-bin`. So does Steam: `proton-cachyos` is only a name now
+  that `proton-cachyos-native` and `proton-cachyos-slr` provide, and pacman lists an installed package by its own name.
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
@@ -137,6 +138,13 @@ chosen parts wait in the first-login list. `labyrinth-first-components` is a use
 the computer comes online (Yggdrasil's `yggdrasil-online.target`, which NetworkManager's dispatcher starts). So an offline
 install gets them as soon as there is a connection, not only at the next login. After a failed install it waits for the next
 login, so a reconnect does not bring up the password box again.
+
+It asks for the password and says when it is done; the work itself is a system service (`labyrinth-first-install.service`),
+because a new system's first install updates the whole system, and a sign-out must not end that half-way. The top bar shows
+the download and then how many packages are done. A restart, a shutdown and sleep are held back while pacman changes packages,
+in this update and in every other (`labyrinth-package-hold`, [CONTRACTS.md](CONTRACTS.md)). What has to be built from the AUR
+(`razer`, `on-screen-keyboard`) follows in the session, on the updated system, and asks for the password once more. The list
+goes when everything is in.
 
 ## Device software later, by itself
 

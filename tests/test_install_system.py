@@ -101,9 +101,10 @@ class TheIntegrationFile(unittest.TestCase):
     def test_the_first_login_list_is_where_labyrinth_first_components_reads_it(self):
         first = open(FIRST).read()
         self.assertIn(conf_values()["first_login"], first)
-        # its unit starts only while the list is there
-        unit = open(os.path.join(ROOT, "packages", "tools", "units", "user", "labyrinth-first-components.service")).read()
-        self.assertIn("ConditionPathExists=" + conf_values()["first_login"] + "\n", unit)
+        # its units start only while the list is there and holds something (the user can empty it, not remove it)
+        for unit in ("user/labyrinth-first-components.service", "system/labyrinth-first-install.service"):
+            with open(os.path.join(ROOT, "packages", "tools", "units", unit)) as f:
+                self.assertIn("ConditionFileNotEmpty=" + conf_values()["first_login"] + "\n", f.read())
 
     def test_the_installed_system_offers_the_same_device_list(self):
         # the installer integration is removed from the installed system (labyrinth-install-cleanup); the packages one stays and

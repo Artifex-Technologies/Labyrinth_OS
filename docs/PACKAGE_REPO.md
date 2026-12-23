@@ -276,7 +276,10 @@ os-release, the kernel preset) and the files other packages own (pacman.conf, th
 the image overrides at build. `scripts/system-files.sh` lists the package's files for the recipe and for `scripts/build.sh`,
 which takes them out of the ISO's copy of airootfs (a file both there and in a package stops mkarchiso's pacstrap); the image
 gets them from the package. Files in /etc are kept when a machine changed them (the dock and the default browser, written
-by the installer): the new version arrives beside them as `.pacnew`. `tests/test_system_files.py` fails on a rule that
+by the installer): the new version arrives beside them as `.pacnew`. A file of the image's that another package owns gets
+nothing by itself: when such a file has to change on installed systems too, `labyrinth-etc-refresh` (labyrinth-tools,
+`packages/tools/src/etc_refresh.rs`) puts today's version in its place, if it is still byte for byte what a released image
+wrote. It does so for the login screen's `greetd/config.toml`. `tests/test_system_files.py` fails on a rule that
 matches nothing and on a file another recipe also ships.
 
 A system whose files predate the package has them unowned, so its first install of the package takes them over once:

@@ -119,9 +119,13 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   Peripherals > Keyboard reaches it the next time it starts). A fresh install starts with the kernel's own quiet text; the
   boot screen's animation comes once it is switched on in Settings > Appearance > Boot screen.
 
-- At the first login, the parts ticked on the Optional software page that were not on the stick are installed, online. Notifications
-  say what is happening, and the password box asks once. Without a network they are installed as soon as the computer comes
-  online; Agora can install them at any time.
+- At the first login, the parts ticked on the Optional software page that were not on the stick are installed, online, and with
+  them the system's updates since the stick was made. A notification says so, the password box asks once, the top bar shows how
+  far it is, and a notification says when it is done (to someone who is signed in then); after a new kernel it asks for a
+  restart. Signing out does not stop it, but the login screen may stay black until it is done. A restart, a shutdown and sleep
+  are held back while packages change. Parts built from the AUR (`razer`, `on-screen-keyboard`) come last and ask for the
+  password once more. Without a network all this happens as soon as the computer comes online; Agora can install the parts at
+  any time.
 
 ## 6. What to check
 

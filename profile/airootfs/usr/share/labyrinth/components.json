@@ -17,6 +17,12 @@
       "unverified_packages": [
         "proton-cachyos"
       ],
+      "installed_as": {
+        "proton-cachyos": [
+          "proton-cachyos-native",
+          "proton-cachyos-slr"
+        ]
+      },
       "notes": "Start Steam once and sign in, then run: labyrinth-gaming setup",
       "after_install": [
         [

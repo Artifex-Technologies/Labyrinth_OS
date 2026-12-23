@@ -511,7 +511,7 @@ fn copied(ops: &mut dyn Ops, from: &str, to: &str) -> bool {
 }
 
 /// pacman's lock file: while it is there, pacman refuses every transaction ("unable to lock database").
-const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
+pub(crate) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 
 /// pacman's lock removed from the copy of a snapshot at SYS before it becomes the system. snap-pac takes its snapshots inside
 /// a package transaction, while pacman holds the lock, so every pre and post snapshot holds the file; nothing runs in a copy

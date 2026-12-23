@@ -36,7 +36,8 @@
 /etc/os-release
 /etc/mkinitcpio.d/linux-cachyos.preset
 
-# owned by other packages: the image's version replaces theirs at build (pacman keeps it as a changed configuration file)
+# owned by other packages: the image's version replaces theirs at build (pacman keeps it as a changed configuration file). An
+# update changes none of them; one that has to change on installed systems too goes into packages/tools/src/etc_refresh.rs
 /etc/locale.gen
 /etc/pacman.conf
 /etc/pacman.d/mirrorlist

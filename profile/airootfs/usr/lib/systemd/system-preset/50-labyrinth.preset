@@ -1,0 +1,4 @@
+# systemd's own presets enable reboot.target, whose only effect is a link in /etc from ctrl-alt-del.target to it. That link comes
+# before our ctrl-alt-del.target in /usr/local/lib/systemd/system, and Ctrl+Alt+Del would restart in the middle of an update again.
+# systemd applies the presets at a first start without a machine-id; `systemctl preset-all` does too, and with this line removes it.
+disable reboot.target

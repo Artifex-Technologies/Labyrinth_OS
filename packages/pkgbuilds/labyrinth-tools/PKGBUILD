@@ -10,7 +10,9 @@
 # and labyrinth-boot-keeper with labyrinth-boot-generator (the boot menu's older versions on systemd-boot, the kernels' unified
 # kernel image presets, and no package transaction while a rollback waits for the restart; run by snapper as its plugin, a path
 # unit and two pacman hooks), and labyrinth-kernel-modules (the running kernel's modules kept until the restart when an update
-# replaces that kernel; run by four pacman hooks and a system unit). Their units come with them, and labyrinth-boot-menu.service
+# replaces that kernel; run by four pacman hooks and a system unit), and labyrinth-package-hold (no restart, shutdown or sleep while
+# pacman changes packages; run by a pacman hook and a system unit), and labyrinth-etc-refresh (files in /etc that the image wrote over
+# another package's and nobody changed, brought up to date; run by a pacman hook). Their units come with them, and labyrinth-boot-menu.service
 # (systemd-boot's one-shot timeout removed by each start that reaches the login screen, so the next start hides the menu as
 # loader.conf says; labyrinth-install-bootfinish enables it; the unit that sets that timeout to 2 s early in every start is
 # labyrinth-system-files', beside the mkinitcpio hook that puts it in the start-up image). labyrinth-hibernate-rng.service runs
@@ -51,9 +53,10 @@ _src="$startdir/../../tools"
 _joined="$startdir/../../../profile/joined.txt"
 _first="$startdir/../../../profile/packages-1.0.0.txt"
 # The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
-# which touch packages/tools, the crates it uses, those lists and this recipe (scripts/package-version.sh, docs/VERSIONING.md)
+# which touch packages/tools, the crates it uses, this recipe, those lists and the image's file that labyrinth-etc-refresh carries
+# (scripts/package-version.sh, docs/VERSIONING.md)
 . "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$_src" "$_joined" "$_first"
+_version "$startdir" "$_src" "$_joined" "$_first" "$startdir/../../../profile/airootfs/etc/greetd/config.toml"
 
 build() {
   cd "$_src"
@@ -76,7 +79,7 @@ package() {
            labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm labyrinth-sarina-rest \
            labyrinth-rea labyrinth-rea-setup labyrinth-claude-code labyrinth-install labyrinth-notify-activate \
            labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy labyrinth-fwupd-secure-boot \
-           labyrinth-boot-keeper labyrinth-kernel-modules; do
+           labyrinth-boot-keeper labyrinth-kernel-modules labyrinth-package-hold labyrinth-etc-refresh; do
     install -Dm755 "$srcdir/target/release/$b" "$pkgdir/usr/bin/$b"
   done
   # the user units, and a drop-in that keeps OpenRazer's daemon (labyrinth-install-bootfinish enables it for every account) out
@@ -95,7 +98,8 @@ package() {
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
            labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-guard.service labyrinth-boot-menu.service \
-           labyrinth-hibernate-rng.service labyrinth-kernel-modules.service; do
+           labyrinth-hibernate-rng.service labyrinth-kernel-modules.service labyrinth-first-install.service \
+           labyrinth-package-hold@.service; do
     install -Dm644 "$_src/units/system/$u" "$pkgdir/usr/lib/systemd/system/$u"
   done
   # the drivers follow the chips: at each start, doing nothing while they match the last run (labyrinth-hardware-setup)
@@ -119,10 +123,12 @@ package() {
   install -dm755 "$pkgdir/usr/lib/snapper/plugins"
   ln -s ../../../bin/labyrinth-boot-keeper "$pkgdir/usr/lib/snapper/plugins/50-labyrinth-boot-keeper"
   install -Dm644 "$_src/hooks/labyrinth-bluetooth-privacy.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-bluetooth-privacy.hook"
+  install -Dm644 "$_src/hooks/labyrinth-etc-refresh.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-etc-refresh.hook"
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot.hook"
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot-remove.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot-remove.hook"
   install -Dm644 "$_src/hooks/80-labyrinth-uki-preset.hook" "$pkgdir/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook"
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
+  install -Dm644 "$_src/hooks/01-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook"
   for h in 15-labyrinth-kernel-modules-save.hook 15-labyrinth-kernel-modules-restore.hook 65-labyrinth-kernel-modules-index.hook \
            zzz-labyrinth-kernel-modules-sign.hook; do
     install -Dm644 "$_src/hooks/$h" "$pkgdir/usr/share/libalpm/hooks/$h"
