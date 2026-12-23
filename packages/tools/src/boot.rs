@@ -20,6 +20,7 @@ use crate::sh;
 use std::cmp::Ordering;
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -631,15 +632,37 @@ fn signed_by<S: AsRef<std::ffi::OsStr>>(argv: &[S], out: &str) -> Result<(), Str
     Ok(())
 }
 
-/// fsync on a folder, so that a rename in it is on the disk.
+/// fsync on a folder: the names in it are on the disk.
 pub fn sync_dir(dir: &str) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// A file written whole or not at all: a temporary file beside it, flushed to the disk, renamed over it, the folder flushed.
+/// The file PATH, which was just renamed there, on the disk under this name. The folder alone is not enough on FAT: the new name
+/// is an empty file's there until the file itself is flushed too.
+fn sync_renamed(path: &str) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()?;
+    sync_dir(&Path::new(path).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned()))
+}
+
+/// Everything written to the file system that holds PATH on the disk (syncfs). Err: something of it could not be written.
+pub fn sync_fs(path: &str) -> io::Result<()> {
+    let f = fs::File::open(path)?;
+    match unsafe { libc::syncfs(f.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// FROM renamed to TO on the same file system, and that on the disk.
+pub fn rename_synced(from: &str, to: &str) -> io::Result<()> {
+    fs::rename(from, to)?;
+    sync_renamed(to)
+}
+
+/// A file written whole or not at all: a temporary file beside it, flushed to the disk, renamed over it, and that flushed.
 pub fn write_synced(path: &str, data: &[u8], mode: u32) -> io::Result<()> {
     sh::replace_file(path, data, mode, None)?;
-    sync_dir(&Path::new(path).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned()))
+    sync_renamed(path)
 }
 
 /// The bytes free for root on the file system that holds PATH.
@@ -736,8 +759,7 @@ pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Optio
 /// unsigned when a signer was given.
 pub fn place(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<(), String> {
     let made = stage(dest, write, sign)?;
-    let dir = Path::new(dest).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned());
-    let done = fs::rename(&made, dest).map_err(|e| format!("{dest}: {e}")).and_then(|()| sync_dir(&dir).map_err(|e| format!("{dir}: {e}")));
+    let done = rename_synced(&made, dest).map_err(|e| format!("{dest}: {e}"));
     if done.is_err() {
         let _ = fs::remove_file(&made);
     }
