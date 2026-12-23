@@ -42,10 +42,13 @@ options=('!lto' '!debug')
 install=labyrinth-tools.install
 
 _src="$startdir/../../tools"
+# what joined the base list since 1.0.0, for `labyrinth-apps joined`: here and not in labyrinth-system-files, beside the base
+# list, because a system as old as 1.0.0 has this package and not that one
+_joined="$startdir/../../../profile/joined.txt"
 # The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
-# which touch packages/tools, the crates it uses and this recipe (scripts/package-version.sh, docs/VERSIONING.md)
+# which touch packages/tools, the crates it uses, that list and this recipe (scripts/package-version.sh, docs/VERSIONING.md)
 . "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$_src"
+_version "$startdir" "$_src" "$_joined"
 
 build() {
   cd "$_src"
@@ -103,4 +106,7 @@ package() {
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot-remove.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot-remove.hook"
   install -Dm644 "$_src/hooks/80-labyrinth-uki-preset.hook" "$pkgdir/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook"
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
+  # what an older system still lacks: the list, and the file by which Agora's Updates page asks `labyrinth-apps joined`
+  install -Dm644 "$_joined" "$pkgdir/usr/share/labyrinth/joined"
+  install -Dm644 "$_src/integrations/labyrinth-tools.conf" "$pkgdir/usr/share/yggdrasil/integrations/labyrinth-tools.conf"
 }

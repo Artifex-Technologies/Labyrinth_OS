@@ -27,6 +27,33 @@ findutils and diffutils in Rust, which are swapped in by hand) are listed in it 
 |---|---|
 | Everything built from Yggdrasil (compositor, panel, Settings, Agora, Minos, spell check, Liki, ...), Sarina, Heimdall (with its private microphone, multilink and YARA-X rule check), Limbo, Saga, labyrinth-tools (Labyrinth's own programs), labyrinth-keyring, labyrinth-distress, labyrinth-system-files (the ISO's own files: see below), labyrinth-coreutils-rs and labyrinth-sudo-rs (they replace coreutils and sudo with their Rust versions: [RUST_BASE.md](RUST_BASE.md)), labyrinth-findutils-rs and labyrinth-diffutils-rs (find, xargs, diff and cmp in Rust, built from uutils' pinned releases; they replace nothing and are swapped in by hand: [RUST_BASE.md](RUST_BASE.md)), labyrinth-ollama-tuning, Kairos (frame generation), Daedalus CAD, Icarus, the store's apps (Timer, 2048, Sudoku, Authenticator, Health, controllers, agent usage, browser warm-up), **yara-x** (YARA-X's `yr`, built from VirusTotal's source: see below) and the reading fonts (Atkinson Hyperlegible Next and Mono, Lexend, OpenDyslexic and OpenDyslexic Mono: see below) | **Proton Pass, Proton Mail, VS Code** and the other AUR `-bin` apps: their licences do not let Labyrinth pass them on. Agora installs them from the AUR (`proton-pass-bin`, `proton-mail-bin`, `visual-studio-code-bin`, ...), downloaded from their makers, and its updates keep them current (`aur_updates_ok` in the catalog). |
 
+## What joins the base system later
+
+An update brings newer versions of the packages a system has. It brings no package that is new to the system, unless an
+installed one needs it or it takes an installed one's place. So an app that joins `profile/packages.base` is on every install
+from that day on, and `pacman -Syu` alone never brings it to a system installed before. `profile/joined.txt` says what those
+systems still get: one line for each package that joined the base list since 1.0.0, with the date, the name and its earlier
+names (the packages it replaced). `tests/test_joined.py` fails when a package joins the base list without a line there.
+
+- **What you see.** Agora's Updates page lists what this system lacks under "New in Labyrinth OS", and **Update all** installs
+  it right after the update, with the same password. On a system from before this list, the first update brings the list and
+  the Agora that reads it: open Agora again after it, and the page shows what is new. In a terminal `labyrinth-apps joined`
+  prints the names, and `sudo pacman -Syu --needed $(labyrinth-apps joined)` updates the system and installs them with it.
+- **What you removed stays away.** pacman's log (`/var/log/pacman.log`) tells: a package whose last line there, under any of its
+  names, says "removed" is not listed again. The log of a system installed from the ISO starts with the installation (the image
+  carries none), and that is enough: what the image brought is there, and removing it writes its line. When the log is missing
+  or cannot be read, nothing is listed and the command says why, because then nobody can tell what was removed.
+- **A rollback is not a removal.** The log is on a subvolume of its own that a rollback leaves alone, so a package that came
+  with the update I went back from still has "installed" as its last line, and it is listed again.
+- **What does not come by itself** has its reason in its line. AppArmor does nothing without its service and a word on the
+  kernel's command line ([HARDENING.md](HARDENING.md)). `labyrinth-sudo-rs` and `labyrinth-coreutils-rs` take another package's
+  place, by an install that names them ([RUST_BASE.md](RUST_BASE.md)). espeakup, livecd-sounds and alsa-utils are for the
+  install medium's start with speech. `labyrinth-system-files` takes over files that an older image holds without the package
+  (below).
+- **Where it is.** `labyrinth-tools` brings the list (`/usr/share/labyrinth/joined`), the command and the integration file that
+  names it to Agora (`labyrinth-tools.conf`), because every system since 1.0.0 has that package; the base list itself comes with
+  `labyrinth-system-files`, which a system that old lacks.
+
 ## Built from someone else's source: yara-x
 
 Arch's official repositories do not have YARA-X's command-line scanner `yr` (only the AUR does), and Limbo's analysis guest

@@ -52,7 +52,8 @@ The rest comes from the internet when it is wanted:
 - **Agora**, the app store: [docs/AGORA_APPS.md](docs/AGORA_APPS.md) lists every app and add-on it offers on Labyrinth;
 - **updates** for every installed system, whatever ISO it came from: Labyrinth's own software is published, signed, to the
   `[labyrinth]` package repository ([docs/PACKAGE_REPO.md](docs/PACKAGE_REPO.md)), so `pacman -Syu` and Agora's updates keep
-  the desktop and the apps current alongside Arch and CachyOS. Versions: [docs/VERSIONING.md](docs/VERSIONING.md).
+  the desktop and the apps current alongside Arch and CachyOS. Agora's updates also bring what became part of Labyrinth OS
+  after a system was installed. Versions: [docs/VERSIONING.md](docs/VERSIONING.md).
 
 ## Security and privacy
 

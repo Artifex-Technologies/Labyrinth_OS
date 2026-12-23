@@ -61,7 +61,9 @@ tell the other side.
   the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
   installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
   `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = no`, so the install sets no
-  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)).
+  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
+  `labyrinth-tools.conf` (`packages/tools/integrations`): a second file of kind `packages` with the one key `joined` (below),
+  named to sort after `labyrinth-packages.conf`, from which Yggdrasil reads the other keys of that kind.
 
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
@@ -71,6 +73,19 @@ tell the other side.
 - **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts); Labyrinth's own
   `labyrinth-apps remove`.
 - **Where:** `profile/packages.base`; the recipe `packages/pkgbuilds/labyrinth-system-files`.
+
+## What joined the base system (`labyrinth-apps joined`)
+
+- **What:** `labyrinth-apps joined` prints the packages that joined the base list after this system was installed and that are
+  not on it: one name a line, exit code 0, no line when there are none. What was removed on this system is left out, and so is
+  a package that an update must not bring by itself. When it cannot tell (its list or pacman's log cannot be read, pacman does
+  not answer), it prints no name, says why on standard error and ends with exit code 2. It runs as any user, needs no network
+  and changes nothing. `labyrinth-tools.conf` names it to Agora (`joined = /usr/bin/labyrinth-apps joined`).
+- **Who uses it:** Yggdrasil's Agora, whose Updates page lists the packages and whose full update installs them last
+  (Yggdrasil's `docs/CONTRACTS.md`, "Integration files"). An Agora from before the key ignores it.
+- **Where:** `profile/joined.txt` (on a system `/usr/share/labyrinth/joined`), `packages/tools/src/apps/joined.rs` and
+  `packages/tools/integrations/labyrinth-tools.conf`, all three installed by `labyrinth-tools`;
+  [PACKAGE_REPO.md](PACKAGE_REPO.md), "What joins the base system later".
 
 ## Optional parts and component ids the desktop names
 

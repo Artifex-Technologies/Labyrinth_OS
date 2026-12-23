@@ -1,6 +1,7 @@
 # Base system for every Labyrinth install. Optional software lives in
 # airootfs/usr/share/labyrinth/components.json; scripts/gen-packages.py combines the two
-# into packages.x86_64. Comments on their own lines only.
+# into packages.x86_64. Comments on their own lines only. A package that joins this list also gets a
+# line in joined.txt, by which a system installed before it gets it too (tests/test_joined.py).
 base
 # no base-devel: the build tools come with the first build (labyrinth-apps and Agora install them first)
 # every firmware part (the meta-package): among them MediaTek, Realtek and Atheros for USB Wi-Fi adapters (mt76, rtw88,

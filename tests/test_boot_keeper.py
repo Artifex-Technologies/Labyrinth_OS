@@ -264,7 +264,8 @@ class ThePackage(unittest.TestCase):
             for b in bins:
                 (src / "target" / "release" / b).write_text(b, encoding="utf-8")
             subprocess.run(["bash", "-ec", package.group(0) + "package\n"], check=True, timeout=60,
-                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS)))
+                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS),
+                                    _joined=str(ROOT / "profile" / "joined.txt")))
             link = pkg / PLUGIN.lstrip("/")
             self.assertTrue(link.is_symlink(), "a link, so the plugin is always the installed program")
             self.assertFalse(os.path.isabs(os.readlink(link)), "relative, as the package's other links")

@@ -14,7 +14,8 @@
   versions ([RUST_BASE.md](RUST_BASE.md)).
 - **Build:** an archiso profile (`profile/`). `profile/packages.base` is the base system; `scripts/gen-packages.py` adds the
   chosen components from `components.json` and writes `profile/packages.x86_64`. `labyrinth-publish-repo build` builds the
-  local repository, then `scripts/build.sh` (as root) runs mkarchiso.
+  local repository, then `scripts/build.sh` (as root) runs mkarchiso. `profile/joined.txt` lists what joined the base system
+  after 1.0.0, so that systems installed before get it with their updates ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
 - **Installer:** Yggdrasil's installer window and its install program, which copies the live image onto the disk;
   `labyrinth-installer.conf` names Labyrinth's clean-up, last checks, kernel options and lists ([INSTALLER.md](INSTALLER.md)).
 

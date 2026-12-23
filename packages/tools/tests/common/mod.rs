@@ -2,7 +2,6 @@
 //! (small shell scripts), and the run itself.
 #![allow(dead_code)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,11 +30,13 @@ impl Drop for TempDir {
     }
 }
 
-/// A stand-in program: `#!/bin/sh` and the body; its path.
+/// A stand-in program: `#!/bin/sh` and the body; its path. A shell writes it: what this process writes is for a moment also open in
+/// a child that another test is just starting, and a program that is open for writing cannot be run ("Text file busy").
 pub fn stub(dir: &str, name: &str, body: &str) -> String {
     let p = format!("{dir}/{name}");
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = format!("#!/bin/sh\n{body}\n");
+    let o = Command::new("/bin/sh").args(["-c", r#"printf %s "$1" >"$2" && chmod 755 "$2""#, "sh", &text, &p]).output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
     p
 }
 
