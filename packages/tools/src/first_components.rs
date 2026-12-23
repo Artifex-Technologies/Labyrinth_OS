@@ -54,6 +54,8 @@ const LOG: &str = "first-components.log";
 const BEGUN: &str = "begun";
 /// In the list the service leaves when it has done its part: those on it that are to be built, on the updated system.
 const BUILDS: &str = "builds";
+/// In the list: how many times the service has failed with it.
+const FAILED: &str = "failed";
 
 pub fn list_path() -> String {
     py::env_get("LABYRINTH_FIRST_COMPONENTS", "/var/lib/labyrinth/first-login-components.json")
@@ -153,6 +155,15 @@ fn builds(list: &Value) -> Vec<String> {
     list[BUILDS].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
+/// How many times the service has failed with the list at PATH.
+fn failures(path: &str) -> u32 {
+    py::load_json(path).map_or(0, |v| failed_before(&v))
+}
+
+fn failed_before(list: &Value) -> u32 {
+    list[FAILED].as_u64().map_or(0, |n| n.try_into().unwrap_or(u32::MAX))
+}
+
 fn manifest() -> R<Manifest> {
     let path = apps::manifest();
     apps::load(&path).map_err(|e| match e {
@@ -174,7 +185,8 @@ fn sorted(ids: &[String], m: &Manifest, installed: &[String], in_repos: &dyn Fn(
 }
 
 /// The number of sign-ins that asked for the list in vain is kept here, with the installation (its machine-id) whose list it is: a home can
-/// outlive one, and the service, which may end after its user has signed out, leaves the count behind.
+/// outlive one, and the service, which may end after its user has signed out, leaves the count behind. What fails in the service is
+/// counted on the list instead (`FAILED`), since nobody may be signed in then.
 fn tries_path() -> String {
     py::join(&py::expanduser(STATE), "first-components.tries")
 }
@@ -183,7 +195,12 @@ fn installation() -> String {
     sh::cat("/etc/machine-id").unwrap_or_default()
 }
 
-fn tries() -> u32 {
+/// How many sign-ins have ended without the parts of the list at PATH.
+fn tries(path: &str) -> u32 {
+    counted().saturating_add(failures(path))
+}
+
+fn counted() -> u32 {
     let said = sh::cat(&tries_path()).unwrap_or_default();
     let (n, of) = said.split_once(' ').unwrap_or((&said, ""));
     if of == installation() {
@@ -193,7 +210,7 @@ fn tries() -> u32 {
     }
 }
 
-/// Now N sign-ins have asked in vain: whether it could be written down.
+/// Now N sign-ins have asked in vain, without those the service has counted: whether it could be written down.
 fn count(n: u32) -> bool {
     let text = format!("{n} {}\n", installation());
     py::makedirs(&py::expanduser(STATE)).is_ok() && sh::replace_file(&tries_path(), text.as_bytes(), 0o644, None).is_ok()
@@ -218,6 +235,7 @@ struct List {
     ids: Vec<String>,
     begun: bool,
     builds: Vec<String>,
+    failed: u32,
 }
 
 /// What root reads at PATH, a file and not a link, and whose it is.
@@ -240,13 +258,16 @@ fn trusted(path: &str) -> Result<List, String> {
         return Err(format!("it names {user} and belongs to someone else"));
     }
     let ids = ids_for(&v, Some(&user)).map_err(|c| c.0)?;
-    Ok(List { user, owner, ids, begun: v[BEGUN] == true, builds: builds(&v) })
+    Ok(List { user, owner, ids, begun: v[BEGUN] == true, builds: builds(&v), failed: failed_before(&v) })
 }
 
 /// The list at PATH written again; still its user's.
 fn write(path: &str, l: &List) -> R<()> {
-    let text = format!("{}\n", serde_json::json!({ "user": l.user, "components": l.ids, BEGUN: l.begun, BUILDS: l.builds }));
-    sh::replace_file(path, text.as_bytes(), 0o644, Some(l.owner)).map_err(|e| Crash(format!("{path}: {e}")))
+    let mut v = serde_json::json!({ "user": l.user, "components": l.ids, BEGUN: l.begun, BUILDS: l.builds });
+    if l.failed > 0 {
+        v[FAILED] = l.failed.into();
+    }
+    sh::replace_file(path, format!("{v}\n").as_bytes(), 0o644, Some(l.owner)).map_err(|e| Crash(format!("{path}: {e}")))
 }
 
 /// IDS are set up for USER (`labyrinth-apps setup`, as root, whoever started it): they go off the list at PATH if it is this user's,
@@ -289,8 +310,22 @@ struct Finds<'a> {
 }
 
 /// The service's part, as root: the system updated, and everything on the list at PATH installed that needs no build. What is to be
-/// built is left to the session, also when another part failed. RUN runs a program for a user and gives its exit code.
+/// built is left to the session, also when another part failed. RUN runs a program for a user and gives its exit code. A failure is
+/// written down on the list; a restart, which ends this program too, is none.
 fn install(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> R<i32>) -> R<i32> {
+    let done = install_all(path, now, run);
+    if !matches!(done, Ok(0)) {
+        if let Ok(mut l) = trusted(path) {
+            l.failed = l.failed.saturating_add(1);
+            if let Err(e) = write(path, &l) {
+                eprintln!("{PROG}: {}", e.0);
+            }
+        }
+    }
+    done
+}
+
+fn install_all(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> R<i32>) -> R<i32> {
     let said = |e: String| Crash(format!("{path}: {e}"));
     let mut l = trusted(path).map_err(said)?;
     (l.begun, l.builds) = (true, vec![]);
@@ -414,11 +449,11 @@ fn failed(path: &str, m: &Manifest, details: Option<&str>) -> R<i32> {
         return Ok(0);
     }
     let log = details.map(|d| format!(" Details: {d}.")).unwrap_or_default();
-    if tries() >= TRIES {
+    if tries(path) >= TRIES {
         return let_go(path, &missing, &open, m, &log);
     }
     let why = if details.is_none() { "No password was given. " } else { "" };
-    let next = if tries() + 1 < TRIES { "again at the next two sign-ins" } else { "once more, at the next sign-in" };
+    let next = if tries(path) + 1 < TRIES { "again at the next two sign-ins" } else { "once more, at the next sign-in" };
     let agora = if missing.is_empty() { "" } else { " Agora can install it too." };
     let title = if missing.is_empty() {
         format!("The set-up of {} is not finished", apps::names(&open, m)?)
@@ -491,6 +526,13 @@ fn session() -> R<i32> {
     let m = manifest()?;
     let ids = known(left, &m);
     let journal = format!("journalctl -u {}", UNIT.trim_end_matches(".service"));
+    // the service writes down there what fails from here on, and this program only what it does not
+    let failed_until_now = failures(&list);
+    let count_failure = || {
+        if failures(&list) == failed_until_now {
+            count(counted() + 1);
+        }
+    };
     // the service may be at work since before a sign-out: then only the wait for it is left
     if !at_work() {
         let (missing, open) = unfinished(&list, &ids, &m)?;
@@ -502,7 +544,7 @@ fn session() -> R<i32> {
             return Ok(0); // failed earlier in this session: not again until the next login (no password box at every reconnect)
         }
         settle();
-        if tries() >= TRIES {
+        if tries(&list) >= TRIES {
             return let_go(&list, &missing, &open, &m, "");
         }
         if !online(120.0)? {
@@ -513,7 +555,7 @@ fn session() -> R<i32> {
             return Ok(0);
         }
         // counted before: a session that ends with the box still open is one of them too. Asked uncounted, it would be without end
-        let before = tries();
+        let before = counted();
         if !count(before + 1) {
             return let_go(&list, &missing, &open, &m, "");
         }
@@ -546,18 +588,21 @@ fn session() -> R<i32> {
     let mut built = py::load_json(&list).map(|v| builds(&v)).unwrap_or_default();
     built.retain(|i| left.contains(i));
     if !built.is_empty() {
+        // counted before this box too, which is the likelier one to be left open: it comes after the long update
+        let before = counted();
+        count_failure();
         notify("One more step", &format!("Your password is asked once more. {} is built on this computer.", apps::names(&built, &m)?))?;
         let went = build(&built).unwrap_or_else(|e| {
             eprintln!("{PROG}: {}", e.0);
             false
         });
         if !went {
-            count(tries() + 1);
             return failed(&list, &m, Some(&format!("{STATE}/{LOG}")));
         }
+        count(before);
     }
     if left.iter().any(|i| !built.contains(i)) {
-        count(tries() + 1);
+        count_failure();
         return failed(&list, &m, Some(&journal));
     }
     clear(&list);
@@ -729,6 +774,12 @@ mod tests {
             let left = left.unwrap();
             assert_eq!((rc.unwrap(), ran.len()), (end.1, runs), "nothing is installed on a system that is not updated");
             assert_eq!((&left["components"], &left[BUILDS]), (&serde_json::json!(["steam", "razer"]), &serde_json::json!(builds)));
+            // written down with the times before, for the session that may be over
+            assert_eq!(left["failed"], 1);
+            let again = service_with(&left.to_string(), end).2.unwrap();
+            assert_eq!(again["failed"], 2);
+            // no failure: no try more
+            assert_eq!(service_with(&again.to_string(), FINE).2.unwrap()["failed"], 2);
         }
     }
 

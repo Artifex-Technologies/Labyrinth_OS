@@ -427,6 +427,52 @@ fn a_build_that_keeps_failing_ends_too() {
     assert!(last[2].starts_with("SAID Could not install Beta: Not tried again."), "{last:?}");
 }
 
+/// The service counts what fails, on the list: the session that asked may be over by then. One sign-in is one try all the same.
+#[test]
+fn what_fails_after_the_sign_out_is_counted_too() {
+    let list = |failed: u32| {
+        format!("{{\"user\": \"ada\", \"components\": [\"alpha\"], \"begun\": true, \"builds\": [], \"failed\": {failed}}}\n")
+    };
+    let s = Session::new(&list(3));
+    assert_eq!(s.sign_in(), ["SAID Could not install Alpha: Not tried again. Agora can install it at any time."]);
+    assert_eq!((s.sign_in(), exists(&s.d.p("list.json"))), (vec![], false));
+    let s = Session::new(&list(1));
+    write(&s.d.p("left"), &list(2));
+    assert!(s.sign_in()[2].starts_with("SAID Could not install Alpha: It is tried once more"));
+    // the box is closed at the next one: together three
+    write(&s.d.p("refused"), "");
+    assert!(s.sign_in()[2].starts_with("SAID Could not install Alpha: Not tried again."));
+    // a part failed and the build after it as well
+    let s = Session::new(BOTH);
+    write(&s.d.p("broken"), "");
+    let both = "{\"user\": \"ada\", \"components\": [\"alpha\", \"beta\"], \"begun\": true, \"builds\": [\"beta\"], \"failed\": 1}\n";
+    write(&s.d.p("left"), both);
+    let said = s.sign_in();
+    assert!(said.last().unwrap().contains("It is tried again at the next two sign-ins"), "{said:?} {}", s.list());
+}
+
+/// The box for what is built comes after the long update, and is the one that is left open.
+#[test]
+fn a_session_that_ends_with_the_builds_box_open_counts() {
+    let s = Session::new(BOTH);
+    write(&s.d.p("left"), LEFT);
+    let (root, apps) = (s.d.p(""), read(&s.d.p("bin/labyrinth-apps")));
+    let left_open = || {
+        stub(&s.d.p("bin"), "labyrinth-apps", &format!("echo \"APPS $*\" >> {root}said; kill -KILL $PPID"));
+        let _ = std::fs::remove_file(s.d.p("said"));
+        write(&s.d.p("state"), "inactive\n");
+        assert_eq!(s.start().status.code(), None);
+        assert!(read(&s.d.p("said")).ends_with("APPS install beta\n"));
+    };
+    // twice, and then the password: that is none
+    (0..2).for_each(|_| left_open());
+    stub(&s.d.p("bin"), "labyrinth-apps", apps.split_once('\n').unwrap().1);
+    assert!(s.sign_in().last().unwrap().starts_with("SAID Installed: Beta is ready."));
+    write(&s.d.p("list.json"), BOTH);
+    (0..3).for_each(|_| left_open());
+    assert_eq!(s.sign_in(), ["SAID Could not install Beta: Not tried again. Agora can install it at any time."]);
+}
+
 #[test]
 fn a_list_that_the_user_cannot_empty_is_not_asked_for_anew() {
     if unsafe { libc::geteuid() } == 0 {
