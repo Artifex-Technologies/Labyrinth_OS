@@ -932,7 +932,7 @@ fn a_rollback_waiting_for_the_restart_holds_every_package_transaction() {
     assert_eq!(held(&mark), (None, 0), "nothing waits: pacman goes on");
     fs::write(&mark, "the rollback to snapshot 7 on /dev/nvme0n1p2 at 2026-12-17 10:15:00\n").unwrap();
     let (said, code) = held(&mark);
-    assert_eq!(code, 1, "the hook's AbortOnFail stops the transaction");
+    assert_eq!(code, crate::package_hold::STOP, "the hook stops the transaction");
     assert_eq!(
         said.unwrap(),
         "restart first: the rollback to snapshot 7 on /dev/nvme0n1p2 at 2026-12-17 10:15:00 waits for the restart. Until then this \

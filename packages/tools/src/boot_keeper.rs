@@ -72,9 +72,10 @@
 //! screen for some seconds, over the boot screen (`show`).
 //!
 //! `hold` runs from a pacman hook before every package transaction: while a rollback or its undo on systemd-boot waits for the
-//! restart (labyrinth-rollback's mark, `rollback::PENDING`, in /run), it says so and exits 1, which stops the transaction. The
-//! running system and the one that starts next share /boot until then, and an update here would write the running system's
-//! kernel and start-up images over those of the system that starts next. The mark is written on systemd-boot only.
+//! restart (labyrinth-rollback's mark, `rollback::PENDING`, in /run), it says so and exits 75 (`package_hold::STOP`), the one end
+//! that stops the transaction. The running system and the one that starts next share /boot until then, and an update here would
+//! write the running system's kernel and start-up images over those of the system that starts next. The mark is written on
+//! systemd-boot only.
 //!
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
@@ -874,8 +875,8 @@ fn preset() -> i32 {
     code
 }
 
-/// `hold` with the mark at MARK (`rollback::PENDING`): while it is there, what to say and exit code 1, so that pacman's hook
-/// stops the transaction (AbortOnFail); else nothing and 0.
+/// `hold` with the mark at MARK (`rollback::PENDING`): while it is there, what to say and the one exit code with which pacman's
+/// hook stops the transaction (`package_hold::STOP`); else nothing and 0.
 pub fn held(mark: &str) -> (Option<String>, i32) {
     match fs::read_to_string(mark) {
         Ok(what) => (
@@ -884,7 +885,7 @@ pub fn held(mark: &str) -> (Option<String>, i32) {
                  update here would write this system's kernel and start-up images over those of the system that starts next",
                 what.trim()
             )),
-            1,
+            crate::package_hold::STOP,
         ),
         Err(_) => (None, 0),
     }

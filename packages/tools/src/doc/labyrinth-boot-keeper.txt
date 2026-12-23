@@ -8,7 +8,7 @@ labyrinth-boot-keeper: the boot menu's older versions on a system that starts th
   labyrinth-boot-keeper guard    in an older version started from the boot menu: when the system was hibernated, say so and
                                  start it again instead; when that cannot be checked, say what to do and go on
                                  (labyrinth-boot-guard.service)
-  labyrinth-boot-keeper hold     exit code 1 while a rollback or its undo waits for the restart, so the pacman hook stops
+  labyrinth-boot-keeper hold     exit code 75 while a rollback or its undo waits for the restart, so the pacman hook stops
                                  every package transaction until then (the running system and the next share /boot)
 
 labyrinth-boot-keeper.service runs sync: its path unit starts it when /.snapshots changes, and snapper starts this program
