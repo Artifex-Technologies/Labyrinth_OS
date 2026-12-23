@@ -122,7 +122,9 @@ These need a built ISO, a VM or real hardware:
      brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,
      `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. Deleting a kept
      system as RESCUE.md says, then `labyrinth-boot-keeper sync`, removes its folder in `/boot/rollback`.
-  6. Hibernate, hold the space bar and start an older version: the computer restarts into the hibernated system instead.
+  6. Hibernate, hold the space bar and start an older version: it says on the screen that the system is hibernated, and after
+     ten seconds the computer restarts into the hibernated system. The same with the boot screen on (Settings > Appearance) and
+     an older version from after the switch: install a package first, so that its `pre` snapshot has the boot screen.
   7. Beside a made-up Windows (a GPT disk with a 100 MB EFI partition holding `EFI/Microsoft/Boot/bootmgfw.efi` and an
      `EFI/BOOT/BOOTX64.EFI`, and an NTFS partition), encrypted and not: a 1 GiB boot partition at `/boot`, the EFI partition at
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a

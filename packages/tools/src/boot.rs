@@ -236,11 +236,23 @@ pub fn root_subvolume(line: &str) -> Option<String> {
 
 /// A snapshot's line: LINE (the snapshot's own, merged) with its root on SUBVOLUME (one rootflags word, in the place of the
 /// first, its other options kept, subvol and subvolid replaced), no resume words and no `rw`, and at the end `ro` (the root's
-/// file system is mounted read-only, so nothing is written to it before the hibernation guard has looked; the local file
-/// systems after it make it writable), `systemd.volatile=overlay` (a root that is thrown away at shutdown, over the read-only
-/// snapshot) and `noresume` (a hibernated image is never taken up there).
+/// file system is mounted read-only, so nothing but btrfs' replayed log is written to it before the hibernation guard has
+/// looked; the local file systems after it make it writable), `systemd.volatile=overlay` (a root that is thrown away at
+/// shutdown, over the read-only snapshot), `noresume` (a hibernated image is never taken up there) and `systemd.swap=no`
+/// (no swap on a disk that fstab names is used there: turning one on erases the hibernated image in it, and nothing orders that
+/// after the guard; zram stays). The words that asked for such a swap go with the resume words.
 pub fn snapshot_line(line: &str, subvolume: &str) -> String {
-    let resume = ["resume", "resume_offset", "resumeflags", "resumedelay", "resumewait", "noresume"];
+    let swap = [
+        "resume",
+        "resume_offset",
+        "resumeflags",
+        "resumedelay",
+        "resumewait",
+        "noresume",
+        "systemd.swap",
+        "systemd.swap-extra",
+        "rd.systemd.swap-extra",
+    ];
     let mut words: Vec<String> = vec![];
     let (mut flags, mut place) = (vec![format!("subvol={subvolume}")], None);
     for w in line.split_whitespace() {
@@ -250,12 +262,12 @@ pub fn snapshot_line(line: &str, subvolume: &str) -> String {
             flags.extend(
                 f.split(',').filter(|o| !o.is_empty() && !o.starts_with("subvol=") && !o.starts_with("subvolid=")).map(str::to_string),
             );
-        } else if !resume.contains(&key) && key != "systemd.volatile" && w != "rw" && w != "ro" {
+        } else if !swap.contains(&key) && key != "systemd.volatile" && w != "rw" && w != "ro" {
             words.push(w.to_string());
         }
     }
     words.insert(place.unwrap_or(words.len()), format!("rootflags={}", flags.join(",")));
-    words.extend(["ro", "systemd.volatile=overlay", "noresume"].map(str::to_string));
+    words.extend(["ro", "systemd.volatile=overlay", "noresume", "systemd.swap=no"].map(str::to_string));
     words.join(" ")
 }
 
@@ -273,15 +285,15 @@ pub fn os_release(root: &str) -> io::Result<Vec<u8>> {
     Err(io::Error::new(io::ErrorKind::NotFound, "no os-release"))
 }
 
+/// The value of KEY in the text of an os-release file, without its quotes; None when it has none.
+pub fn os_field(text: &str, key: &str) -> Option<String> {
+    let value = text.lines().filter_map(|l| l.strip_prefix(key)?.strip_prefix('=')).next_back()?;
+    Some(value.trim().trim_matches(|c| c == '"' || c == '\'').to_string()).filter(|v| !v.is_empty())
+}
+
 /// The system's ID in os-release (labyrinth): the first part of its UKIs' names and of its snapshot entries' sort-key.
 pub fn os_id(root: &str) -> io::Result<String> {
-    let text = os_release(root)?;
-    let id = String::from_utf8_lossy(&text)
-        .lines()
-        .filter_map(|l| l.strip_prefix("ID="))
-        .next_back()
-        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
-        .unwrap_or_default();
+    let id = os_field(&String::from_utf8_lossy(&os_release(root)?), "ID").unwrap_or_default();
     if id.is_empty() || !id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "os-release has no usable ID"));
     }
@@ -811,18 +823,22 @@ mod tests {
     #[test]
     fn the_snapshot_line_replaces_rootflags_once_and_drops_resume() {
         let line = "quiet splash root=UUID=1 rootflags=subvol=@,compress=zstd rw resume=UUID=1 resume_offset=533760 \
-                    rootflags=subvolid=256 lsm=landlock,apparmor noresume systemd.volatile=no";
+                    rootflags=subvolid=256 lsm=landlock,apparmor noresume systemd.volatile=no systemd.swap=yes systemd.swap-extra=/dev/sdb1 \
+                    rd.systemd.swap-extra=/dev/sdb1";
         assert_eq!(root_subvolume(line).as_deref(), Some("@"));
         // the root's file system read-only: `rw` goes, `ro` comes with the overlay
         assert_eq!(
             snapshot_line(line, "@/.snapshots/7/snapshot"),
             "quiet splash root=UUID=1 rootflags=subvol=@/.snapshots/7/snapshot,compress=zstd lsm=landlock,apparmor \
-             ro systemd.volatile=overlay noresume"
+             ro systemd.volatile=overlay noresume systemd.swap=no"
         );
-        assert_eq!(snapshot_line("root=/dev/sda2 rw", "@/x"), "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume");
+        assert_eq!(
+            snapshot_line("root=/dev/sda2 rw", "@/x"),
+            "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume systemd.swap=no"
+        );
         assert_eq!(
             snapshot_line("ro root=/dev/sda2 rw", "@/x"),
-            "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume"
+            "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume systemd.swap=no"
         );
         assert_eq!(root_subvolume("root=/dev/sda2 rw"), None);
         assert_eq!(root_subvolume("rootflags=subvol=@ rootflags=subvol=/@other").as_deref(), Some("/@other"));
@@ -1062,6 +1078,8 @@ mod tests {
         put(&t, "etc/os-release", "NAME=\"Labyrinth OS\"\nVERSION_ID=1.1.0\nID=\"labyrinth\"\n");
         assert_eq!(os_id(&root).unwrap(), "labyrinth", "/etc's first, as mkinitcpio reads it");
         assert_eq!(osrel(b"A=1\nVERSION_ID=1\nB=2", "6.1"), b"VERSION_ID=6.1\nA=1\nB=2\n");
+        assert_eq!(os_field("ID=a\nVERSION_ID=1\nID='b'\n", "ID").as_deref(), Some("b"), "the last one, whole keys only");
+        assert_eq!((os_field("ID=\"\"\n", "ID"), os_field("IMAGE_ID=x\n", "ID")), (None, None));
         fs::remove_file(t.p("etc/os-release")).unwrap();
         std::os::unix::fs::symlink("/usr/lib/os-release", t.p("etc/os-release")).unwrap();
         assert_eq!(os_id(&root).unwrap(), "arch", "a link is not followed out of the root");
