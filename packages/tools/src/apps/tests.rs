@@ -80,6 +80,22 @@ fn a_fresh_install_fetches_the_package_lists_and_takes_builds_from_the_repositor
     assert!(!never_synced(Some(&d.p(""))));
 }
 
+/// With the build tools there already nothing was left for pacman, and yay ran on a system that had no lists.
+#[test]
+fn a_part_from_the_aur_alone_fetches_the_lists_and_updates_first_too() {
+    let _g = plain_env();
+    let part = serde_json::from_str(r#"{"id": "x", "name": "X", "aur": ["x-bin"]}"#).unwrap();
+    let m = Manifest { comps: vec![("x".into(), part)], presets: vec![] };
+    let plan = |have: &[&str], fresh| -> Vec<Vec<String>> {
+        plan_install(&ids(&["x"]), &m, &ids(have), &|_| true, fresh).unwrap().into_iter().map(|s| s.1).collect()
+    };
+    let (update, yay) = (["pacman", "-Syu", "--needed"], ids(&["yay", "-S", "--needed", "x-bin"]));
+    assert_eq!(plan(&["base-devel"], true), [root_step("sudo", &update), yay.clone()]);
+    assert_eq!(plan(&[], true), [root_step("sudo", &[&update[..], &["base-devel"]].concat()), yay.clone()]);
+    assert_eq!(plan(&["base-devel"], false), [yay]);
+    assert!(plan(&["base-devel", "x-bin"], true).is_empty());
+}
+
 #[test]
 fn makepkg_from_agora_asks_through_its_password_box() {
     let _g = env_lock();
