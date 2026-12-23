@@ -793,7 +793,6 @@ fn repository(repo_dir: &Path) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_failed_test_run_says_which_tests_and_why() {
@@ -920,19 +919,17 @@ error: test failed, to rerun pass `--bin yggdrasil-installer`
             w.git(&["init", "-q"]);
             w.commit();
             let fake = w.dir.join("makepkg");
-            fs::write(
+            crate::cmd::stand_in(
                 &fake,
-                "#!/bin/sh\n. ./PKGBUILD\nfile=\"$pkgname-$pkgver-any.pkg.tar.zst\"\nfor a; do case $a in\n\
+                ". ./PKGBUILD\nfile=\"$pkgname-$pkgver-any.pkg.tar.zst\"\nfor a; do case $a in\n\
                  --packagelist) echo \"$PKGDEST/$file\"; exit 0;;\n--printsrcinfo) echo \"pkgbase = $pkgname\"; exit 0;;\nesac; done\n\
                  echo \"==> Making package: $pkgname $pkgver\"\n[ -n \"$YGGDRASIL_SRC\" ] && echo \"$YGGDRASIL_SRC\" > \"$PKGDEST/from\"\n\
                  if [ -n \"$fail\" ]; then echo 'test tests::it_works ... FAILED'; echo 'test result: FAILED. 0 passed; 1 failed'; \
                  echo '==> ERROR: A failure occurred in check().'; exit 4; fi\n\
                  if [ -n \"$flaky\" ] && [ ! -e flaked ]; then touch flaked; \
                  echo \"fatal: unable to access 'https://h/x.git/': Recv failure: Connection reset by peer\"; \
-                 echo '==> ERROR: A failure occurred in build().'; exit 4; fi\necho built > \"$PKGDEST/$file\"\n",
-            )
-            .unwrap();
-            fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+                 echo '==> ERROR: A failure occurred in build().'; exit 4; fi\necho built > \"$PKGDEST/$file\"",
+            );
             w
         }
 
