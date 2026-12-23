@@ -5,7 +5,9 @@ the package's install ("exists in filesystem"); a rule in the list that matches 
 
 import fnmatch
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -79,6 +81,48 @@ class SystemFiles(unittest.TestCase):
         self.assertTrue(keys["boot_menu"].startswith("the two newest restore points from before an update"), keys["boot_menu"])
         self.assertIn("the fresh install", keys["boot_menu"])
         self.assertIn("/usr/share/yggdrasil/integrations/labyrinth-recovery.conf", listed(), "an update brings it to every install")
+
+    def test_the_defaults_of_yggdrasil_reach_every_install(self):
+        def defaults(path):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            return dict(l.split("=", 1) for l in lines if "=" in l and not l.startswith("#"))
+        name = "/usr/share/applications/yggdrasil-mimeapps.list"
+        ours = defaults(AIROOTFS / name[1:])
+        self.assertIn(name, listed())
+        # the types Settings > Default apps asks for under Music
+        for kind in ("audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"):
+            self.assertEqual(ours[kind], "yggdrasil-player.desktop")
+        etc = defaults(AIROOTFS / "etc" / "xdg" / "mimeapps.list")
+        self.assertEqual(sorted(ours.keys() & etc.keys()), [], "the list in /etc would hide it")
+        # what each names is in every install: a program of the base list
+        base = (ROOT / "profile" / "packages.base").read_text(encoding="utf-8").split()
+        self.assertEqual([p for p in sorted(set(ours.values())) if p.removesuffix(".desktop") not in base], [])
+
+    @unittest.skipUnless(shutil.which("gio"), "needs gio (glib2)")
+    def test_a_sound_opens_in_the_player_until_somebody_chooses_another(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            apps = d / "share" / "applications"
+            apps.mkdir(parents=True)
+            (d / "config").mkdir()
+            for app in ("yggdrasil-player", "another"):
+                entry = f"[Desktop Entry]\nType=Application\nName={app}\nExec=cat %f\nMimeType=audio/mpeg;\n"
+                (apps / f"{app}.desktop").write_text(entry)
+            # what update-desktop-database writes: the programs that say they open it
+            (apps / "mimeinfo.cache").write_text("[MIME Cache]\naudio/mpeg=another.desktop;yggdrasil-player.desktop;\n")
+            shutil.copy(AIROOTFS / "usr" / "share" / "applications" / "yggdrasil-mimeapps.list", apps)
+            env = {"PATH": os.environ["PATH"], "HOME": str(d), "XDG_CONFIG_HOME": str(d / "config"), "XDG_DATA_HOME": str(d / "data"),
+                   "XDG_CONFIG_DIRS": str(AIROOTFS / "etc" / "xdg"), "XDG_DATA_DIRS": str(d / "share"), "LC_ALL": "C",
+                   "XDG_CURRENT_DESKTOP": "Yggdrasil-Compositor:Yggdrasil"}
+            def opens():
+                said = subprocess.run(["gio", "mime", "audio/mpeg"], env=env, capture_output=True, text=True).stdout
+                return said.splitlines()[0].rsplit(" ", 1)[-1]
+            self.assertEqual(opens(), "yggdrasil-player.desktop")
+            (d / "config" / "mimeapps.list").write_text("[Default Applications]\naudio/mpeg=another.desktop\n")
+            self.assertEqual(opens(), "another.desktop")
+            (d / "config" / "mimeapps.list").unlink()
+            (apps / "yggdrasil-player.desktop").unlink()
+            self.assertEqual(opens(), "another.desktop", "a program that is not there")
 
     def test_every_rule_still_matches_a_file(self):
         files = every_file()
