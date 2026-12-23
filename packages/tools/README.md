@@ -53,8 +53,10 @@ its swap, looked for before any of them has the system mounted read-write, and t
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is
 labyrinth-system-files', beside its mkinitcpio hook), the hook and the package lines; `tests/test_boot_menu_hook.sh` the
-mkinitcpio hook that puts the boot menu's early unit in the start-up image. `tests/test_kernel_modules.py` checks the four
-hooks of `labyrinth-kernel-modules`, their places among the other packages' hooks, its unit and the desktop's sign.
+mkinitcpio hook that puts the boot menu's early unit in the start-up image; `tests/test_hibernate_rng.py` the unit that takes
+the TPM out of the kernel's random number sources before a hibernation, which runs no program of this package.
+`tests/test_kernel_modules.py` checks the four hooks of `labyrinth-kernel-modules`, their places among the other packages'
+hooks, its unit and the desktop's sign.
 
 ## Building and testing
 
