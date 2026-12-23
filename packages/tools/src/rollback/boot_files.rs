@@ -444,7 +444,7 @@ mod tests {
         boot::test_installed(&root, "linux-cachyos", "6.18.10-1-cachyos");
         let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
         assert_eq!(described(&p, false), "linux-cachyos 6.18.10-1-cachyos (built)");
-        stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap().commit(RENAME).unwrap();
+        stage(&root, &p, "@broken-1", None, None, &plenty, &never).unwrap().commit(RENAME, FLUSH).unwrap();
         let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
         assert_eq!(boot::pe::section(&uki, ".uname").unwrap(), b"6.18.10-1-cachyos");
         assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.18.10-1-cachyos");
