@@ -124,7 +124,7 @@ tests (below).
 
 ## How it is tested
 
-In Yggdrasil, every push runs `cargo test` for each crate (the `checks` workflow), and the `yggdrasil-settings` package runs
+In Yggdrasil, every pull request runs `cargo test` for each crate (the `checks` workflow), and the `yggdrasil-settings` package runs
 the same tests in its `check()`:
 
 - `packages/settings-helpers/src/gpuunlock_tests.rs` (51 tests): `gpuunlock` on a pretend `/sys`, `/proc` and boot menu, with

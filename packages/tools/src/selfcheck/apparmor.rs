@@ -546,9 +546,7 @@ mod tests {
         std::fs::write(d.p("proc/cmdline"), "BOOT_IMAGE=/vmlinuz-linux-cachyos quiet\n").unwrap();
         std::fs::write(d.p("boot/grub/grub.cfg"), "the installer's menu\n").unwrap();
         let mk = d.p("bin/grub-mkconfig");
-        std::fs::write(&mk, format!("#!/bin/sh\necho \"$@\" >> '{}'\n{mkconfig}\n", d.p("mkconfig-ran"))).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&mk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::script(&mk, &format!("echo \"$@\" >> '{}'\n{mkconfig}", d.p("mkconfig-ran")));
         (d, mk)
     }
 

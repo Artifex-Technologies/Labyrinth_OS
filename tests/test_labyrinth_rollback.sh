@@ -38,12 +38,14 @@ info() { printf '<?xml version="1.0"?>\n<snapshot>\n  <type>%s</type>\n  <num>%s
 R=$W/root
 mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@/.snapshots" "$R/@/swap"
 echo current >"$R/@/etc/marker"
+echo "/swap/swapfile none swap defaults,pri=1 0 0" >"$R/@/etc/fstab"   # where a hibernated system's image is looked for
 echo grub-now >"$R/@/boot/grub/x86_64-efi/normal.mod"
 echo "Sarina lives here" >"$R/@home/user/vault.md"
 for n in 1 2; do
   s=$R/@/.snapshots/$n/snapshot
   mkdir -p "$s/etc" "$s/boot/grub/x86_64-efi" "$s/.snapshots" "$s/swap"
   echo "snap$n" >"$R/@/.snapshots/$n/snapshot/etc/marker"
+  cp "$R/@/etc/fstab" "$s/etc/"
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
 echo grub-old >"$R/@/.snapshots/2/snapshot/boot/grub/x86_64-efi/normal.mod"   # grub-install ran after snapshot 2
@@ -142,6 +144,41 @@ look check_undone || fail "after undo"
 pass "undo puts the previous system back, keeps the rolled-back one aside"
 pass "undo: the swap subvolume moved back into @, swapon takes its file, and the resume offset is the same"
 
+# a hibernated system. Its file system was in use, so its log holds what was written last, which a plain read-only mount would
+# write into the file system: the image is replaced by a copy made while it was mounted. The hibernation's signature is written
+# into the swap file's first page as the kernel writes it, straight to the device. A rollback refuses and changes no byte of the
+# image, its read-only looks included; a discard changes the ten bytes of the signature and no other.
+m=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); m=${m%.}
+echo "written last" >"$m/@home/user/last.md" && sync "$m/@home/user/last.md" && cp --sparse=always "$W/disk.img" "$W/in-use.img" ||
+  fail "could not copy the image in use"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+udisksctl loop-delete --no-user-interaction -b "$LOOP" >/dev/null
+mv "$W/in-use.img" "$W/disk.img"
+[[ $(btrfs inspect-internal dump-super "$W/disk.img" | awk '$1 == "log_root" { print $2 }') != 0 ]] || fail "the image in use has no log"
+LOOP=$(udisksctl loop-setup --no-user-interaction -f "$W/disk.img" | grep -o '/dev/loop[0-9]*')
+[[ -b $LOOP ]] || fail "no loop device for the image in use"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null 2>&1 || true   # in case something mounted it
+page=$(getconf PAGESIZE)
+sig=$((OFF * page + page - 10))
+printf 'SWAPSPACE2S1SUSPEND\0' | $SUDO dd of="$LOOP" bs=1 seek=$((sig - 10)) conv=notrunc,fsync status=none
+cp --sparse=always "$W/disk.img" "$W/hibernated.img"
+if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback of a hibernated system went through"; fi
+grep -qF "is hibernated: the swap file /swap/swapfile" "$W/err" && grep -qF "discard-hibernation" "$W/err" ||
+  fail "a hibernated system: $(cat "$W/err")"
+T list >/dev/null || fail "list of a hibernated system"
+sync "$W/disk.img"
+cmp -s "$W/hibernated.img" "$W/disk.img" || fail "looking at a hibernated system changed its disk"
+T discard-hibernation --yes >/dev/null || fail "discard-hibernation"
+sync "$W/disk.img"
+changed=$({ cmp -l "$W/hibernated.img" "$W/disk.img" || true; } | awk -v s="$sig" '$1 <= s || $1 > s + 10 { print "byte " $1 - 1 }')
+[[ -z $changed ]] || fail "discarding the image changed more than its signature: $(head -3 <<<"$changed")"
+rm "$W/hibernated.img"
+look check_swap || fail "the swap file after the discard"
+look bash -c '[[ $(cat "$0/@home/user/last.md") == "written last" ]]' || fail "what was written last is gone after the discard"
+out=$(T discard-hibernation --yes)
+grep -qF "is not hibernated" <<<"$out" || fail "discard-hibernation with no image: $out"
+pass "a hibernated system: a rollback refuses and changes nothing, and discarding the image changes only its signature"
+
 # a rollback while @ is in use (mounted), as when it is run from the running system
 m2=$(udisksctl mount --no-user-interaction -b "$LOOP" -o subvol=@ 2>/dev/null | sed -n 's/.* at \(.*\)$/\1/p') || true
 m2=${m2%.}
@@ -215,6 +252,56 @@ out=$(T status)
 if grep -qF "The swap file stays" <<<"$out"; then fail "status still says the swap file stays: $out"; fi
 udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
 pass "a swap subvolume that cannot move: the rollback finishes, it and status say so, and the printed steps move it safely"
+
+# a snapshot collection that cannot move: snapshot 5 holds a folder with a file in it where .snapshots is. The new system could
+# not do without its snapshots, so the previous one is put back as it was, and the copy of the snapshot is gone.
+m=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); m=${m%.}
+[[ -d $m/@ ]] || fail "could not mount the image's top level"
+s=$m/@/.snapshots/5/snapshot
+mkdir "$m/@/.snapshots/5"
+info 5 "2026-10-27 10:00:00" "a file in .snapshots" >"$m/@/.snapshots/5/info.xml"
+$SUDO btrfs subvolume snapshot "$m/@" "$s" >/dev/null && $SUDO rmdir "$s/.snapshots" && $SUDO mkdir "$s/.snapshots" &&
+  $SUDO touch "$s/.snapshots/leftover" && echo snap5 | $SUDO tee "$s/etc/marker" >/dev/null ||
+  fail "snapshot 5 with a file in .snapshots"
+before=$(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback")
+sleep 1   # kept systems are named by the second
+if T 5 --yes >/dev/null 2>"$W/err"; then fail "a rollback went through whose snapshot collection cannot move"; fi
+grep -qF "the system was put back as it was" "$W/err" || fail "the snapshot collection cannot move: $(cat "$W/err")"
+[[ $(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback") == "$before" ]] ||
+  fail "the snapshot collection cannot move: the systems are not as they were: $(ls "$m")"
+for d in .snapshots swap; do
+  [[ $(stat -c %i "$m/@/$d") == 256 ]] || fail "the snapshot collection cannot move: $d is not a subvolume in @"
+done
+[[ -f $m/@/.snapshots/5/info.xml && $(offset "$m") == "$OFF" ]] ||
+  fail "the snapshot collection cannot move: the snapshots or the swap file's place changed"
+pass "a snapshot collection that cannot move: the previous system is put back as it was, with its snapshots and swap file"
+
+# what could not go back when a rollback failed stays in its copy, @labyrinth-rollback-next (made by hand here): status names it
+# and says that deleting the copy would delete it, the next rollback does not delete it, and the printed steps move it into @
+x=@labyrinth-rollback-next
+$SUDO btrfs subvolume snapshot "$m/@" "$m/$x" >/dev/null && $SUDO rmdir "$m/$x/.snapshots" "$m/$x/swap" &&
+  $SUDO mv -T "$m/@/swap" "$m/$x/swap" || fail "could not make $x"
+if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback went over a $x that holds the swap file"; fi
+grep -qF "could not be deleted; nothing was changed" "$W/err" && [[ -f $m/$x/swap/swapfile ]] ||
+  fail "a rollback while $x holds the swap file: $(cat "$W/err")"
+$SUDO mv -T "$m/@/.snapshots" "$m/$x/.snapshots" || fail "could not move the snapshot collection into $x"
+out=$(T status)
+grep -qF "The snapshot collection stays in $x/.snapshots." <<<"$out" && grep -qF "The swap file stays in $x/swap/swapfile." <<<"$out" &&
+  grep -qF "deleting $x would delete them all too" <<<"$out" && grep -qF "deleting $x would delete it too" <<<"$out" ||
+  fail "status does not say what $x holds: $out"
+steps=$(grep -E '^  (rmdir|mv) ' <<<"$out" | sed "s|/mnt/|$m/|g")
+$SUDO bash -c "$steps" 2>/dev/null || fail "the printed steps did not empty $x: $steps"
+for d in .snapshots swap; do
+  [[ $(stat -c %i "$m/@/$d") == 256 && ! -e $m/$x/$d ]] || fail "after the printed steps $d is not in @"
+done
+[[ $(offset "$m") == "$OFF" ]] || fail "after the printed steps: resume offset $(offset "$m"), was $OFF"
+out=$(T status)
+if grep -qF " stays in " <<<"$out"; then fail "status still says that something stays: $out"; fi
+sleep 1   # kept systems are named by the second
+T 1 --yes >/dev/null || fail "rollback after $x was emptied"
+[[ ! -e $m/$x && $(cat "$m/@/etc/marker") == snap1 ]] || fail "the emptied $x is still there, or snapshot 1 is not the system"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+pass "what stayed in $x: status names it, no rollback deletes it, and the printed steps move it into @"
 
 # ---- on systemd-boot. The boot files are on a vfat /boot outside the subvolumes: a rollback makes the next system's own (a
 # unified kernel image from its stub, kernel, start-up image, os-release and command line, and its kernel copy) inside it with

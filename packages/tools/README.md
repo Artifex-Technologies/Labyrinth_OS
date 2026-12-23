@@ -21,7 +21,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-agent`, `labyrinth-agent-rec`, `labyrinth-agent-setup`, `labyrinth-agent-window` | the engineering agent's account: the gate, the recorder, the setup and the owner's window ([AGENT_ACCOUNT.md](../../docs/AGENT_ACCOUNT.md)) | `agent.rs`, `agent_rec.rs`, `agent_setup.rs`, `agent_window.rs` |
 | `labyrinth-ecosystem-setup` | wires Ollama, Sarina, Heimdall and Limbo together (as root) | `ecosystem.rs` |
 | `labyrinth-security-setting`, `labyrinth-sarina-setting` | the settings Settings > Security and Settings > Sarina ask for | `security_setting.rs`, `sarina_setting.rs` |
-| `labyrinth-sarina`, `labyrinth-sarina-reflect`, `labyrinth-sarina-warm`, `labyrinth-sarina-voice-setup` | Sarina with a model server behind Sarina, Sarina's daily look at the talks, the models loaded before a spoken question ends, Sarina's voice installed | `sarina.rs`, `sarina_small.rs` |
+| `labyrinth-sarina`, `labyrinth-sarina-reflect`, `labyrinth-sarina-warm`, `labyrinth-sarina-rest`, `labyrinth-sarina-voice-setup` | Sarina with a model server behind Sarina, Sarina's daily look at the talks, the models loaded before a spoken question ends, the graphics card given back to a game, Sarina's voice installed | `sarina.rs`, `sarina_small.rs` |
 | `labyrinth-sarina-ask`, `labyrinth-sarina-speak` | a spoken question from the recording to the answer, and the answer said aloud ([SARINA_VOICE.md](../../docs/SARINA_VOICE.md)) | `sarina_voice.rs` |
 | `labyrinth-rea`, `labyrinth-rea-setup` | REA and Ghidra in a sandbox, and their setup ([REA.md](../../docs/REA.md)) | `rea.rs` |
 | `labyrinth-claude-code` | Claude Code installed, updated and checked ([CLAUDE_CODE.md](../../docs/CLAUDE_CODE.md)) | `small.rs` |
@@ -45,6 +45,9 @@ mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines
 kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
 beside their place, synced and renamed into it.
+
+`src/hibernation.rs` is what the rescue and the rollback share: whether a hibernated system's image waits in its swap, looked
+for before either mounts the system read-write, and the image discarded on purpose.
 
 `units/` holds the services, timers and path units the package installs (user and system), `hooks/` the pacman hooks;
 the repository's `tests/test_boot_keeper.py` checks the boot keeper's units and the boot menu's two (the early one is

@@ -89,9 +89,7 @@ mod tests {
         std::fs::create_dir_all(&t).unwrap();
         let script = t.join("notify");
         let out = t.join("args");
-        std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display())).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::cmd::stand_in(&script, &format!("printf '%s\\n' \"$@\" > '{}'", out.display()));
         // SAFETY: this test is the only one in this crate that sets the variable
         unsafe { std::env::set_var("LABYRINTH_PUBLISH_NOTIFY", &script) };
         let shown = send("Labyrinth packages: argus-git did not build", "argus-git: fatal: 403");

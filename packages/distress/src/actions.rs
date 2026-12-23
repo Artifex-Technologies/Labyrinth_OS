@@ -135,7 +135,6 @@ pub fn extra_steps(cfg: &Config, ctx: &Ctx) -> Vec<Planned> {
             ] {
                 v.push(Planned { why: format!("Reset {p}"), step: Step::Remove(p.to_string()) });
             }
-            v.push(run("Start the first-time setup again at the next start", &["touch", "/etc/labyrinth-first-boot"]));
             v.push(run("Restart", &["systemctl", "reboot", "-f"]));
         }
         Extra::WipeSystem => {

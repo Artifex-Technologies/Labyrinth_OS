@@ -224,10 +224,10 @@ fn tell(args: &[&str], wait: bool) -> R<String> {
 pub fn prompt_quarantined(c: &Ctx, qid: &str, name: &str, sig: &str) -> R<()> {
     if py::env("LABYRINTH_SCAN_PROMPT").as_deref() == Some("child") || c.sync {
         let body = format!("{name} ({sig}) was moved to quarantine. Nothing was deleted.");
-        let ans = tell(
-            &["-u", "critical", "-i", "dialog-warning", "-A", "restore=Restore", "-A", "delete=Delete", "Malware quarantined", &body],
-            true,
-        )?;
+        // -t 0: it waits for an answer, so the desktop keeps it with its buttons until it has one
+        let look = ["-u", "critical", "-t", "0", "-i", "dialog-warning"];
+        let answers = ["-A", "restore=Restore", "-A", "delete=Delete"];
+        let ans = tell(&[&look[..], &answers, &["Malware quarantined", &body]].concat(), true)?;
         if ans == "restore" {
             py::run(&[c.quarantine.as_str(), "restore", qid])?;
         } else if ans == "delete" {

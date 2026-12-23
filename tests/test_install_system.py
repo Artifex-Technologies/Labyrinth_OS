@@ -256,25 +256,44 @@ class Extras(unittest.TestCase):
 
     def test_laptop_software_is_online_and_ticked_by_the_hardware(self):
         laptop = {e["id"]: e for e in self.cat if e.get("group") == "This laptop"}
-        self.assertEqual(set(laptop), {"fingerprint", "thermald", "on-screen-keyboard"})
+        # the fingerprint reader comes and goes with Secure Boot's switch: the next test
+        self.assertEqual(set(laptop) - {"fingerprint"}, {"thermald", "on-screen-keyboard"})
         with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:
             iso = set(f.read().split())
         for e in laptop.values():
             self.assertNotIn("chosen_if_exists", e, "laptop software is never on the medium")
             for c in e["components"]:
                 self.assertFalse(set(self.comps[c].get("packages", []) + self.comps[c].get("aur", [])) & iso, c)
-        # the fingerprint readers libfprint drives, by exact device: Synaptics (06cb) and Goodix (27c6) also make readers it cannot
-        fp = laptop["fingerprint"]["chosen_if_usb"]
-        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", v) for v in fp), "vendor:product, lowercase hex")
-        self.assertEqual(len(fp), len(set(fp)))
-        self.assertIn("06cb:00fc", fp)
-        self.assertNotIn("06cb:00a2", fp, "a Synaptics reader on libfprint's unsupported list")
         self.assertEqual(laptop["thermald"]["chosen_if_machine"],
                          {"cpu_vendor": "GenuineIntel", "battery": True, "absent": "/sys/devices/platform/thinkpad_acpi/dytc_lapmode"},
                          "Intel laptops, except ThinkPads whose firmware runs the cooling (thermald stops there by design)")
         self.assertEqual(self.comps["thermald"]["enable_system"], ["thermald.service"])
         self.assertEqual(laptop["on-screen-keyboard"]["chosen_if_machine"], {"tablet_switch": True})
         self.assertEqual(self.comps["on-screen-keyboard"]["aur"], ["wvkbd"])
+
+    def test_the_fingerprint_reader_is_offered_exactly_while_secure_boot_is_set_up(self):
+        # LAB-182: Settings adds a finger only with Secure Boot on, which no install has while the installer's switch says no
+        offered = [e for e in self.cat if "fingerprint" in e["components"]]
+        self.assertEqual(len(offered), 1 if conf_values()["secure_boot"] == "yes" else 0,
+                         "the installer offers the Fingerprint reader exactly while secure_boot in labyrinth-installer.conf is yes. "
+                         "With yes, put its entry back in installer-extras.json, under This laptop (git show 009a562:"
+                         "profile/airootfs/usr/share/labyrinth/installer-extras.json has it; bring its chosen_if_usb up to the "
+                         "readers libfprint supports now), and say so in docs/FIRST_BOOT.md, COMPONENTS.md, HARDWARE.md and "
+                         "INSTALLER.md. With no, take the entry out")
+        for e in offered:
+            # by exact device: Synaptics (06cb) and Goodix (27c6) also make readers libfprint cannot drive
+            fp = e["chosen_if_usb"]
+            self.assertTrue(all(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", v) for v in fp), "vendor:product, lowercase hex")
+            self.assertEqual(len(fp), len(set(fp)))
+            self.assertIn("06cb:00fc", fp)
+            self.assertNotIn("06cb:00a2", fp, "a Synaptics reader on libfprint's unsupported list")
+        # Agora has it either way, and says so while it cannot be used: it must not send anyone to switch Secure Boot on in the
+        # firmware, where a system the installer did not set up for it would not start
+        with open(os.path.join(AIROOTFS, "usr", "share", "labyrinth", "agora", "catalog.json"), encoding="utf-8") as f:
+            agora = {a["id"]: a for a in json.load(f)["apps"]}["fingerprint"]
+        self.assertEqual(agora["source"], {"type": "component", "id": "fingerprint"})
+        for text in (agora["description"], self.comps["fingerprint"]["description"]):
+            self.assertEqual("on new installs the reader cannot be used yet" in text, not offered, text)
         self.assertFalse(self.comps["fingerprint"].get("enable_system") or self.comps["fingerprint"].get("after_install"),
                          "installing fprintd changes nothing in PAM: fingerprint sign-in is the owner's switch in Settings")
 

@@ -20,7 +20,7 @@ What it checks:
 
 ## On GitHub
 
-`.github/workflows/checks.yml` runs on every push and pull request, and weekly for the audit:
+`.github/workflows/checks.yml` runs on every pull request, on `main` after each merge, and weekly for the audit:
 
 - **quick**: `scripts/release-check.sh quick` in an Arch Linux container, with a Yggdrasil checkout beside it.
 - **rust**: for each crate, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo audit -D
@@ -38,7 +38,7 @@ exactly these advisories, by the RUSTSEC ids listed in `checks.yml`.
 ## Checks in the other repositories
 
 - **No analysis network reaches the home connection:** Limbo's `sh scripts/netns-sinkhole.sh` (no root; Limbo's CI runs it on
-  every push): a guest on `sinkhole` or `none` gets zero packets out; `internet-only` is the control that must leak.
+  every pull request): a guest on `sinkhole` or `none` gets zero packets out; `internet-only` is the control that must leak.
 - **Every data file has its licence and notice:** Heimdall's `NOTICE-ATTACK` (MITRE ATT&CK) is installed with it; the vendor
   lists come from Arch's hwdata.
 
@@ -81,6 +81,15 @@ These need a built ISO, a VM or real hardware:
   folder and one unified kernel image were deleted, it opens the disk, repairs systemd-boot and rolls back to a snapshot, and
   the VM then starts the snapshot's system with the snapshot's own kernel (`uname -r`); the installed system has no
   `labyrinth-rescue.service`.
+- **A really hibernated system met by the stick** ([RESCUE.md](RESCUE.md#the-steps), step 3), in a VM installed with its swap
+  file for hibernation, once with an encrypted disk and once without:
+  1. With a text not saved in an open editor, `systemctl hibernate`, then start the stick's Rescue entry. Once the disk is open
+     the rescue says that the system is hibernated and names `/swap/swapfile`; a no ends it with nothing changed. From the live
+     desktop, with the disk open, `run0 labyrinth-rollback --device DEV last-update --yes` is refused too. Then start the disk:
+     the editor is back with its text, and `journalctl -k -b` shows no btrfs error.
+  2. Hibernate again, start the stick again and discard the image with a yes: the rescue goes on to its steps, and a rollback
+     from it works. The next start is a normal one, of the snapshot's system, with nothing open from before; `swapon --show`
+     lists the swap file, `sudo btrfs scrub start -B /` finds no error, and hibernating and coming back work again.
 - **systemd-boot**, in a VM, after an install on the whole disk, encrypted and not:
   1. The layout: a 2 GiB EFI partition at `/boot`, `/etc/kernel/cmdline`, and one unified kernel image per kernel in
      `/boot/EFI/Linux`, whose command line (its `.cmdline` section) is `/etc/kernel/cmdline` with the drop-ins of
