@@ -62,24 +62,44 @@ fn command<S: AsRef<OsStr>>(argv: &[S]) -> Command {
     c
 }
 
+/// Runs C, whose errors go to ERR: its exit code, as $? would be.
+fn exit_code(c: &mut Command, err: Io) -> i32 {
+    let _ = io::stdout().flush();
+    match c.stderr(stdio(err)).status() {
+        Ok(st) => code_of(st),
+        Err(e) => not_started(c.get_program(), &e, err),
+    }
+}
+
 /// Run a program with our standard input; its output and errors where asked. The exit code, as $? would be.
 pub fn run<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
-    let _ = io::stdout().flush();
-    match command(argv).stdout(stdio(out)).stderr(stdio(err)).status() {
-        Ok(st) => code_of(st),
-        Err(e) => not_started(argv[0].as_ref(), &e, err),
-    }
+    exit_code(command(argv).stdout(stdio(out)), err)
 }
 
 /// `run` in a process group of its own, so that what the terminal sends its foreground group (Ctrl+C, the SIGHUP of a closed
 /// terminal) never reaches it: for a step that must not be cut short once the program has caught those (`catch_signals`),
 /// because a program ended after its work was done (a subvolume made or deleted) would report a failure that is not one.
 pub fn run_alone<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
-    let _ = io::stdout().flush();
-    match command(argv).process_group(0).stdout(stdio(out)).stderr(stdio(err)).status() {
-        Ok(st) => code_of(st),
-        Err(e) => not_started(argv[0].as_ref(), &e, err),
-    }
+    exit_code(command(argv).process_group(0).stdout(stdio(out)), err)
+}
+
+/// `run`, and the program ends with us (`ends_with_us`).
+pub fn run_with_us<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
+    exit_code(ends_with_us(&mut command(argv)).stdout(stdio(out)), err)
+}
+
+/// What C starts gets a SIGTERM from the kernel when we end, however that comes about: whoever stops us has nothing else to look
+/// for. It counts from the thread that starts it, so that must be one that stays to the end.
+pub fn ends_with_us(c: &mut Command) -> &mut Command {
+    let us = std::process::id();
+    let bind = move || unsafe {
+        // (when we ended before the kernel knew of it, nobody sends anything)
+        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 || libc::getppid() as u32 != us {
+            libc::_exit(128 + libc::SIGTERM);
+        }
+        Ok(())
+    };
+    unsafe { c.pre_exec(bind) }
 }
 
 /// `cmd` (everything as ours): its exit code.
@@ -89,11 +109,7 @@ pub fn status<S: AsRef<OsStr>>(argv: &[S]) -> i32 {
 
 /// `status` with ENV set for it.
 pub fn status_with<S: AsRef<OsStr>>(argv: &[S], env: &[(&str, &str)]) -> i32 {
-    let _ = io::stdout().flush();
-    match command(argv).envs(env.iter().copied()).status() {
-        Ok(st) => code_of(st),
-        Err(e) => not_started(argv[0].as_ref(), &e, Io::Inherit),
-    }
+    exit_code(command(argv).envs(env.iter().copied()), Io::Inherit)
 }
 
 /// `cmd >/dev/null 2>&1`: did it succeed?
@@ -164,18 +180,11 @@ pub fn background<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) {
 
 /// `nice -n INC CMD`: the program run with its niceness raised by INC, everything as ours. Its exit code.
 pub fn nice<S: AsRef<OsStr>>(inc: i32, argv: &[S]) -> i32 {
-    let _ = io::stdout().flush();
-    let mut c = command(argv);
-    unsafe {
-        c.pre_exec(move || {
-            libc::nice(inc);
-            Ok(())
-        });
-    }
-    match c.status() {
-        Ok(st) => code_of(st),
-        Err(e) => not_started(argv[0].as_ref(), &e, Io::Inherit),
-    }
+    let nicer = move || {
+        unsafe { libc::nice(inc) };
+        Ok(())
+    };
+    exit_code(unsafe { command(argv).pre_exec(nicer) }, Io::Inherit)
 }
 
 /// `CMD 2>&1`: what it wrote to its output and errors, in the order written, and its exit code.
@@ -267,6 +276,16 @@ pub fn processes() -> Vec<String> {
         }
         Err(_) => vec![],
     }
+}
+
+/// The ids of the processes that the kernel calls NAME (at most 15 letters of it), the lowest first. It is in the kernel's own
+/// memory: a command line is in the program's, and whoever reads the one of every process, as pgrep and pkill do whatever they
+/// look for, waits for as long as one of these programs hangs.
+pub fn named(name: &str) -> Vec<String> {
+    let mut pids = processes();
+    pids.retain(|pid| fs::read(format!("/proc/{pid}/comm")).is_ok_and(|c| c.strip_suffix(b"\n") == Some(name.as_bytes())));
+    pids.sort_by_key(|pid| pid.parse::<u32>().unwrap_or(0));
+    pids
 }
 
 /// `command -v NAME`: the first file of that name in PATH that may be run (a name with a slash is itself checked).
@@ -810,6 +829,24 @@ mod tests {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{}: {said}", out.status);
+    }
+
+    #[test]
+    fn a_process_is_found_by_the_kernels_name_for_it() {
+        let shell = |script: &str| Command::new("sh").args(["-c", script, "labyrinth-named"]).stdin(Stdio::piped()).spawn().unwrap();
+        // one that is called so, and one that has it among its words alone
+        let mut two = [shell("printf labyrinth-named > /proc/$$/comm; read -r x"), shell("read -r x")];
+        let start = std::time::Instant::now();
+        while named("labyrinth-named").is_empty() && start.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(named("labyrinth-named"), [two[0].id().to_string()]);
+        assert!(named("labyrinth-name").is_empty(), "the whole name");
+        two.iter_mut().for_each(|c| {
+            drop(c.stdin.take());
+            c.wait().unwrap();
+        });
+        assert!(named("labyrinth-named").is_empty());
     }
 
     #[test]

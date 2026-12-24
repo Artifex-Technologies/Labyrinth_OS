@@ -72,7 +72,7 @@ question asked during one is over.
   `LABYRINTH_SARINA_VOICE`; `en_US-amy-medium` by default). `LABYRINTH_SARINA_ENGINE=piper` uses Piper even when the service
   runs.
 - `--lines` says one sentence per line of standard input (the panel's streamed answer), `--to FILE.wav` writes instead of
-  playing, `--stop` stops the speech.
+  playing, `--stop` stops the speech. The client, Piper and the player end with `labyrinth-sarina-speak`, however it ends.
 - Names are said as spelled in `~/.config/labyrinth/sarina-say.json` (`{"Siobhan": "Shivawn"}`; whole words, any case) for
   Piper. The voice service has its own list: a few built-in names (Sarina, Fylgja, Heimdall) and `word = spelling` lines in
   `~/.config/labyrinth/pronunciations`.
@@ -160,7 +160,9 @@ the voice service frees the card after 10 idle minutes.
   chosen voice, bad and missing voices refused, empty and long text, `--to`, `--stop`, `--lines`, names as spelled, and
   a stopped voice service's line not said again by Piper.
 - CI's `checks` workflow runs both against the debug build of `packages/tools`, after its `cargo test` (which has
-  `sarina_voice.rs`'s own tests: whisper's output, the answer's lines, names, loudness, `--stop`).
+  `sarina_voice.rs`'s own tests: whisper's output, the answer's lines, names, loudness, `--stop`; and
+  `packages/tools/tests/sarina_speak.rs`: a stop ends the client, Piper or the player at once, also while other programs on the
+  computer hang, and they end with a speaker that is killed).
 - In Yggdrasil, the panel's tests cover the tap (start and end a conversation), the 3-minute continuation, the end-of-speech
   detector on synthetic levels (a pause, a click, a noisy room, 20 seconds of silence), the recording's arguments and the
   wave.

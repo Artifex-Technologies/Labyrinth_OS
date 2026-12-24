@@ -3,7 +3,8 @@
 # Limbo, sandboxed Windows and Linux guest apps, built from Limbo's public repository: for Agora (labyrinth-apps install
 # limbo) when Labyrinth's package repository cannot be reached. Normally Agora installs the signed build from that
 # repository instead. The ISO's own build uses packages/pkgbuilds/limbo-git, which builds the checkout next to Labyrinth_OS.
-# Limbo's runtime (libvirt, QEMU, ...) is not a dependency: the "virtualization" component, or `sudo limbo setup`, installs it.
+# Limbo's runtime (libvirt, QEMU, ...) is not a dependency: Labyrinth OS has it in the base system, elsewhere
+# `sudo limbo setup` installs it.
 # To build a local checkout instead: LIMBO_SRC=file://$HOME/Documents/Github/Limbo makepkg -si
 # The same build as packages/pkgbuilds/limbo-git. One binary since 2026-11-15: /usr/bin/limbo is limbo-rs, the Rust
 # build (the daemon that limbo.service runs, and every command); the Go build left Limbo's repository that day (Limbo's
@@ -21,6 +22,8 @@ makedepends=('git' 'rust')
 optdepends=(
   'libvirt: manages guests'
   'qemu-base: the hypervisor'
+  'edk2-ovmf: the UEFI firmware of a new Windows guest'
+  'swtpm: the TPM 2.0 of a new Windows guest'
   'dnsmasq: DHCP/DNS on each guest network'
   'nftables: each guest firewall'
   'openssh: validation runs'

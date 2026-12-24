@@ -14,6 +14,7 @@ use crate::boot::at;
 use crate::kernel_modules;
 use crate::py::{self, Crash, Value, R};
 use crate::pycompat::decimal;
+use crate::sh;
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
@@ -178,16 +179,9 @@ pub fn last_upgrade_epoch(package: &str, log: &str) -> R<Option<f64>> {
 }
 
 /// When the first process named `name` started (its /proc folder's time), or None.
-fn process_start_epoch(name: &str) -> R<Option<f64>> {
-    let (rc, out) = run(&["pgrep", "-x", name]);
-    let pids = py::split(&out);
-    if rc != 0 || pids.is_empty() {
-        return Ok(None);
-    }
-    if pids[0].contains('\0') {
-        return Err(Crash("ValueError: embedded null byte".into()));
-    }
-    Ok(std::fs::metadata(format!("/proc/{}", pids[0])).ok().map(|m| m.mtime() as f64 + m.mtime_nsec() as f64 * 1e-9))
+fn process_start_epoch(name: &str) -> Option<f64> {
+    let m = std::fs::metadata(format!("/proc/{}", sh::named(name).first()?)).ok()?;
+    Some(m.mtime() as f64 + m.mtime_nsec() as f64 * 1e-9)
 }
 
 /// The program started before its package was upgraded (more than `slack` seconds before).
@@ -335,7 +329,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
 
     // the session predates an upgrade of the compositor or of Yggdrasil's own pieces
     // (a process name is at most 15 letters: the compositor and the session's start both read "yggdrasil-compo")
-    let started = process_start_epoch("yggdrasil-compo")?;
+    let started = process_start_epoch("yggdrasil-compo");
     let mut stale = vec![];
     for pkg in ["yggdrasil-compositor", "yggdrasil-session-base", "yggdrasil-lock", "yggdrasil-panel"] {
         if stale_session(started, last_upgrade_epoch(pkg, log)?, 60.0) {
@@ -369,8 +363,8 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     } else {
         add(ok, "screens", &outs.join(", "));
     }
-    let (rc, _) = run(&["pgrep", "-x", "yggdrasil-panel"]);
-    add(if rc == 0 { ok } else { fail }, "yggdrasil-panel running", if rc == 0 { "" } else { "log out and in to start it again" });
+    let panel = !sh::named("yggdrasil-panel").is_empty();
+    add(if panel { ok } else { fail }, "yggdrasil-panel running", if panel { "" } else { "log out and in to start it again" });
 
     // the login screen (a broken one blocks every login)
     let dmf = "/etc/systemd/system/display-manager.service";

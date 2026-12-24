@@ -233,12 +233,13 @@ labyrinth-tools
 # the distress password (Settings > Security > Distress password; DISTRESS_PASSWORD.md): its root helper and PAM
 # module; the Settings page shows only where it is installed, and it does nothing until switched on there
 labyrinth-distress
-# Limbo, the disposable virtual machines, and the runtime it runs its guests on (QEMU, libvirt, UEFI firmware, dnsmasq,
-# nftables): every install has them, since the quarantine, risky files and apps, Settings > Security > Limbo and Heimdall's
-# held-malware analysis depend on it (COMPONENTS.md). Only on other distributions is Limbo optional.
+# Limbo, the disposable virtual machines, and the runtime it runs its guests on (QEMU, libvirt, UEFI firmware, a TPM for
+# Windows guests, dnsmasq, nftables): every install has them, since the quarantine, risky files and apps, Settings > Security >
+# Limbo and Heimdall's held-malware analysis depend on it (COMPONENTS.md). Only on other distributions is Limbo optional.
 qemu-desktop
 libvirt
 edk2-ovmf
+swtpm
 dnsmasq
 nftables
 limbo-git

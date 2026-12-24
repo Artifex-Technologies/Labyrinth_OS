@@ -68,10 +68,10 @@ reverse-engineering tools and the local AI stay downloads). No preset carries `b
 Agora, or a component built from its recipe by `labyrinth-apps`) installs it. Spotify is in no preset and Obsidian only in
 `creative`: neither is part of the OS, and Agora installs both.
 
-Limbo is not a component: it and its runtime (QEMU, libvirt, UEFI firmware, dnsmasq, nftables; about 236 MiB) are in
-the base system, on every install and in every preset, since the quarantine, risky files and apps, Settings > Security >
-Limbo and Heimdall's held-malware analysis depend on it. `limbo doctor` says what is missing. Only on other
-distributions is Limbo optional.
+Limbo is not a component: it and its runtime (QEMU, libvirt, UEFI firmware, a TPM for Windows guests, dnsmasq, nftables;
+about 238 MiB) are in the base system, on every install and in every preset, since the quarantine, risky files and apps,
+Settings > Security > Limbo and Heimdall's held-malware analysis depend on it. `limbo doctor` says what is missing. Only on
+other distributions is Limbo optional.
 
 ## Software that only lists Fedora or Debian
 

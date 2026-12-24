@@ -183,13 +183,6 @@ fn steam_root() -> Option<String> {
     [format!("{h}/.local/share/Steam"), format!("{h}/.steam/steam")].into_iter().find(|d| sh::is_dir(&format!("{d}/steamapps")))
 }
 
-/// Is a process named exactly `name` running (pgrep -x: the kernel's name of the process)?
-pub fn running(name: &str) -> bool {
-    sh::processes().iter().any(|pid| {
-        std::fs::read(format!("/proc/{pid}/comm")).map(|c| c.strip_suffix(b"\n").unwrap_or(&c) == name.as_bytes()).unwrap_or(false)
-    })
-}
-
 /// Python's re.search(r'"CompatToolMapping"\s*\{', t) and then r'^\s*"0"\s*$' (multi-line) in what follows: Steam Play is on
 /// for all titles. `t` as Python read it (universal newlines).
 pub fn play_all_on(t: &str) -> bool {
@@ -334,7 +327,7 @@ fn check() -> i32 {
             }
         }
     }
-    if running("steam") {
+    if !sh::named("steam").is_empty() {
         println!("  (Steam is running)");
     }
     println!();
@@ -378,7 +371,7 @@ fn setup() -> i32 {
     }
     match steam_root() {
         None => println!("Steam has not been run yet: start it once and sign in, then run this again to enable Steam Play."),
-        Some(_) if running("steam") => {
+        Some(_) if !sh::named("steam").is_empty() => {
             println!("Steam is running: close it fully, then run setup again so its config can be edited safely.")
         }
         Some(root) => {
