@@ -47,7 +47,8 @@ stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pyc
 share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
 mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines, the unified kernel image preset, and unified
 kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
-lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there.
+lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, away from `/boot`.
+`src/boot/initramfs.rs` looks into a start-up image: whether it is whole, and has what a start needs.
 `src/boot/fat.rs` holds how the keeper writes to `/boot`, so that a power cut at any moment leaves the whole old file or the whole
 new one ([HARDENING.md](../../docs/HARDENING.md#a-power-cut-while-boot-is-written-to)).
 

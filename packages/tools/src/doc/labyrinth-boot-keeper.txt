@@ -1,7 +1,8 @@
 labyrinth-boot-keeper: the boot menu's older versions on a system that starts through systemd-boot.
 
   labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest snapshots
-                                 from before an update (the fresh-install snapshot fills in); entries no longer wanted go
+                                 from before an update (the fresh-install snapshot fills in), but not for a kernel whose
+                                 start-up image could not start; entries no longer wanted go
   labyrinth-boot-keeper preset   a unified kernel image preset for each installed kernel that has none (the pacman hook); a
                                  preset mkinitcpio saved as <kernel>.preset.pacsave (a version change, or the kernel removed
                                  and installed again) is put back instead

@@ -121,6 +121,8 @@ trait Ops {
     fn mount(&mut self, sys: &str) -> Result<String, String>;
     /// What `mount` mounted undone, and its folder removed.
     fn unmount(&mut self);
+    /// A folder that is not on /boot and where `sign` finds its files: images are made there that have to be signed.
+    fn work(&self) -> String;
     /// INPUT signed into OUT inside the system at ROOT, with its own keys (`boot::sign_inside`).
     fn sign(&self, root: &str, input: &str, out: &str) -> Result<(), String>;
     /// The keeper's `sync` inside the system at ROOT: its exit code.
@@ -791,6 +793,11 @@ impl Ops for Real {
         }
     }
 
+    fn work(&self) -> String {
+        // (in memory: nothing of it stays when the power goes)
+        format!("{}.boot", self.root)
+    }
+
     fn sign(&self, root: &str, input: &str, out: &str) -> Result<(), String> {
         boot::sign_inside(root, input, out)
     }
@@ -1018,7 +1025,8 @@ fn switch_boot(st: &mut St, next: &str, aside: &str, now: &Now, back: Option<&st
     let staged = {
         let ops = &*st.ops;
         let sign = |input: &str, out: &str| ops.sign(&root, input, out);
-        let signer: Option<boot::Signer> = if keys { Some(&sign) } else { None };
+        let work = ops.work();
+        let signer: Option<(&str, boot::Signer)> = if keys { Some((&work, &sign)) } else { None };
         boot_files::stage(&root, &plan, aside, back, signer, &boot::free_bytes, &|| ops.interrupted())
     };
     let staged = match staged {
@@ -1552,6 +1560,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_is_signed_is_made_where_the_chroot_sees_it() {
+        let real = Real { root: "/run/labyrinth-rollback-root.1".into(), mounted: false };
+        let file = format!("{}/signed.efi", real.work());
+        // arch-chroot shows this system's /run there, so a file below the folder of the system itself has another path inside
+        assert!(boot::sign_inside_argv(&real.root, &file, &file).is_ok() && !file.starts_with(&format!("{}/", real.root)), "{file}");
+    }
+
+    #[test]
     fn xml_takes_what_sed_took() {
         let t = crate::testutil::TempDir::new();
         let p = t.p("info.xml");
@@ -1936,6 +1952,10 @@ mod tests {
             if self.mounted.take().is_some() {
                 self.log("unmount".into());
             }
+        }
+
+        fn work(&self) -> String {
+            format!("{}.work", self.top)
         }
 
         fn sign(&self, root: &str, input: &str, out: &str) -> Result<(), String> {

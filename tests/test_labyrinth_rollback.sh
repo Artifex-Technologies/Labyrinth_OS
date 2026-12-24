@@ -358,7 +358,9 @@ sd_system() {
     mkdir -p "$d/usr/lib/modules/$ver"
     echo "$base" >"$d/usr/lib/modules/$ver/pkgbase"
     printf 'kernel %s' "$ver" >"$d/usr/lib/modules/$ver/vmlinuz"
-    printf 'image of %s %s' "$base" "$ver" >"$d/var/lib/labyrinth/boot/initramfs-$base.img"
+    # (a rollback takes a whole start-up image only: an archive with this text in it)
+    printf 'image of %s %s' "$base" "$ver" >"$W/init"
+    bsdtar -C "$W" --format newc -cf "$d/var/lib/labyrinth/boot/initramfs-$base.img" init
   done
 }
 R2=$W/root2

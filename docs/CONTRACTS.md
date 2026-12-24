@@ -198,7 +198,8 @@ tell the other side.
 - **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),
   `labyrinth-boot-keeper sync` gives each kernel of the two newest snapshots from before an update (snapper's kind `pre`; the
   fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
-  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N-<pkgbase>.efi`. Its unified
+  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N-<pkgbase>.efi`. A kernel whose
+  start-up image lacks what a start needs (as the update's note has it, below) gets no entry. An entry's unified
   kernel image is `/boot/snapshots/N-<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
   command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
   `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
@@ -293,12 +294,15 @@ tell the other side.
     which has to be the kernel itself, signed or not; its start-up image, not older than both the package and that copy, and
     finished; its unified image, whole, with that kernel in it, and signed when Secure Boot is on and sbctl's keys are there.
     What mkinitcpio said in pacman's log tells whether an image was finished; one that pacman was killed in is opened, and
-    is finished when its last archive has its end. An image that cannot load the kernel's modules is no
-    finished one: by the log it got none of them, `depmod` had something to say about those in it (a full `/tmp` is
-    enough), or mkinitcpio met an error as it built it (a `depmod` that was killed says nothing), and it has none in it or not
-    their list, `modules.dep.bin`. An image with both is good, whatever mkinitcpio warned of: some computers start with such
-    an image all the time. A computer whose images another program makes, or with an own `90-mkinitcpio-install.hook` in
-    `/etc/pacman.d/hooks`, is judged by the kernel and its modules' list only;
+    is finished when its last archive has its end. An image that lacks what a start needs is no finished one either: by the
+    log it got no modules, `depmod` had something to say about those in it (a full `/tmp` is enough), or mkinitcpio met an error
+    as it built it (a `depmod` that was killed says nothing), and it has not the lists of this kernel's modules
+    (`modules.dep.bin`, `modules.alias.bin`, and `modules.softdep`, which `depmod` writes right after them; for a root on
+    btrfs, where that is a module, also `modules.devname`, the last one), not the module of the root's file system, or,
+    where the root is encrypted, not what opens it (`systemd-cryptsetup`, `dm_crypt`, the crypttab). An image with all of
+    that is good, whatever mkinitcpio warned of: some computers start with such an image all the time. A computer whose
+    images another program makes, or with an own `90-mkinitcpio-install.hook` in `/etc/pacman.d/hooks`, is judged by the
+    kernel and its modules' list only;
   - no kernel is installed at all, where mkinitcpio makes the start-up images. It names the last one that pacman's log tells
     of, else `linux-cachyos`;
   - pacman was killed while it unpacked a package, or what it writes down about one (`desc` and `files` in its database) was
@@ -465,13 +469,15 @@ tell the other side.
     never sets `HOOKS` anew, so `systemd` and `sd-encrypt` stay, as Yggdrasil's contract asks of the OS's drop-ins.
   - **A rollback's boot files.** `labyrinth-rollback` (and its `undo`) writes, for each kernel of the system that starts next,
     `/boot/EFI/Linux/<id>-<pkgbase>.efi`, built from that system's own files and signed inside it with `sbctl sign -o` when it
-    has sbctl's keys, and `/boot/vmlinuz-<pkgbase>` from its `/usr/lib/modules/<version>/vmlinuz`. Every `<id>-*.efi` in
-    `/boot/EFI/Linux` and every `/boot/vmlinuz-*` that was there moves to `/boot/rollback/<subvolume>/`, named after the
-    subvolume set aside (`@broken-DATE`, or `@rolled-back-DATE` after an undo); an undo puts that folder's images back (one
-    that is not signed, on a system with sbctl's keys, or whose `.uname` is not the kernel version the system holds, is built
-    again). They are all made while the system that starts next still has a name of its own (`@labyrinth-rollback-next`, the
-    copy of the snapshot; on an undo its `@broken-DATE`), with `/boot` locked as the keeper locks it, and put in place only
-    after the subvolumes are renamed and the btrfs written out. The keeper removes such a folder once its subvolume is gone.
+    has sbctl's keys (when the start-up image of the kernel that starts by itself lacks what a start needs, as the update's note
+    has it, nothing is changed; another kernel whose image does gets no unified image, and so no entry in the menu),
+    and `/boot/vmlinuz-<pkgbase>` from its `/usr/lib/modules/<version>/vmlinuz`. Every `<id>-*.efi` in `/boot/EFI/Linux` and
+    every `/boot/vmlinuz-*` that was there moves to `/boot/rollback/<subvolume>/`, named after the subvolume set aside
+    (`@broken-DATE`, or `@rolled-back-DATE` after an undo); an undo puts that folder's images back (one that is not signed,
+    on a system with sbctl's keys, or whose `.uname` is not the kernel version the system holds, is built again). They are
+    all made while the system that starts next still has a name of its own (`@labyrinth-rollback-next`, the copy of the
+    snapshot; on an undo its `@broken-DATE`), with `/boot` locked as the keeper locks it, and put in place only after the
+    subvolumes are renamed and the btrfs written out. The keeper removes such a folder once its subvolume is gone.
   - **The wait for the restart.** After a rollback or an undo on the running system, `/run/labyrinth-rollback-pending` says
     which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper hold`) refuses every package
     transaction, since the running system and the one that starts next share `/boot` until the restart.

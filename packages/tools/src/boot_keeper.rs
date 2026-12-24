@@ -4,7 +4,8 @@
 //! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every
 //! package transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds;
 //! the fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get
-//! none. A snapshot's UKI is built from the snapshot's own files: its kernel, its start-up image (/var/lib/labyrinth/boot),
+//! none, nor does a kernel whose start-up image could not start (`boot::Uki::starts`).
+//! A snapshot's UKI is built from the snapshot's own files: its kernel, its start-up image (/var/lib/labyrinth/boot),
 //! its os-release and its own command line; only the stub (`boot::STUB`) is the running system's, so that a fix of the stub
 //! reaches the older versions too. The command line has the root on the snapshot
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
@@ -23,8 +24,9 @@
 //! UNIQUE_NUMBERS (on in snapper's default configuration, which the install uses) it keeps the folder of the
 //! highest-numbered snapshot it deletes, emptied, until it makes the next one, so a number never comes back; it does when
 //! that setting is off or such a folder was removed by hand. Files under /boot/snapshots that no entry names (by any of its
-//! file lines) go too. A file is built only when /boot keeps room afterwards for one more of the system's own UKIs, so that
-//! the next kernel update still fits. A folder /boot/rollback/<name> (a rollback keeps the files it replaced there) goes
+//! file lines) go too. A file is built only when /boot keeps room afterwards for one more of the system's own UKIs and a fifth
+//! (`boot::reserve`), so that the next kernel update still fits.
+//! A folder /boot/rollback/<name> (a rollback keeps the files it replaced there) goes
 //! once the subvolume of that name is gone, before that room is reckoned; when it is too little, the keeper says how much
 //! such folders still hold.
 //!
@@ -507,10 +509,8 @@ impl Keeper<'_> {
             free => return self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need))),
         }
         let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
-        if let Err(e) = sound.folder(&self.p(FILES)) {
-            return self.say(format!("{what}: no entry: {e}"));
-        }
-        if let Err(e) = self.image(sound, &uki, &dest) {
+        let folder = |()| sound.folder(&self.p(FILES)).map_err(|e| format!("{FILES}: {e}"));
+        if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(|()| self.image(sound, &uki, &dest)) {
             return self.say(format!("{what}: no entry: {e}"));
         }
         let entries = self.p(ENTRIES);
@@ -550,7 +550,7 @@ impl Keeper<'_> {
         }
         let programs = [files("/boot/EFI/BOOT", ""), files("/boot/EFI/systemd", ""), files(boot::BOOT, "vmlinuz-")].concat();
         let starts = |image: &String| {
-            let read = |b: Vec<u8>| boot::initramfs::modules(&b).is_some();
+            let read = |b: Vec<u8>| boot::initramfs::whole(&b);
             boot::pe::section(image, ".initrd").is_ok_and(read) && (self.sign.is_none() || boot::pe::signed_file(image))
         };
         let made = |(base, version): &(String, String)| {
@@ -576,14 +576,9 @@ impl Keeper<'_> {
     fn image(&self, sound: &Sound, uki: &boot::Uki, dest: &str) -> Result<(), String> {
         let Some(sign) = self.sign else { return sound.make(dest, &|f| uki.write_to(f)) };
         let work = self.p(WORK);
-        let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
-        let _ = fs::remove_dir_all(&work);
-        let copy = |f: &mut fs::File| fs::File::open(&signed).and_then(|mut from| io::copy(&mut from, f)).map(drop);
-        let folder = sh::mkdir_p_mode(&work, 0o700).map_err(|e| format!("{work}: {e}"));
-        let done = folder
-            .and_then(|()| uki.write(&unsigned).map_err(|e| format!("{unsigned}: {e}")))
-            .and_then(|()| sign(&unsigned, &signed))
-            .and_then(|()| sound.make(dest, &|f| copy(f).map_err(|e| format!("{dest}: {e}"))));
+        let copy = |from: &str, f: &mut fs::File| fs::File::open(from).and_then(|mut from| io::copy(&mut from, f)).map(drop);
+        let made = uki.signed(&work, sign);
+        let done = made.and_then(|signed| sound.make(dest, &|f| copy(&signed, f).map_err(|e| format!("{dest}: {e}"))));
         let _ = fs::remove_dir_all(&work);
         done
     }

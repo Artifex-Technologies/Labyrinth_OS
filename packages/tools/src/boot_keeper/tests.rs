@@ -210,7 +210,7 @@ fn entries_follow_the_snapshots() {
     let uki = fs::read(at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap();
     assert_eq!(sections(&uki).last().unwrap().0, ".linux");
     assert_eq!(section(&uki, ".linux"), b"kernel 6.18.5-1-cachyos");
-    assert_eq!(section(&uki, ".initrd"), b"image of linux-cachyos 6.18.5-1-cachyos");
+    assert_eq!(section(&uki, ".initrd"), boot::test_image("linux-cachyos", "6.18.5-1-cachyos"));
     assert_eq!(
         section(&uki, ".cmdline"),
         b"quiet splash root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot usbcore.autosuspend=-1 ro systemd.volatile=overlay \
@@ -594,7 +594,7 @@ fn a_snapshot_made_again_under_its_number_gets_its_own_image() {
     let uki = fs::read(&file).unwrap();
     assert_eq!(section(&uki, ".linux"), b"kernel 6.19.5-1-cachyos", "{:?}", k.said);
     assert_eq!(section(&uki, ".uname"), b"6.19.5-1-cachyos");
-    assert_eq!(section(&uki, ".initrd"), b"image of linux-cachyos 6.18.5-1-cachyos", "the new snapshot's image");
+    assert_eq!(section(&uki, ".initrd"), boot::test_image("linux-cachyos", "6.18.5-1-cachyos"), "the new snapshot's image");
     // the other kernel is the same in both: its image stays, its title follows the new snapshot's date
     assert!(k.said.iter().all(|l| !l.contains("linux-cachyos-lts")), "{:?}", k.said);
     assert_ne!(fs::read_to_string(&lts).unwrap(), lts_title);
@@ -670,7 +670,7 @@ fn signed_with_the_keys_or_not_at_all() {
     let mut k = keeper(&root, Some(&fail), &plenty, &none);
     k.sync();
     assert_eq!(entries(&root), Vec::<String>::new(), "no unsigned image and no entry");
-    assert!(k.said.iter().any(|l| l.contains("sbctl sign failed")), "{:?}", k.said);
+    assert!(k.said.iter().any(|l| l.contains("sbctl sign failed")) && !sh::exists(&at(&root, WORK)), "{:?}", k.said);
     // without keys the images are not signed
     keeper(&root, None, &plenty, &none).sync();
     let unsigned = entries(&root);
@@ -784,16 +784,20 @@ fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     let root = system(&t, &[(3, "pre", "pacman -Syu")]);
     let size = boot::Uki::of(&at(&root, "/.snapshots/3/snapshot"), "linux-cachyos", "x").unwrap().size().unwrap();
     assert!(size < 6000, "the system's own UKI is the larger one: the room kept is its size");
-    let sign = |i: &str, o: &str| fs::copy(i, o).map(|_| ()).map_err(|e| e.to_string());
+    let sign = |i: &str, o: &str| -> Result<(), String> {
+        let mut b = fs::read(i).map_err(|e| e.to_string())?;
+        crate::boot::pe::tests::sign(&mut b);
+        fs::write(o, b).map_err(|e| e.to_string())
+    };
     for sign in [None, Some(&sign as boot::Signer)] {
-        // one byte short of the image and one more of the system's own
-        let short = move |_: &str| Some(size + 5999);
+        // one byte short of the image and one more of the system's own, which may be a fifth larger
+        let short = move |_: &str| Some(size + 7199);
         let mut k = keeper(&root, sign, &short, &none);
         k.sync();
         assert_eq!(entries(&root), Vec::<String>::new());
         assert!(k.said.iter().all(|l| l.contains("MB are needed")), "{:?}", k.said);
         // exactly that
-        let tight = move |_: &str| Some(size + 6000);
+        let tight = move |_: &str| Some(size + 7200);
         keeper(&root, sign, &tight, &none).sync();
         assert!(Path::new(&at(&root, "/boot/snapshots/3-linux-cachyos.efi")).exists());
         fs::remove_dir_all(at(&root, "/boot/snapshots")).unwrap();
@@ -1383,4 +1387,36 @@ fn the_program_is_snapper_s_plugin_by_the_name_of_its_link() {
     assert_eq!(call(PLUGIN, &["delete-snapshot-pre", "/", "btrfs", "4"]), 0);
     assert_eq!(call(PLUGIN, &[]), 0, "a call snapper may make is never a usage error");
     assert_eq!(call("/usr/bin/labyrinth-boot-keeper", &["delete-snapshot-pre", "/", "btrfs", "4"]), 2, "by its own name: usage");
+}
+
+#[test]
+fn an_older_version_is_judged_by_its_own_modules_and_file_system() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    put(&root, "/.snapshots/3/snapshot/etc/fstab", b"UUID=1 / xfs rw 0 1\n");
+    put(&root, "/.snapshots/3/snapshot/usr/lib/modules/6.18.3-1-cachyos/modules.dep", b"kernel/xfs.ko.zst:\n");
+    let mut k = keeper(&root, None, &plenty, &none);
+    k.sync();
+    let why = "snapshot 3 (linux-cachyos): no entry: its start-up image lacks the modules of 6.18.3-1-cachyos, the module xfs";
+    assert!(k.said.iter().any(|l| l == why), "{:?}", k.said);
+}
+
+#[test]
+fn an_older_version_that_does_not_start_gets_no_entry() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    // its start-up image was cut short
+    let image = format!("{}/initramfs-linux-cachyos.img", at(&root, &format!("/.snapshots/3/snapshot{}", boot::IMAGES)));
+    let whole = fs::read(&image).unwrap();
+    let end = whole.windows(7).position(|w| w == b"TRAILER").unwrap();
+    fs::write(&image, &whole[..end]).unwrap();
+    let mut k = keeper(&root, None, &plenty, &none);
+    k.sync();
+    let why = "snapshot 3 (linux-cachyos): no entry: its start-up image is not whole, or cannot be unpacked here";
+    assert!(k.said.iter().any(|l| l == why), "{:?}", k.said);
+    let made = || entries(&root).into_iter().filter(|f| f.contains("3-linux-cachyos.")).count();
+    assert_eq!((made(), sh::exists(&at(&root, "/boot/snapshots/3-linux-cachyos-lts.efi"))), (0, true));
+    fs::write(&image, whole).unwrap();
+    keeper(&root, None, &plenty, &none).sync();
+    assert_eq!(made(), 2);
 }

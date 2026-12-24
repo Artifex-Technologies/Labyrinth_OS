@@ -186,6 +186,12 @@ as it is. The two short-lived shells per text stay: only label-pango asks no she
 fontconfig, about 6 MB more in every compressed image. `tests/test_plymouth_font_hook.sh` (the hook, its `fc-match` asked
 as label-freetype asks, and the drop-in) and `tests/test_install_system.py` (the drop-in with mkinitcpio's own settings).
 
+A sixth, `/etc/mkinitcpio.conf.d/labyrinth-boot-fat.conf`, puts the module `vfat` in the images of a system that starts through
+systemd-boot, where `/boot` is a FAT file system. `/etc/fstab` asks for `/boot`, and a start that cannot mount it stops there. That
+is so when the kernel that starts is not the one whose modules are on the disk, after a power cut early in a kernel update for one.
+(A drop-in of a person's own that is read after it and sets `MODULES` anew leaves `vfat` out again.)
+`tests/test_install_system.py`.
+
 ## How it is tested
 
 - `tests/test_install_system.py`: Labyrinth's installer settings, lists and image files; with
@@ -237,8 +243,9 @@ firmware's Secure Boot option is on.
   (`labyrinth-boot-stub`) ignores options a menu entry passes, and the menu has no editor to pass them; it never takes a
   start-up image, credentials or add-ons from outside the image ([HARDENING.md](HARDENING.md#the-start)).
 - **Updates keep it signed.** mkinitcpio's sbctl hook signs every image it builds once the keys exist; sbctl's own pacman hook
-  signs the files in its list again when a package changes one (systemd-boot's program among them), and
-  `systemd-boot-update.service` puts the signed copy on the EFI partition at the next start. The keeper signs the older
+  signs the files in its list (systemd-boot's program among them) when a package has changed one, and at every kernel update
+  ([HARDENING.md](HARDENING.md#the-start) says what is still wrong with that), and `systemd-boot-update.service` puts the
+  signed copy on the EFI partition at the next start. The keeper signs the older
   versions' images with `sbctl sign -o` and never writes one unsigned. The first start's enrollment checks every file in
   sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls nothing when one is unsigned.
 - **Kernel and modules.** linux-cachyos does not lock the kernel down under Secure Boot, and module signing is not enforced, so

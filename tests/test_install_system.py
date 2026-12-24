@@ -669,6 +669,8 @@ fi
 VOLATILE = "labyrinth-snapshot-volatile.conf"
 # LAB-154: the boot menu's hook in the start-up image, on a system that starts through systemd-boot (tests/test_boot_menu_hook.sh)
 BOOT_MENU = "labyrinth-boot-menu.conf"
+# LAB-143: the driver for /boot in the start-up image, on a system that starts through systemd-boot
+BOOT_FAT = "labyrinth-boot-fat.conf"
 # LAB-174: the hook that keeps the boot screen's text from logging fc-match errors, in every image (tests/test_plymouth_font_hook.sh)
 PLYMOUTH_FONT = "labyrinth-plymouth-font.conf"
 
@@ -738,13 +740,13 @@ class SystemdBoot(unittest.TestCase):
     def test_the_volatile_and_boot_menu_drop_ins_are_packaged(self):
         packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
                                   text=True).stdout.split()
-        for path in ("/etc/mkinitcpio.conf.d/" + VOLATILE, "/etc/mkinitcpio.conf.d/" + BOOT_MENU,
+        for path in ("/etc/mkinitcpio.conf.d/" + VOLATILE, "/etc/mkinitcpio.conf.d/" + BOOT_MENU, "/etc/mkinitcpio.conf.d/" + BOOT_FAT,
                      "/usr/lib/initcpio/install/labyrinth-boot-menu",
                      "/usr/lib/initcpio/labyrinth/labyrinth-boot-menu-initrd.service"):
             self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
 
-    def resolve(self, drop_ins, main=MKINITCPIO_CONF):
-        """HOOKS as mkinitcpio 42 reads them (/usr/bin/mkinitcpio): the main settings, then every drop-in, named in `sort -V`
+    def resolve(self, drop_ins, main=MKINITCPIO_CONF, what="HOOKS"):
+        """WHAT (HOOKS or MODULES) as mkinitcpio 42 reads it (/usr/bin/mkinitcpio): the main settings, then every drop-in, in `sort -V`
         order, in one file that bash sources; and the status of that `.`, which mkinitcpio stops on when it is not 0."""
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "mkinitcpio.conf.d"))
@@ -758,11 +760,13 @@ mapfile -d '' names < <(LC_ALL=C.UTF-8 find "$f.d" -maxdepth 1 -xtype f -name '*
 cat -- "$f" >"$1/all"
 for n in "${names[@]}"; do cat -- "$f.d/$n" >>"$1/all"; done
 . "$1/all"
-echo "$? ${HOOKS[*]}"
+status=$?
+declare -n list=$2
+printf '%s\n' "$status" "${list[@]}"
 """
-            out = subprocess.run(["bash", "-c", script, "bash", d], check=True, capture_output=True, text=True).stdout
-        status, _, hooks = out.strip().partition(" ")
-        return int(status), hooks.split()
+            out = subprocess.run(["bash", "-c", script, "bash", d, what], check=True, capture_output=True, text=True).stdout
+        status, *names = out.splitlines()
+        return int(status), names
 
     def image_drop_ins(self, systemd_boot=True):
         """The drop-ins an installed system has from the image (archiso.conf is the live medium's: the clean-up removes it), on
@@ -770,8 +774,9 @@ echo "$? ${HOOKS[*]}"
         conf_d = os.path.join(AIROOTFS, "etc", "mkinitcpio.conf.d")
         drop_ins = {n: self.read(conf_d, n) for n in sorted(os.listdir(conf_d)) if n != "archiso.conf"}
         test = "[[ -e /etc/kernel/cmdline && "
-        self.assertEqual(drop_ins[BOOT_MENU].count(test), 1)
-        drop_ins[BOOT_MENU] = drop_ins[BOOT_MENU].replace(test, f"[[ -e {self.cmdline[systemd_boot]} && ")
+        for name in (BOOT_MENU, BOOT_FAT):
+            self.assertEqual(drop_ins[name].count(test), 1)
+            drop_ins[name] = drop_ins[name].replace(test, f"[[ -e {self.cmdline[systemd_boot]} && ")
         return drop_ins
 
     def test_an_image_built_with_systemd_gets_sd_volatile_and_keeps_its_hooks(self):
@@ -805,6 +810,18 @@ echo "$? ${HOOKS[*]}"
                 self.assertEqual([h for h in hooks if h != "labyrinth-boot-menu"], self.resolve(without)[1], "nothing else changed")
                 self.assertEqual(self.resolve(grub), self.resolve(without), "on GRUB the image stays as it was")
                 self.assertEqual("sd-encrypt" in hooks, encrypted)
+
+    def test_a_systemd_boot_image_has_the_driver_for_boot(self):
+        sd_boot, grub = self.image_drop_ins(systemd_boot=True), self.image_drop_ins(systemd_boot=False)
+        self.assertEqual(self.resolve(sd_boot, what="MODULES"), (0, ["vfat"]))
+        self.assertEqual(self.resolve(grub, what="MODULES"), (0, []))
+        # those of a person's own stay, and it is not there twice. As the last file read, it leaves no failing status either way
+        for main, modules in (("MODULES=(btrfs xfs)\n", ["btrfs", "xfs", "vfat"]), ("MODULES=(vfat btrfs)\n", ["vfat", "btrfs"]),
+                              ("", ["vfat"]),
+                              # mkinitcpio takes a string of them as well, and splits it itself while it is no list
+                              ('MODULES="xfs nfs"\n', ["xfs", "nfs", "vfat"]), ('MODULES="btrfs"\n', ["btrfs", "vfat"])):
+            self.assertEqual(self.resolve({BOOT_FAT: sd_boot[BOOT_FAT]}, main, "MODULES"), (0, modules))
+        self.assertEqual(self.resolve({BOOT_FAT: grub[BOOT_FAT]}, "MODULES=(btrfs)\n", "MODULES"), (0, ["btrfs"]))
 
     def test_every_image_gets_the_plymouth_font_hook_after_plymouth_and_keeps_its_hooks(self):
         """LAB-174: appended to every image's list, once, so that it runs after plymouth's wherever that is; nothing else

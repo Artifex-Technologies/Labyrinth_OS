@@ -8,14 +8,14 @@
 //! it away when all is well. `repair` is what the note tells a person to run.
 //!
 //! What a kernel starts with is what its mkinitcpio preset names: the kernel's copy, the image, the unified image. The copy is the
-//! kernel itself, or signed since; the unified image has it inside (its date says nothing: objcopy gives it the stub's); the
-//! image is not older than the kernel, and mkinitcpio finished it: one it was killed in, or that a full disk cut short, is there and
-//! newer than its kernel all the same. pacman's log tells which one to open (boot/initramfs.rs). What mkinitcpio warns of ("The image
-//! may not be complete") is not looked at: many computers start with such an image, and get the same warning each time. One without
-//! any module, or without depmod's list of them (no room in /tmp is enough for that), is another matter, and so is a kernel whose
-//! modules depmod could not list: what opens the disk is a module.
-//! mkinitcpio's first hook takes the files away before the update changes anything, and the preset too: then the one it kept
-//! (`.pacsave`) counts, or the one it writes for a kernel without any (`TEMPLATE`).
+//! kernel itself, or signed since; the unified image has it inside (its date says nothing: objcopy gives it the stub's); the image
+//! is not older than the kernel, and mkinitcpio finished it: one it was killed in, or that a full disk cut short, is there and
+//! newer than its kernel all the same. pacman's log tells which one to open (boot/initramfs.rs). What mkinitcpio warns of ("The
+//! image may not be complete") says nothing by itself: many computers start with such an image, and get the same warning each time.
+//! Such an image is opened and asked for what no start can do without, depmod's lists of its modules for one (no room in /tmp is
+//! enough, and they are cut short). A kernel whose modules depmod could not list does not start either: what opens the disk is a
+//! module. mkinitcpio's first hook takes the files away before the update changes anything, and the preset too: then the one it
+//! kept (`.pacsave`) counts, or the one it writes for a kernel without any (`TEMPLATE`).
 //!
 //! What the computer starts with by itself is one kernel with its first image. The rest (a fallback image, a second kernel) is
 //! spare: it is named after the update that did not finish it, and holds nobody back from a restart.
@@ -26,6 +26,7 @@ use crate::rollback::PACMAN_LOCK;
 use crate::sh;
 use crate::unfinished::{self, Unfinished};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -82,7 +83,7 @@ pub enum End {
 struct Bad {
     kernel: String,
     file: String,
-    how: &'static str,
+    how: Cow<'static, str>,
     /// the computer starts by itself without it
     spare: bool,
     /// the last transaction tried to make it
@@ -305,12 +306,24 @@ fn default_entry(root: &str) -> Option<String> {
             _ => None,
         };
     }
-    let menu = read("/boot/grub/grub.cfg")?;
+    let (words, first) = grub_entry(root);
+    words.first().filter(|_| first).map(|kernel| sh::base(kernel).to_string())
+}
+
+/// The first entry of GRUB's menu at ROOT: the kernel's file and then the words of the command line, and whether it is the one that
+/// starts by itself (a person can choose another one, with GRUB_DEFAULT).
+fn grub_entry(root: &str) -> (Vec<String>, bool) {
+    let menu = fs::read_to_string(at(root, "/boot/grub/grub.cfg")).unwrap_or_default();
     let mut lines = menu.lines().map(str::trim);
-    // the first entry, unless a person chose another one (GRUB_DEFAULT)
-    lines.clone().any(|l| l == "set default=\"0\"").then_some(())?;
-    let kernel = lines.find_map(|l| l.strip_prefix("linux")?.strip_prefix([' ', '\t'])?.split_whitespace().next())?;
-    Some(sh::base(kernel).to_string())
+    let first = lines.clone().any(|l| l == "set default=\"0\"");
+    let entry = lines.find_map(|l| l.strip_prefix("linux")?.strip_prefix([' ', '\t'])).unwrap_or_default();
+    (entry.split_whitespace().map(String::from).collect(), first)
+}
+
+/// The one of the KERNELS (package bases) at ROOT that starts by itself. None when that is not to be told.
+pub fn by_itself<'a>(root: &str, kernels: &[&'a str]) -> Option<&'a str> {
+    let entry = default_entry(root)?;
+    kernels.iter().find(|base| entry.trim_end_matches(".efi").ends_with(&format!("-{base}"))).copied()
 }
 
 /// What the bash SCRIPT prints with INPUT, line by line: mkinitcpio's settings and presets are pieces of bash, and it has bash read
@@ -480,26 +493,26 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
     let kernels = kernels(root);
     if kernels.is_empty() && mkinitcpio {
         let kernel = last_kernel(&log).unwrap_or_else(|| OURS.into());
-        return vec![Bad { kernel, file: "/usr/lib/modules".into(), how: NO_KERNEL, spare: false, now: false }];
+        return vec![Bad { kernel, file: "/usr/lib/modules".into(), how: NO_KERNEL.into(), spare: false, now: false }];
     }
-    let entry = default_entry(root).unwrap_or_default();
-    let by_itself = |k: &Kernel| entry.trim_end_matches(".efi").ends_with(&format!("-{}", k.base));
-    let told = kernels.iter().any(by_itself);
+    let first = by_itself(root, &kernels.iter().map(|k| k.base.as_str()).collect::<Vec<_>>());
+    let grub = Loader::of(root) == Loader::Grub;
     // (GRUB is told by itself what to start; and without keys here somebody else signs)
     let signed_only = sh::is_dir(&at(root, crate::sbctl::KEYS)) && fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1));
+    let line = if grub { grub_entry(root).0.join(" ") } else { boot::cmdline(root).unwrap_or_default() };
     for k in &kernels {
-        let second = told && !by_itself(k);
-        let mut bad = |file: &str, spare: bool, how| {
+        let second = first.is_some_and(|base| base != k.base);
+        let mut bad = |file: &str, spare: bool, how: Cow<'static, str>| {
             let now = made.iter().rfind(|m| m.file == file).is_some_and(|m| m.now);
             out.push(Bad { kernel: k.package.clone(), file: file.into(), how, spare: second || spare, now });
         };
         let vmlinuz = format!("/usr/lib/modules/{}/vmlinuz", k.version);
         let Ok(itself) = fs::read(at(root, &vmlinuz)) else {
-            bad(&vmlinuz, false, "is missing");
+            bad(&vmlinuz, false, "is missing".into());
             continue;
         };
         if !listed(root, k) {
-            bad(&format!("/usr/lib/modules/{}/modules.dep", k.version), false, "does not list the kernel's modules");
+            bad(&format!("/usr/lib/modules/{}/modules.dep", k.version), false, "does not list the kernel's modules".into());
         }
         if !mkinitcpio {
             continue;
@@ -513,7 +526,7 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
             text.ok().and_then(|t| bash(VALUES, ["/dev/stdin", &path], &t))
         };
         let Some(names) = names else {
-            bad(&path, false, "cannot be read");
+            bad(&path, false, "cannot be read".into());
             continue;
         };
         // The files in the column N of what VALUES says, each with whether it is spare: the first name is what starts by itself.
@@ -528,8 +541,8 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
         let mut copied = None;
         for (file, spare) in part(0).iter().filter(|c| !c.0.starts_with("/usr/")) {
             match fs::read(at(root, file)) {
-                Err(_) => bad(file, *spare, "is missing"),
-                Ok(copy) if !pe::same_or_signed(&itself, &copy) => bad(file, *spare, "is not the installed kernel"),
+                Err(_) => bad(file, *spare, "is missing".into()),
+                Ok(copy) if !pe::same_or_signed(&itself, &copy) => bad(file, *spare, "is not the installed kernel".into()),
                 Ok(_) => copied = fs::metadata(at(root, file)).ok().map(|m| m.mtime()),
             }
         }
@@ -541,41 +554,46 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
             last.is_some_and(|m| match m.ended {
                 Ended::Well => false,
                 Ended::Badly if !started_with(m) => true,
-                _ => fs::read(at(root, image)).map_or(true, |i| initramfs::modules(&i).is_none()),
+                _ => !fs::read(at(root, image)).is_ok_and(|i| initramfs::whole(&i)),
             })
         };
-        // Whether FILE was made without modules that it can load, and IMAGE reads the image that is in it now.
-        let bare = |file: &str, image: &dyn Fn() -> Option<Vec<u8>>| {
-            let last = made.iter().rfind(|m| m.file == file).filter(|m| m.bare && !started_with(m) && !k.modules.is_empty());
-            last.is_some() && image().is_some_and(|i| initramfs::modules(&i) == Some(false))
+        // What a start with FILE lacks, where mkinitcpio had errors as it made it; IMAGE reads the image that is in it now.
+        let lacks = |file: &str, image: &dyn Fn() -> Option<Vec<u8>>| {
+            made.iter().rfind(|m| m.file == file).filter(|m| m.bare && !started_with(m) && !k.modules.is_empty())?;
+            initramfs::starts(root, &k.version, &line, &image()?).err()
         };
-        const BARE: &str = "cannot load the kernel's modules";
         for (image, spare) in &part(1) {
             // Older than the package and than the kernel's copy, which is made just before the image: a rollback writes the copy
             // again without the image, and a clock that was put back leaves an image older than the package.
             let older = |m: &fs::Metadata| k.since.is_some_and(|s| m.mtime() < s) && copied.is_none_or(|c| m.mtime() < c);
             match fs::metadata(at(root, image)) {
-                Err(_) => bad(image, *spare, "is missing"),
-                Ok(m) if m.len() == 0 => bad(image, *spare, "is empty"),
-                Ok(m) if older(&m) => bad(image, *spare, "is older than the installed kernel"),
+                Err(_) => bad(image, *spare, "is missing".into()),
+                Ok(m) if m.len() == 0 => bad(image, *spare, "is empty".into()),
+                Ok(m) if older(&m) => bad(image, *spare, "is older than the installed kernel".into()),
                 // (FAT keeps every other second)
-                Ok(m) if unfinished(image, m.mtime()) => bad(image, *spare, "is not finished"),
-                Ok(_) if bare(image, &|| fs::read(at(root, image)).ok()) => bad(image, *spare, BARE),
-                Ok(_) => {}
+                Ok(m) if unfinished(image, m.mtime()) => bad(image, *spare, "is not finished".into()),
+                Ok(_) => {
+                    if let Some(why) = lacks(image, &|| fs::read(at(root, image)).ok()) {
+                        bad(image, *spare, why.into());
+                    }
+                }
             }
         }
         for (uki, spare) in &part(2) {
             let path = at(root, uki);
             // (what GRUB starts is the kernel's copy and the image)
-            let spare = *spare || told && Loader::of(root) == Loader::Grub;
+            let spare = *spare || grub && first.is_some();
             match pe::section(&path, ".linux") {
-                Err(_) if !sh::exists(&path) => bad(uki, spare, "is missing"),
-                Err(_) => bad(uki, spare, "is not a whole unified image"),
-                Ok(_) if !pe::whole(&path) => bad(uki, spare, "is not a whole unified image"),
-                Ok(kernel) if !pe::same_or_signed(&itself, &kernel) => bad(uki, spare, "is not made of the installed kernel"),
-                _ if signed_only && !pe::signed_file(&path) => bad(uki, spare, "is not signed"),
-                _ if bare(uki, &|| pe::section(&path, ".initrd").ok()) => bad(uki, spare, BARE),
-                _ => {}
+                Err(_) if !sh::exists(&path) => bad(uki, spare, "is missing".into()),
+                Err(_) => bad(uki, spare, "is not a whole unified image".into()),
+                Ok(_) if !pe::whole(&path) => bad(uki, spare, "is not a whole unified image".into()),
+                Ok(kernel) if !pe::same_or_signed(&itself, &kernel) => bad(uki, spare, "is not made of the installed kernel".into()),
+                _ if signed_only && !pe::signed_file(&path) => bad(uki, spare, "is not signed".into()),
+                _ => {
+                    if let Some(why) = lacks(uki, &|| pe::section(&path, ".initrd").ok()) {
+                        bad(uki, spare, why.into());
+                    }
+                }
             }
         }
     }
@@ -1221,7 +1239,7 @@ mod tests {
         }
         put(&d, LOG, &logged(&[(0, FROM), (0, TO)], None));
         // it came to its end after pacman's, or was made by hand since: it is whole
-        fs::write(at(&d.p(""), IMAGE), good_image()).unwrap();
+        fs::write(at(&d.p(""), IMAGE), good_image("7.3-1")).unwrap();
         dated(&d, IMAGE, 1020);
         assert!(bad(&d).is_empty());
         // the computer has started with it since; not when it started with another kernel
@@ -1265,20 +1283,24 @@ mod tests {
 
     /// The kernel's package lists these modules too, and depmod wrote LIST and came to its end or not.
     fn with_modules(d: &TempDir, modules: &str, list: &str, ended: bool) {
-        put(d, &format!("{LOCAL}/linux-one-7.3-1/files"), &{
-            let own = ["", "pkgbase", "vmlinuz"].map(|f| format!("usr/lib/modules/7.3-1/{f}\n")).concat();
-            let all: String = modules.split_whitespace().map(|m| format!("usr/lib/modules/7.3-1/kernel/{m}\n")).collect();
+        modules_of(d, "linux-one", "7.3-1", modules, list, ended);
+    }
+    fn modules_of(d: &TempDir, base: &str, version: &str, modules: &str, list: &str, ended: bool) {
+        let folder = format!("/usr/lib/modules/{version}");
+        put(d, &format!("{LOCAL}/{base}-{version}/files"), &{
+            let own = ["", "pkgbase", "vmlinuz"].map(|f| format!("{}/{f}\n", &folder[1..])).concat();
+            let all: String = modules.split_whitespace().map(|m| format!("{}/kernel/{m}\n", &folder[1..])).collect();
             format!("%FILES%\n{own}{all}\n")
         });
         for m in modules.split_whitespace() {
-            put(d, &format!("/usr/lib/modules/7.3-1/kernel/{m}"), "");
+            put(d, &format!("{folder}/kernel/{m}"), "");
         }
-        put(d, "/usr/lib/modules/7.3-1/modules.dep", list);
-        let last = "/usr/lib/modules/7.3-1/modules.devname";
+        put(d, &format!("{folder}/modules.dep"), list);
+        let last = format!("{folder}/modules.devname");
         if ended {
-            put(d, last, "");
-        } else if sh::exists(&at(&d.p(""), last)) {
-            remove(d, last);
+            put(d, &last, "");
+        } else if sh::exists(&at(&d.p(""), &last)) {
+            remove(d, &last);
         }
     }
 
@@ -1312,15 +1334,17 @@ mod tests {
         assert_eq!(bad(&d), not);
     }
 
-    /// An image with a module, and with the list by which modprobe finds it.
-    fn good_image() -> Vec<u8> {
-        cpio(&[("init", b""), ("usr/lib/modules/7.3-1/kernel/nvme.ko", b""), ("usr/lib/modules/7.3-1/modules.dep.bin", b"")])
+    /// An image with a module of the kernel VERSION, and with the lists by which modprobe finds it.
+    fn good_image(version: &str) -> Vec<u8> {
+        let files = ["modules.dep.bin", "modules.alias.bin", "modules.softdep", "kernel/nvme.ko"];
+        let files = files.map(|f| format!("usr/lib/modules/{version}/{f}"));
+        cpio(&[&[("init", &b""[..])][..], &files.each_ref().map(|f| (f.as_str(), &b""[..]))].concat())
     }
 
     #[test]
     fn an_image_made_without_any_module_does_not_start() {
         let d = system();
-        let (none, some) = (cpio(&[("init", b"")]), good_image());
+        let (none, some) = (cpio(&[("init", b"")]), good_image("7.3-1"));
         let is = |image: &[u8], time| {
             fs::write(at(&d.p(""), IMAGE), image).unwrap();
             dated(&d, IMAGE, time);
@@ -1329,7 +1353,7 @@ mod tests {
         with_modules(&d, "nvme.ko", "kernel/nvme.ko:\n", true);
         put(&d, LOG, &logged(&[(0, FROM), (0, bare), (0, TO), (0, DONE), (5, SECOND), (5, TO_SPARE), (6, DONE)], Some(59)));
         is(&none, 1020);
-        let cannot = [format!("linux-one {IMAGE} cannot load the kernel's modules")];
+        let cannot = [format!("linux-one {IMAGE} lacks the modules of 7.3-1")];
         assert_eq!(bad(&d), cannot);
         // made again by hand, whenever that was
         is(&some, 1020);
@@ -1337,6 +1361,13 @@ mod tests {
         // the computer has started with it
         is(&none, 1020);
         assert!(started(&d, 1021, "7.3-1").is_empty() && started(&d, 1021, "6.18-1").len() == 1);
+        // it was made twice, and what was said of it the last time counts
+        for (words, how) in [([(0, bare), (5, "")], &[][..]), ([(0, ""), (5, bare)], &cannot)] {
+            let run = |(at, words)| [(at, FROM), (at, words), (at, TO), (at, DONE)];
+            put(&d, LOG, &logged(&words.map(run).concat(), Some(59)));
+            is(&none, 1025);
+            assert_eq!(bad(&d), how);
+        }
         // depmod could not make their list in it, because /tmp was full or because depmod does not start
         let unlisted = cpio(&[("init", b""), ("usr/lib/modules/7.3-1/kernel/nvme.ko", b"")]);
         for words in [
@@ -1355,7 +1386,18 @@ mod tests {
             is(&some, 1020);
             assert!(bad(&d).is_empty(), "{words}");
         }
+        // other modules are there, and the one for the root's file system is not
+        with_modules(&d, "nvme.ko xfs.ko", "kernel/nvme.ko:\nkernel/xfs.ko:\n", true);
+        assert!(bad(&d).is_empty());
+        put(&d, "/etc/fstab", "UUID=1 / xfs rw 0 1\n");
+        assert_eq!(bad(&d), [format!("linux-one {IMAGE} lacks the module xfs")]);
+        // it goes by what mkinitcpio said: without a word about errors nothing is looked at
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO), (0, DONE), (5, SECOND), (5, TO_SPARE), (6, DONE)], Some(59)));
+        assert!(bad(&d).is_empty());
+        remove(&d, "/etc/fstab");
+        put(&d, LOG, &logged(&[(0, FROM), (0, bare), (0, TO), (0, DONE), (5, SECOND), (5, TO_SPARE), (6, DONE)], Some(59)));
         is(&none, 1020);
+        assert_eq!(bad(&d), cannot);
         // a kernel that has none
         with_modules(&d, "", "", false);
         assert!(bad(&d).is_empty());
@@ -1365,13 +1407,59 @@ mod tests {
         let kernel = fs::read(at(&d.p(""), "/usr/lib/modules/7.3-1/vmlinuz")).unwrap();
         let line = format!("==> Creating unified kernel image: '{LABYRINTHS}'");
         put(&d, LOG, &logged(&[(0, FROM), (0, bare), (0, TO), (0, DONE), (1, &line)], Some(59)));
-        for (image, how) in [(some, None), (none, Some(format!("linux-one {LABYRINTHS} cannot load the kernel's modules")))] {
+        for (image, how) in [(some, None), (none, Some(format!("linux-one {LABYRINTHS} lacks the modules of 7.3-1")))] {
             let mut program = vec![];
             let parts = [(".linux", pe::Source::Bytes(kernel.clone())), (".initrd", pe::Source::Bytes(image))];
             pe::write(&pe::tests::stub(), &parts, &mut program).unwrap();
             fs::write(at(&d.p(""), LABYRINTHS), &program).unwrap();
             assert_eq!(bad(&d), how.into_iter().collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn each_kernel_is_judged_by_its_own_modules() {
+        let d = with_two("linux-one");
+        for (base, version, file, of_those_spare) in [("linux-lts", "6.18-1", LTS, &[LTS][..]), ("linux-one", "7.3-1", IMAGE, &[])] {
+            modules_of(&d, base, version, "nvme.ko", "kernel/nvme.ko:\n", true);
+            let [from, to] = [FROM, TO].map(|l| l.replace("linux-one", base));
+            put(&d, LOG, &logged(&[(0, &from), (0, &to), (0, ERRORS)], Some(59)));
+            let with = |image: &[u8]| {
+                fs::write(at(&d.p(""), file), image).unwrap();
+                dated(&d, file, 1020);
+                (bad(&d), spare(&d))
+            };
+            assert_eq!(with(&good_image(version)), (vec![], vec![]));
+            let lacks = format!("{base} {file} lacks the modules of {version}");
+            assert_eq!(with(&good_image("6.6-1")), (vec![lacks], names(of_those_spare)));
+        }
+    }
+
+    #[test]
+    fn what_opens_the_disk_is_asked_by_the_words_that_the_start_gets() {
+        // on GRUB they are in its menu
+        let d = with_two("linux-one");
+        let kept = at(&d.p(""), "/boot/grub/grub.cfg");
+        let menu = fs::read_to_string(&kept).unwrap();
+        with_modules(&d, "nvme.ko", "kernel/nvme.ko:\n", true);
+        fs::write(at(&d.p(""), IMAGE), good_image("7.3-1")).unwrap();
+        dated(&d, IMAGE, 1020);
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO), (0, ERRORS)], Some(59)));
+        assert!(bad(&d).is_empty());
+        fs::write(kept, menu.replacen("root=UUID=1", "root=UUID=1 rd.luks.name=3=root", 1)).unwrap();
+        assert_eq!(bad(&d), [format!("linux-one {IMAGE} lacks systemd-cryptsetup")]);
+        // on systemd-boot in the system
+        let d = with_unified_images();
+        with_modules(&d, "nvme.ko", "kernel/nvme.ko:\n", true);
+        let kernel = fs::read(at(&d.p(""), "/usr/lib/modules/7.3-1/vmlinuz")).unwrap();
+        let mut program = vec![];
+        let parts = [(".linux", pe::Source::Bytes(kernel)), (".initrd", pe::Source::Bytes(good_image("7.3-1")))];
+        pe::write(&pe::tests::stub(), &parts, &mut program).unwrap();
+        fs::write(at(&d.p(""), LABYRINTHS), &program).unwrap();
+        let line = format!("==> Creating unified kernel image: '{LABYRINTHS}'");
+        put(&d, LOG, &logged(&[(0, FROM), (0, &line), (0, ERRORS)], Some(59)));
+        assert!(bad(&d).is_empty());
+        put(&d, "/etc/kernel/cmdline", "root=UUID=1 rw rd.luks.name=3=root\n");
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} lacks systemd-cryptsetup")]);
     }
 
     #[test]
@@ -1776,7 +1864,7 @@ mod tests {
     #[test]
     fn names_in_words() {
         assert_eq!([in_words(&["a"]), in_words(&["a", "b"]), in_words(&["a", "b", "c"])], ["a", "a and b", "a, b and c"]);
-        let bad = |kernel: &str, spare| Bad { kernel: kernel.into(), file: format!("/boot/{kernel}"), how: "", spare, now: true };
+        let bad = |kernel: &str, spare| Bad { kernel: kernel.into(), file: format!("/boot/{kernel}"), how: "".into(), spare, now: true };
         let text = |bad: &[&Bad], left: &[&str]| {
             let v = note(bad, &[], &names(left));
             format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap())

@@ -7,12 +7,13 @@
 //! presets (`cmdline`). A preset written here (`uki_preset`) keeps the start-up image inside the root subvolume, in
 //! /var/lib/labyrinth/boot, so that every snapshot holds the image that belongs to its kernel, and pins mkinitcpio to its own
 //! builder (`--no-ukify`) and to labyrinth-boot-stub's stub (`STUB`). The keeper builds a snapshot's UKI itself from that
-//! snapshot's files and the running system's stub (`Uki`, with the PE writer in
-//! boot/pe.rs: no binutils at run time), signs it when sbctl's keys are there (`sign`: `sbctl sign -o`, never `-s`, so the
-//! file never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does), and
-//! writes every file whole (`write_synced`, `stage`; on /boot as boot/fat.rs says). The menu's settings are one file on the EFI
-//! partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again (`write_loader_conf`); a word for
-//! the command line goes into a drop-in of its own (`cmdline_drop_in`).
+//! snapshot's files and the running system's stub (`Uki`, with the PE writer in boot/pe.rs: no binutils at run time), once its
+//! start-up image has what a start needs (`Uki::starts`, boot/initramfs.rs), and writes every file whole (`write_synced`, `stage`;
+//! on /boot as boot/fat.rs says). A signature comes from `Uki::signed` alone, for an image that was made a moment ago from files on
+//! the root, in a folder there or in memory, and never for one read from /boot (`sign`: `sbctl sign -o`, never `-s`, so the file
+//! never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does). The menu's settings
+//! are one file on the EFI partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again
+//! (`write_loader_conf`); a word for the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
 pub mod fat;
 pub mod initramfs;
@@ -577,6 +578,30 @@ impl Uki {
     pub fn write_to(&self, f: &mut fs::File) -> Result<(), String> {
         pe::write(&self.stub, &self.sections, &mut io::BufWriter::new(f)).map(drop)
     }
+
+    /// Made and signed by SIGN in the folder WORK, which is made for it and is not on /boot: the signed file there. These programs
+    /// have no other unified image signed, so each was made a moment ago from files on the root. /boot is not encrypted, and what lies
+    /// there may be somebody else's.
+    pub fn signed(&self, work: &str, sign: Signer) -> Result<String, String> {
+        let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
+        let _ = fs::remove_dir_all(work);
+        sh::mkdir_p_mode(work, 0o700).map_err(|e| format!("{work}: {e}"))?;
+        self.write(&unsigned).map_err(|e| format!("{unsigned}: {e}"))?;
+        sign(&unsigned, &signed)?;
+        if !(self.matches(&signed) && pe::signed_file(&signed)) {
+            return Err(format!("{signed} is not the signed image that was to be made"));
+        }
+        Ok(signed)
+    }
+
+    /// Whether the system at ROOT, whose kernel this is, starts with it (`initramfs::starts`); Err: what is wrong with the image.
+    pub fn starts(&self, root: &str) -> Result<(), String> {
+        let part = |name| self.sections.iter().find(|s| s.0 == name).map_or(Ok(vec![]), |s| s.1.read());
+        let text = |name| part(name).map(|b| String::from_utf8_lossy(&b).trim_end_matches(['\0', '\n']).to_string());
+        let wrong = |e| format!("its start-up image cannot be read: {e}");
+        let (version, line, image) = (text(".uname").map_err(wrong)?, text(".cmdline").map_err(wrong)?, part(".initrd").map_err(wrong)?);
+        initramfs::starts(root, &version, &line, &image).map_err(|e| format!("its start-up image {e}"))
+    }
 }
 
 /// The command line a UKI at PATH carries (its .cmdline section, as mkinitcpio and `Uki` write it): up to its NUL, without
@@ -613,14 +638,12 @@ pub fn sign(input: &str, out: &str) -> Result<(), String> {
     signed_by(&sign_argv(input, out), out)
 }
 
-/// `sign_argv` run inside the system at ROOT (arch-chroot), with INPUT and OUT (paths under ROOT) as that system sees them.
-pub fn sign_inside_argv(root: &str, input: &str, out: &str) -> Result<Vec<String>, String> {
-    let root = root.trim_end_matches('/');
-    let inner = |p: &str| p.strip_prefix(root).filter(|r| r.starts_with('/')).map(str::to_string).ok_or(format!("{p} is not under {root}"));
-    let (input, out) = (inner(input)?, inner(out)?);
-    let mut argv = vec!["arch-chroot".to_string(), root.to_string()];
-    argv.extend(sign_argv(&input, &out).map(str::to_string));
-    Ok(argv)
+/// `sign_argv` run inside the system at ROOT (arch-chroot, which shows this system's /run there): INPUT and OUT are in /run.
+pub fn sign_inside_argv<'a>(root: &'a str, input: &'a str, out: &'a str) -> Result<Vec<&'a str>, String> {
+    if let Some(p) = [input, out].into_iter().find(|p| !p.starts_with("/run/")) {
+        return Err(format!("{p} is not in /run"));
+    }
+    Ok([&["arch-chroot", root][..], &sign_argv(input, out)].concat())
 }
 
 /// `sign` inside the system at ROOT (`sign_inside_argv`): its own sbctl with its own keys, also when this program runs from the
@@ -723,15 +746,16 @@ pub fn others(names: Vec<String>, ours: &[&str]) -> Vec<String> {
 /// What a system that starts through systemd-boot has there.
 pub const FOLDERS: [&str; 3] = ["BOOT", "systemd", "Linux"];
 
-/// The bytes /boot (of the system at ROOT, with the ID) must keep free after new files: room for one more of the system's own
-/// UKIs, the largest of those in /boot/EFI/Linux and SIZE, so that the next kernel update still fits (mkinitcpio writes a new
-/// image beside the old one before it replaces it).
+/// The bytes /boot (of the system at ROOT, with the ID) must keep free after new files, so that the next kernel update still fits:
+/// room for one more of the system's own UKIs, the largest of those in /boot/EFI/Linux and SIZE, and for a fifth more, since the next
+/// one can be larger than all before.
 pub fn reserve(root: &str, id: &str, size: u64) -> u64 {
     let own = fs::read_dir(at(root, "/boot/EFI/Linux")).into_iter().flatten().flatten().filter(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         n.starts_with(&format!("{id}-")) && n.ends_with(".efi")
     });
-    own.filter_map(|e| e.metadata().ok().map(|m| m.len())).fold(size, u64::max)
+    let largest = own.filter_map(|e| e.metadata().ok().map(|m| m.len())).fold(size, u64::max);
+    largest + largest / 5
 }
 
 /// What signs a file: (input, output that is not there yet), as `sign`.
@@ -754,25 +778,24 @@ pub fn staged_for(name: &str) -> Option<&str> {
 }
 
 /// A new file for DEST, made beside it under a hidden name (`hidden`) and left there, on the disk and read back from it
-/// (`fat::flushed`): WRITE makes it (a new file), SIGN (when given) signs it into a second one, which is the one kept. Its path;
-/// nothing is left when it fails. (For a rollback, which renames several such files together once all of them are made.)
-pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<String, String> {
-    let (unsigned, signed) = (hidden(dest), hidden(dest));
-    let made = (|| {
-        write(&unsigned)?;
-        let made = match sign {
-            Some(sign) => sign(&unsigned, &signed).map(|()| &signed)?,
-            None => &unsigned,
-        };
-        fat::flushed(made).map_err(|e| format!("{made}: {e}"))?;
-        Ok(made.clone())
-    })();
-    for f in [&unsigned, &signed] {
-        if made.as_ref() != Ok(f) {
-            let _ = fs::remove_file(f);
+/// (`fat::flushed`); WRITE makes it (a new file). Its path; nothing is left when it fails. (For a rollback, which renames several
+/// such files together once all of them are made.)
+pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>) -> Result<String, String> {
+    let made = hidden(dest);
+    match write(&made).and_then(|()| fat::flushed(&made).map_err(|e| format!("{made}: {e}"))) {
+        Ok(()) => Ok(made),
+        Err(e) => {
+            let _ = fs::remove_file(&made);
+            Err(e)
         }
     }
-    made
+}
+
+/// For the tests: a start-up image that is whole, with these words in it.
+#[cfg(test)]
+pub fn test_image(base: &str, ver: &str) -> Vec<u8> {
+    let volatile = ("usr/lib/systemd/systemd-volatile-root", &b""[..]);
+    initramfs::tests::cpio(&[("init", format!("image of {base} {ver}").as_bytes()), volatile])
 }
 
 /// For the tests of the modules that use this one: a system at ROOT with kernel BASE (version VER), its image, os-release
@@ -789,7 +812,7 @@ pub fn test_system(root: &str, id: &str, kernels: &[(&str, &str)]) {
     for (base, ver) in kernels {
         w(&format!("/usr/lib/modules/{ver}/pkgbase"), format!("{base}\n").as_bytes());
         w(&format!("/usr/lib/modules/{ver}/vmlinuz"), format!("kernel {ver}").as_bytes());
-        w(&format!("{IMAGES}/initramfs-{base}.img"), format!("image of {base} {ver}").as_bytes());
+        w(&format!("{IMAGES}/initramfs-{base}.img"), &test_image(base, ver));
     }
 }
 
@@ -1039,7 +1062,7 @@ mod tests {
         assert_eq!(pe::tests::section(&b, ".osrel"), b"VERSION_ID=6.18.1-2-cachyos\nNAME=\"Test OS\"\nID=labyrinth\n");
         assert_eq!(pe::tests::section(&b, ".uname"), b"6.18.1-2-cachyos");
         assert_eq!(pe::tests::section(&b, ".linux"), b"kernel 6.18.1-2-cachyos");
-        assert_eq!(pe::tests::section(&b, ".initrd"), b"image of linux-cachyos 6.18.1-2-cachyos");
+        assert_eq!(pe::tests::section(&b, ".initrd"), test_image("linux-cachyos", "6.18.1-2-cachyos"));
         assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
         // the file on the disk is this image, signed since or not; any other is not
         assert!(uki.matches(&out));
@@ -1120,14 +1143,12 @@ mod tests {
         let argv = sign_argv("/boot/EFI/Linux/.a.efi.1a2b", "/boot/EFI/Linux/.a.efi.3c4d");
         assert_eq!(argv, ["sbctl", "sign", "-o", "/boot/EFI/Linux/.a.efi.3c4d", "/boot/EFI/Linux/.a.efi.1a2b"]);
         assert!(!argv.iter().any(|a| a.starts_with("-s") || *a == "--save"), "never -s");
-        // inside another system (a rollback's): its sbctl, the paths as it sees them
-        let inside = sign_inside_argv("/run/r.1/", "/run/r.1/boot/EFI/Linux/.a.efi.1a2b", "/run/r.1/boot/EFI/Linux/.a.efi.3c4d").unwrap();
-        assert_eq!(
-            inside,
-            ["arch-chroot", "/run/r.1", "sbctl", "sign", "-o", "/boot/EFI/Linux/.a.efi.3c4d", "/boot/EFI/Linux/.a.efi.1a2b"]
-        );
-        assert!(sign_inside_argv("/run/r.1", "/run/r.10/boot/x", "/run/r.1/boot/y").is_err(), "a path outside it");
-        assert!(sign_inside_argv("/run/r.1", "/run/r.1", "/run/r.1/boot/y").is_err());
+        // inside another system (a rollback's): its sbctl, and the paths that it sees too
+        let inside = sign_inside_argv("/run/r.1", "/run/r.1.boot/unsigned.efi", "/run/r.1.boot/signed.efi").unwrap();
+        assert_eq!(inside, ["arch-chroot", "/run/r.1", "sbctl", "sign", "-o", "/run/r.1.boot/signed.efi", "/run/r.1.boot/unsigned.efi"]);
+        for (input, out) in [("/boot/x", "/run/y"), ("/run/x", "/tmp/y"), ("/running", "/run/y")] {
+            assert!(sign_inside_argv("/run/r.1", input, out).is_err(), "{input} {out}");
+        }
     }
 
     #[test]
@@ -1152,28 +1173,73 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_made_beside_the_old_one_and_signed_when_asked() {
+    fn a_file_is_made_beside_the_old_one() {
         let t = TempDir::new();
         let dest = t.p("x.efi");
         fs::write(&dest, "old").unwrap();
         let count = || fs::read_dir(t.p("")).unwrap().count();
         let write = |p: &str| fs::write(p, "new").map_err(|e| e.to_string());
-        let sign = |i: &str, o: &str| -> Result<(), String> {
-            assert!(!Path::new(o).exists(), "sbctl's output is new");
-            fs::write(o, format!("signed {}", fs::read_to_string(i).unwrap())).map_err(|e| e.to_string())
-        };
-        // nothing is left when it cannot be written, signed or read back
-        assert_eq!(stage(&dest, &|_| Err("no".into()), Some(&sign)).unwrap_err(), "no");
-        assert_eq!(stage(&dest, &write, Some(&|_, _| Err("sbctl failed".into()))).unwrap_err(), "sbctl failed");
-        assert!(stage(&dest, &|_| Ok(()), None).unwrap_err().ends_with("No such file or directory (os error 2)"));
+        // nothing is left when it cannot be written or read back
+        assert_eq!(stage(&dest, &|p| write(p).and(Err("no".into()))).unwrap_err(), "no");
+        assert!(stage(&dest, &|_| Ok(())).unwrap_err().ends_with("No such file or directory (os error 2)"));
         assert_eq!(count(), 1);
-        // of the two files only the signed one stays
-        for (sign, text) in [(None, "new"), (Some(&sign as Signer), "signed new")] {
-            let made = stage(&dest, &write, sign).unwrap();
-            assert_eq!((staged_for(sh::base(&made)), count()), (Some("x.efi"), 2), "{made}");
-            assert_eq!((fs::read_to_string(&made).unwrap(), fs::read_to_string(&dest).unwrap()), (text.into(), "old".into()));
-            fs::remove_file(made).unwrap();
+        let made = stage(&dest, &write).unwrap();
+        assert_eq!((staged_for(sh::base(&made)), count()), (Some("x.efi"), 2), "{made}");
+        assert_eq!((fs::read_to_string(&made).unwrap(), fs::read_to_string(&dest).unwrap()), ("new".into(), "old".into()));
+    }
+
+    #[test]
+    fn only_what_was_made_here_a_moment_ago_is_signed() {
+        let t = TempDir::new();
+        let (root, work) = (t.p("root"), t.p("work"));
+        test_system(&root, "labyrinth", &[("linux-one", "7.3-1")]);
+        let uki = Uki::of(&root, "linux-one", "root=UUID=1").unwrap();
+        // a run that was cut short left something there, or somebody put it there
+        fs::create_dir(&work).unwrap();
+        fs::write(t.p("work/unsigned.efi"), "another image").unwrap();
+        let sign = |i: &str, o: &str| -> Result<(), String> {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!((fs::metadata(&work).unwrap().permissions().mode() & 0o777, sh::exists(o)), (0o700, false));
+            assert!(uki.matches(i));
+            let mut b = fs::read(i).unwrap();
+            pe::tests::sign(&mut b);
+            fs::write(o, b).map_err(|e| e.to_string())
+        };
+        let made = uki.signed(&work, &sign).unwrap();
+        assert!(uki.matches(&made) && pe::signed_file(&made));
+        // what comes out is looked at, too
+        let err = |sign: Signer| uki.signed(&work, sign).unwrap_err();
+        assert_eq!(err(&|_, _| Err("sbctl failed".into())), "sbctl failed");
+        let copies = |i: &str, o: &str| fs::copy(i, o).map(drop).map_err(|e| e.to_string());
+        let other = |_: &str, o: &str| {
+            let mut b = pe::tests::stub();
+            pe::tests::sign(&mut b);
+            fs::write(o, b).map_err(|e| e.to_string())
+        };
+        for sign in [&copies as Signer, &other, &|_, _| Ok(())] {
+            assert!(err(sign).ends_with("/signed.efi is not the signed image that was to be made"));
         }
+    }
+
+    #[test]
+    fn an_image_that_does_not_start_is_known_before_it_is_made() {
+        let t = TempDir::new();
+        let root = t.p("");
+        test_system(&root, "labyrinth", &[("linux-one", "7.3-1")]);
+        put(&t, "usr/lib/modules/7.3-1/modules.dep", "kernel/xfs.ko:\nkernel/dm-crypt.ko:\n");
+        let starts = |line| Uki::of(&root, "linux-one", line).unwrap().starts(&root);
+        assert_eq!(starts("root=UUID=1").unwrap_err(), "its start-up image lacks the modules of 7.3-1");
+        let list = ["dep.bin", "alias.bin", "softdep"].map(|l| format!("usr/lib/modules/7.3-1/modules.{l}"));
+        let image = initramfs::tests::cpio(&[("init", b""), (&list[0], b""), (&list[1], b""), (&list[2], b"")]);
+        fs::write(at(&root, &format!("{IMAGES}/initramfs-linux-one.img")), image).unwrap();
+        assert_eq!(starts("root=UUID=1"), Ok(()));
+        // it goes by the line of the image, and by the system that it is for
+        put(&t, "etc/fstab", "UUID=1 / xfs rw 0 1\n");
+        assert_eq!(starts("root=UUID=1").unwrap_err(), "its start-up image lacks the module xfs");
+        let line = "rd.luks.name=3=x root=/dev/mapper/x";
+        assert_eq!(starts(line).unwrap_err(), "its start-up image lacks the module xfs, systemd-cryptsetup, the module dm_crypt");
+        fs::remove_file(at(&root, &format!("{IMAGES}/initramfs-linux-one.img"))).unwrap();
+        assert!(Uki::of(&root, "linux-one", line).is_err());
     }
 
     #[test]
