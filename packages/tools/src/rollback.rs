@@ -1172,7 +1172,7 @@ fn keeper_sync(st: &mut St) {
     let code = st.ops.keeper(&st.root);
     if code != 0 {
         let m = format!(
-            "labyrinth-boot-keeper sync did not run in the system that starts next (exit code {code}): the boot menu's older \
+            "labyrinth-boot-keeper sync did not do its work in the system that starts next (exit code {code}): the boot menu's older \
              versions follow at its next run"
         );
         warn(&m);

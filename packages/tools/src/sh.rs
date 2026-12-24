@@ -666,6 +666,15 @@ pub fn rename_new(from: &str, to: &str) -> io::Result<()> {
     }
 }
 
+/// The files A and B, which are both there, each under the other's name.
+pub fn rename_exchange(a: &str, b: &str) -> io::Result<()> {
+    let (a, b) = (CString::new(a)?, CString::new(b)?);
+    match unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_EXCHANGE) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// n random bytes from the kernel as 2n hex digits (what `openssl rand -hex n` prints).
 pub fn random_hex(n: usize) -> String {
     let mut b = vec![0u8; n];

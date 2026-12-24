@@ -198,15 +198,19 @@ tell the other side.
 - **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),
   `labyrinth-boot-keeper sync` gives each kernel of the two newest snapshots from before an update (snapper's kind `pre`; the
   fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
-  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N/<pkgbase>.efi`. Its unified
-  kernel image is `/boot/snapshots/N/<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
+  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N-<pkgbase>.efi`. Its unified
+  kernel image is `/boot/snapshots/N-<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
   command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
   `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
   the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
   starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
   one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
-  under `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay` or `uki`
-  line (names compared without case, as on FAT). A folder `/boot/rollback/<subvolume>/` goes once that subvolume is gone. A session
+  in `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay`, `uki` or `extra`
+  line (read as systemd-boot reads them, names compared without case); it makes no folder there and looks into none. A folder
+  `/boot/rollback/<subvolume>/` goes once that subvolume is gone. A new file is made in the same folder under a hidden name,
+  `.<file>.<8 hex digits>`, while files without content, `FILL<4 digits>.TMP`, may stand there for a moment, and nothing is
+  changed on a `/boot` that `fsck.fat -n` finds damaged
+  ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). A session
   started from such an entry has `systemd.volatile` on its kernel command line; there `/boot` and `/efi` are mounted
   read-only and the keeper changes nothing. `labyrinth-boot-keeper preset` (a pacman hook, before mkinitcpio's) writes
   `/etc/mkinitcpio.d/<pkgbase>.preset` for a kernel that has none: `default_uki="/boot/EFI/Linux/<id>-<pkgbase>.efi"`,
