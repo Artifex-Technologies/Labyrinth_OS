@@ -8,12 +8,12 @@
 //! /var/lib/labyrinth/boot, so that every snapshot holds the image that belongs to its kernel, and pins mkinitcpio to its own
 //! builder (`--no-ukify`) and to labyrinth-boot-stub's stub (`STUB`). The keeper builds a snapshot's UKI itself from that
 //! snapshot's files and the running system's stub (`Uki`, with the PE writer in boot/pe.rs: no binutils at run time), once its
-//! start-up image has what a start needs (`Uki::starts`, boot/initramfs.rs), and writes every file whole (`write_synced`, `stage`;
+//! start-up image has what a start needs (`Uki::starts`, boot/initramfs.rs), and writes every file whole (`write_synced`;
 //! on /boot as boot/fat.rs says). A signature comes from `Uki::signed` alone, for an image that was made a moment ago from files on
 //! the root, in a folder there or in memory, and never for one read from /boot (`sign`: `sbctl sign -o`, never `-s`, so the file
 //! never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does). The menu's settings
 //! are one file on the EFI partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again
-//! (`write_loader_conf`); a word for the command line goes into a drop-in of its own (`cmdline_drop_in`).
+//! (`loader_conf`); a word for the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
 pub mod fat;
 pub mod initramfs;
@@ -54,8 +54,8 @@ pub const FRESH_INSTALL: &str = "Fresh Labyrinth OS install";
 pub const LOADER: &str = "/EFI/systemd/systemd-bootx64.efi";
 /// The kernel the menu starts by default: loader.conf's `default` names its UKI.
 pub const MAIN_KERNEL: &str = "linux-cachyos";
-/// What a rollback replaced on /boot, one folder per subvolume it set aside (labyrinth-rollback); the keeper removes a folder
-/// once its subvolume is gone.
+/// What an earlier version of labyrinth-rollback kept of the files that it replaced on /boot, one folder per subvolume it set aside; the
+/// keeper removes a folder once its subvolume is gone.
 pub const ROLLBACK: &str = "/boot/rollback";
 
 /// ROOT with PATH (absolute) under it; ROOT "" or "/" is the running system.
@@ -243,7 +243,9 @@ pub fn cmdline_drop_in(root: &str, name: &str, text: &str) -> io::Result<()> {
 
 /// The root's btrfs subvolume on a command line: the last subvol= of its rootflags (systemd joins every rootflags= word).
 pub fn root_subvolume(line: &str) -> Option<String> {
-    line.split_whitespace()
+    // (the quotes in a word are not part of it)
+    line.replace('"', "")
+        .split_whitespace()
         .filter_map(|w| w.strip_prefix("rootflags="))
         .flat_map(|f| f.split(','))
         .filter_map(|o| o.strip_prefix("subvol="))
@@ -275,7 +277,7 @@ pub fn snapshot_line(line: &str, subvolume: &str) -> String {
     let (mut flags, mut place) = (vec![format!("subvol={subvolume}")], None);
     for w in line.split_whitespace() {
         let key = w.split_once('=').map_or(w, |(k, _)| k);
-        if let Some(f) = w.strip_prefix("rootflags=") {
+        if let Some(f) = w.replace('"', "").strip_prefix("rootflags=") {
             place.get_or_insert(words.len());
             flags.extend(
                 f.split(',').filter(|o| !o.is_empty() && !o.starts_with("subvol=") && !o.starts_with("subvolid=")).map(str::to_string),
@@ -430,25 +432,45 @@ pub struct Preset {
     /// The unified image that the menu starts. mkinitcpio makes it as well; or, where the preset names our start-up image (`image`)
     /// and no unified one, whoever puts that into the menu (`main_uki`): a later version of the keeper.
     pub uki: Option<String>,
+    /// whether it names a unified image in a way that cannot be read here, and `uki` is none
+    pub unread: bool,
 }
 
 impl Preset {
     /// By the TEXT of kernel BASE's preset on a system with the ID.
     pub fn read(id: &str, base: &str, text: &str) -> Preset {
-        // As bash leaves it: the last one, without its quotes. What only bash can work out (`$`) is not known here.
-        let set = |name: &str| {
-            let lines = text.lines().map(|l| l.trim().trim_start_matches("export "));
-            let v = lines.filter_map(|l| l.strip_prefix(name)?.strip_prefix('=')).next_back()?;
-            let v = match v.chars().next() {
-                Some(q @ ('"' | '\'')) => v[1..].split(q).next(),
-                _ => v.split(|c: char| c.is_whitespace() || c == ';').next(),
+        // (without the comments)
+        let lines = || text.lines().map(|l| l.split(" #").next().unwrap_or_default().trim()).filter(|l| !l.starts_with('#'));
+        // as bash leaves it: the last one, without its quotes. Another word can stand before it, as `export` does.
+        let line = |name: &str| {
+            let value = |l: &str| {
+                let (_, v) = l.rsplit_once(&format!("{name}=")).filter(|(b, _)| b.is_empty() || b.ends_with([' ', '\t', ';']))?;
+                let v = match v.chars().next() {
+                    Some(q @ ('"' | '\'')) => v[1..].split(q).next(),
+                    _ => v.split(|c: char| c.is_whitespace() || c == ';').next(),
+                };
+                v.map(String::from)
             };
-            v.filter(|v| !v.is_empty() && !v.contains(['$', '`'])).map(String::from)
+            lines().filter_map(value).next_back().filter(|v| !v.is_empty())
+        };
+        // what only bash can work out (`$`) is not known here
+        let known = |v: &String| !v.contains(['$', '`']);
+        let set = |name: &str| line(name).filter(known);
+        // (`efi_image` is mkinitcpio's old word for it)
+        let uki = match line("default_uki").or_else(|| line("default_efi_image")) {
+            None => set("default_image").filter(|i| *i == image(base)).map(|_| main_uki(id, base)),
+            named => named.filter(known),
+        };
+        // (that of a preset with another name than `default` too)
+        let names_one = |l: &str| {
+            let value = |word: &str| l.split_once(word).is_some_and(|(_, v)| !v.trim_matches(['"', '\'']).is_empty());
+            value("_uki=") || value("_efi_image=")
         };
         Preset {
             copy: set("default_kver").or_else(|| set("ALL_kver")).filter(|c| c.starts_with('/') && !c.starts_with("/usr/")),
             image: set("default_image"),
-            uki: set("default_uki").or_else(|| (set("default_image")? == image(base)).then(|| main_uki(id, base))),
+            unread: uki.is_none() && lines().any(names_one),
+            uki,
         }
     }
 
@@ -547,12 +569,9 @@ pub fn write_loader_conf(root: &str) -> io::Result<String> {
     Ok(path)
 }
 
-/// loader.conf's `default` (the last one, as systemd-boot reads it); None when it has none.
-pub fn loader_default(text: &str) -> Option<String> {
-    text.lines()
-        .filter_map(|l| l.trim().split_once(char::is_whitespace).filter(|(k, _)| *k == "default").map(|(_, v)| v.trim().to_string()))
-        .next_back()
-        .filter(|v| !v.is_empty())
+/// What the TEXT of loader.conf has for KEY (the last one, as systemd-boot reads it); None when it has none.
+pub fn loader_value(text: &str, key: &str) -> Option<String> {
+    crate::boot_keeper::entry_values(text, key).filter(|v| !v.is_empty()).last().map(String::from)
 }
 
 // ---- unified kernel images
@@ -723,13 +742,18 @@ fn sync_renamed(path: &str) -> io::Result<()> {
     sync_dir(&Path::new(path).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned()))
 }
 
-/// Everything written to the file system that holds PATH on the disk (syncfs). Err: something of it could not be written.
+/// Everything written to the file system that holds PATH on the disk (syncfs). Err: something of it could not be written, also when
+/// the kernel lets nobody write there any more after a fault: syncfs says that all is well then.
 pub fn sync_fs(path: &str) -> io::Result<()> {
     let f = fs::File::open(path)?;
-    match unsafe { libc::syncfs(f.as_raw_fd()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::syncfs(f.as_raw_fd()) != 0 || libc::fstatvfs(f.as_raw_fd(), &mut s) != 0 } {
+        return Err(io::Error::last_os_error());
     }
+    if s.f_flag & libc::ST_RDONLY != 0 {
+        return Err(io::Error::from_raw_os_error(libc::EROFS));
+    }
+    Ok(())
 }
 
 /// A file written whole or not at all: a temporary file beside it, flushed to the disk, renamed over it, and that flushed.
@@ -810,6 +834,14 @@ pub fn reserve(root: &str, id: &str, size: u64) -> u64 {
 /// What signs a file: (input, output that is not there yet), as `sign`.
 pub type Signer<'a> = &'a dyn Fn(&str, &str) -> Result<(), String>;
 
+/// The firmware's variable for Secure Boot: four bytes of attributes, then 1 when it is on.
+pub const SECURE_BOOT: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// Whether the firmware starts signed programs only, on the computer whose system is at ROOT.
+pub fn secure_boot(root: &str) -> bool {
+    fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1))
+}
+
 /// The random bytes in a hidden name (twice as many hex digits).
 const STAGED_RANDOM: usize = 4;
 
@@ -826,25 +858,23 @@ pub fn staged_for(name: &str) -> Option<&str> {
     (hex && !file.is_empty()).then_some(file)
 }
 
-/// A new file for DEST, made beside it under a hidden name (`hidden`) and left there, on the disk and read back from it
-/// (`fat::flushed`); WRITE makes it (a new file). Its path; nothing is left when it fails. (For a rollback, which renames several
-/// such files together once all of them are made.)
-pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>) -> Result<String, String> {
-    let made = hidden(dest);
-    match write(&made).and_then(|()| fat::flushed(&made).map_err(|e| format!("{made}: {e}"))) {
-        Ok(()) => Ok(made),
-        Err(e) => {
-            let _ = fs::remove_file(&made);
-            Err(e)
-        }
-    }
-}
-
 /// For the tests: a start-up image that is whole, with these words in it.
 #[cfg(test)]
 pub fn test_image(base: &str, ver: &str) -> Vec<u8> {
     let volatile = ("usr/lib/systemd/systemd-volatile-root", &b""[..]);
     initramfs::tests::cpio(&[("init", format!("image of {base} {ver}").as_bytes()), volatile])
+}
+
+/// For the tests: the kernel VERSION, a program that is whole.
+#[cfg(test)]
+pub fn test_kernel(version: &str) -> Vec<u8> {
+    [pe::tests::stub(), format!("kernel {version}").into_bytes()].concat()
+}
+
+/// For the tests: the words in B, which is such a kernel (`test_kernel`) or a text.
+#[cfg(test)]
+pub fn test_words(b: &[u8]) -> String {
+    String::from_utf8_lossy(b.strip_prefix(&pe::tests::stub()[..]).unwrap_or(b)).into_owned()
 }
 
 /// For the tests of the modules that use this one: a system at ROOT with kernel BASE (version VER), its image, os-release
@@ -860,7 +890,7 @@ pub fn test_system(root: &str, id: &str, kernels: &[(&str, &str)]) {
     w(STUB, &pe::tests::stub());
     for (base, ver) in kernels {
         w(&format!("/usr/lib/modules/{ver}/pkgbase"), format!("{base}\n").as_bytes());
-        w(&kernel(ver), format!("kernel {ver}").as_bytes());
+        w(&kernel(ver), &test_kernel(ver));
         w(&image(base), &test_image(base, ver));
     }
 }
@@ -898,6 +928,38 @@ pub fn test_later_preset(base: &str) -> String {
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+
+    /// Run on its own (`a_file_system_that_takes_no_writes_has_nothing_on_the_disk` starts it where / is read-only).
+    #[test]
+    fn the_flush_of_a_file_system_that_takes_no_writes() {
+        if std::env::var_os("LABYRINTH_TEST_READ_ONLY").is_some() {
+            assert_eq!(sync_fs("/").unwrap_err().raw_os_error(), Some(libc::EROFS));
+        }
+    }
+
+    /// The kernel makes a file system read-only after a fault. syncfs has nothing to write to that then, and says that all is well.
+    #[test]
+    fn a_file_system_that_takes_no_writes_has_nothing_on_the_disk() {
+        let d = TempDir::new();
+        sync_fs(&d.p("")).unwrap();
+        let bwrap = || {
+            let mut c = std::process::Command::new("bwrap");
+            c.args(["--ro-bind", "/", "/"]);
+            c
+        };
+        if !bwrap().arg("true").output().is_ok_and(|o| o.status.success()) {
+            println!("skipped: bubblewrap cannot make a sandbox here");
+            return;
+        }
+        let out = bwrap()
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "boot::tests::the_flush_of_a_file_system_that_takes_no_writes", "--test-threads=1"])
+            .env("LABYRINTH_TEST_READ_ONLY", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
 
     fn put(t: &TempDir, rel: &str, text: &str) {
         let p = t.p(rel);
@@ -996,6 +1058,15 @@ mod tests {
             snapshot_line("ro root=/dev/sda2 rw", "@/x"),
             "root=/dev/sda2 rootflags=subvol=@/x ro systemd.volatile=overlay noresume systemd.swap=no"
         );
+        // the quotes in a word are not part of it
+        for quoted in ["rootflags=\"subvol=@,compress=zstd\"", "\"rootflags=subvol=@,compress=zstd\""] {
+            assert_eq!(root_subvolume(quoted).as_deref(), Some("@"), "{quoted}");
+            assert_eq!(
+                snapshot_line(quoted, "@/x"),
+                "rootflags=subvol=@/x,compress=zstd ro systemd.volatile=overlay noresume systemd.swap=no",
+                "{quoted}"
+            );
+        }
         assert_eq!(root_subvolume("root=/dev/sda2 rw"), None);
         assert_eq!(root_subvolume("rootflags=subvol=@ rootflags=subvol=/@other").as_deref(), Some("/@other"));
     }
@@ -1033,10 +1104,18 @@ mod tests {
         let uki = |text: &str| Preset::read("labyrinth", "linux-cachyos", text).uki;
         let main = Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi".to_string());
         let image = Some("/var/lib/labyrinth/boot/initramfs-linux-cachyos.img".to_string());
-        let ours = Preset { copy: Some("/boot/vmlinuz-linux-cachyos".into()), image: image.clone(), uki: main.clone() };
+        let ours = Preset { copy: Some("/boot/vmlinuz-linux-cachyos".into()), image: image.clone(), uki: main.clone(), unread: false };
         assert_eq!(Preset::read("labyrinth", "linux-cachyos", &preset_text("labyrinth", "linux-cachyos")), ours);
         assert_eq!(uki("default_uki='/a.efi'\n  default_uki=\"/b.efi\" # the last one\n").as_deref(), Some("/b.efi"));
-        for text in ["default_uki=/c.efi\n", "default_uki=/c.efi # no quotes\n", "export default_uki=/c.efi;\n"] {
+        for text in [
+            "default_uki=/c.efi\n",
+            "default_uki=/c.efi # no quotes\n",
+            "export default_uki=/c.efi;\n",
+            "declare -x default_uki='/c.efi'\n",
+            "PRESETS=('default'); default_uki=/c.efi\n",
+            "default_efi_image=/c.efi # the old word\n",
+            "default_uki=/c.efi\ndefault_efi_image=/d.efi\n",
+        ] {
             assert_eq!(uki(text).as_deref(), Some("/c.efi"), "{text}");
         }
         assert_eq!(uki("#default_uki=\"/boot/EFI/Linux/x.efi\"\ndefault_image=\"/boot/x.img\"\n"), None, "a comment");
@@ -1044,10 +1123,29 @@ mod tests {
         // our start-up image, and no unified one
         let later = test_later_preset("linux-cachyos");
         let copy = Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos".to_string());
-        assert_eq!(Preset::read("labyrinth", "linux-cachyos", &later), Preset { copy, image, uki: main.clone() });
+        assert_eq!(Preset::read("labyrinth", "linux-cachyos", &later), Preset { copy, image, uki: main.clone(), unread: false });
         assert_eq!(uki(&format!("{later}default_uki=\"\"\n")), main);
         assert_eq!(uki(&format!("{later}default_uki=/c.efi\n")).as_deref(), Some("/c.efi"));
         assert_eq!(Preset::read("labyrinth", "linux-zen", &later).uki, None, "another kernel's");
+        // one that has a name which only bash can work out, or that another preset than `default` makes: that is not none
+        let unread = |text: &str| {
+            let p = Preset::read("labyrinth", "linux-cachyos", text);
+            assert!(p.uki.is_none() || !p.unread, "{text}");
+            (p.uki.is_none(), p.unread)
+        };
+        for text in
+            ["default_uki=\"$esp/a.efi\"", "default_uki=`a`", "default_efi_image=$a", "PRESETS=(main)\nmain_uki=/a.efi", "m_efi_image=/a"]
+        {
+            assert_eq!(
+                [unread(text), unread(&format!("{later}{text}"))],
+                [(true, true), (!text.starts_with(['P', 'm']), !text.starts_with(['P', 'm']))]
+            );
+        }
+        for text in
+            ["", "default_image=/boot/a.img\n", "#default_uki=$a\n", "default_uki=\"\"\n", "default_image=/a.img # main_uki=/b.efi\n"]
+        {
+            assert_eq!(unread(text), (true, false), "{text}");
+        }
 
         let copy = |text: &str| Preset::read("labyrinth", "linux-cachyos", text).copy;
         assert_eq!(copy("ALL_kver=/boot/a\ndefault_kver='/boot/b'\n").as_deref(), Some("/boot/b"), "the name's own counts first");
@@ -1078,10 +1176,10 @@ mod tests {
         let t = TempDir::new();
         let root = t.p("");
         let new = || Preset::of(&root, "labyrinth", "linux-cachyos");
-        assert_eq!(new(), Preset { copy: None, image: None, uki: None }, "GRUB, and mkinitcpio has none for it");
+        assert_eq!(new(), Preset { copy: None, image: None, uki: None, unread: false }, "GRUB, and mkinitcpio has none for it");
         put(&t, &TEMPLATE[1..], "ALL_kver=/boot/a-%PKGBASE%\ndefault_image=/boot/%PKGBASE%.img\n");
-        let its = Preset { copy: Some("/boot/a-linux-cachyos".into()), image: Some("/boot/linux-cachyos.img".into()), uki: None };
-        assert_eq!(new(), its);
+        let (copy, image) = (Some("/boot/a-linux-cachyos".into()), Some("/boot/linux-cachyos.img".into()));
+        assert_eq!(new(), Preset { copy, image, uki: None, unread: false });
         put(&t, &CMDLINE[1..], "quiet\n");
         assert_eq!(new(), Preset::read("labyrinth", "linux-cachyos", &preset_text("labyrinth", "linux-cachyos")));
         let copy = || new().copy.unwrap();
@@ -1113,9 +1211,11 @@ mod tests {
     #[test]
     fn loader_conf_goes_onto_the_efi_partition() {
         assert_eq!(loader_conf("labyrinth"), "timeout menu-hidden\neditor no\ndefault labyrinth-linux-cachyos.efi\n");
-        assert_eq!(loader_default(&loader_conf("labyrinth")).as_deref(), Some("labyrinth-linux-cachyos.efi"));
-        assert_eq!(loader_default("default a.efi\n  default\tlabyrinth-*.efi \n#default c.efi\n").as_deref(), Some("labyrinth-*.efi"));
-        assert_eq!(loader_default("timeout 2\ndefault\n"), None);
+        let default = |text: &str| loader_value(text, "default");
+        assert_eq!(default(&loader_conf("labyrinth")).as_deref(), Some("labyrinth-linux-cachyos.efi"));
+        assert_eq!(default("default a.efi\n  default\tlabyrinth-*.efi \n#default c.efi\n").as_deref(), Some("labyrinth-*.efi"));
+        assert_eq!(default("timeout 2\ndefault\n"), None);
+        assert_eq!(loader_value("default a.efi\npreferred b.efi\n", "preferred").as_deref(), Some("b.efi"));
         let t = TempDir::new();
         let root = t.p("");
         assert!(write_loader_conf(&root).is_err(), "no os-release, no ID");
@@ -1156,7 +1256,7 @@ mod tests {
         assert_eq!(uki_cmdline(&out).unwrap(), line, "read back as written");
         assert_eq!(pe::tests::section(&b, ".osrel"), b"VERSION_ID=6.18.1-2-cachyos\nNAME=\"Test OS\"\nID=labyrinth\n");
         assert_eq!(pe::tests::section(&b, ".uname"), b"6.18.1-2-cachyos");
-        assert_eq!(pe::tests::section(&b, ".linux"), b"kernel 6.18.1-2-cachyos");
+        assert_eq!(pe::tests::section(&b, ".linux"), test_kernel("6.18.1-2-cachyos"));
         assert_eq!(pe::tests::section(&b, ".initrd"), test_image("linux-cachyos", "6.18.1-2-cachyos"));
         assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
         // the file on the disk is this image, signed since or not; any other is not
@@ -1204,7 +1304,7 @@ mod tests {
         let out = t.p("out.efi");
         uki().unwrap().write(&out).unwrap();
         assert_eq!(pe::section(&out, ".uname").unwrap(), new.1.as_bytes());
-        assert_eq!(pe::section(&out, ".linux").unwrap(), b"kernel 6.18.10-1-cachyos");
+        assert_eq!(pe::section(&out, ".linux").unwrap(), test_kernel(new.1));
         // both in packages: it cannot be told either
         test_installed(&root, "linux-cachyos-again", old.1);
         assert_eq!(found(), all);
@@ -1265,22 +1365,6 @@ mod tests {
         }
         let pieces = "2 MB of it are in FSCK0000.REC and FSCK0001.REC, pieces of files that the file check has saved after a power cut";
         assert_eq!(no_room(&root, None, 1), format!("{kept}; {pieces}"));
-    }
-
-    #[test]
-    fn a_file_is_made_beside_the_old_one() {
-        let t = TempDir::new();
-        let dest = t.p("x.efi");
-        fs::write(&dest, "old").unwrap();
-        let count = || fs::read_dir(t.p("")).unwrap().count();
-        let write = |p: &str| fs::write(p, "new").map_err(|e| e.to_string());
-        // nothing is left when it cannot be written or read back
-        assert_eq!(stage(&dest, &|p| write(p).and(Err("no".into()))).unwrap_err(), "no");
-        assert!(stage(&dest, &|_| Ok(())).unwrap_err().ends_with("No such file or directory (os error 2)"));
-        assert_eq!(count(), 1);
-        let made = stage(&dest, &write).unwrap();
-        assert_eq!((staged_for(sh::base(&made)), count()), (Some("x.efi"), 2), "{made}");
-        assert_eq!((fs::read_to_string(&made).unwrap(), fs::read_to_string(&dest).unwrap()), ("new".into(), "old".into()));
     }
 
     #[test]

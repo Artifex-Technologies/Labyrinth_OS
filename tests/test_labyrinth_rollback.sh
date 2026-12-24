@@ -4,7 +4,8 @@
 # with a hibernation swap file), never on a real disk. The image is built without root (mkfs.btrfs --rootdir) and attached
 # with udisksctl; the tool, and btrfs, swapon and swapoff on the image's swap file, run as root through $SUDO (default sudo).
 # Its last part does the same with a system that starts through systemd-boot, on a second btrfs image with a vfat image as its
-# /boot (written and read as the user with mtools; it needs systemd's stub, mtools and arch-chroot, and is skipped without).
+# /boot (written and read as the user with mtools). It needs systemd's stub, mtools, arch-chroot and python3, and is skipped without
+# them, and on a computer with Secure Boot on: that one takes signed images only.
 #
 #   SUDO=sudo bash tests/test_labyrinth_rollback.sh [path/to/labyrinth-rollback]
 set -euo pipefail
@@ -207,7 +208,8 @@ mkdir "$m/@/.snapshots/3"
 info 3 "2026-10-27 08:00:00" "with the swap file on" >"$m/@/.snapshots/3/info.xml"
 $SUDO btrfs subvolume snapshot -r "$m/@" "$m/@/.snapshots/3/snapshot" >/dev/null || fail "snapshot of @ with the swap file on"
 [[ $(stat -c %i "$m/@/.snapshots/3/snapshot/swap") == 2 ]] || fail "the snapshot has no empty folder in place of /swap"
-before=$(cat "$m/@/etc/marker")
+# (a rollback made this system too, unless its test was skipped)
+before=$(cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback" 2>/dev/null) || true
 T 3 --yes >/dev/null || fail "rollback with the swap file on"
 grep -q "from snapshot 3" "$m/@/.labyrinth-rollback" || fail "rollback to 3 with the swap file on: no note"
 for d in .snapshots swap; do
@@ -215,7 +217,8 @@ for d in .snapshots swap; do
 done
 [[ $(offset "$m") == "$OFF" ]] || fail "rollback with the swap file on: resume offset $(offset "$m"), was $OFF"
 T undo --yes >/dev/null || fail "undo with the swap file on"
-[[ $(cat "$m/@/etc/marker") == "$before" && ! -e $m/@/.labyrinth-rollback ]] || fail "undo with the swap file on"
+[[ $(cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback" 2>/dev/null) == "$before" ]] ||
+  fail "undo with the swap file on: it is not the system from before"
 [[ $(stat -c %i "$m/@/swap") == 256 && $(offset "$m") == "$OFF" ]] ||
   fail "undo with the swap file on: the swap subvolume is not in @ or its resume offset changed"
 # swapoff finds the swap area by the file: it works on @/swap/swapfile only if the file in use is that one
@@ -302,44 +305,50 @@ if grep -qF " stays in " <<<"$out"; then fail "status still says that something 
 sleep 1   # kept systems are named by the second
 T 1 --yes >/dev/null || fail "rollback after $x was emptied"
 [[ ! -e $m/$x && $(cat "$m/@/etc/marker") == snap1 ]] || fail "the emptied $x is still there, or snapshot 1 is not the system"
-udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
 pass "what stayed in $x: status names it, no rollback deletes it, and the printed steps move it into @"
 
-# ---- on systemd-boot. The boot files are on a vfat /boot outside the subvolumes: a rollback makes the next system's own (a
-# unified kernel image from its stub, kernel, start-up image, os-release and command line, and its kernel copy) inside it with
-# arch-chroot, keeps the ones they replace in /boot/rollback/<the system set aside>/, and its undo puts them back. A rollback
-# to a system with Secure Boot keys whose images cannot be signed (it has no sbctl here) changes nothing. The systems'
-# /etc/fstab names the vfat image's own loop device, so nothing else is ever mounted as their /boot. The vfat image is written
-# before it is attached and read back after each run, both as the user (mtools); the images have no keeper, whose run the tool
-# then says it could not make.
+# the system that this last one set aside is deleted: an undo takes the one before it, and says so before it asks
+last=$(sed 's/.*; previous system: //' "$m/@/.labyrinth-rollback")
+out=$(T undo --dry-run)
+if grep -qF "is not there any more" <<<"$out" || ! grep -qF "Put back $last as the system" <<<"$out"; then fail "undo: $out"; fi
+$SUDO btrfs subvolume delete "$m/$last" >/dev/null || fail "could not delete $last"
+out=$(T undo --dry-run)
+grep -qF "$last, which the last rollback set aside, is not there any more: $k is an older one." <<<"$out" &&
+  grep -qF "Put back $k as the system" <<<"$out" || fail "undo once $last is deleted: $out"
+udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
+pass "an undo that can only take an older system says so"
+
+# ---- on systemd-boot. The boot files are on a vfat /boot outside the subvolumes: a rollback and its undo make the ones of the
+# system that starts next from its own files (a unified kernel image from its stub, kernel, start-up image, os-release and command
+# line, and its kernel copy), and nothing of the replaced ones stays. Both refuse a system that could not start. A rollback to a
+# system with Secure Boot keys whose images cannot be signed (it has no sbctl here) changes nothing. The systems' /etc/fstab names
+# the vfat image's own loop device, so nothing else is ever mounted as their /boot. The vfat image is written before it is attached
+# and read back after each run, both as the user (mtools); the images have no keeper, whose run the tool then says it could not make.
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
-if [[ ! -f $STUB ]] || ! command -v mcopy >/dev/null || ! command -v arch-chroot >/dev/null || ! command -v objcopy >/dev/null
+secure=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null) || true
+if [[ ! -f $STUB || ${secure// /} == 1 ]] || ! command -v mcopy >/dev/null || ! command -v arch-chroot >/dev/null ||
+  ! command -v python3 >/dev/null
 then
-  echo "skip - systemd-boot: needs systemd's stub ($STUB), mtools, arch-chroot and objcopy"
+  echo "skip - systemd-boot: needs systemd's stub ($STUB), mtools, arch-chroot and python3, and Secure Boot off"
   echo "all passed"
   exit 0
 fi
 export MTOOLS_SKIP_CHECK=1
 B=$W/boot.img
-truncate -s 64M "$B" && mkfs.fat -n RBBOOT "$B" >/dev/null && mmd -i "$B" ::/EFI ::/EFI/Linux ::/loader ||
+truncate -s 64M "$B" && mkfs.fat -F 32 -n RBBOOT "$B" >/dev/null && mmd -i "$B" ::/EFI ::/EFI/Linux ::/loader ||
   fail "could not make the vfat image"
 bput() { printf '%s' "$2" >"$W/f" && mcopy -i "$B" "$W/f" "::/$1"; }
 bfiles() { mdir -/ -b -i "$B" ::/ | grep -v '/$' | sed 's|^::/||' | LC_ALL=C sort; }   # every file on it, by path
 bget() { mcopy -n -i "$B" "::/$1" "$W/got" 2>/dev/null && cat "$W/got"; }
+bkernel() { bget "$1" >/dev/null && tail -c +$(($(stat -c %s "$STUB") + 1)) "$W/got"; }   # which one it is (as sd_system makes it)
 bstate() { local f; for f in $(bfiles); do bget "$f" >/dev/null && printf '%s %s\n' "$f" "$(md5sum <"$W/got")"; done; }
-bsum() { bget "$1" >/dev/null && md5sum <"$W/got"; }
-# an image as mkinitcpio leaves it: the stub with its kernel's version in .uname, which an undo reads before it puts it back
-VMA=$(printf '0x%x' $((0x$(objdump -p "$STUB" | awk '$1 == "ImageBase" {print $2}') + 0x10000000)))
-uki() {
-  printf '%s' "$2" >"$W/uname" && objcopy --add-section .uname="$W/uname" --change-section-vma .uname="$VMA" "$STUB" "$W/uki" &&
-    mcopy -i "$B" "$W/uki" "::/$1" && md5sum <"$W/uki"
-}
-UKI=$(uki EFI/Linux/labyrinth-linux-cachyos.efi 6.19.0-1-cachyos) &&
-  UKI_LTS=$(uki EFI/Linux/labyrinth-linux-cachyos-lts.efi 6.12.9-1-lts) || fail "could not make the images"
+bput EFI/Linux/labyrinth-linux-cachyos.efi "image of before"
+bput EFI/Linux/labyrinth-linux-cachyos-lts.efi "lts image of before"
 bput EFI/Linux/arch-linux.efi "another system's"
 bput vmlinuz-linux-cachyos "kernel 6.19.0-1-cachyos"
 bput vmlinuz-linux-cachyos-lts "kernel 6.12.9-1-lts"
-bput loader/loader.conf "timeout 2"
+CONF="preferred labyrinth-linux-cachyos-lts.efi"   # (comes before what somebody chose in the menu of this computer)
+bput loader/loader.conf "$CONF"
 BLOOP=$(udisksctl loop-setup --no-user-interaction -f "$B" | grep -o '/dev/loop[0-9]*')
 [[ -b $BLOOP ]] || fail "no loop device for the vfat image"
 udisksctl unmount --no-user-interaction -b "$BLOOP" >/dev/null 2>&1 || true   # in case something mounted it
@@ -357,8 +366,8 @@ sd_system() {
     base=${kv%%=*} ver=${kv#*=}
     mkdir -p "$d/usr/lib/modules/$ver"
     echo "$base" >"$d/usr/lib/modules/$ver/pkgbase"
-    printf 'kernel %s' "$ver" >"$d/usr/lib/modules/$ver/vmlinuz"
-    # (a rollback takes a whole start-up image only: an archive with this text in it)
+    # (a rollback takes a whole program and a whole start-up image only: the stub, and an archive, with these words in them)
+    { cat "$STUB" && printf 'kernel %s' "$ver"; } >"$d/usr/lib/modules/$ver/vmlinuz"
     printf 'image of %s %s' "$base" "$ver" >"$W/init"
     bsdtar -C "$W" --format newc -cf "$d/var/lib/labyrinth/boot/initramfs-$base.img" init
   done
@@ -366,7 +375,7 @@ sd_system() {
 R2=$W/root2
 sd_system "$R2/@" linux-cachyos=6.19.0-1-cachyos linux-cachyos-lts=6.12.9-1-lts
 echo current >"$R2/@/etc/marker"
-for n in 1 2; do
+for n in 1 2 3; do
   s=$R2/@/.snapshots/$n/snapshot
   sd_system "$s" "linux-cachyos=6.18.$n-1-cachyos"
   mkdir -p "$s/.snapshots"
@@ -375,9 +384,10 @@ for n in 1 2; do
   info "$n" "2026-12-1$n 10:00:00" "pacman -Syu" >"$R2/@/.snapshots/$n/info.xml"
 done
 mkdir -p "$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys"   # Secure Boot keys, and no sbctl to sign with
+truncate -s 200 "$R2/@/.snapshots/3/snapshot/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"   # without its end
 truncate -s 300M "$W/sd.img"
 mkfs.btrfs -q -L RBSDTEST --rootdir "$R2" -u rw:@ -u rw:@/.snapshots -u ro:@/.snapshots/1/snapshot \
-  -u ro:@/.snapshots/2/snapshot "$W/sd.img" >/dev/null
+  -u ro:@/.snapshots/2/snapshot -u ro:@/.snapshots/3/snapshot "$W/sd.img" >/dev/null
 LOOP2=$(udisksctl loop-setup --no-user-interaction -f "$W/sd.img" | grep -o '/dev/loop[0-9]*')
 [[ -b $LOOP2 ]] || fail "no loop device for the systemd-boot image"
 udisksctl unmount --no-user-interaction -b "$LOOP2" >/dev/null 2>&1 || true
@@ -392,13 +402,20 @@ kept() { look2 bash -c 'b=$(compgen -G "$1/$0*" | head -1); echo "${b##*/}"' "$1
 
 before=$(bstate)
 out=$(T2 1 --dry-run)
-grep -qF "its boot files go onto /boot" <<<"$out" && grep -qF "(linux-cachyos 6.18.1-1-cachyos)" <<<"$out" &&
-  grep -qF "not signed: it has no Secure Boot keys" <<<"$out" && grep -qF "kept in /boot/rollback/@broken-" <<<"$out" ||
+files="boot files take the place of those on /boot now: made from its own kernels"
+grep -qF "4. its $files (linux-cachyos 6.18.1-1-cachyos) and not signed, since it has no Secure Boot keys" <<<"$out" ||
   fail "systemd-boot: dry run: $out"
 out=$(T2 2 --dry-run)
-grep -qF "signed with its Secure Boot keys" <<<"$out" || fail "systemd-boot: dry run of snapshot 2: $out"
+grep -qF "and signed with its Secure Boot keys" <<<"$out" || fail "systemd-boot: dry run of snapshot 2: $out"
 [[ $(bstate) == "$before" ]] || fail "systemd-boot: a dry run changed /boot"
-pass "systemd-boot: the dry run names the kernels, whether their images are signed, and where the old boot files stay"
+pass "systemd-boot: the dry run names the kernels and whether their images are signed"
+
+# snapshot 3's start-up image is half written: the plan is refused before any question
+if out=$(T2 3 --dry-run 2>&1) || T2 3 --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: a snapshot that cannot start is taken: $out"; fi
+why="snapshot 3 could not start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here; nothing was changed"
+grep -qF "$why" <<<"$out" && grep -qF "$why" "$W/err" || fail "systemd-boot: a snapshot that cannot start: $out $(cat "$W/err")"
+[[ $(bstate) == "$before" ]] || fail "systemd-boot: a refused rollback changed /boot"
+pass "systemd-boot: a snapshot whose start-up image is not whole is refused before the question"
 
 if T2 2 --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: a rollback whose images could not be signed went through"; fi
 grep -qF "nothing was changed" "$W/err" || fail "systemd-boot: a failed signing: $(cat "$W/err")"
@@ -410,7 +427,8 @@ pass "systemd-boot: when its images cannot be signed, nothing changes: the syste
 
 T2 1 --yes >"$W/out" 2>"$W/err" || fail "systemd-boot: rollback to 1: $(cat "$W/err")"
 grep -qF "labyrinth-boot-keeper sync did not do its work" "$W/err" || fail "systemd-boot: the keeper's run is not said: $(cat "$W/err")"
-grep -qF "Its boot files: linux-cachyos 6.18.1-1-cachyos (built)" "$W/out" || fail "systemd-boot: rollback: $(cat "$W/out")"
+grep -qF "Its boot files are in place, made from its own kernels (linux-cachyos 6.18.1-1-cachyos)" "$W/out" ||
+  fail "systemd-boot: rollback: $(cat "$W/out")"
 k=$(kept @broken-)
 [[ $k == @broken-* ]] || fail "systemd-boot: no system was set aside"
 look2 bash -c '[[ $(cat "$0/@/etc/marker") == snap1 && $(stat -c %i "$0/@/.snapshots") == 256 ]]' ||
@@ -421,23 +439,38 @@ bget EFI/Linux/labyrinth-linux-cachyos.efi >/dev/null || fail "systemd-boot: no 
 [[ $(head -c 2 "$W/got") == MZ ]] && grep -qaF "kernel 6.18.1-1-cachyos" "$W/got" &&
   grep -qaF "image of linux-cachyos 6.18.1-1-cachyos" "$W/got" && grep -qaF "rootflags=subvol=@ rw" "$W/got" ||
   fail "systemd-boot: the image is not snapshot 1's own"
-[[ $(bget vmlinuz-linux-cachyos) == "kernel 6.18.1-1-cachyos" ]] || fail "systemd-boot: the kernel copy is not snapshot 1's"
+[[ $(bkernel vmlinuz-linux-cachyos) == "kernel 6.18.1-1-cachyos" ]] || fail "systemd-boot: the kernel copy is not snapshot 1's"
 want="EFI/Linux/arch-linux.efi
 EFI/Linux/labyrinth-linux-cachyos.efi
 loader/loader.conf
-rollback/$k/labyrinth-linux-cachyos-lts.efi
-rollback/$k/labyrinth-linux-cachyos.efi
-rollback/$k/vmlinuz-linux-cachyos
-rollback/$k/vmlinuz-linux-cachyos-lts
 vmlinuz-linux-cachyos"
 [[ $(bfiles) == "$want" ]] || fail "systemd-boot: /boot after the rollback: $(bfiles)"
-[[ $(bsum "rollback/$k/labyrinth-linux-cachyos.efi") == "$UKI" &&
-   $(bget "rollback/$k/vmlinuz-linux-cachyos-lts") == "kernel 6.12.9-1-lts" ]] || fail "systemd-boot: the replaced files changed"
-pass "systemd-boot: rollback: snapshot 1's own image and kernel copy, none for the kernel it lacks, the old ones in /boot/rollback/$k"
+pass "systemd-boot: rollback: snapshot 1's own image and kernel copy, none for the kernel it lacks, and nothing else is left on /boot"
 pass "systemd-boot: rollback: pacman's lock from the snapshot is not in the new system; the snapshot keeps it"
 
+# the system set aside cannot start from its own files any more: the undo is refused, and says where an earlier version kept others.
+# (the kernel that its menu starts by itself. That is known once its /boot is mounted; before the question this computer's own menu
+# can say the same)
+lts=var/lib/labyrinth/boot/initramfs-linux-cachyos-lts.img
+top2() { look2 bash -c 'm=$2; '"$1" "$SUDO" "$k"; }   # COMMAND on the systemd-boot image, its top at $m; $0: sudo, $1: the kept system
+top2 '$0 mv "$m/$1/'$lts'" "$m/$1/'$lts'.away"' || fail "could not take a start-up image away"
+why="linux-cachyos-lts: no start-up image at /$lts; nothing was changed"
+refused_undo() { # its message is one of two beginnings, WHY and then $1; nothing has changed
+  before=$(bstate)
+  if T2 undo --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: an undo to a system that cannot start went through"; fi
+  grep -qxF -e "labyrinth-rollback: its boot files could not be made: $why$1" -e "labyrinth-rollback: $k could not start: $why$1" "$W/err" ||
+    fail "systemd-boot: refused undo: $(cat "$W/err")"
+  [[ $(bstate) == "$before" && $(kept @broken-) == "$k" ]] || fail "systemd-boot: a refused undo changed something: $(bfiles)"
+}
+refused_undo ""
+mmd -i "$B" ::/rollback "::/rollback/$k" && bput "rollback/$k/labyrinth-linux-cachyos.efi" "what an earlier version kept"
+refused_undo ". The boot files it had are still in /boot/rollback/$k (see the recovery guide)"
+mdeltree -i "$B" ::/rollback
+top2 '$0 mv "$m/$1/'$lts'.away" "$m/$1/'$lts'"' || fail "could not put the start-up image back"
+pass "systemd-boot: an undo to a system that lacks a start-up image is refused, with the place of the boot files it had"
+
 T2 undo --yes >"$W/out" 2>"$W/err" || fail "systemd-boot: undo: $(cat "$W/err")"
-grep -qF "linux-cachyos 6.19.0-1-cachyos (put back)" "$W/out" && grep -qF "linux-cachyos-lts 6.12.9-1-lts (put back)" "$W/out" ||
+grep -qF "made from its own kernels (linux-cachyos 6.19.0-1-cachyos, linux-cachyos-lts 6.12.9-1-lts)" "$W/out" ||
   fail "systemd-boot: undo: $(cat "$W/out")"
 a=$(kept @rolled-back-)
 [[ $a == @rolled-back-* ]] || fail "systemd-boot: the rolled-back system was not set aside"
@@ -447,15 +480,105 @@ want="EFI/Linux/arch-linux.efi
 EFI/Linux/labyrinth-linux-cachyos-lts.efi
 EFI/Linux/labyrinth-linux-cachyos.efi
 loader/loader.conf
-rollback/$a/labyrinth-linux-cachyos.efi
-rollback/$a/vmlinuz-linux-cachyos
 vmlinuz-linux-cachyos
 vmlinuz-linux-cachyos-lts"
 [[ $(bfiles) == "$want" ]] || fail "systemd-boot: /boot after the undo: $(bfiles)"
-[[ $(bsum EFI/Linux/labyrinth-linux-cachyos.efi) == "$UKI" && $(bsum EFI/Linux/labyrinth-linux-cachyos-lts.efi) == "$UKI_LTS" &&
-   $(bget vmlinuz-linux-cachyos) == "kernel 6.19.0-1-cachyos" && $(bget vmlinuz-linux-cachyos-lts) == "kernel 6.12.9-1-lts" ]] ||
-  fail "systemd-boot: undo did not put the old boot files back"
-bget "rollback/$a/labyrinth-linux-cachyos.efi" >/dev/null && grep -qaF "kernel 6.18.1-1-cachyos" "$W/got" ||
-  fail "systemd-boot: the rolled-back system's image is not kept"
-pass "systemd-boot: undo puts the old images back, writes the kernel copies from the system, keeps the rolled-back ones in /boot/rollback/$a"
+for kv in linux-cachyos=6.19.0-1-cachyos linux-cachyos-lts=6.12.9-1-lts; do
+  base=${kv%%=*} ver=${kv#*=}
+  bget "EFI/Linux/labyrinth-$base.efi" >/dev/null && grep -qaF "kernel $ver" "$W/got" && grep -qaF "image of $base $ver" "$W/got" &&
+    [[ $(bkernel "vmlinuz-$base") == "kernel $ver" ]] || fail "systemd-boot: undo: the boot files of $base are not the system's own"
+done
+[[ $(bget EFI/Linux/arch-linux.efi) == "another system's" && $(bget loader/loader.conf) == "$CONF" ]] ||
+  fail "systemd-boot: what is not the system's has changed"
+fsck.fat -n "$B" >"$W/out" || fail "systemd-boot: the file check of /boot finds a fault: $(cat "$W/out")"
+pass "systemd-boot: undo makes the boot files of both kernels from the system's own, and /boot is without a fault"
+
+# one at a time: the second one would delete the copy of the first
+before=$(bstate)
+if $SUDO flock /run/labyrinth-rollback.lock "$TOOL" --device "$LOOP2" 1 --yes >/dev/null 2>"$W/err"; then fail "two rollbacks at once"; fi
+grep -qF "another labyrinth-rollback is at work" "$W/err" && [[ $(bstate) == "$before" ]] || fail "two rollbacks at once: $(cat "$W/err")"
+pass "a second rollback at the same time is refused"
+
+# the present system has lost the file that says how it starts, as a broken one can: the boot files change all the same, and since
+# it could not start from what it has, no undo is promised
+top2 '$0 mv "$m/@/etc/kernel/cmdline" "$m/@/etc/kernel/away"' || fail "could not take the command line away"
+out=$(T2 1 --dry-run)
+top2 '$0 mv "$m/@/etc/kernel/away" "$m/@/etc/kernel/cmdline"' || fail "could not put the command line back"
+grep -qF "4. its $files" <<<"$out" && grep -qF "'labyrinth-rollback undo' cannot reverse this: the present system is from before" <<<"$out" ||
+  fail "systemd-boot: a system without a command line: $out"
+pass "systemd-boot: a system that has lost its command line gets the snapshot's boot files, and hears that there is no undo"
+
+# at a terminal, as a person runs it: KEYS are typed when it asks. What it says, and its exit code; 99 when it stands still
+at_terminal() {   # (as root from the start: sudo would ask for the password again at a new terminal)
+  $SUDO python3 - "$@" <<'END'
+import os, pty, select, signal, sys, time
+keys, argv = sys.argv[1].encode().decode("unicode_escape").encode(), sys.argv[2:]
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+said, end = b"", time.monotonic() + 120
+while time.monotonic() < end:
+    if not select.select([terminal], [], [], 1)[0]:
+        continue
+    try:
+        said += os.read(terminal, 4096)
+    except OSError:  # nobody has it open any more
+        break
+    if keys and said.endswith(b"Type yes to go ahead: "):
+        os.write(terminal, keys)
+        keys = b""
+else:
+    print(said.decode(errors="replace"), flush=True)
+    os.kill(pid, signal.SIGKILL)
+    os._exit(99)
+print(said.decode(errors="replace"))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+END
+}
+mounts() { findmnt -rn -S "$LOOP2" -o TARGET; find /run -maxdepth 1 -type d -name 'labyrinth-rollback*'; }
+
+# what it says cannot be written, as when nobody reads the pipe any more: it ends as always, and nothing stays mounted
+had=$(mounts)
+for c in list status "1 --dry-run" --help; do
+  # shellcheck disable=SC2086 # the words of one command
+  T2 $c >/dev/full 2>"$W/err" || fail "$c when its output cannot be written: $(cat "$W/err")"
+done
+[[ $(mounts) == "$had" ]] || fail "still mounted: $(mounts)"
+pass "output that cannot be written stops nothing, and nothing stays mounted"
+# another program looks at the partition just then, so umount refuses: it is detached all the same
+mkdir "$W/busy"
+# shellcheck disable=SC2016 # the stand-in's own words
+printf '#!/bin/sh\ncase " $* " in *" -l "*) exec /usr/bin/umount "$@" ;; esac\nexit 32\n' >"$W/busy/umount"
+chmod +x "$W/busy/umount"
+$SUDO env PATH="$W/busy:$PATH" "$TOOL" --device "$LOOP2" list >/dev/null || fail "list while another program uses the partition"
+[[ $(mounts) == "$had" ]] || fail "still mounted after another program used it: $(mounts)"
+pass "a partition that another program uses does not stay mounted"
+before=$(bstate) had=$(mounts)
+rc=0; out=$(at_terminal '\x03' "$TOOL" --device "$LOOP2" 1) || rc=$?
+[[ $rc == 1 && $out == *"stopped; nothing was changed"* && $(bstate) == "$before" ]] || fail "Ctrl+C at the question ($rc): $out"
+[[ $(mounts) == "$had" ]] || fail "Ctrl+C at the question left something behind: $(mounts)"
+pass "Ctrl+C at the question ends it, and the partition is not mounted any more"
+
+# its /boot was in use when the power went (the dirty bit is set) and is not mounted: it gets the file check of a start first. The
+# kernel leaves the bit as it finds it, so it is gone only when that check has run
+dirty() { od -An -tu1 -j65 -N1 "$B" | tr -d ' '; }
+printf '\1' | dd of="$B" bs=1 seek=65 conv=notrunc status=none
+grep -qF "/boot is not mounted: it gets the file check of a start first" <<<"$(T2 1 --dry-run)" && [[ $(dirty) == 1 ]] ||
+  fail "systemd-boot: the plan does not name the file check, or a dry run made it"
+sleep 1   # kept systems are named by the second
+rc=0; out=$(at_terminal 'yes\n' "$TOOL" --device "$LOOP2" 1) || rc=$?
+[[ $rc == 0 && $out == *"Automatically removing dirty bit"* && $out == *"until then it is the way back"* ]] ||
+  fail "systemd-boot: a rollback at a terminal ($rc): $out"
+[[ $(dirty) == 0 && $(bkernel vmlinuz-linux-cachyos) == "kernel 6.18.1-1-cachyos" ]] ||
+  fail "systemd-boot: a rollback at a terminal: /boot is not snapshot 1's, or was not checked"
+pass "systemd-boot: at a terminal, a /boot that is not mounted gets the file check of a start before the rollback writes to it"
+
+# mounted somewhere, it is in use, and a check that repairs would do harm
+sleep 1   # kept systems are named by the second
+udisksctl mount --no-user-interaction -b "$BLOOP" >/dev/null || fail "could not mount the vfat image"
+rc=0; out=$(T2 undo --yes 2>&1) || rc=$?
+udisksctl unmount --no-user-interaction -b "$BLOOP" >/dev/null || fail "the vfat image is still in use"
+[[ $rc == 0 && $out != *"fsck.fat"* && $(bfiles) == "$want" ]] || fail "systemd-boot: an undo while /boot is mounted elsewhere ($rc): $out"
+fsck.fat -n "$B" >"$W/out" || fail "systemd-boot: the file check of /boot finds a fault: $(cat "$W/out")"
+pass "systemd-boot: a /boot that is mounted elsewhere is not repaired while it is in use"
 echo "all passed"

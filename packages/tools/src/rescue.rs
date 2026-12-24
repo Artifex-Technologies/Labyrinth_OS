@@ -16,8 +16,9 @@
 //! The boot loader's repair mounts the system with the boot partitions its /etc/fstab names (/boot, and the EFI partition at
 //! /boot/efi or /efi), then goes by how the system starts (`boot::Loader::of`). Every program of it runs inside the system
 //! (arch-chroot), so its own programs, settings and Secure Boot keys are used; the files the rescue writes itself are written
-//! whole (a temporary file beside the new one, flushed to the disk, then renamed). Both loaders are UEFI only, as Yggdrasil's
-//! installer (yggdrasil-install-system) installs them, and the stick itself starts only with Secure Boot off:
+//! whole (`fat::write`). A boot partition gets the file check of a start before it is mounted: the system on the disk may not have
+//! started since the power went, and what writes there needs a file system without a fault (boot/fat.rs). Both loaders are UEFI
+//! only, as Yggdrasil's installer (yggdrasil-install-system) installs them, and the stick itself starts only with Secure Boot off:
 //!
 //! - systemd-boot (a system with /etc/kernel/cmdline; Yggdrasil's docs/CONTRACTS.md, "systemd-boot installs"): `bootctl install`
 //!   when the EFI partition holds no other system; else systemd-boot's program copied there as bootctl copies it (the system's
@@ -25,7 +26,7 @@
 //!   which may be the other system's, with loader/entries.srel when it is missing. Then a check that the program there is the
 //!   system's (in a chroot bootctl may exit 0 having done nothing); the firmware's boot entry (efibootmgr) when it has none
 //!   that starts systemd-boot from this EFI partition, right after the program it names is in place, so that no later step's
-//!   failure keeps it from being written; loader.conf as the install leaves it (boot::write_loader_conf) when it is missing
+//!   failure keeps it from being written; loader.conf as the install leaves it (boot::loader_conf) when it is missing
 //!   or empty; `labyrinth-boot-keeper preset`, the preset of a kernel that has none; `depmod` for a kernel whose modules are
 //!   not listed (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the
 //!   version from it, from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, whose sbctl
@@ -41,7 +42,7 @@
 //! repair the system is looked at as after an update (`update_end::misses`): what it still misses is said, and not that it is
 //! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
-use crate::boot::{self, Loader};
+use crate::boot::{self, fat, Loader};
 use crate::hibernation::{self, Found, Looked};
 use crate::sbctl;
 use crate::sh::{self, Io};
@@ -331,7 +332,7 @@ pub enum Step {
     Write(String, String),
     /// the file (systemd-boot's program on the EFI partition) must be a copy of the second
     Same(String, String),
-    /// loader.conf (its path) as the install leaves it (boot::write_loader_conf)
+    /// loader.conf (its path) as the install leaves it (boot::loader_conf)
     LoaderConf(String),
     /// Each kernel copied to where its preset has mkinitcpio read the version from (`Sys::kernels`), when that copy is missing or
     /// is another kernel's: a rollback cut short leaves the newer kernel's there over the older modules. It fails when the modules
@@ -470,6 +471,8 @@ pub trait Sys {
     fn read(&mut self, argv: &[String]) -> (i32, String);
     /// a program that may change something, on the console (cryptsetup asks for the password there; the shell): its exit code
     fn run(&mut self, argv: &[String]) -> i32;
+    /// one whose work a Ctrl+C may not cut short, and which asks nothing (`sh::run_alone`)
+    fn run_alone(&mut self, argv: &[&str]) -> i32;
     /// labyrinth-rollback with these arguments (argv[0] its name), in this process: its exit code
     fn rollback(&mut self, argv: &[String]) -> i32;
     /// the person's answer after the prompt, without the blanks around it; None at the end of input or after Ctrl+C
@@ -497,6 +500,8 @@ pub trait Sys {
     fn kernels(&self, root: &str) -> Vec<Kernel>;
     /// what the system at ROOT misses to start by itself, in words (`update_end::misses`)
     fn misses(&self, root: &str) -> Vec<String>;
+    /// whether something has DEVICE to itself (`fat::in_use`)
+    fn in_use(&self, device: &str) -> bool;
     /// a file copied whole (its folder made when missing)
     fn copy(&mut self, from: &str, to: &str) -> Result<(), String>;
     /// a file's date is now
@@ -505,7 +510,7 @@ pub trait Sys {
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// two files that are there and the same
     fn same(&self, a: &str, b: &str) -> bool;
-    /// loader.conf of the system at ROOT written as the install leaves it (`boot::write_loader_conf`)
+    /// loader.conf of the system at ROOT written as the install leaves it (`boot::loader_conf`)
     fn loader_conf(&mut self, root: &str) -> Result<(), String>;
     /// whether the system on the btrfs DEV is hibernated (`hibernation::look`)
     fn hibernated(&mut self, dev: &str) -> Looked;
@@ -836,6 +841,20 @@ impl Session<'_> {
         if d.disk != t.disk {
             self.say(&format!("{} ({}) is on another disk, {}: the rescue leaves it alone", e.dir, d.name, d.disk));
             return Ok(false);
+        }
+        // the system may not have started since the power went, and only a start makes the file check (a person's own FAT partition is
+        // left as it is: nobody asked for a repair of that)
+        let boot = matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi");
+        if boot && d.fstype == "vfat" && !self.sys.in_use(&d.name) {
+            let sys = &mut *self.sys;
+            let sound = fat::repair(&d.name, &mut |argv| {
+                sys.say(&format!("  running: {}", argv.join(" ")));
+                sys.run_alone(argv)
+            });
+            self.check()?;
+            if !sound {
+                self.say(&format!("  the file check did not end well: files on {} may still be damaged", d.name));
+            }
         }
         let mut a = v(&["mount"]);
         if e.fstype != "auto" {
@@ -1185,6 +1204,8 @@ impl Session<'_> {
             match esp_on(&self.devs, &t.disk).and_then(|e| self.devs.iter().find(|d| d.name == e).cloned()) {
                 None => self.say("    (no EFI partition on this disk: the boot loader would not be repaired)"),
                 Some(e) => {
+                    self.show(&v(&["fsck.fat", "-a", &e.name]));
+                    self.say("    (three times at most, while it finds something; and a boot partition beside it)");
                     self.say("  On systemd-boot:");
                     self.show(&v(&["mount", &e.name, &format!("{ROOT}/boot")]));
                     self.say("    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)");
@@ -1231,7 +1252,9 @@ impl Session<'_> {
         self.show(&rollback_args(&dev, &["--yes", "N"]));
         self.say("A shell inside the installed system:");
         self.show(&root_mount(&dev));
-        self.say("    (and the system's other file systems on this disk, as its /etc/fstab names them)");
+        self.say(
+            "    (and the system's other file systems on this disk, as its /etc/fstab names them; a boot partition gets fsck.fat -a first)",
+        );
         self.show(&v(&["arch-chroot", ROOT]));
         self.show(&v(&["umount", "-R", ROOT]));
         self.say("At the end:");
@@ -1276,6 +1299,12 @@ pub fn session(sys: &mut dyn Sys, args: &[String]) -> i32 {
 
 struct Real;
 
+/// loader.conf of the system at ROOT: where it is, and what `boot::loader_conf` has in it.
+fn loader_conf(root: &str) -> Result<(String, String), String> {
+    let id = boot::os_id(root).map_err(|e| format!("loader.conf: the system's ID cannot be read: {e}"))?;
+    Ok((format!("{root}{}/loader/loader.conf", boot::esp(root)), boot::loader_conf(&id)))
+}
+
 impl Sys for Real {
     fn read(&mut self, argv: &[String]) -> (i32, String) {
         let (code, out) = sh::capture(argv, Io::Inherit);
@@ -1286,46 +1315,32 @@ impl Sys for Real {
         sh::run(argv, Io::Inherit, Io::Inherit)
     }
 
+    fn run_alone(&mut self, argv: &[&str]) -> i32 {
+        sh::run_alone(argv, Io::Inherit, Io::Inherit)
+    }
+
     fn rollback(&mut self, argv: &[String]) -> i32 {
         crate::rollback::main(argv)
     }
 
     fn line(&mut self, prompt: &str) -> Option<String> {
-        print!("{prompt}");
-        let _ = std::io::stdout().flush();
-        let mut got = vec![];
-        loop {
-            if sh::interrupted() {
-                println!();
-                return None;
-            }
-            let mut c = 0u8;
-            let n = unsafe { libc::read(0, (&mut c as *mut u8).cast(), 1) };
-            match n {
-                1 if c == b'\n' => break,
-                1 => got.push(c),
-                0 if got.is_empty() => {
-                    println!();
-                    return None;
-                }
-                0 => break,
-                _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
-                _ => {
-                    println!();
-                    return None;
-                }
-            }
+        // (never print!, which ends the program when the terminal is gone: what it mounted and opened would stay)
+        let mut out = std::io::stdout();
+        let _ = write!(out, "{prompt}").and_then(|()| out.flush());
+        let got = sh::answer();
+        if got.is_none() {
+            self.say("");
         }
-        Some(String::from_utf8_lossy(&got).trim().to_string())
+        got
     }
 
     fn say(&mut self, line: &str) {
-        println!("{line}");
+        let _ = writeln!(std::io::stdout(), "{line}");
     }
 
     fn warn(&mut self, line: &str) {
         let _ = std::io::stdout().flush();
-        eprintln!("{line}");
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
 
     fn is_root(&self) -> bool {
@@ -1345,7 +1360,8 @@ impl Sys for Real {
     }
 
     fn read_file(&self, p: &str) -> String {
-        fs::read_to_string(p).unwrap_or_default()
+        // (a comment of a person can be in another encoding)
+        String::from_utf8_lossy(&fs::read(p).unwrap_or_default()).into_owned()
     }
 
     fn names(&self, dir: &str) -> Vec<String> {
@@ -1388,7 +1404,11 @@ impl Sys for Real {
 
     fn misses(&self, root: &str) -> Vec<String> {
         // (the images were made just now, or an update's end has judged them)
-        update_end::misses(root, "")
+        update_end::misses(root, "", "")
+    }
+
+    fn in_use(&self, device: &str) -> bool {
+        fat::in_use(device)
     }
 
     fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
@@ -1401,8 +1421,7 @@ impl Sys for Real {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
-        let dir = std::path::Path::new(path).parent().map_or(".".into(), |d| d.to_string_lossy().into_owned());
-        sh::mkdir_p(&dir).and_then(|()| boot::write_synced(path, data, 0o644)).map_err(|e| format!("{path}: {e}"))
+        fat::write(&fat::Real, ROOT, path, data)
     }
 
     fn same(&self, a: &str, b: &str) -> bool {
@@ -1410,7 +1429,8 @@ impl Sys for Real {
     }
 
     fn loader_conf(&mut self, root: &str) -> Result<(), String> {
-        boot::write_loader_conf(root).map(|_| ()).map_err(|e| format!("loader.conf: {e}"))
+        let (path, text) = loader_conf(root)?;
+        self.write(&path, text.as_bytes())
     }
 
     fn hibernated(&mut self, dev: &str) -> Looked {
@@ -1500,6 +1520,8 @@ mod tests {
         discard_fails: bool,
         /// files that are not the same as the one they are compared with
         differ: Vec<String>,
+        /// devices that are mounted already
+        mounted: Vec<String>,
         /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
         log: Vec<String>,
         out: Vec<String>,
@@ -1553,6 +1575,12 @@ mod tests {
                 self.kernels.iter_mut().filter(|k| l.ends_with(&k.version)).for_each(|k| k.listed = true);
             }
             code
+        }
+
+        fn run_alone(&mut self, argv: &[&str]) -> i32 {
+            let l = argv.join(" ");
+            self.log.push(format!("alone: {l}"));
+            self.code(&l)
         }
 
         fn rollback(&mut self, argv: &[String]) -> i32 {
@@ -1647,6 +1675,10 @@ mod tests {
             self.touched.push(p.into());
         }
 
+        fn in_use(&self, device: &str) -> bool {
+            self.mounted.iter().any(|d| d == device)
+        }
+
         fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
             let l = format!("copy {from} {to}");
             self.log.push(l.clone());
@@ -1693,6 +1725,7 @@ mod tests {
     }
 
     const MNT: &str = "run: mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root";
+    const CHECK: &str = "alone: fsck.fat -a /dev/vda1";
     const ESP_MNT: &str = "run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/boot/efi";
     const INSTALL: &str =
         "run: arch-chroot /run/labyrinth-rescue/root grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Labyrinth --recheck";
@@ -1797,7 +1830,7 @@ mod tests {
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
                 &DIRS,
-                &[MNT, ESP_MNT, INSTALL, FALLBACK, MENU, UMNT_ESP, UMNT],
+                &[MNT, CHECK, ESP_MNT, INSTALL, FALLBACK, MENU, UMNT_ESP, UMNT],
                 &RMDIRS,
                 &[CLOSE],
             ])
@@ -1822,7 +1855,7 @@ mod tests {
         assert_eq!(go(&mut f, &[]), 0);
         let mnt = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
         let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
-        assert_eq!(f.acts(), seq(&[&[&list], &DIRS, &[&mnt, ESP_MNT, INSTALL, MENU, UMNT_ESP, UMNT], &RMDIRS]));
+        assert_eq!(f.acts(), seq(&[&[&list], &DIRS, &[&mnt, CHECK, ESP_MNT, INSTALL, MENU, UMNT_ESP, UMNT], &RMDIRS]));
         assert!(f.said("the EFI partition also holds Microsoft"));
         assert!(!f.said("Secure Boot keys"), "no keys, nothing to say");
     }
@@ -1932,7 +1965,7 @@ mod tests {
             seq(&[
                 &[OPEN, LIST],
                 &DIRS,
-                &[MNT, &home, &cache, &log, ESP_MNT, "run: arch-chroot /run/labyrinth-rescue/root"],
+                &[MNT, &home, &cache, &log, CHECK, ESP_MNT, "run: arch-chroot /run/labyrinth-rescue/root"],
                 &[UMNT_ESP, "run: umount -R /run/labyrinth-rescue/root/var/log", "run: umount -R /run/labyrinth-rescue/root/var/cache"],
                 &["run: umount -R /run/labyrinth-rescue/root/home", UMNT],
                 &RMDIRS,
@@ -1951,6 +1984,7 @@ mod tests {
             "    cryptsetup open /dev/vda2 labyrinth-root",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root list",
             "    mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root",
+            "    fsck.fat -a /dev/vda1",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run N",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --yes N",
             "    arch-chroot /run/labyrinth-rescue/root",
@@ -1962,6 +1996,7 @@ mod tests {
         assert!(!f.out.iter().any(|l| l.contains("Type yes or no")), "asks nothing");
         // the repair for each boot loader, exactly: each note once
         let at = |l: &str| f.out.iter().position(|o| o == l).unwrap();
+        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (three times at most, while it finds something; "));
         let inside = |c: &str| format!("    arch-chroot /run/labyrinth-rescue/root {c}");
         assert_eq!(
             f.out[at("  On systemd-boot:")..at("  On GRUB:")],
@@ -2077,7 +2112,7 @@ mod tests {
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
                 &DIRS,
-                &[MNT, BOOT_MNT, EFIBOOTMGR, BOOTCTL, ENTRY],
+                &[MNT, CHECK, BOOT_MNT, EFIBOOTMGR, BOOTCTL, ENTRY],
                 &["write /run/labyrinth-rescue/root/boot/loader/loader.conf", PRESET],
                 &["copy /run/labyrinth-rescue/root/usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz /run/labyrinth-rescue/root/boot/vmlinuz-linux-cachyos-lts"],
                 &[MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT],
@@ -2099,6 +2134,38 @@ mod tests {
         assert!(!f.said("GRUB") && !f.log.iter().any(|l| l.contains("grub")));
     }
 
+    /// The menu's settings as the install leaves them, where the system that is repaired has its EFI partition.
+    #[test]
+    fn the_menu_s_settings_go_to_the_efi_partition() {
+        let t = crate::testutil::TempDir::new();
+        let root = t.p("root");
+        assert!(loader_conf(&root).unwrap_err().starts_with("loader.conf: the system's ID cannot be read: "));
+        boot::test_system(&root, "labyrinth", &[]);
+        for (fstab, dir) in [(FSTAB_SD, "/boot"), (FSTAB_BESIDE, "/efi")] {
+            std::fs::write(format!("{root}/etc/fstab"), fstab).unwrap();
+            assert_eq!(loader_conf(&root), Ok((format!("{root}{dir}/loader/loader.conf"), boot::loader_conf("labyrinth"))));
+        }
+    }
+
+    /// The file check of a start repairs what it can, so it is not made while the file system is mounted. When it could not repair
+    /// something, the rescue goes on: what it writes there itself, and the keeper, looks first.
+    #[test]
+    fn a_boot_partition_gets_the_file_check_of_a_start_unless_it_is_mounted() {
+        for (mounted, code, checks) in [(true, 0, 0), (false, 0, 1), (false, 1, 3)] {
+            let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+            f.efibootmgr = listed("0a0b0c0d-01");
+            f.fail.push(("fsck.fat".into(), code));
+            f.mounted.extend(mounted.then(|| "/dev/vda1".to_string()));
+            assert_eq!(go(&mut f, &[]), 0);
+            let acts = f.acts();
+            let mount = acts.iter().position(|a| *a == BOOT_MNT).unwrap();
+            assert_eq!((acts.iter().filter(|a| **a == CHECK).count(), acts[mount - checks..mount] == vec![CHECK; checks]), (checks, true));
+            assert_eq!(f.out.iter().filter(|l| *l == "  running: fsck.fat -a /dev/vda1").count(), checks);
+            assert_eq!(f.said("the file check did not end well: files on /dev/vda1 may still be damaged"), code != 0);
+            assert!(f.said("systemd-boot is repaired"), "{:#?}", f.out);
+        }
+    }
+
     /// Beside Windows: the boot partition at /boot and Windows' EFI partition at /efi, which also holds Microsoft's folder, so
     /// systemd-boot's program is copied there (never bootctl, which would replace Windows' fallback copy); the firmware's entry
     /// for it on this EFI partition is there already; no keys, nothing signed.
@@ -2117,7 +2184,9 @@ mod tests {
                 &DIRS,
                 &[&format!("run: mount -o subvol=@ /dev/vda2 {r}")],
                 &[
+                    "alone: fsck.fat -a /dev/vda3",
                     &format!("run: mount -t vfat -o umask=0077 /dev/vda3 {r}/boot"),
+                    CHECK,
                     &format!("run: mount -t vfat -o umask=0077 /dev/vda1 {r}/efi")
                 ],
                 &[&format!("copy {r}/usr/lib/systemd/boot/efi/systemd-bootx64.efi {r}/efi/EFI/systemd/systemd-bootx64.efi")],
@@ -2474,7 +2543,7 @@ mod tests {
         let fstab = FSTAB_BESIDE.replace(" /efi ", " /efi/ ").replace(" /boot ", " /boot/ ");
         let mut f = sd(&[tree(&format!("{XBOOTLDR},{PLAIN}"))], &["yes", "no", "no", "no", "no"], &fstab);
         assert_eq!(go(&mut f, &[]), 0);
-        let mounts: Vec<&str> = f.acts().into_iter().filter(|a| a.contains("vfat")).collect();
+        let mounts: Vec<&str> = f.acts().into_iter().filter(|a| a.contains("mount -t vfat")).collect();
         assert_eq!(
             mounts,
             [
@@ -2491,7 +2560,7 @@ mod tests {
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "yes"]);
         f.ctrl_c_at = Some(INSTALL[5..].to_string());
         assert_eq!(go(&mut f, &[]), 130);
-        assert_eq!(f.acts(), seq(&[&[OPEN, LIST], &DIRS, &[MNT, ESP_MNT, INSTALL, UMNT_ESP, UMNT], &RMDIRS, &[CLOSE]]));
+        assert_eq!(f.acts(), seq(&[&[OPEN, LIST], &DIRS, &[MNT, CHECK, ESP_MNT, INSTALL, UMNT_ESP, UMNT], &RMDIRS, &[CLOSE]]));
 
         // Ctrl+C at a question: closed, 130
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "^C"]);
@@ -2514,7 +2583,7 @@ mod tests {
         // the end of input in the middle of the GRUB step's question: unmounted, closed, 1
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes"]);
         assert_eq!(go(&mut f, &[]), 1);
-        assert_eq!(f.acts(), seq(&[&[OPEN, LIST], &DIRS, &[MNT, ESP_MNT, UMNT_ESP, UMNT], &RMDIRS, &[CLOSE]]));
+        assert_eq!(f.acts(), seq(&[&[OPEN, LIST], &DIRS, &[MNT, CHECK, ESP_MNT, UMNT_ESP, UMNT], &RMDIRS, &[CLOSE]]));
 
         // a wrong password, tried again, then given up: nothing open
         let mut f = Fake::new(&[luks(false)], &["yes", "yes", "no"]);
@@ -2527,13 +2596,19 @@ mod tests {
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(f.acts(), [OPEN, LIST, CLOSE, "run: systemctl reboot"]);
 
+        // Ctrl+C while the file check of the boot partition runs, which it does not reach: that ends, and nothing comes after it
+        let mut f = sd(&[luks(false), luks(true)], &["yes", "yes"], FSTAB_SD);
+        f.ctrl_c_at = Some(CHECK["alone: ".len()..].to_string());
+        assert_eq!(go(&mut f, &[]), 130);
+        assert_eq!(f.acts(), seq(&[&[OPEN, LIST], &DIRS, &[MNT, CHECK, UMNT], &RMDIRS, &[CLOSE]]));
+
         // Ctrl+C while mkinitcpio runs on systemd-boot: nothing after it, unmounted, closed, 130
         let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes"], FSTAB_SD);
         f.ctrl_c_at = Some(MKINITCPIO[5..].to_string());
         assert_eq!(go(&mut f, &[]), 130);
         assert_eq!(
             f.acts(),
-            seq(&[&[OPEN, LIST], &DIRS, &[MNT, BOOT_MNT, BOOTCTL, ENTRY, PRESET, MKINITCPIO, UMNT_BOOT, UMNT], &RMDIRS, &[CLOSE]])
+            seq(&[&[OPEN, LIST], &DIRS, &[MNT, CHECK, BOOT_MNT, BOOTCTL, ENTRY, PRESET, MKINITCPIO, UMNT_BOOT, UMNT], &RMDIRS, &[CLOSE]])
         );
     }
 

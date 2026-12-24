@@ -129,8 +129,8 @@ These need root, a built ISO, a VM or real hardware:
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
      and again after `labyrinth-rollback undo`, `/boot/vmlinuz-<kernel>` is each time the running system's kernel, and `undo`
      brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,
-     `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. Deleting a kept
-     system as RESCUE.md says, then `labyrinth-boot-keeper sync`, removes its folder in `/boot/rollback`.
+     `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. After each of them
+     `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
   6. Hibernate, hold the space bar and start an older version: it says on the screen that the system is hibernated, and after
      ten seconds the computer restarts into the hibernated system. The same with the boot screen on (Settings > Appearance) and
      an older version from after the switch: install a package first, so that its `pre` snapshot has the boot screen.
@@ -222,8 +222,8 @@ These need root, a built ISO, a VM or real hardware:
      installed system again (`disk`, as before), and check that systemd-boot, the image and the desktop start and that
      `sbctl verify` (step 3's command for the layout) shows what step 3 lists, signed and unsigned.
   5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
-     snapshot's kernel and `sbctl verify` shows what step 3 lists and, in each folder the rollback kept in `/boot/rollback`,
-     the images signed and each `vmlinuz-*` unsigned.
+     snapshot's kernel and `sbctl verify` shows what step 3 lists. Then `labyrinth-rollback undo` from the stick, with the same
+     result for the system that it puts back.
 
 The encrypted-disk install with GRUB (Labyrinth OS 1.0 and 1.1) has been run on real hardware, beside Windows.
 

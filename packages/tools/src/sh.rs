@@ -78,9 +78,17 @@ pub fn run<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
 
 /// `run` in a process group of its own, so that what the terminal sends its foreground group (Ctrl+C, the SIGHUP of a closed
 /// terminal) never reaches it: for a step that must not be cut short once the program has caught those (`catch_signals`),
-/// because a program ended after its work was done (a subvolume made or deleted) would report a failure that is not one.
+/// because a program ended after its work was done (a subvolume made or deleted) would report a failure that is not one. The kernel
+/// stops one of another group that reads from the terminal, that changes it (the file check of FAT does so first), or that writes to
+/// it after `stty tostop`: so it gets no standard input, and the signal for the other two is ignored.
 pub fn run_alone<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
-    exit_code(command(argv).process_group(0).stdout(stdio(out)), err)
+    let mut c = command(argv);
+    let ignore = || {
+        unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+        Ok(())
+    };
+    unsafe { c.pre_exec(ignore) };
+    exit_code(c.process_group(0).stdin(Stdio::null()).stdout(stdio(out)), err)
 }
 
 /// `run`, and the program ends with us (`ends_with_us`).
@@ -328,6 +336,23 @@ pub fn interrupted() -> bool {
 /// One that came is answered: `interrupted` is false again.
 pub fn forget_interrupt() {
     STOP.store(false, AtomicOrdering::SeqCst);
+}
+
+/// What a person types at a question, up to Enter and without the blanks around it. None: the input has ended, or one of
+/// `catch_signals`' signals came. (Letter by letter: what comes after the line is for the next question.)
+pub fn answer() -> Option<String> {
+    let mut got = vec![];
+    while !interrupted() {
+        let mut c = 0u8;
+        match unsafe { libc::read(0, (&mut c as *mut u8).cast(), 1) } {
+            1 if c != b'\n' => got.push(c),
+            0 if got.is_empty() => return None,
+            0 | 1 => return Some(String::from_utf8_lossy(&got).trim().to_string()),
+            _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 // ---- tests of files, as [[ ]] does them
@@ -803,6 +828,105 @@ mod tests {
         let own = ["sh", "-c", r#"read -r pid comm state ppid pgrp rest </proc/$$/stat; [ "$pgrp" = "$$" ]"#];
         assert_eq!(run_alone(&own, Io::Null, Io::Null), 0);
         assert_ne!(run(&own, Io::Null, Io::Null), 0, "run keeps it in this program's group");
+    }
+
+    /// Run on its own (`a_step_run_alone_leaves_the_terminal_alone` starts it, in a session with a terminal).
+    #[test]
+    fn a_step_run_alone_at_a_terminal() {
+        if std::env::var_os("LABYRINTH_TEST_TERMINAL").is_some() {
+            assert!(quiet(&["stty", "-echo"]), "in the group that the terminal belongs to");
+            run_alone(&["stty", "echo"], Io::Null, Io::Null);
+            assert!(quiet(&["stty", "tostop"]));
+            assert_eq!(run_alone(&["sh", "-c", "echo >/dev/tty"], Io::Null, Io::Null), 0);
+            assert_eq!(run_alone(&["cat"], Io::Null, Io::Null), 0, "nothing is typed for it");
+        }
+    }
+
+    /// The file check of FAT sets the terminal before anything else. The kernel stops a program of another group that does that, one that
+    /// reads from the terminal, and one that writes to it after `stty tostop`, and then nobody lets it go on.
+    #[test]
+    fn a_step_run_alone_leaves_the_terminal_alone() {
+        use std::os::fd::FromRawFd;
+        let (mut ours, mut theirs, none) = (0, 0, std::ptr::null_mut::<libc::c_void>());
+        if unsafe { libc::openpty(&mut ours, &mut theirs, none.cast(), none.cast(), none.cast()) } != 0 {
+            println!("skipped: no terminal can be made here");
+            return;
+        }
+        let (_ours, theirs) = unsafe { (fs::File::from_raw_fd(ours), fs::File::from_raw_fd(theirs)) };
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "sh::tests::a_step_run_alone_at_a_terminal", "--test-threads=1"]).env("LABYRINTH_TEST_TERMINAL", "1");
+        c.stdin(theirs).stdout(Stdio::null()).stderr(Stdio::null());
+        let own_session = || match unsafe { (libc::setsid(), libc::ioctl(0, libc::TIOCSCTTY, 0)) } {
+            (-1, _) | (_, -1) => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        };
+        let mut c = unsafe { c.pre_exec(own_session) }.spawn().unwrap();
+        let mut tries = 0..1000;
+        let ended = loop {
+            match c.try_wait().unwrap() {
+                None if tries.next().is_some() => std::thread::sleep(std::time::Duration::from_millis(20)),
+                ended => break ended,
+            }
+        };
+        // (the end of a session ends what is stopped in it)
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(ended.is_some_and(|end| end.success()), "{ended:?}");
+    }
+
+    /// Run on its own (`a_question_ends_at_a_signal_and_at_the_end_of_the_input` starts it): asks until nothing is answered.
+    #[test]
+    fn questions_and_their_answers() {
+        if std::env::var_os("LABYRINTH_TEST_ANSWER").is_none() {
+            return;
+        }
+        catch_signals();
+        eprintln!("{}", unsafe { libc::gettid() });
+        while let Some(text) = answer() {
+            eprintln!("<{text}>");
+        }
+        eprintln!("no answer, {}", interrupted());
+    }
+
+    #[test]
+    fn a_question_ends_at_a_signal_and_at_the_end_of_the_input() {
+        use std::io::{BufRead, BufReader};
+        for (typed, signal, said) in [
+            (" yes \n\nno", None, vec!["<yes>", "<>", "<no>", "no answer, false"]),
+            ("yes\n", Some(libc::SIGINT), vec!["<yes>", "no answer, true"]),
+            ("yes\n", Some(libc::SIGHUP), vec!["<yes>", "no answer, true"]),
+        ] {
+            let mut asks = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sh::tests::questions_and_their_answers", "--nocapture", "--test-threads=1"])
+                .env("LABYRINTH_TEST_ANSWER", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = asks.stdin.take();
+            input.as_mut().unwrap().write_all(typed.as_bytes()).unwrap();
+            let mut lines = BufReader::new(asks.stderr.take().unwrap()).lines().map(Result::unwrap);
+            // (a program's only thread asks, and in a test it is another one)
+            let asking: i32 = lines.next().unwrap().parse().unwrap();
+            let mut got = vec![];
+            if let Some(signal) = signal {
+                got.extend(lines.next());
+                // (again, for one that comes right before it reads)
+                for _ in 0..500 {
+                    unsafe { libc::syscall(libc::SYS_tgkill, asks.id() as i32, asking, signal) };
+                    if asks.try_wait().unwrap().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                assert!(asks.try_wait().unwrap().is_some(), "it still asks, and only the end of the input will end it");
+            }
+            drop(input);
+            got.extend(lines);
+            assert_eq!(got, said);
+            assert!(asks.wait().unwrap().success());
+        }
     }
 
     /// Run on its own (`a_program_not_started_is_said_even_where_standard_error_fails` starts it, with standard error on

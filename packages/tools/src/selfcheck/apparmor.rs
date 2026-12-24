@@ -18,8 +18,8 @@
 //! nothing, when the line is not one it can read for certain or already names another list of security modules.
 
 use super::Status;
-use crate::boot::{self, Loader};
-use crate::sh;
+use crate::boot::{self, at, Loader};
+use crate::{rollback, sh};
 
 /// A line of grub.cfg that starts a menu entry (`^[[:space:]]*menuentry `).
 fn menuentry(line: &[u8]) -> bool {
@@ -252,8 +252,12 @@ fn still_off(root: &str) -> Result<(), String> {
 /// The fix on systemd-boot: [`APPARMOR_WORD`] in /etc/cmdline.d/[`DROP_IN`] unless the line mkinitcpio merges
 /// (`boot::cmdline`) has it already, then `mkinitcpio -P`, after which every preset's UKI must carry the whole line. The same
 /// refusals as GRUB's for apparmor=0 and another lsm= list. Once the drop-in is written it stays, also when the build fails:
-/// the word is what the system is to have, and the next build that succeeds puts it into the images.
+/// the word is what the system is to have, and the next build that succeeds puts it into the images. While a rollback waits for the
+/// restart, /boot is the next system's, and nothing is built.
 fn fix_drop_in(root: &str, run: Run) -> Result<String, String> {
+    if let Some(why) = rollback::restart_first(&at(root, rollback::PENDING)) {
+        return Err(format!("{why}; nothing changed"));
+    }
     let line = boot::cmdline(root).map_err(|e| format!("the kernel's command line cannot be read ({e}); nothing changed"))?;
     let words: Vec<&str> = line.split_whitespace().collect();
     if words.contains(&"apparmor=0") {
@@ -748,6 +752,15 @@ mod tests {
         let mut ran = vec![];
         assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err().contains("journalctl -k -g apparmor"));
         assert!(ran.is_empty());
+        // a rollback waits for the restart: what is on /boot is the next system's
+        let d = sd_system(SD_LINE);
+        let r = root(&d);
+        std::fs::create_dir_all(d.p("run")).unwrap();
+        std::fs::write(d.p("run/labyrinth-rollback-pending"), "the rollback to snapshot 7\n").unwrap();
+        let why = "restart first: the rollback to snapshot 7 waits for the restart, and start-up images built now would take the place \
+                   of the next system's; nothing changed";
+        assert_eq!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err(), why);
+        assert!(ran.is_empty() && !sh::exists(&d.p("etc/cmdline.d")));
     }
 
     /// A build that fails, or exits 0 and leaves the UKIs as they were: an error that says what is left to do; the drop-in

@@ -2,7 +2,8 @@
 //! journal. What a cut leaves there was tried write by write (docs/HARDENING.md, "A power cut while /boot is written to"):
 //!
 //! - A file renamed over another one can leave the name with neither of them. Two names that are exchanged always have the old
-//!   file and the new one. So a new file is made under a hidden name, and then the two names are exchanged (`Sound::swap`).
+//!   file and the new one. So a new file is made under a hidden name (`Sound::beside`), and then the two names are exchanged
+//!   (`Sound::take`).
 //! - Between the two halves of an exchange both names lead to the same content. The file check at the next start empties the one
 //!   that comes second in the folder. So the hidden name stands behind the other one, and a file that shares its content is not
 //!   deleted: that would take it from the other name too (`Sound::remove`).
@@ -231,6 +232,44 @@ pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>,
     Err(wrong)
 }
 
+/// Whether something has the block DEVICE to itself, as a file system that is mounted has it, also one that is mounted elsewhere or
+/// that a `umount -l` has taken out of sight. A file check that repairs may not run then, so what cannot be told counts as in use.
+pub fn in_use(device: &str) -> bool {
+    // (without O_CREAT it asks for that)
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_EXCL).open(device).is_err()
+}
+
+/// The file check of the FAT file system on DEVICE as a start makes it: it repairs what it can, and asks nothing. RUN runs it: its exit
+/// code. Once it has repaired something it can find more, and it ends with 0 when it found nothing: whether it came to that.
+pub fn repair(device: &str, run: &mut dyn FnMut(&[&str]) -> i32) -> bool {
+    (0..3).any(|_| run(&["fsck.fat", "-a", device]) == 0)
+}
+
+/// The small file PATH of the system at ROOT with this content, and its folder when that is missing: on the partitions that
+/// systemd-boot and its images are on as `Sound::put` does it, elsewhere as `write_synced`.
+pub fn write(disk: &dyn Disk, root: &str, path: &str, data: &[u8]) -> Result<(), String> {
+    let (folder, wrong) = (parent(path), |e: io::Error| format!("{path}: {e}"));
+    let holds = |dir: &&str| path.starts_with(&format!("{}/", at(root, dir))) && disk.mounted(root, &at(root, dir)).is_some();
+    let Some(dir) = ["/efi", super::BOOT].into_iter().find(holds) else {
+        return sh::mkdir_p(folder).and_then(|()| super::write_synced(path, data, 0o644)).map_err(wrong);
+    };
+    let sound = sound(disk, root, dir)?;
+    for name in sound.left(folder) {
+        sound.remove(&name, &[]).map_err(wrong)?;
+    }
+    sound.settle().and_then(|()| sound.folder(folder)).map_err(wrong)?;
+    sound.put(path, data)
+}
+
+/// A new file on the disk that waits for its place (`Sound::beside`): under the hidden name MADE, behind DEST.
+#[derive(Debug)]
+pub struct Beside {
+    made: String,
+    dest: String,
+    /// there was no DEST: until `Sound::take` it is a file without content
+    new: bool,
+}
+
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or(".", |(dir, _)| dir)
 }
@@ -320,17 +359,88 @@ impl Sound<'_> {
         Err(io::Error::other(format!("no place for {path} in {MOST} tries")))
     }
 
-    /// The file DEST gets the content of MADE, which is on the disk and stands behind it, and MADE that of DEST; and that is on the disk
-    /// too. Err: both are what they were.
-    fn swap(&self, made: &str, dest: &str) -> io::Result<()> {
-        if self.fat && self.place(made)? <= self.place(dest)? {
-            return Err(io::Error::other(format!("{made} does not stand behind it")));
+    /// The new file for DEST, with what WRITE writes, made beside it and on the disk. DEST stays as it is, or is without content when
+    /// there was none.
+    pub fn beside(&self, dest: &str, write: &dyn Fn(&mut fs::File) -> Result<(), String>) -> Result<Beside, String> {
+        let wrong = |e: io::Error| format!("{dest}: {e}");
+        self.holds(dest).and_then(|()| self.clear(dest)).map_err(wrong)?;
+        // (an exchange takes two names)
+        let new = !sh::exists(dest);
+        if new {
+            self.name(dest, None, &empty).map_err(wrong)?;
         }
-        self.settle()?;
-        self.disk.exchange(made, dest)?;
-        self.settle().inspect_err(|_| {
-            let _ = self.disk.exchange(made, dest);
-        })
+        let file = Beside { made: hidden(dest), dest: dest.into(), new };
+        let made = (|| {
+            self.name(&file.made, Some(dest), &empty).map_err(wrong)?;
+            write(&mut fs::OpenOptions::new().write(true).open(&file.made).map_err(wrong)?)?;
+            self.disk.flushed(&file.made).map_err(wrong)
+        })();
+        if made.is_err() {
+            self.leave(std::slice::from_ref(&file));
+        }
+        made.map(|()| file)
+    }
+
+    /// FILES are not wanted any more: they go, and what they stand beside stays.
+    pub fn leave(&self, files: &[Beside]) {
+        for f in files {
+            let _ = self.remove(&f.made, &[]);
+            // (another program can have written one there since)
+            if f.new && !sh::non_empty(&f.dest) {
+                let _ = self.remove(&f.dest, &[]);
+            }
+        }
+        let _ = self.settle();
+    }
+
+    /// Each of FILES gets to its place, and the old one goes. A power cut leaves each place with its whole old or whole new file. Err:
+    /// why not, and whether each has its old one again.
+    pub fn take(&self, files: &[Beside]) -> Result<(), (String, bool)> {
+        let mut done = 0;
+        let taken = (|| {
+            for f in files {
+                let wrong = |e: io::Error| format!("{}: {e}", f.dest);
+                let places = (self.place(&f.made).map_err(wrong)?, self.place(&f.dest).map_err(wrong)?);
+                if self.fat && !matches!(places, (Some(made), Some(dest)) if made > dest) {
+                    return Err(format!("{}: another program writes to {} too", f.dest, parent(&f.dest)));
+                }
+            }
+            let settled = || self.settle().map_err(|e| format!("{} cannot be written to: {e}", self.dir));
+            settled()?;
+            for f in files {
+                self.disk.exchange(&f.made, &f.dest).map_err(|e| format!("{}: {e}", f.dest))?;
+                done += 1;
+            }
+            settled()
+        })();
+        let Err(mut why) = taken else {
+            // (an old one that cannot be deleted only takes room, until the next one is made)
+            for f in files {
+                let _ = self.remove(&f.made, &[]);
+            }
+            let _ = self.settle();
+            return Ok(());
+        };
+        let mut back = true;
+        for f in files[..done].iter().rev() {
+            if let Err(e) = self.disk.exchange(&f.made, &f.dest) {
+                why += &format!("; and {} could not get its old file back: {e}", f.dest);
+                back = false;
+            }
+        }
+        // nothing is deleted while the disk may still have an exchange that was taken back
+        if back {
+            match if done > 0 { self.settle() } else { Ok(()) } {
+                Ok(()) => self.leave(files),
+                Err(e) => {
+                    why += &format!(
+                        "; and the disk may have some of the new files ({e}): when this computer does not start, labyrinth-rescue on the \
+                         USB stick makes the right ones"
+                    )
+                }
+            }
+        }
+        Err((why, back))
     }
 
     /// The folder PATH, and those on the way to it. Each is on the disk before anything goes into it: the disk may get the name of a
@@ -374,15 +484,31 @@ impl Sound<'_> {
         }
         if gone {
             self.settle()?;
-            // An open folder keeps its cluster. So its name is gone from the disk before that is free: a name that leads to a free one
-            // takes the file check up to three starts.
-            let open = fs::File::open(dir)?;
-            fs::remove_dir(dir)?;
-            self.settle()?;
-            drop(open);
-            self.settle()?;
+            // (a name that leads to a free cluster takes the file check up to three starts)
+            self.names_first(&[dir.into()], &|| fs::remove_dir(dir))?;
         }
         Ok(gone)
+    }
+
+    /// Deletes the files PATHS, which a start finds by their names alone: after a power cut each one is whole or gone, and none is cut
+    /// short.
+    pub fn retire(&self, paths: &[String]) -> io::Result<()> {
+        // (one that cannot be deleted does not keep the others, and another program can have deleted one)
+        let gone = |path: &String| match self.remove(path, &[]) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        self.names_first(paths, &|| paths.iter().map(gone).fold(Ok(()), io::Result::and))
+    }
+
+    /// Deletes PATHS with DELETE. What is open keeps its clusters, so the names are gone from the disk before those are free.
+    fn names_first(&self, paths: &[String], delete: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+        let open: Vec<_> = paths.iter().filter_map(|path| fs::File::open(path).ok()).collect();
+        let done = delete();
+        self.settle()?;
+        drop(open);
+        self.settle()?;
+        done
     }
 
     /// All that was written and deleted so far, on the disk.
@@ -404,30 +530,7 @@ impl Sound<'_> {
     /// The file DEST anew, with what WRITE writes. DEST is the old file or the whole new one, whenever the power goes; one that was
     /// not there yet is without content until then.
     pub fn make(&self, dest: &str, write: &dyn Fn(&mut fs::File) -> Result<(), String>) -> Result<(), String> {
-        let wrong = |e: io::Error| format!("{dest}: {e}");
-        self.holds(dest).and_then(|()| self.clear(dest)).map_err(wrong)?;
-        // (an exchange takes two names)
-        let new = !sh::exists(dest);
-        if new {
-            self.name(dest, None, &empty).map_err(wrong)?;
-        }
-        let made = hidden(dest);
-        let done = (|| {
-            self.name(&made, Some(dest), &empty).map_err(wrong)?;
-            write(&mut fs::OpenOptions::new().write(true).open(&made).map_err(wrong)?)?;
-            self.disk.flushed(&made).and_then(|()| self.swap(&made, dest)).map_err(wrong)
-        })();
-        // Nothing is deleted while the disk may still have an exchange that was taken back. When the new file is in its place, an old
-        // one that cannot be deleted only takes room, until the next one is made.
-        let settled = if done.is_err() { self.settle() } else { Ok(()) };
-        let _ = settled.and_then(|()| {
-            let _ = self.remove(&made, &[]);
-            if done.is_err() && new {
-                let _ = self.remove(dest, &[]);
-            }
-            self.settle()
-        });
-        done
+        self.take(&[self.beside(dest, write)?]).map_err(|(why, _)| why)
     }
 
     /// The small file DEST with this content, as `make` does it.
@@ -510,12 +613,21 @@ pub mod tests {
         pub asked: RefCell<Vec<String>>,
         /// what fails from now on: the first letters of what is asked
         pub fails: Cell<&'static str>,
+        /// how many of these go well first, and whether only the next one fails
+        pub spared: Cell<usize>,
+        pub once: Cell<bool>,
         /// it is mounted, and it is FAT
         pub mounted: Option<bool>,
         /// the end of the folder that cannot be read
         pub unread: Option<&'static str>,
         /// looks at the files each time that all of them are on the disk
         pub watch: RefCell<Box<dyn Fn()>>,
+    }
+
+    impl Default for Fat {
+        fn default() -> Fat {
+            Fat::new()
+        }
     }
 
     impl Fat {
@@ -530,6 +642,8 @@ pub mod tests {
                 finds: Default::default(),
                 asked: Default::default(),
                 fails: Cell::new("-"),
+                spared: Cell::new(0),
+                once: Cell::new(false),
                 mounted: Some(true),
                 unread: None,
                 watch: RefCell::new(Box::new(|| ())),
@@ -537,7 +651,10 @@ pub mod tests {
         }
 
         fn ask(&self, what: String) -> io::Result<()> {
-            let fails = what.starts_with(self.fails.get());
+            let fails = what.starts_with(self.fails.get()) && self.spared.replace(self.spared.get().saturating_sub(1)) == 0;
+            if fails && self.once.get() {
+                self.fails.set("-");
+            }
             self.asked.borrow_mut().push(what);
             if fails {
                 Err(io::Error::from_raw_os_error(libc::EIO))
@@ -547,11 +664,19 @@ pub mod tests {
         }
 
         /// The files NAMES made in DIR, one after the other, each with its name as its content.
-        fn makes(&self, dir: &str, names: &[&str]) {
+        pub fn makes(&self, dir: &str, names: &[&str]) {
             for n in names {
                 fs::write(format!("{dir}/{n}"), n).unwrap();
                 self.names(dir).unwrap();
             }
+        }
+
+        /// The disk has the folders DIRS as they are now.
+        pub fn has(&self, dirs: &[String]) {
+            for dir in dirs {
+                self.names(dir).unwrap();
+            }
+            self.settle("").unwrap();
         }
 
         /// The file A has the content of B from now on, as a power cut leaves them.
@@ -798,6 +923,20 @@ pub mod tests {
     }
 
     #[test]
+    fn what_cannot_be_told_counts_as_mounted() {
+        let d = TempDir::new();
+        assert!(in_use(&d.p("none")) && in_use(""));
+        fs::write(d.p("image"), "").unwrap();
+        assert!(!in_use(&d.p("image")));
+        // (a container may have no disk of its own)
+        let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let disks = mounts.lines().filter_map(|l| l.split(' ').nth(2)).filter(|n| !n.starts_with("0:")).map(|n| format!("/dev/block/{n}"));
+        for disk in disks.filter(|disk| sh::is_block(disk)) {
+            assert!(in_use(&disk), "{disk}");
+        }
+    }
+
+    #[test]
     fn nothing_is_written_outside_of_the_file_system_that_was_checked() {
         let (d, f) = (TempDir::new(), Fat::new());
         for p in ["boot", "boot-other"] {
@@ -947,11 +1086,8 @@ pub mod tests {
         *f.watch.borrow_mut() = {
             let (dir, seen) = (d.p("rollback/12"), Cell::new(0));
             Box::new(move || {
-                let gone = |e: io::Result<fs::DirEntry>| {
-                    fs::read_link(e.unwrap().path()).is_ok_and(|p| p.to_string_lossy() == format!("{dir} (deleted)"))
-                };
-                let open = fs::read_dir("/proc/thread-self/fd").unwrap().any(gone);
-                assert_eq!((there(&dir).ok(), open), [(Some(vec![]), false), (None, true), (None, false)][seen.get()]);
+                let now = (there(&dir).ok(), still_open(&dir));
+                assert_eq!(now, [(Some(vec![]), false), (None, true), (None, false)][seen.get()]);
                 seen.set(seen.get() + 1);
             })
         };
@@ -963,85 +1099,214 @@ pub mod tests {
         assert!(s.folder(&d.p("other")).is_err());
     }
 
+    /// Whether this program still has the file or folder PATH open, which is deleted.
+    fn still_open(path: &str) -> bool {
+        let gone = |e: io::Result<fs::DirEntry>| {
+            fs::read_link(e.unwrap().path()).is_ok_and(|p| p.to_string_lossy() == format!("{path} (deleted)"))
+        };
+        fs::read_dir("/proc/thread-self/fd").unwrap().any(gone)
+    }
+
+    #[test]
+    fn a_file_that_a_start_finds_by_its_name_loses_that_first() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let dir = boot(&d);
+        let s = sound(&f, &dir, "").unwrap();
+        let two = [d.p("one.efi"), d.p("two.efi")];
+        f.makes(&dir, &["one.efi", "two.efi"]);
+        f.said();
+        *f.watch.borrow_mut() = {
+            let (two, seen) = (two.clone(), Cell::new(0));
+            Box::new(move || {
+                let now = two.each_ref().map(|p| (sh::exists(p), still_open(p)));
+                assert_eq!(now, [[(false, true); 2], [(false, false); 2]][seen.get()]);
+                seen.set(seen.get() + 1);
+            })
+        };
+        s.retire(&two).unwrap();
+        assert_eq!(f.said(), "settle, settle");
+        *f.watch.borrow_mut() = Box::new(|| ());
+        // one that another program has deleted meanwhile, or that cannot be deleted, does not keep the others
+        f.makes(&dir, &["two.efi"]);
+        s.retire(&two).unwrap();
+        assert_eq!((f.said().as_str(), sh::exists(&two[1])), ("settle, settle", false));
+        f.makes(&dir, &["two.efi"]);
+        fs::create_dir(&two[0]).unwrap();
+        assert!(s.retire(&two).is_err());
+        assert_eq!((f.said().as_str(), sh::exists(&two[1])), ("settle, settle", false));
+    }
+
+    /// The first run can leave something that the next one finds.
+    #[test]
+    fn the_file_check_that_repairs_runs_until_it_finds_nothing() {
+        let runs = |ends: &[i32]| {
+            let mut asked = vec![];
+            repair("/dev/sdx1", &mut |argv| {
+                assert_eq!(argv, ["fsck.fat", "-a", "/dev/sdx1"]);
+                asked.push(ends[asked.len()]);
+                *asked.last().unwrap()
+            });
+            asked.len()
+        };
+        assert_eq!([runs(&[0]), runs(&[1, 0]), runs(&[1, 1, 0]), runs(&[1, 1, 1]), runs(&[127, 0])], [1, 2, 3, 3, 2]);
+    }
+
+    /// A new file for DEST with this TEXT, beside it.
+    fn new(s: &Sound, dest: &str, text: &str) -> Beside {
+        s.beside(dest, &|f| f.write_all(text.as_bytes()).map_err(|e| e.to_string())).unwrap()
+    }
+
     #[test]
     fn a_new_file_takes_the_place_of_the_old_one_by_an_exchange() {
         let (d, f) = (TempDir::new(), Fat::new());
         let (dir, main) = (boot(&d), d.p("main.efi"));
         f.makes(&dir, &["main.efi"]);
         let s = sound(&f, &dir, "").unwrap();
-        let new = |text: &str| {
-            let made = hidden(&main);
-            s.name(&made, Some(&main), &empty).unwrap();
-            fs::write(&made, text).unwrap();
-            made
-        };
         f.said();
-        let made = new("second");
-        s.swap(&made, &main).unwrap();
-        assert_eq!((read(&main), read(&made)), ("second".into(), "main.efi".into()));
-        assert_eq!(f.said(), "settle, exchange main.efi, settle");
-        // it fails, or cannot be put on the disk: the old one is where it was, and the new one is hidden
-        let made = new("third");
-        for fails in ["exchange", "settle"] {
-            f.fails.set(fails);
-            assert!(s.swap(&made, &main).is_err());
-            assert_eq!((read(&main), read(&made)), ("second".into(), "third".into()), "{fails}");
-        }
+        let second = new(&s, &main, "second");
+        assert_eq!((read(&main), read(&second.made), f.said().as_str()), ("main.efi".into(), "second".into(), "read back"));
+        s.take(&[second]).unwrap();
+        assert_eq!((read(&main), there(&dir).unwrap()), ("second".into(), vec!["main.efi".to_string()]));
+        assert_eq!(f.said(), "settle, exchange main.efi, settle, settle", "the old one goes when the new one is there on the disk");
+        // it is not wanted, or cannot be exchanged: the old one stays, and nothing else
+        s.leave(&[new(&s, &main, "third")]);
+        let third = new(&s, &main, "third");
+        f.fails.set("exchange");
+        assert_eq!(s.take(&[third]), Err((format!("{main}: Input/output error (os error 5)"), true)));
+        assert_eq!((read(&main), there(&dir).unwrap()), ("second".into(), vec!["main.efi".to_string()]));
         f.fails.set("-");
-        // in front of it, or without it: nothing is exchanged (FAT finds a name in any case of its letters)
-        f.said();
-        for (a, b) in [(&main, &made), (&main, &d.p("MAIN.EFI")), (&d.p("none"), &main)] {
-            assert!(s.swap(a, b).is_err(), "{a} {b}");
+        // another program has made the old one anew meanwhile, behind the new one, or has deleted it: nothing is exchanged
+        for again in [true, false] {
+            f.makes(&dir, &["in-front"]);
+            let third = new(&s, &main, "third");
+            fs::remove_file(&main).unwrap();
+            f.names(&dir).unwrap();
+            if again {
+                fs::remove_file(d.p("in-front")).unwrap();
+                f.makes(&dir, &["a-name-that-fills-the-gap-in-front", "main.efi"]);
+            }
+            f.said();
+            let (why, back) = s.take(&[third]).unwrap_err();
+            assert!(why.contains("another program writes to ") && back, "{why}");
+            assert_eq!((f.said().as_str(), sh::exists(&main)), ("settle", again));
+            f.makes(&dir, &["main.efi"]);
         }
-        assert_eq!((f.said().as_str(), read(&main)), ("", "second".into()));
         // on another kind of file system the order means nothing
         let other = Fat { mounted: Some(false), ..Fat::new() };
-        sound(&other, &dir, "").unwrap().swap(&main, &made).unwrap();
-        assert_eq!((read(&main), read(&made)), ("third".into(), "second".into()));
+        sound(&other, &dir, "").unwrap().put(&main, b"fourth").unwrap();
+        assert_eq!(read(&main), "fourth");
+    }
+
+    #[test]
+    fn several_files_get_to_their_places_together_or_not_at_all() {
+        let names = ["main.efi", "lts.efi", "vmlinuz"];
+        let (d, f) = (TempDir::new(), Fat::new());
+        let dir = boot(&d);
+        f.makes(&dir, &["main.efi", "vmlinuz"]);
+        let s = sound(&f, &dir, "").unwrap();
+        let three = |text: &str| -> Vec<Beside> { names.iter().map(|n| new(&s, &d.p(n), text)).collect() };
+        let texts = || names.map(|n| fs::read_to_string(d.p(n)).ok());
+        let before = [Some("main.efi".to_string()), None, Some("vmlinuz".into())];
+        let without = |fails: &'static str, spared: usize, once: bool| {
+            let files = three("new");
+            f.said();
+            f.fails.set(fails);
+            f.spared.set(spared);
+            f.once.set(once);
+            let end = s.take(&files).unwrap_err();
+            f.fails.set("-");
+            f.spared.set(0);
+            (end, f.said())
+        };
+        // the second one cannot get there: the first one's old file comes back, and nothing is left of the new ones
+        let ((why, back), said) = without("exchange", 1, true);
+        assert!(why.starts_with(&d.p("lts.efi: ")) && back, "{why}");
+        assert_eq!(said, "settle, exchange main.efi, exchange lts.efi, exchange main.efi, settle, settle");
+        assert_eq!((texts(), there(&dir).unwrap()), (before.clone(), vec!["main.efi".to_string(), "vmlinuz".into()]));
+        // the disk takes nothing any more once all are there: the last one goes back first. It may have the exchanges and not that they were
+        // taken back; the new files are the ones that count there then, so all stay
+        let ((why, back), said) = without("settle", 1, false);
+        assert!(why.contains(" cannot be written to: ") && back, "{why}");
+        let there_and_back =
+            "exchange main.efi, exchange lts.efi, exchange vmlinuz, settle, exchange vmlinuz, exchange lts.efi, exchange main.efi";
+        assert_eq!(said, format!("settle, {there_and_back}, settle"));
+        assert_eq!((texts(), there(&dir).unwrap().len()), ([before[0].clone(), Some(String::new()), before[2].clone()], 6));
+        // (the next ones take the place of what is left)
+        s.leave(&three("other"));
+        assert_eq!(there(&dir).unwrap(), ["lts.efi", "main.efi", "vmlinuz"]);
+        // and one that cannot come back is named; its old file is still there
+        let ((why, back), _) = without("exchange", 2, false);
+        assert!(!back, "{why}");
+        assert!(
+            why.starts_with(&d.p("vmlinuz: ")) && names[..2].iter().all(|n| why.contains(&format!("; and {} could not", d.p(n)))),
+            "{why}"
+        );
+        assert_eq!(texts(), [Some("new".to_string()), Some("new".into()), before[2].clone()]);
+        assert!(there(&dir).unwrap().iter().any(|n| staged_for(n) == Some("main.efi") && read(&d.p(n)) == "main.efi"));
+        // all of them; what was left goes first
+        s.take(&three("last")).unwrap();
+        assert_eq!((texts(), there(&dir).unwrap().len()), ([(); 3].map(|()| Some("last".to_string())), 3));
+        assert_eq!([f.unseen.take(), f.torn.take(), f.twice.take()].concat(), Vec::<String>::new());
+    }
+
+    /// The power goes between two exchanges, or in one of them: each place has its whole old or its whole new file, and the next run
+    /// takes no other one's content away.
+    #[test]
+    fn a_cut_between_two_exchanges_leaves_whole_files() {
+        let names = ["main.efi", "vmlinuz"];
+        for (done, half) in [(0, false), (0, true), (1, false), (1, true), (2, false)] {
+            let (d, f) = (TempDir::new(), Fat::new());
+            let dir = boot(&d);
+            f.makes(&dir, &names);
+            let s = sound(&f, &dir, "").unwrap();
+            let files: Vec<Beside> = names.iter().map(|n| new(&s, &d.p(n), "new")).collect();
+            for file in &files[..done] {
+                f.exchange(&file.made, &file.dest).unwrap();
+            }
+            if half {
+                // both names lead to the new file; the file check of a start empties the hidden one, which comes second
+                f.shares(&files[done].dest, &files[done].made);
+            }
+            let s = sound(&f, &dir, "").unwrap();
+            for (n, name) in names.iter().enumerate() {
+                assert_eq!(read(&d.p(name)), if n < done { "new" } else { *name }, "{done} {half}");
+                let hidden = files[n].made.clone();
+                let shares = half && n == done;
+                assert_eq!(s.remove(&hidden, &[]).unwrap(), !shares, "{done} {half} {name}");
+            }
+        }
     }
 
     #[test]
     fn a_flush_that_fails_after_the_exchange_is_taken_back() {
-        // the disk takes everything until the exchange, and nothing afterwards
-        struct Late(Fat);
-        impl Disk for Late {
-            fn mounted(&self, root: &str, dir: &str) -> Option<(String, bool)> {
-                self.0.mounted(root, dir)
-            }
-            fn check(&self, device: &str) -> (i32, String) {
-                self.0.check(device)
-            }
-            fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>> {
-                self.0.names(dir)
-            }
-            fn length(&self, dir: &str) -> io::Result<u64> {
-                self.0.length(dir)
-            }
-            fn begins(&self, path: &str) -> io::Result<u32> {
-                self.0.begins(path)
-            }
-            fn exchange(&self, a: &str, b: &str) -> io::Result<()> {
-                let done = self.0.exchange(a, b);
-                self.0.fails.set("settle");
-                done
-            }
-            fn settle(&self, dir: &str) -> io::Result<()> {
-                self.0.settle(dir)
-            }
-            fn wait(&self, time: Duration) {
-                self.0.wait(time)
-            }
-        }
-        let (d, f) = (TempDir::new(), Late(Fat::new()));
+        let (d, f) = (TempDir::new(), Fat::new());
         let (dir, main) = (boot(&d), d.p("main.efi"));
-        f.0.makes(&dir, &["main.efi"]);
+        f.makes(&dir, &["main.efi"]);
         let s = sound(&f, &dir, "").unwrap();
-        f.0.said();
-        assert!(s.put(&main, b"new").is_err());
+        f.said();
+        // the disk takes everything until the exchange, and nothing afterwards
+        f.fails.set("settle");
+        f.spared.set(1);
+        assert!(s.put(&main, b"new").unwrap_err().contains("the disk may have some of the new files"));
         assert_eq!(read(&main), "main.efi");
         // the disk may have the exchange and not that it was taken back: then the new file is the main one there, and it stays
         assert_eq!(there(&dir).unwrap().len(), 2);
-        assert_eq!(f.0.said(), "settle, exchange main.efi, settle, exchange main.efi, settle");
+        assert_eq!(f.said(), "read back, settle, exchange main.efi, settle, exchange main.efi, settle");
+        // it has that too when only the one after the exchange failed
+        f.once.set(true);
+        f.spared.set(1);
+        let why = s.put(&main, b"new").unwrap_err();
+        assert!(why.contains("cannot be written to") && !why.contains("the disk may have"), "{why}");
+        // and none when nothing was exchanged
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, main) = (boot(&d), d.p("main.efi"));
+        f.makes(&dir, &["main.efi"]);
+        let s = sound(&f, &dir, "").unwrap();
+        f.fails.set("settle");
+        let why = s.put(&main, b"new").unwrap_err();
+        assert!(why.contains("cannot be written to") && !why.contains("the disk may have"), "{why}");
+        assert_eq!((read(&main).as_str(), there(&dir).unwrap().len()), ("main.efi", 1));
+        assert_eq!((read(&main), there(&dir).unwrap()), ("main.efi".into(), vec!["main.efi".to_string()]));
     }
 
     #[test]
@@ -1090,6 +1355,11 @@ pub mod tests {
                 assert_eq!((read(&main), there(&dir).unwrap()), ("image".into(), all.clone()), "{dest} {fails}");
             }
         }
+        // but for a new one that another program has written there meanwhile
+        let ours = s.beside(&d.p("second.efi"), &|f| f.write_all(b"image").map_err(|e| e.to_string())).unwrap();
+        fs::write(d.p("second.efi"), "theirs").unwrap();
+        s.leave(&[ours]);
+        assert_eq!((read(&d.p("second.efi")), there(&dir).unwrap().len()), ("theirs".into(), all.len() + 1));
         assert_eq!(f.torn.take(), Vec::<String>::new());
     }
 
@@ -1118,6 +1388,61 @@ pub mod tests {
             f.makes(&dir, &(0..n).map(|i| format!("A{i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
             sound(&f, &dir, "").unwrap().put(&d.p(dest), b"new").unwrap();
             assert_eq!([f.unseen.take(), f.torn.take(), f.twice.take()].concat(), Vec::<String>::new(), "{dest} beside {n}");
+        }
+    }
+
+    #[test]
+    fn a_name_of_any_length_gets_its_place() {
+        for n in 1..=60 {
+            let (d, f) = (TempDir::new(), Fat::new());
+            let (dir, name) = (boot(&d), "n".repeat(n));
+            f.makes(&dir, &["the-first-one-of-them-all.conf", &name, "the-last-one-of-them-all.conf"]);
+            sound(&f, &dir, "").unwrap().put(&d.p(&name), b"new").unwrap();
+            assert_eq!([f.unseen.take(), f.torn.take(), f.twice.take()].concat(), Vec::<String>::new(), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_found_in_other_capitals_too() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let dir = boot(&d);
+        f.makes(&dir, &["SPARE.EFI"]);
+        assert!(sound(&f, &dir, "").unwrap().place(&d.p("spare.efi")).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_small_file_is_written_as_the_file_system_of_its_folder_needs_it() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (root, conf) = (d.p(""), d.p("boot/loader/loader.conf"));
+        fs::create_dir_all(d.p("boot/loader")).unwrap();
+        // a run left that which was cut short
+        for p in ["FILL0000.TMP", ".loader.conf.12345678"] {
+            fs::write(d.p(&format!("boot/loader/{p}")), "").unwrap();
+        }
+        f.has(&[d.p("boot/loader")]);
+        write(&f, &root, &conf, b"timeout 2\n").unwrap();
+        assert_eq!((read(&conf), there(&d.p("boot/loader")).unwrap()), ("timeout 2\n".into(), vec!["loader.conf".to_string()]));
+        assert_eq!(f.twice.take(), Vec::<String>::new());
+        assert!(f.said().ends_with("read back, settle, exchange loader.conf, settle, settle"));
+        // the EFI partition beside a boot partition
+        fs::create_dir_all(d.p("efi/loader")).unwrap();
+        fs::write(d.p("efi/loader/loader.conf"), "").unwrap();
+        write(&f, &root, &d.p("efi/loader/loader.conf"), b"timeout 2\n").unwrap();
+        assert!(f.said().ends_with("read back, settle, exchange loader.conf, settle, settle"));
+        // in a folder that is not there yet
+        let program = d.p("boot/EFI/systemd/systemd-bootx64.efi");
+        write(&f, &root, &program, b"program").unwrap();
+        assert_eq!((read(&program), f.twice.take()), ("program".into(), vec![]));
+        // a boot partition with a fault is left alone
+        *f.finds.borrow_mut() = vec!["/EFI: a fault"; 3];
+        assert!(write(&f, &root, &program, b"other").unwrap_err().contains("finds a fault"));
+        assert_eq!(read(&program), "program");
+        // in the system itself, and where nothing is mounted, no order of the names matters
+        f.said();
+        let none = Fat { mounted: None, ..Fat::new() };
+        for (disk, path) in [(&f, "etc/labyrinth/x"), (&none, "efi/EFI/x")] {
+            write(disk, &root, &d.p(path), b"text").unwrap();
+            assert_eq!((read(&d.p(path)), disk.said().as_str()), ("text".into(), ""));
         }
     }
 

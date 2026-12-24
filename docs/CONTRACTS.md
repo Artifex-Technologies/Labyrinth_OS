@@ -208,7 +208,8 @@ tell the other side.
   one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
   in `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay`, `uki` or `extra`
   line (read as systemd-boot reads them, names compared without case); it makes no folder there and looks into none. A folder
-  `/boot/rollback/<subvolume>/` goes once that subvolume is gone. A new file is made in the same folder under a hidden name,
+  `/boot/rollback/<subvolume>/`, which earlier versions of the rollback made, goes once that subvolume is gone.
+  A new file is made in the same folder under a hidden name,
   `.<file>.<8 hex digits>`, while files without content, `FILL<4 digits>.TMP`, may stand there for a moment, and nothing is
   changed on a `/boot` that `fsck.fat -n` finds damaged
   ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). A session
@@ -441,7 +442,7 @@ tell the other side.
     `/boot/loader/loader.conf`, or `/efi/loader/loader.conf` beside a boot partition) anew: the installer's
     `default <id>-*.efi` narrowed to `default labyrinth-linux-cachyos.efi`, `timeout menu-hidden` in place of its `timeout 2`,
     and `editor no`; `labyrinth-rescue` writes the same three lines when the file is missing or empty
-    (`boot::write_loader_conf`, one function for both).
+    (`boot::loader_conf`, one text for both).
   - **The command line's drop-ins** in `/etc/cmdline.d`, each read by mkinitcpio after `/etc/kernel/cmdline`:
     `labyrinth-usb.conf` (`usbcore.autosuspend=-1`) and `labyrinth-resume.conf` (`resume=`, the device of the line's
     `root=`, and `resume_offset=` for the swap file, which it also adds to `/etc/fstab`; without that file, on an unencrypted system, `resume=` for the swap
@@ -474,21 +475,29 @@ tell the other side.
   - **sd-volatile.** `/etc/mkinitcpio.conf.d/labyrinth-snapshot-volatile.conf` (from `labyrinth-system-files`) adds the
     `sd-volatile` hook, after the others, to an image whose `HOOKS` has `systemd`, and leaves every other image as it is; it
     never sets `HOOKS` anew, so `systemd` and `sd-encrypt` stay, as Yggdrasil's contract asks of the OS's drop-ins.
-  - **A rollback's boot files.** `labyrinth-rollback` (and its `undo`) writes, for each kernel of the system that starts next,
-    `/boot/EFI/Linux/<id>-<pkgbase>.efi`, built from that system's own files and signed inside it with `sbctl sign -o` when it
-    has sbctl's keys (when the start-up image of the kernel that starts by itself lacks what a start needs, as the update's note
-    has it, nothing is changed; another kernel whose image does gets no unified image, and so no entry in the menu),
-    and, where that is the copy that its preset names, `/boot/vmlinuz-<pkgbase>` from its
-    `/usr/lib/modules/<version>/vmlinuz`. Every `<id>-*.efi` in `/boot/EFI/Linux` and every `/boot/vmlinuz-*` that was there
-    moves to `/boot/rollback/<subvolume>/`, named after the subvolume set aside
-    (`@broken-DATE`, or `@rolled-back-DATE` after an undo); an undo puts that folder's images back (one that is not signed,
-    on a system with sbctl's keys, or whose `.uname` is not the kernel version the system holds, is built again). They are
-    all made while the system that starts next still has a name of its own (`@labyrinth-rollback-next`, the copy of the
-    snapshot; on an undo its `@broken-DATE`), with `/boot` locked as the keeper locks it, and put in place only after the
-    subvolumes are renamed and the btrfs written out. The keeper removes such a folder once its subvolume is gone.
-  - **The wait for the restart.** After a rollback or an undo on the running system, `/run/labyrinth-rollback-pending` says
-    which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper hold`) refuses every package
-    transaction, since the running system and the one that starts next share `/boot` until the restart.
+  - **A rollback's boot files.** `labyrinth-rollback` (and its `undo`) makes, for each kernel of the system that starts next,
+    `/boot/EFI/Linux/<id>-<pkgbase>.efi`, or the file in that folder that its preset names, built from that system's own files and
+    signed inside it with `sbctl sign -o` when it has sbctl's keys, and, where that is the copy that its preset names,
+    `/boot/vmlinuz-<pkgbase>` from its `/usr/lib/modules/<version>/vmlinuz`. Before anything changes it looks whether that
+    system has all of it: a kernel, for the one that starts by itself a whole program and a whole start-up image that has what
+    a start needs, as the update's note has it, a command line with `rootflags=subvol=`, a stub, its keys where Secure Boot is
+    on, and room on `/boot` for the new files beside the old ones. When something is missing it says what, and nothing is
+    changed. Another kernel that is not whole, or without such a start-up image, gets no unified image, and so no entry in the
+    menu. The new files get hidden names (`.<file>.<8 hex digits>`) first, while the system that starts next still has a name
+    of its own (`@labyrinth-rollback-next`, the copy of the snapshot; on an undo its `@broken-DATE`), with `/boot` locked as
+    the keeper locks it. Once the two systems have changed places and the btrfs is written out, each new file changes places
+    with the old one of its name, and the old ones go, with those of kernels that only the system set aside has. Any other
+    file in `/boot/EFI/Linux` stays, also one called `<id>-*.efi` that is no kernel's of that system. Nothing on `/boot` is
+    kept for the system set aside: an undo makes its files again. An undo that is refused names the folder
+    `/boot/rollback/<subvolume>/` when an earlier version of the rollback has left that system's boot files there.
+  - **The wait for the restart.** After a rollback or an undo on the running system, when it starts through systemd-boot,
+    `/run/labyrinth-rollback-pending` says which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper
+    hold`) refuses every package transaction, since the running system and the one that starts next share `/boot` until the
+    restart, and `labyrinth-install-bootfinish hibernation` and `labyrinth-selfcheck --fix-apparmor`, which build the start-up
+    images again, refuse as well. A program that writes boot files has to look for it first. It is there from before the two systems
+    change places, so that no package transaction comes in between, and a rollback that finds one at work then changes nothing.
+    A run that fails takes the mark away, but not when the systems could not be put back or `/boot` has part of the new files:
+    then something else than the system that runs may start next. An undo that puts back the system that runs takes it away too.
 - **Who uses it:** Yggdrasil's installer (its `loader.conf`, which the finishing step writes anew with the menu hidden and
   one default; the presets and hooks it checks before the first build) and Settings > Restore (which tells how to start an
   older version and how to keep it).

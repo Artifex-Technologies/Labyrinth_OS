@@ -94,26 +94,33 @@ looked at what was left:
   before is then taken for names. The file check at the next start goes by them, and so it can cut a file off that is whole, even
   one that the system starts with.
 
-So `labyrinth-boot-keeper` writes the older versions in the boot menu like this (`packages/tools/src/boot/fat.rs`):
+So `labyrinth-boot-keeper` writes the older versions in the boot menu like this, and `labyrinth-rollback` and
+`labyrinth-rescue` their files on `/boot` (`packages/tools/src/boot/fat.rs`):
 
 1. The file check has to find the file system sound (`fsck.fat -n`, which changes nothing). While another program writes, it finds
    faults that are none, so it is asked up to three times, a second apart. With a fault that stays nothing is written or deleted.
    The keeper says which one it is, and `labyrinth-boot-keeper --help` how it is repaired. What the check at a start leaves as it
    is, and what is about no file (the label, for one), does not count.
 2. The new file is made beside the old one under a hidden name, written to the disk and read back from there. An image that has to
-   be signed is made and signed in `/var/cache/labyrinth-boot` first, and only the signed one is copied to `/boot`.
+   be signed is made and signed in `/var/cache/labyrinth-boot` first (by the rollback in memory), and only the signed one is copied
+   to `/boot`.
 3. Each new name goes where all of its entries lie in one sector, which a disk writes whole or not at all. The kernel puts a name
    into the first gap that is long enough. So files without content (`FILL0000.TMP` and so on) fill the gaps before that place,
    and go again right after. A sector that is full is on the disk before the next one gets a name.
 4. The two names are exchanged. All that was written before is on the disk by then, and the exchange itself is before anything
    else happens. The hidden name stands behind the other one in the folder, so the file check would empty the hidden one.
-5. The old file is deleted, but no file whose content another name leads to as well.
+5. The old file is deleted, but no file whose content another name leads to as well. The image of a kernel that only the system
+   set aside has goes too. The start menu finds it by its name, so that is off the disk before its content is: a power cut
+   leaves it whole or not there, and never cut short.
 6. All images are in one folder, `/boot/snapshots`, which the first run makes: that is at the end of the installation, when a
    power cut costs nothing but another try. A new folder stands behind everything else that is in `/boot`, because the file check
    leaves a content that two names lead to with the first of them. About 30 of the keeper's names fit into a folder before it gets
-   longer, more than it ever has there. A folder is deleted only when the system is gone whose boot files a rollback has kept in
-   it. Its name is off the disk then before its place is free, or the file check would need up to three starts to repair what a
-   cut leaves.
+   longer, more than it ever has there. A folder is deleted only when the system is gone whose boot files an earlier version
+   of the rollback has kept in it. Its name is off the disk then before its place is free, or the file check would need up to
+   three starts to repair what a cut leaves.
+7. A rollback has several files to replace. It makes all of them first, then exchanges one after the other, and deletes the old
+   ones when the last one is in its place. The two systems change places by an exchange as well, so there is a whole one called
+   `@` at every moment.
 
 The next run takes away what one that was cut short has left: hidden files, `FILL0000.TMP` and its like, and the pieces of files
 that the check at a start saves as `/boot/FSCK0000.REC` and so on, each of which can be as large as an image. The pieces go only
@@ -201,12 +208,15 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   then, and the last word of a kind counts. Only `noresume` cannot be taken back.
 - A power cut can still leave a system that does not start by itself, because these do not write to `/boot`
   [as above](#a-power-cut-while-boot-is-written-to):
-  - mkinitcpio writes the system's own images straight over the old ones, and `labyrinth-rollback` and `labyrinth-rescue` move
-    files by renames. The older versions in the boot menu start all the same.
+  - mkinitcpio writes the system's own images straight over the old ones. The older versions in the boot menu start all the same.
   - systemd replaces systemd-boot by a rename, at the first start after an update of it. A cut there can take the menu away, with
     the older versions in it.
 
   The rescue on the USB stick repairs both ([RESCUE.md](RESCUE.md)).
+- A rollback and its undo exchange two systems on one partition and their boot files on another. No disk does both at once, so a
+  power cut in the second or so between them leaves the one system with the kernel of the other. Its modules are not those of that
+  kernel then, and many devices do not work, or it does not start. The rescue makes the boot files of the system that starts again; after a
+  rollback, `labyrinth-rollback undo` can put the other system back instead.
 - A power cut in the few milliseconds in which a folder on `/boot` is made or gets longer can cost a file that is whole: an older
   version's image, or one that the system starts with, which the rescue makes again. After the installation the keeper makes
   no folder, unless somebody has deleted `/boot/snapshots`, and `/boot/loader/entries` gets longer only with many entries that
