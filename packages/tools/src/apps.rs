@@ -206,6 +206,15 @@ pub fn gui_sudo() -> Option<String> {
     }
 }
 
+/// What pacman is told besides when it runs without a terminal: from Agora nobody can answer it, and it takes that for a no.
+fn no_questions() -> Vec<String> {
+    if gui_sudo().is_some() {
+        s(&["--noconfirm"])
+    } else {
+        vec![]
+    }
+}
+
 /// makepkg from Agora: no questions, and Agora's password box instead of sudo (a makepkg.conf in the build's folder).
 pub fn makepkg_gui_args(tmp: &str) -> R<Vec<String>> {
     let s = match gui_sudo() {
@@ -299,7 +308,6 @@ pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_re
     }
     // what is built from the AUR is built against the system as it is now, and yay knows no package without the lists
     if !repo.is_empty() || (fresh && !aur.is_empty()) {
-        let quiet = if gui_sudo().is_some() { s(&["--noconfirm"]) } else { vec![] };
         let (desc, verb) = if repo.is_empty() {
             ("fetch the package lists and update the system with pacman".into(), "-Syu")
         } else if fresh {
@@ -308,7 +316,7 @@ pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_re
             (format!("install {} package(s) with pacman", repo.len()), "-S")
         };
         let mut cmd = s(&["pacman", verb, "--needed"]);
-        cmd.extend(quiet);
+        cmd.extend(no_questions());
         cmd.extend(repo.iter().cloned());
         steps.push((desc, sudo(cmd), None));
     }
@@ -470,6 +478,7 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: 
     }
     if !pk.is_empty() {
         let mut cmd = s(&["pacman", "-Rs"]);
+        cmd.extend(no_questions());
         cmd.extend(pk.iter().cloned());
         steps.push((format!("remove {} package(s) and their unneeded dependencies", pk.len()), sudo(cmd), None));
     }

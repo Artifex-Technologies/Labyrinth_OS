@@ -303,6 +303,31 @@ fn an_install_asks_the_password_box_for_pacman_and_one_setup_only() {
 }
 
 #[test]
+fn a_removal_from_agora_leaves_pacman_nothing_to_ask() {
+    // SAFETY: geteuid has no preconditions
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: as root nothing goes through a password box (CI's container)");
+        return;
+    }
+    let mut w = world(&["obsidian"], true);
+    let bin = w.env.iter().find(|(k, _)| k == "PATH").unwrap().1.clone();
+    let calls = format!("{bin}/../calls");
+    // pacman's own rule: without --noconfirm it asks, and an input that is closed says no
+    let does = format!(
+        "printf '%s\n' \"$*\" >> {calls}\ncase \" $* \" in *' --noconfirm '*) exit 0 ;; esac\n\
+         printf ':: Do you want to remove these packages? [Y/n] '; read -r a || exit 1"
+    );
+    let agora = stub(&bin, "agora-sudo", &does);
+    stub(&bin, "sudo", &does);
+    // from a terminal pacman asks, as it always does
+    assert_ne!(run_apps(&w, &["remove", "obsidian"]).0, 0);
+    w.env.push(("AGORA_SUDO".into(), agora));
+    let (rc, out, e) = run_apps(&w, &["remove", "obsidian"]);
+    assert_eq!(rc, 0, "{out}{e}");
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "pacman -Rs obsidian\npacman -Rs --noconfirm obsidian\n");
+}
+
+#[test]
 fn without_pacman_it_explains_instead_of_crashing() {
     let w = world(&[], false);
     let (rc, _, e1) = run_apps(&w, &["install", "obsidian"]);
