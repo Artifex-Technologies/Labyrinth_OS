@@ -455,7 +455,9 @@ fn close(root: &str, end: End) {
     if end == End::Whole {
         // What it wrote is on the disk before nothing there says any more that it was under way. A power cut leaves empty files else.
         for path in ["/", "/boot"].map(|p| at(root, p)) {
-            if let Err(e) = boot::sync_fs(&path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            // (a person can have /boot mounted read-only: then nothing was written there)
+            let nothing = |e: &io::Error| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EROFS));
+            if let Some(e) = boot::sync_fs(&path).err().filter(|e| !nothing(e)) {
                 eprintln!("{PROG}: {path}: {e}"); // (the next start judges it)
                 return;
             }
@@ -533,7 +535,7 @@ fn by_hand(repair: bool) -> i32 {
          labyrinth-rescue, on the USB stick, puts it back to how it was before the update"
             .into()
     } else if set_aside() {
-        "a rollback has set this system aside: please restart (labyrinth-rollback undo keeps it instead)".into()
+        "a rollback has set this system aside: please restart (labyrinth-rollback undo keeps it instead, if it can still start)".into()
     } else {
         String::new()
     };

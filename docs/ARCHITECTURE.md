@@ -72,9 +72,9 @@ modules would not match. `labyrinth-boot-keeper` gives the two newest snapshots 
 menu, with a unified kernel image per kernel built from the snapshot's own kernel, start-up image and command line, signed
 with the system's keys. Such an older version starts read-only, with what it changes in memory only, so trying one changes
 nothing in the system (home folders, `/var/log` and `/var/cache` are the real ones). `labyrinth-rollback` makes a snapshot
-the system: it gives the system that starts next its own boot files while that system still has a name of its own, then
-renames the subvolumes and puts the files in place, and keeps the replaced ones in `/boot/rollback` until the system they
-belong to is deleted ([RESCUE.md](RESCUE.md)); package installs and updates wait for the restart. A snapshot leaves the `/swap`
+the system: it makes the boot files of the system that starts next from that system's own kernels while it still has a name of
+its own, then the two systems change places, and then the boot files. Its `undo` does the same the other way
+([RESCUE.md](RESCUE.md)). Package installs and updates wait for the restart. A snapshot leaves the `/swap`
 subvolume out, so a rollback moves it into the system it puts back, as it does the snapshot collection; the swap file keeps
 its place on the disk, and so its resume offset. When the swap file was made anew after that snapshot, the offset on the older
 command line does not fit any more: `labyrinth-install-bootfinish hibernation` writes it again.

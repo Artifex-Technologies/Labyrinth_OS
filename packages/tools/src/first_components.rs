@@ -292,8 +292,13 @@ pub fn set_up(path: &str, ids: &[String], user: &str) {
 pub fn let_go_of(lock: &str) {
     let Ok(file) = fs::metadata(lock) else { return };
     let mut processes = fs::read_dir("/proc").into_iter().flatten().flatten();
-    if !processes.any(|p| holds(&p.path(), &file, 0)) && fs::remove_file(lock).is_ok() {
-        println!("removed {lock}, which a pacman that was ended left behind");
+    let held = processes.any(|p| holds(&p.path(), &file, 0));
+    // (another pacman can have taken the lock since, when the one before it has ended)
+    let same = fs::metadata(lock).is_ok_and(|now| (now.dev(), now.ino()) == (file.dev(), file.ino()));
+    if !held && same && fs::remove_file(lock).is_ok() {
+        // (a rollback goes on when its terminal is gone)
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "removed {lock}, which a pacman that was ended left behind");
     }
 }
 

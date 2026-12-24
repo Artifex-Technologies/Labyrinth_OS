@@ -26,7 +26,7 @@
 //! that setting is off or such a folder was removed by hand. Files under /boot/snapshots that no entry names (by any of its
 //! file lines) go too. A file is built only when /boot keeps room afterwards for one more of the system's own UKIs and a fifth
 //! (`boot::reserve`), so that the next kernel update still fits.
-//! A folder /boot/rollback/<name> (a rollback keeps the files it replaced there) goes
+//! A folder /boot/rollback/<name> (rollbacks of an earlier version kept the files they replaced there) goes
 //! once the subvolume of that name is gone, before that room is reckoned; when it is too little, the keeper says how much
 //! such folders still hold.
 //!
@@ -237,7 +237,7 @@ pub fn entry_text(id: &str, n: u64, base: &str, title: &str) -> String {
 
 /// The values of an entry's KEY lines (`key value`), read as systemd-boot reads them (`line_get_key_value` of its efi-string.c): a
 /// line ends at either of the two line breaks, and quotes around a value go.
-fn entry_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+pub fn entry_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
     const BLANK: [char; 2] = [' ', '\t'];
     text.split(['\n', '\r']).filter_map(move |l| {
         let v = l.trim_matches(BLANK).strip_prefix(key)?.strip_prefix(BLANK)?.trim_start_matches(BLANK);
@@ -439,7 +439,8 @@ impl Keeper<'_> {
             return self.say(format!("/boot cannot be written to: {e}"));
         }
         self.unnamed(sound, &images);
-        for dir in [boot::BOOT, "/boot/loader", ENTRIES, FILES] {
+        // (a rollback and the rescue write to the folders in EFI)
+        for dir in [boot::BOOT, "/boot/EFI", "/boot/EFI/BOOT", "/boot/EFI/systemd", "/boot/EFI/Linux", "/boot/loader", ENTRIES, FILES] {
             for path in sound.left(&self.p(dir)) {
                 let _ = sound.remove(&path, &images);
             }
@@ -820,9 +821,32 @@ fn chosen(var: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
     CHOSEN.into_iter().filter_map(|name| Some(efi_string(&var(name)?)?.to_ascii_lowercase())).collect()
 }
 
-/// The same from the firmware of the computer whose system is at ROOT.
-pub fn chosen_at(root: &str) -> Vec<String> {
-    chosen(&|name| fs::read(at(root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok())
+/// The systemd-boot variable NAME from the firmware of the computer whose system is at ROOT.
+fn variable(root: &str, name: &str) -> Option<Vec<u8>> {
+    fs::read(at(root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok()
+}
+
+/// The entries of `CHOSEN` from the firmware of the computer whose system is at ROOT.
+fn chosen_at(root: &str) -> Vec<String> {
+    chosen(&|name| variable(root, name))
+}
+
+/// What systemd-boot starts by itself on the computer whose system is at ROOT, where its loader.conf has the text CONF: names of entries
+/// or patterns, in small letters. It takes the first one that fits an entry which is there.
+pub fn starts_first(root: &str, conf: &str) -> Vec<String> {
+    let chosen = |name: &str| efi_string(&variable(root, name)?);
+    let order = [
+        chosen("LoaderEntryPreferred"),
+        boot::loader_value(conf, "preferred"),
+        chosen("LoaderEntryDefault"),
+        boot::loader_value(conf, "default"),
+    ];
+    let named =
+        order
+            .into_iter()
+            .flatten()
+            .filter_map(|e| if e.eq_ignore_ascii_case("@saved") { chosen("LoaderEntryLastBooted") } else { Some(e) });
+    named.map(|e| e.to_ascii_lowercase()).collect()
 }
 
 /// Whether the next start could be something else than the system with this ID: an older version again, which the guard would

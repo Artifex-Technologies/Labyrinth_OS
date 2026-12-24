@@ -30,6 +30,7 @@ use crate::unfinished::{self, Unfinished};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
@@ -62,8 +63,6 @@ pub const BUSY: &str = "programs are being installed or updated right now: pleas
 const STOPPED: i32 = 130;
 /// How long mkinitcpio goes on by itself, in seconds, when pacman is killed.
 const ON: i64 = 300;
-/// Whether the firmware starts signed programs only: four bytes of attributes, then 1.
-const SECURE_BOOT: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
 /// How a transaction ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,24 +296,6 @@ pub fn all_listed(root: &str, version: &str) -> bool {
     kernels(root).iter().filter(|k| k.version == version).all(|k| listed(root, k))
 }
 
-/// What starts by itself at ROOT, by its file's name: a kernel's copy, or a unified image. None when that is not to be told.
-fn default_entry(root: &str) -> Option<String> {
-    let read = |path: &str| fs::read_to_string(at(root, path)).ok();
-    if Loader::of(root) == Loader::SystemdBoot {
-        // (where the partition is not mounted: as it is made)
-        let conf = read(&format!("{}/loader/loader.conf", boot::esp(root))).unwrap_or_else(|| boot::loader_conf(""));
-        // what a person chose in its menu comes first
-        let chosen = in_order(boot_keeper::chosen_at(root));
-        return match &chosen[..] {
-            [] => boot::loader_default(&conf),
-            [one] => Some(one.clone()),
-            _ => None,
-        };
-    }
-    let (words, first) = grub_entry(root);
-    words.first().filter(|_| first).map(|kernel| sh::base(kernel).to_string())
-}
-
 /// The first entry of GRUB's menu at ROOT: the kernel's file and then the words of the command line, and whether it is the one that
 /// starts by itself (a person can choose another one, with GRUB_DEFAULT).
 fn grub_entry(root: &str) -> (Vec<String>, bool) {
@@ -325,10 +306,33 @@ fn grub_entry(root: &str) -> (Vec<String>, bool) {
     (entry.split_whitespace().map(String::from).collect(), first)
 }
 
-/// The one of the KERNELS (package bases) at ROOT that starts by itself. None when that is not to be told.
-pub fn by_itself<'a>(root: &str, kernels: &[&'a str]) -> Option<&'a str> {
-    let entry = default_entry(root)?;
-    kernels.iter().find(|base| entry.trim_end_matches(".efi").ends_with(&format!("-{base}"))).copied()
+/// The one of the KERNELS (package bases) of the system at ROOT that starts by itself. None when that is not to be told. RUNNING: the
+/// root of the system that runs on the same computer. That one shows the firmware's variables, and it can have /boot mounted when the
+/// other one has not.
+pub fn by_itself<'a>(root: &str, running: &str, kernels: &[&'a str]) -> Option<&'a str> {
+    if Loader::of(root) == Loader::Grub {
+        let (words, first) = grub_entry(root);
+        let copy = sh::base(words.first().filter(|_| first)?);
+        return kernels.iter().find(|base| copy == format!("vmlinuz-{base}")).copied();
+    }
+    let id = boot::os_id(root).unwrap_or_default();
+    let conf = |root: &&str| fs::read(at(root, &format!("{}/loader/loader.conf", boot::esp(root)))).ok();
+    // (where nobody has the partition mounted: as it is made)
+    let conf = [root, running].iter().find_map(conf).map_or_else(|| boot::loader_conf(&id), |b| String::from_utf8_lossy(&b).into_owned());
+    // each kernel's entry has the name of its unified image
+    let uki = |base: &str| boot::Preset::of(root, &id, base).uki.unwrap_or_else(|| boot::main_uki(&id, base));
+    let entry = |base: &str| CString::new(sh::base(&uki(base)).to_ascii_lowercase()).unwrap_or_default();
+    let entries: Vec<(&str, CString)> = kernels.iter().map(|base| (*base, entry(base))).collect();
+    let fits = |pattern: &str| {
+        let pattern = CString::new(pattern).unwrap_or_default();
+        let fits = |entry: &CString| unsafe { libc::fnmatch(pattern.as_ptr(), entry.as_ptr(), 0) } == 0;
+        entries.iter().filter(|(_, entry)| fits(entry)).map(|(base, _)| *base).collect::<Vec<_>>()
+    };
+    // One that fits none of these is another system's, or that of a kernel which is not there any more.
+    match boot_keeper::starts_first(running, &conf).iter().map(|named| fits(named)).find(|fit| !fit.is_empty())?[..] {
+        [one] => Some(one),
+        _ => None,
+    }
 }
 
 /// What the bash SCRIPT prints with INPUT, line by line: mkinitcpio's settings and presets are pieces of bash, and it has bash read
@@ -358,7 +362,7 @@ done"#;
 
 /// The seconds since 1970 that pacman's log gives a LINE: `[2026-12-22T20:06:29-0700] ...`.
 fn stamp(line: &str) -> Option<i64> {
-    let text = std::ffi::CString::new(line.split_once(']')?.0).ok()?;
+    let text = CString::new(line.split_once(']')?.0).ok()?;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if unsafe { libc::strptime(text.as_ptr(), c"[%Y-%m-%dT%H:%M:%S%z".as_ptr(), &mut tm) }.is_null() {
         return None;
@@ -369,7 +373,7 @@ fn stamp(line: &str) -> Option<i64> {
 }
 
 /// The file that a PATH in a preset leads to, as mkinitcpio logs it (`realpath -qs`): `/boot//a.img` is `/boot/a.img`.
-fn plain(path: &str) -> String {
+pub fn plain(path: &str) -> String {
     let mut parts: Vec<&str> = vec![];
     for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
         if part == ".." {
@@ -497,9 +501,9 @@ fn boot_is_there(root: &str) -> bool {
 
 /// Everything an installed kernel at ROOT needs to start and that is not as it should be, by what pacman's LOG says of the images
 /// too. What mkinitcpio said of the kernel that runs before its START is history: it has started with that. (Not with an image that is
-/// not whole. The kernel has another one, and a person chose that in the boot menu.) Without a START it is another system: its presets
-/// are pieces of bash, and nothing in them runs here.
-fn unmade(root: &str, log: &str, start: Option<&Start>) -> Vec<Bad> {
+/// not whole. The kernel has another one, and a person chose that in the boot menu.) Without a START it is another system than the one
+/// that runs, at RUNNING: its presets are pieces of bash, and nothing in them runs here.
+fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>) -> Vec<Bad> {
     let mut out = vec![];
     let log = tail(log);
     let made = made(&log);
@@ -509,10 +513,10 @@ fn unmade(root: &str, log: &str, start: Option<&Start>) -> Vec<Bad> {
         let kernel = last_kernel(&log).unwrap_or_else(|| OURS.into());
         return vec![Bad { kernel, file: "/usr/lib/modules".into(), how: NO_KERNEL.into(), spare: false, now: false }];
     }
-    let first = by_itself(root, &kernels.iter().map(|k| k.base.as_str()).collect::<Vec<_>>());
+    let first = by_itself(root, running, &kernels.iter().map(|k| k.base.as_str()).collect::<Vec<_>>());
     let grub = Loader::of(root) == Loader::Grub;
     // (GRUB is told by itself what to start; and without keys here somebody else signs)
-    let signed_only = sh::is_dir(&at(root, crate::sbctl::KEYS)) && fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1));
+    let signed_only = sh::is_dir(&at(root, crate::sbctl::KEYS)) && boot::secure_boot(running);
     let line = if grub { grub_entry(root).0.join(" ") } else { boot::cmdline(root).unwrap_or_default() };
     let boot_is_there = boot_is_there(root);
     for k in &kernels {
@@ -634,14 +638,14 @@ fn unmade(root: &str, log: &str, start: Option<&Start>) -> Vec<Bad> {
     out
 }
 
-/// What the system at ROOT misses to start by itself, in words, before it starts next: it is not the one that runs, and pacman's LOG
-/// is not in it. What lies on a partition of its own that is not mounted there (a snapshot's /boot) is not looked at.
-pub fn misses(root: &str, log: &str) -> Vec<String> {
+/// What the system at ROOT misses to start by itself, in words, before it starts next: it is not the one that runs, at RUNNING, and
+/// pacman's LOG is not in it. What lies on a partition of its own that is not mounted there (a snapshot's /boot) is not looked at.
+pub fn misses(root: &str, running: &str, log: &str) -> Vec<String> {
     let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
     let mounts = boot::fstab_fields(&fstab).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/'))));
     let away: Vec<String> = mounts.filter(|m| m != "/" && boot::fat::Real.mounted(root, &at(root, m)).is_none()).collect();
     let elsewhere = |file: &str| away.iter().any(|m| format!("{file}/").starts_with(m.as_str()));
-    let bad = unmade(root, log, None);
+    let bad = unmade(root, running, log, None);
     bad.iter().filter(|b| !b.spare && !elsewhere(&b.file)).map(Bad::words).collect()
 }
 
@@ -745,7 +749,7 @@ pub fn look(root: &str, end: End, targets: &[String], path: Option<&str>) -> boo
     if let Err(e) = tidy(root) {
         say(&format!("{}: {e}", at(root, ASIDE)));
     }
-    let (mut bad, half) = (unmade(root, &at(root, LOG), Some(&Start::last())), half(root));
+    let (mut bad, half) = (unmade(root, root, &at(root, LOG), Some(&Start::last())), half(root));
     let mut left = left(root, path.unwrap_or_default());
     match end {
         End::Whole | End::Repaired => left.retain(|n| !targets.contains(n)),
@@ -829,7 +833,7 @@ pub struct Around<'a> {
 /// them as new ones, over the files that are there. `--overwrite` is for those files, and for one that a package had given up
 /// when the one that takes it had not come.
 pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
-    let kernels = || unmade(root, &at(root, LOG), Some(&Start::last())).into_iter().map(|b| b.kernel).collect::<Vec<_>>();
+    let kernels = || unmade(root, root, &at(root, LOG), Some(&Start::last())).into_iter().map(|b| b.kernel).collect::<Vec<_>>();
     // What an update made while /boot was not mounted lies in the folder below. The files on the partition are from before it, and can
     // look whole.
     let mut before = vec![];
@@ -995,11 +999,20 @@ mod tests {
             "ALL_kver=\"/boot/vmlinuz-%PKGBASE%\"\nPRESETS=('default')\ndefault_image=\"/boot/initramfs-%PKGBASE%.img\"\n",
         );
         put(&d, PRESET, TEXT);
-        for (file, text, time) in [(KERNEL, "kernel 7.3-1", 1010), (IMAGE, "an image", 1020), (SPARE, "an image", 1030)] {
-            put(&d, file, text);
+        copy(&d, KERNEL, "7.3-1");
+        for file in [IMAGE, SPARE] {
+            put(&d, file, "an image");
+        }
+        for (file, time) in [(KERNEL, 1010), (IMAGE, 1020), (SPARE, 1030)] {
             dated(&d, file, time);
         }
         d
+    }
+
+    /// A copy of the kernel VERSION at PATH.
+    fn copy(d: &TempDir, path: &str, version: &str) {
+        put(d, path, "");
+        fs::write(at(&d.p(""), path), boot::test_kernel(version)).unwrap();
     }
 
     fn remove(d: &TempDir, path: &str) {
@@ -1017,7 +1030,7 @@ mod tests {
     }
 
     fn all_bad(d: &TempDir, at: i64, version: &str) -> Vec<Bad> {
-        unmade(&d.p(""), &d.p(&LOG[1..]), Some(&Start { at, kernel: version.into() }))
+        unmade(&d.p(""), &d.p(""), &d.p(&LOG[1..]), Some(&Start { at, kernel: version.into() }))
     }
 
     /// The files that are spare among what is bad.
@@ -1412,7 +1425,8 @@ mod tests {
         is(&none, 1020);
         let cannot = [format!("linux-one {IMAGE} lacks the modules of 7.3-1")];
         assert_eq!(bad(&d), cannot);
-        assert_eq!(misses(&d.p(""), &at(&d.p(""), LOG)), [format!("linux-one: {IMAGE} lacks the modules of 7.3-1")], "another system");
+        // another system
+        assert_eq!(misses(&d.p(""), "/none", &at(&d.p(""), LOG)), [format!("linux-one: {IMAGE} lacks the modules of 7.3-1")]);
         // made again by hand, whenever that was
         is(&some, 1020);
         assert!(bad(&d).is_empty());
@@ -1576,7 +1590,7 @@ mod tests {
                 &format!("/etc/mkinitcpio.d/{base}.preset"),
                 &format!("ALL_kver=/boot/vmlinuz-{base}\nPRESETS=(a)\na_image=/boot/{base}.img\n"),
             );
-            put(&d, &format!("/boot/vmlinuz-{base}"), &format!("kernel {version}"));
+            copy(&d, &format!("/boot/vmlinuz-{base}"), version);
         }
         remove(&d, &format!("{LOCAL}/linux-one-7.3-1"));
         let images = ["/boot/linux-cachyos.img", "/boot/linux-cachyos-lts.img"];
@@ -1598,7 +1612,7 @@ mod tests {
             test_installed(&root, base, version);
             put(&d, &format!("{LOCAL}/{base}-{version}/desc"), "%INSTALLDATE%\n1000\n\n");
             uki_preset(&root, base).unwrap();
-            put(&d, &boot::kernel_copy(base), &format!("kernel {version}"));
+            copy(&d, &boot::kernel_copy(base), version);
         }
         assert_eq!(bad(&d).len(), 2, "no unified image yet: {:?}", bad(&d));
         test_build(&root);
@@ -1643,10 +1657,10 @@ mod tests {
         let root = d.p("");
         let preset = boot::test_later_preset("linux-one");
         put(&d, PRESET, &preset);
-        let copy = format!("{}/vmlinuz-linux-one", boot::IMAGES);
-        assert_eq!(bad(&d), [format!("linux-one {copy} is missing")], "the copy on the root");
-        assert_eq!(misses(&root, ""), [format!("linux-one: {copy} is missing")]);
-        put(&d, &copy, "kernel 7.3-1");
+        let there = format!("{}/vmlinuz-linux-one", boot::IMAGES);
+        assert_eq!(bad(&d), [format!("linux-one {there} is missing")], "the copy on the root");
+        assert_eq!(misses(&root, "/none", ""), [format!("linux-one: {there} is missing")]);
+        copy(&d, &there, "7.3-1");
         assert_eq!(bad(&d), Vec::<String>::new());
         let image = fs::read(at(&root, LABYRINTHS)).unwrap();
         remove(&d, LABYRINTHS);
@@ -1685,7 +1699,7 @@ mod tests {
         put(&d, "/etc/mkinitcpio.d/linux-two.preset", "ALL_kver=6.18-1\nPRESETS=(a)\na_image=/var/lib/a.img\n");
         put(&d, "/var/lib/a.img", "an image");
         assert_eq!(bad(&d), names(&["linux-one /boot is not mounted"]));
-        assert_eq!(misses(&d.p(""), &at(&d.p(""), LOG)), Vec::<String>::new());
+        assert_eq!(misses(&d.p(""), "/none", &at(&d.p(""), LOG)), Vec::<String>::new());
         // on GRUB /boot is a folder, and fstab names another one
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot/efi vfat umask=0077 0 2\n");
         assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is missing")]);
@@ -1700,9 +1714,9 @@ mod tests {
         remove(&d, "/boot");
         std::os::unix::fs::symlink(&other, at(&root, "/boot")).unwrap();
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
-        let whole = (bad(&d), misses(&root, ""));
+        let whole = (bad(&d), misses(&root, "/none", ""));
         fs::remove_file(at(&root, LABYRINTHS)).unwrap();
-        let found = (bad(&d), misses(&root, ""));
+        let found = (bad(&d), misses(&root, "/none", ""));
         fs::remove_dir_all(&other).unwrap();
         assert_eq!(whole, (vec![], vec![]));
         assert_eq!(found, (vec![format!("linux-one {LABYRINTHS} is missing")], vec![format!("linux-one: {LABYRINTHS} is missing")]));
@@ -1717,7 +1731,7 @@ mod tests {
             remove(&d, PRESET);
             put(&d, &format!("{PRESET}{kept}"), &format!("{}touch '{ran}'\n", boot::preset_text("labyrinth", "linux-one")));
             remove(&d, LABYRINTHS);
-            assert_eq!(misses(&d.p(""), ""), [format!("linux-one: {LABYRINTHS} is missing")]);
+            assert_eq!(misses(&d.p(""), "/none", ""), [format!("linux-one: {LABYRINTHS} is missing")]);
             assert!(!sh::exists(&ran), "{kept}");
             // the system's own does, as when mkinitcpio reads it
             assert!(bad(&d).len() == 1 && sh::exists(&ran), "{kept}");
@@ -1729,9 +1743,9 @@ mod tests {
     fn another_system_on_grub_whose_kernel_has_no_preset() {
         let d = system();
         remove(&d, PRESET);
-        assert_eq!((bad(&d), misses(&d.p(""), "")), (vec![], vec![]));
+        assert_eq!((bad(&d), misses(&d.p(""), "/none", "")), (vec![], vec![]));
         remove(&d, IMAGE);
-        assert_eq!(misses(&d.p(""), ""), [format!("linux-one: {IMAGE} is missing")]);
+        assert_eq!(misses(&d.p(""), "/none", ""), [format!("linux-one: {IMAGE} is missing")]);
     }
 
     /// A second kernel on GRUB, with all its files, and GRUB's menu, whose first entry starts FIRST.
@@ -1741,7 +1755,7 @@ mod tests {
         test_installed(&d.p(""), "linux-lts", "6.18-1");
         put(&d, &format!("{LOCAL}/linux-lts-6.18-1/desc"), "%INSTALLDATE%\n1000\n\n");
         put(&d, "/etc/mkinitcpio.d/linux-lts.preset", &TEXT.replace("linux-one", "linux-lts"));
-        put(&d, "/boot/vmlinuz-linux-lts", "kernel 6.18-1");
+        copy(&d, "/boot/vmlinuz-linux-lts", "6.18-1");
         for f in [LTS, "/boot/initramfs-linux-lts-fallback.img"] {
             put(&d, f, "an image");
         }
@@ -1788,7 +1802,7 @@ mod tests {
         assert!(bad(&d).len() == 2 && spare(&d).is_empty());
         put(&d, "/boot/loader/loader.conf", "timeout 3\ndefault labyrinth-linux-two.efi\n");
         assert_eq!(spare(&d), [LABYRINTHS]);
-        // the menu's d key comes before that, and with two of them, or a word that names none, each may be it
+        // the menu's d key comes before that
         let chosen = |name: &str, entry: &str| {
             let variable = format!("/sys/firmware/efi/efivars/{name}-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f");
             put(&d, &variable, "");
@@ -1797,9 +1811,86 @@ mod tests {
         };
         let two = LABYRINTHS.replace("one", "two");
         assert_eq!(chosen("LoaderEntryDefault", "Labyrinth-linux-one.efi"), [two]);
-        assert!(chosen("LoaderEntryLastBooted", "labyrinth-linux-two.efi").is_empty());
-        assert_eq!(chosen("LoaderEntryDefault", "labyrinth-linux-two.efi"), [LABYRINTHS]);
-        assert!(chosen("LoaderEntryDefault", "@saved").is_empty() && chosen("LoaderEntryLastBooted", "@saved").is_empty());
+        assert_eq!(chosen("LoaderEntryDefault", "labyrinth-linux-t*"), [LABYRINTHS]);
+        // with a pattern for both each may be it
+        assert!(chosen("LoaderEntryDefault", "labyrinth-*").is_empty());
+    }
+
+    /// Before the question of a rollback nobody has /boot mounted in the next system, and at its work it is. Both looks have to name
+    /// the same kernel.
+    #[test]
+    fn what_starts_by_itself_in_another_system_on_this_computer() {
+        let d = TempDir::new();
+        let (root, running) = (d.p("root"), d.p("running"));
+        put(&d, "/root/etc/kernel/cmdline", "root=UUID=1 rootflags=subvol=@ rw\n");
+        put(&d, "/root/etc/os-release", "ID=labyrinth\n");
+        let kernels = ["linux-cachyos", "linux-cachyos-lts"];
+        let first = || by_itself(&root, &running, &kernels);
+        let chosen = |at: &str, name: &str, entry: &str| {
+            let variable = format!("/{at}/sys/firmware/efi/efivars/{name}-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f");
+            put(&d, &variable, "");
+            fs::write(d.p(&variable[1..]), crate::testutil::efi_variable(entry)).unwrap();
+        };
+        assert_eq!(first(), Some("linux-cachyos"), "as the menu's settings are made");
+        put(&d, "/running/boot/loader/loader.conf", "default labyrinth-linux-cachyos-lts.efi\n");
+        assert_eq!(first(), Some("linux-cachyos-lts"));
+        put(&d, "/root/boot/loader/loader.conf", "default labyrinth-linux-cachyos.efi\n");
+        assert_eq!(first(), Some("linux-cachyos"), "its own");
+        // the firmware is seen in the system that runs. What another system on the computer is chosen by says nothing about these two
+        chosen("root", "LoaderEntryDefault", "labyrinth-linux-cachyos-lts.efi");
+        assert_eq!(first(), Some("linux-cachyos"));
+        chosen("running", "LoaderEntryDefault", "auto-windows");
+        assert_eq!(first(), Some("linux-cachyos"));
+        chosen("running", "LoaderEntryDefault", "labyrinth-linux-cachyos-lts.efi");
+        assert_eq!(first(), Some("linux-cachyos-lts"));
+        remove(&d, "/root/boot/loader/loader.conf");
+        assert_eq!(first(), Some("linux-cachyos-lts"));
+        // the one that was started last, where that is what was chosen; else that says nothing
+        chosen("running", "LoaderEntryLastBooted", "labyrinth-linux-cachyos.efi");
+        assert_eq!(first(), Some("linux-cachyos-lts"));
+        chosen("running", "LoaderEntryDefault", "@saved");
+        assert_eq!(first(), Some("linux-cachyos"));
+        remove(&d, "/running/sys/firmware/efi/efivars/LoaderEntryLastBooted-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f");
+        assert_eq!(first(), Some("linux-cachyos-lts"), "none was yet: by the settings");
+        // the one that is preferred comes before each default, and what the firmware has before what the settings have
+        put(&d, "/root/boot/loader/loader.conf", "preferred labyrinth-linux-cachyos.efi\ndefault labyrinth-linux-cachyos-lts.efi\n");
+        chosen("running", "LoaderEntryDefault", "labyrinth-linux-cachyos-lts.efi");
+        assert_eq!(first(), Some("linux-cachyos"));
+        chosen("running", "LoaderEntryPreferred", "labyrinth-linux-cachyos-lts.efi");
+        assert_eq!(first(), Some("linux-cachyos-lts"));
+    }
+
+    /// The menu knows an entry by the name of its file, and takes what a person chose there for a pattern.
+    #[test]
+    fn an_entry_is_that_of_the_kernel_whose_image_it_starts() {
+        let d = TempDir::new();
+        put(&d, "/etc/kernel/cmdline", "root=UUID=1 rootflags=subvol=@ rw\n");
+        put(&d, "/etc/os-release", "ID=labyrinth\n");
+        put(&d, "/etc/mkinitcpio.d/linux-zen.preset", "PRESETS=(default)\ndefault_uki=/boot/EFI/Linux/Mine.EFI\n");
+        let first = |default: &str| {
+            put(&d, "/boot/loader/loader.conf", &format!("default {default}\n"));
+            by_itself(&d.p(""), &d.p(""), &["linux-cachyos", "linux-cachyos-lts", "linux-zen"])
+        };
+        for (default, base) in [
+            ("labyrinth-linux-cachyos.efi", Some("linux-cachyos")),
+            ("Labyrinth-Linux-cachyos-lts.efi", Some("linux-cachyos-lts")),
+            ("labyrinth-linux-cachyos-l*", Some("linux-cachyos-lts")),
+            ("labyrinth-linux-cachyos.???", Some("linux-cachyos")),
+            ("mine.efi", Some("linux-zen")),
+            ("[lm]ine.efi", Some("linux-zen")),
+            // each may be it: one of several, a kernel's that is not there, and what only ends like one
+            ("*", None),
+            ("labyrinth-linux-cachyos*", None),
+            ("labyrinth-linux-zen.efi", None),
+            ("labyrinth-my-linux-cachyos.efi", None),
+        ] {
+            assert_eq!(first(default), base, "{default}");
+        }
+        // GRUB's entry has the kernel's copy, and only its whole name counts there too
+        let d = TempDir::new();
+        put(&d, "/boot/grub/grub.cfg", "set default=\"0\"\nlinux /@/boot/vmlinuz-my-linux rw\n");
+        assert_eq!(by_itself(&d.p(""), &d.p(""), &["linux", "my-linux"]), Some("my-linux"));
+        assert_eq!(by_itself(&d.p(""), &d.p(""), &["linux"]), None);
     }
 
     #[test]
@@ -1863,16 +1954,16 @@ mod tests {
     fn a_system_that_starts_next_is_looked_at_where_it_is() {
         let d = with_two("linux-one");
         let log = d.p("another.log");
-        assert!(misses(&d.p(""), &log).is_empty());
+        assert!(misses(&d.p(""), "/none", &log).is_empty());
         remove(&d, LTS);
-        assert!(misses(&d.p(""), &log).is_empty(), "spare");
+        assert!(misses(&d.p(""), "/none", &log).is_empty(), "spare");
         fs::write(&log, logged(&[(0, FROM), (0, TO), (0, FULL)], Some(59))).unwrap();
-        assert_eq!(misses(&d.p(""), &log), [format!("linux-one: {IMAGE} is not finished")]);
+        assert_eq!(misses(&d.p(""), "/none", &log), [format!("linux-one: {IMAGE} is not finished")]);
         // on a partition of its own, which is not there now
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot/ vfat umask=0077 0 2\n");
-        assert!(misses(&d.p(""), &log).is_empty());
+        assert!(misses(&d.p(""), "/none", &log).is_empty());
         remove(&d, "/usr/lib/modules/7.3-1/vmlinuz");
-        assert_eq!(misses(&d.p(""), &log), ["linux-one: /usr/lib/modules/7.3-1/vmlinuz is missing"]);
+        assert_eq!(misses(&d.p(""), "/none", &log), ["linux-one: /usr/lib/modules/7.3-1/vmlinuz is missing"]);
     }
 
     #[test]
@@ -1881,7 +1972,7 @@ mod tests {
         let unsigned = |file: &str| format!("{file} is not signed");
         fs::create_dir_all(at(&d.p(""), crate::sbctl::KEYS)).unwrap();
         for (on, count) in [("\u{6}\0\0\0\0", 0), ("\u{6}\0\0\0\u{1}", 2)] {
-            put(&d, SECURE_BOOT, on);
+            put(&d, boot::SECURE_BOOT, on);
             assert_eq!(bad(&d).len(), count, "{:?}", bad(&d));
         }
         assert_eq!(bad(&d)[0], unsigned(&format!("linux-one {LABYRINTHS}")));

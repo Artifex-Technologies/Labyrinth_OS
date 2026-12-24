@@ -6,7 +6,8 @@ labyrinth-rescue: put an installed Labyrinth OS right from the Labyrinth USB sti
            --console (the rescue console's: at the end it waits for Enter, then its service starts it again)
 
 It finds the installed system's partition and opens it with the disk password when it is encrypted, and looks in its swap for
-the image of a hibernated system: while there is one, nothing is changed until it is discarded on purpose. It shows the snapshots,
+the image of a hibernated system: while there is one, nothing is changed until it is discarded on purpose. A boot partition is
+checked and repaired before it is mounted (fsck.fat -a), as at each start of the system. It shows the snapshots,
 repairs the boot loader as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a
 shell inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot
 (a system with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry when it has none,

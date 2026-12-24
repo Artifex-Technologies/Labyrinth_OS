@@ -70,7 +70,7 @@ fn remake_snapshot(root: &str, n: u64) {
     fs::write(format!("{dir}/info.xml"), info).unwrap();
     let modules = format!("{dir}/snapshot/usr/lib/modules");
     fs::rename(format!("{modules}/6.18.{n}-1-cachyos"), format!("{modules}/6.19.{n}-1-cachyos")).unwrap();
-    fs::write(format!("{modules}/6.19.{n}-1-cachyos/vmlinuz"), format!("kernel 6.19.{n}-1-cachyos")).unwrap();
+    fs::write(format!("{modules}/6.19.{n}-1-cachyos/vmlinuz"), boot::test_kernel(&format!("6.19.{n}-1-cachyos"))).unwrap();
 }
 
 fn keeper<'a>(
@@ -209,7 +209,7 @@ fn entries_follow_the_snapshots() {
     // the snapshot's own kernel, image and line, its root on the snapshot, an overlay, no resume
     let uki = fs::read(at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap();
     assert_eq!(sections(&uki).last().unwrap().0, ".linux");
-    assert_eq!(section(&uki, ".linux"), b"kernel 6.18.5-1-cachyos");
+    assert_eq!(section(&uki, ".linux"), boot::test_kernel("6.18.5-1-cachyos"));
     assert_eq!(section(&uki, ".initrd"), boot::test_image("linux-cachyos", "6.18.5-1-cachyos"));
     assert_eq!(
         section(&uki, ".cmdline"),
@@ -272,8 +272,8 @@ fn a_snapshot_with_the_folder_of_an_updated_kernel_gets_the_installed_one_s_entr
         k.said
     );
     let kernel = |base: &str| section(&fs::read(at(&root, &format!("/boot/snapshots/5-{base}.efi"))).unwrap(), ".linux").to_vec();
-    assert_eq!(kernel("linux-cachyos"), b"kernel 6.18.5-1-cachyos");
-    assert_eq!(kernel("linux-cachyos-lts"), b"kernel 6.12.5-1-lts");
+    assert_eq!(kernel("linux-cachyos"), boot::test_kernel("6.18.5-1-cachyos"));
+    assert_eq!(kernel("linux-cachyos-lts"), boot::test_kernel("6.12.5-1-lts"));
 }
 
 #[test]
@@ -474,6 +474,10 @@ fn what_a_power_cut_left_is_taken_away() {
         ("loader/entries/FILL0001.TMP", ""),
         ("loader/FILL0002.TMP", ""),
         ("FILL0003.TMP", ""),
+        ("EFI/FILL0004.TMP", ""),
+        ("EFI/BOOT/FILL0005.TMP", ""),
+        ("EFI/systemd/FILL0006.TMP", ""),
+        ("EFI/Linux/FILL0007.TMP", ""),
         ("loader/entries/.snapshot-3-linux-cachyos.conf.12345678", "title"),
         // an entry and an image that had no content yet, of a snapshot that is gone since
         ("loader/entries/snapshot-2-linux-cachyos.conf", ""),
@@ -585,14 +589,14 @@ fn a_snapshot_made_again_under_its_number_gets_its_own_image() {
     let root = system(&t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -S x")]);
     keeper(&root, None, &plenty, &none).sync();
     let file = at(&root, "/boot/snapshots/5-linux-cachyos.efi");
-    assert_eq!(section(&fs::read(&file).unwrap(), ".linux"), b"kernel 6.18.5-1-cachyos");
+    assert_eq!(section(&fs::read(&file).unwrap(), ".linux"), boot::test_kernel("6.18.5-1-cachyos"));
     let lts = at(&root, "/boot/loader/entries/snapshot-5-linux-cachyos-lts.conf");
     let lts_title = fs::read_to_string(&lts).unwrap();
     remake_snapshot(&root, 5);
     let mut k = keeper(&root, None, &plenty, &none);
     k.sync();
     let uki = fs::read(&file).unwrap();
-    assert_eq!(section(&uki, ".linux"), b"kernel 6.19.5-1-cachyos", "{:?}", k.said);
+    assert_eq!(section(&uki, ".linux"), boot::test_kernel("6.19.5-1-cachyos"), "{:?}", k.said);
     assert_eq!(section(&uki, ".uname"), b"6.19.5-1-cachyos");
     assert_eq!(section(&uki, ".initrd"), boot::test_image("linux-cachyos", "6.18.5-1-cachyos"), "the new snapshot's image");
     // the other kernel is the same in both: its image stays, its title follows the new snapshot's date
@@ -738,7 +742,7 @@ fn an_image_whose_entry_cannot_be_written_goes() {
     assert_eq!((entries(&root), k.said.len()), (vec![], 2));
     let removed = |l: &String| l.contains(": the entry could not be written (") && l.ends_with("its image was removed");
     assert!(k.said.iter().all(removed), "{:?}", k.said);
-    // the disk takes the image and nothing after it: the entry is left without content, and names nothing
+    // the disk takes the image and nothing after it: the entry that was begun goes too
     let (disk, folder): (&'static Fat, _) = (Box::leak(Box::new(Fat::new())), at(&root, "/boot/snapshots"));
     *disk.watch.borrow_mut() = Box::new(move || {
         if tree(&folder) == ["3-linux-cachyos.efi"] && sh::non_empty(&format!("{folder}/3-linux-cachyos.efi")) {
@@ -747,8 +751,9 @@ fn an_image_whose_entry_cannot_be_written_goes() {
     });
     let mut k = Keeper { disk, ..keeper(&root, None, &plenty, &none) };
     k.sync();
-    assert_eq!(fs::metadata(at(&root, "/boot/loader/entries/snapshot-3-linux-cachyos.conf")).unwrap().len(), 0);
-    assert!(!sh::exists(&at(&root, "/boot/snapshots/3-linux-cachyos.efi")), "{:?}", k.said);
+    for f in ["loader/entries/snapshot-3-linux-cachyos.conf", "snapshots/3-linux-cachyos.efi"] {
+        assert!(!sh::exists(&at(&root, &format!("/boot/{f}"))), "{f} {:?}", k.said);
+    }
 }
 
 /// The stub is this system's own: a snapshot from before labyrinth-boot-stub was installed has its entries all the same, and
@@ -783,7 +788,9 @@ fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     let t = TempDir::new();
     let root = system(&t, &[(3, "pre", "pacman -Syu")]);
     let size = boot::Uki::of(&at(&root, "/.snapshots/3/snapshot"), "linux-cachyos", "x").unwrap().size().unwrap();
-    assert!(size < 6000, "the system's own UKI is the larger one: the room kept is its size");
+    // the system's own UKI is the larger one: the room kept is its size
+    put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi", &[1; 10_000]);
+    assert!(size < 10_000);
     let sign = |i: &str, o: &str| -> Result<(), String> {
         let mut b = fs::read(i).map_err(|e| e.to_string())?;
         crate::boot::pe::tests::sign(&mut b);
@@ -791,13 +798,13 @@ fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     };
     for sign in [None, Some(&sign as boot::Signer)] {
         // one byte short of the image and one more of the system's own, which may be a fifth larger
-        let short = move |_: &str| Some(size + 7199);
+        let short = move |_: &str| Some(size + 11_999);
         let mut k = keeper(&root, sign, &short, &none);
         k.sync();
         assert_eq!(entries(&root), Vec::<String>::new());
         assert!(k.said.iter().all(|l| l.contains("MB are needed")), "{:?}", k.said);
         // exactly that
-        let tight = move |_: &str| Some(size + 7200);
+        let tight = move |_: &str| Some(size + 12_000);
         keeper(&root, sign, &tight, &none).sync();
         assert!(Path::new(&at(&root, "/boot/snapshots/3-linux-cachyos.efi")).exists());
         fs::remove_dir_all(at(&root, "/boot/snapshots")).unwrap();

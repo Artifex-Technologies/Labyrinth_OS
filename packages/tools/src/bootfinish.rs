@@ -420,7 +420,7 @@ pub fn menu_at_first_start(run: Run) -> bool {
 pub fn rebuilt(root: &str) -> Result<usize, String> {
     let n = boot::ukis_carry_cmdline(root)?;
     let conf = format!("{}/loader/loader.conf", boot::esp(root));
-    let default = fs::read_to_string(at(root, &conf)).ok().as_deref().and_then(boot::loader_default);
+    let default = fs::read_to_string(at(root, &conf)).ok().as_deref().and_then(|conf| boot::loader_value(conf, "default"));
     match default {
         Some(d) if !d.contains(['/', '*', '?', '[']) && non_empty_file(&at(root, &format!("/boot/EFI/Linux/{d}"))) => Ok(n),
         d => Err(format!("{conf}'s default ({}) names no unified kernel image in /boot/EFI/Linux", d.unwrap_or_else(|| "none".into()))),
@@ -512,11 +512,8 @@ fn later(root: &str, pending: &str, make: SwapFile, run: Run) -> i32 {
     if let Some(word) = boot::cmdline(root).unwrap_or_default().split_whitespace().find(|w| forbids_hibernation(w)) {
         return stop(format!("{word} on the kernel's command line forbids hibernation, so take it out first"));
     }
-    if let Ok(what) = fs::read_to_string(pending) {
-        return stop(format!(
-            "restart first: {} waits for the restart, and start-up images built now would take the place of the next system's",
-            what.trim()
-        ));
+    if let Some(why) = rollback::restart_first(pending) {
+        return stop(why);
     }
     let can = hibernation(root, make) && boot::cmdline(root).is_ok_and(|l| resumes(&l));
     let built = || boot::ukis_carry_cmdline(root);

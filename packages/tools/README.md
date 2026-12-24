@@ -17,7 +17,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
 | `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last also sets hibernation up later (`labyrinth-install-bootfinish hibernation`), and at the install it enables `units/system/labyrinth-boot-menu.service`, which removes systemd-boot's one-shot timeout once a start reaches the login screen, so the next start hides the menu as `loader.conf` says (labyrinth-system-files' `labyrinth-boot-menu-initrd.service`, in the start-up image, sets it to 2 s early in every start), and sets that one-shot timeout for the first start | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
 | `labyrinth-hardware-setup` | only the drivers and device tools this computer needs | `hardware.rs` |
-| `labyrinth-rollback` | the whole system back to a snapshot in one command, and undone if needed; on systemd-boot with the boot files of the system that starts next, the replaced ones kept in `/boot/rollback` ([RESCUE.md](../../docs/RESCUE.md)) | `rollback.rs`, `rollback/boot_files.rs` |
+| `labyrinth-rollback` | the whole system back to a snapshot in one command, and undone if needed; on systemd-boot with boot files made from the kernels of the system that starts next ([RESCUE.md](../../docs/RESCUE.md)) | `rollback.rs`, `rollback/boot_files.rs` |
 | `labyrinth-rescue` | the rescue from the USB stick: the boot loader repaired (systemd-boot, or GRUB on a system installed before it), a rollback, a shell ([RESCUE.md](../../docs/RESCUE.md)) | `rescue.rs` |
 | `labyrinth-agent`, `labyrinth-agent-rec`, `labyrinth-agent-setup`, `labyrinth-agent-window` | the engineering agent's account: the gate, the recorder, the setup and the owner's window ([AGENT_ACCOUNT.md](../../docs/AGENT_ACCOUNT.md)) | `agent.rs`, `agent_rec.rs`, `agent_setup.rs`, `agent_window.rs` |
 | `labyrinth-ecosystem-setup` | wires Ollama, Sarina, Heimdall and Limbo together (as root) | `ecosystem.rs` |
@@ -49,8 +49,8 @@ mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines
 kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, away from `/boot`.
 `src/boot/initramfs.rs` looks into a start-up image: whether it is whole, and has what a start needs.
-`src/boot/fat.rs` holds how the keeper writes to `/boot`, so that a power cut at any moment leaves the whole old file or the whole
-new one ([HARDENING.md](../../docs/HARDENING.md#a-power-cut-while-boot-is-written-to)).
+`src/boot/fat.rs` holds how the keeper, the rollback and the rescue write to `/boot`, so that a power cut at any moment leaves the
+whole old file or the whole new one ([HARDENING.md](../../docs/HARDENING.md#a-power-cut-while-boot-is-written-to)).
 
 `src/hibernation.rs` is what the rescue, the rollback, the keeper's guard and `labyrinth-hibernated` share: whether a hibernated
 system's image waits in its swap, looked for before anything has the system mounted read-write, and the image discarded on purpose.
