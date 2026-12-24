@@ -3,6 +3,8 @@ Description=Labyrinth: look whether an update was cut short before this start
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
 # never in an older version started from the boot menu
 ConditionKernelCommandLine=!systemd.volatile=overlay
+# a /boot that /etc/fstab has as `nofail` is not waited for otherwise, and counts as not mounted then
+WantsMountsFor=/boot
 # these install nothing while an update that was cut short is to be repaired
 Before=labyrinth-hardware-setup.service labyrinth-first-install.service
 

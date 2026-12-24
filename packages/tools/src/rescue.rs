@@ -26,23 +26,26 @@
 //!   system's (in a chroot bootctl may exit 0 having done nothing); the firmware's boot entry (efibootmgr) when it has none
 //!   that starts systemd-boot from this EFI partition, right after the program it names is in place, so that no later step's
 //!   failure keeps it from being written; loader.conf as the install leaves it (boot::write_loader_conf) when it is missing
-//!   or empty; a kernel's copy in /boot (/boot/vmlinuz-<pkgbase>, which the presets read) from the system's own kernel when
-//!   it is missing or is another kernel's; `mkinitcpio -P`, whose sbctl hook signs each image it builds when the system has
-//!   sbctl's keys; with those keys `sbctl sign-all`, for the rest of sbctl's list; and `labyrinth-boot-keeper sync`, the
-//!   older versions in the boot menu.
+//!   or empty; `labyrinth-boot-keeper preset`, the preset of a kernel that has none; `depmod` for a kernel whose modules are
+//!   not listed (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the
+//!   version from it, from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, whose sbctl
+//!   hook signs each image it builds when the system has sbctl's keys; with those keys `sbctl sign-all`, for the rest of
+//!   sbctl's list; and `labyrinth-boot-keeper sync`, the older versions in the boot menu.
 //! - GRUB (a system installed before systemd-boot): `grub-install --target=x86_64-efi --efi-directory=/boot/efi
 //!   --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
 //!   system, then `grub-mkconfig`. Nothing is signed: where the system has sbctl's keys (Secure Boot set up by hand), the
 //!   session says so.
 //!
 //! sign-all exits 1 when a file in sbctl's list is gone (a removed kernel): the rest still runs, and the session says the
-//! signing was not complete. A firmware entry or a keeper run that fails is said, and the rest runs too. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a
-//! fake.
+//! signing was not complete. A firmware entry or a keeper run that fails is said, and the rest runs too. At the end of either
+//! repair the system is looked at as after an update (`update_end::misses`): what it still misses is said, and not that it is
+//! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
 use crate::boot::{self, Loader};
 use crate::hibernation::{self, Found, Looked};
 use crate::sbctl;
 use crate::sh::{self, Io};
+use crate::update_end::{self, in_words};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -297,6 +300,26 @@ pub fn grub_commands(fallback: bool) -> Vec<Vec<String>> {
     c
 }
 
+/// A kernel that is installed in the system (`Sys::kernels`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kernel {
+    /// its package base, which its preset has the name of
+    pub base: String,
+    pub version: String,
+    /// where its preset has mkinitcpio read the version from, and the image that the menu starts (`boot::Preset`)
+    pub copy: Option<String>,
+    pub uki: Option<String>,
+    /// whether depmod has listed its modules (`listed`)
+    pub listed: bool,
+}
+
+/// Whether depmod came to its end for the kernel VERSION of the system at ROOT: it writes modules.dep first and modules.devname last. (A
+/// power cut can leave empty files, and pacman's database may not have the kernel yet.)
+fn listed(root: &str, version: &str) -> bool {
+    let there = |f| fs::metadata(format!("{root}/usr/lib/modules/{version}/{f}")).is_ok_and(|m| m.len() > 0);
+    there("modules.dep") && there("modules.devname") && update_end::all_listed(root, version)
+}
+
 /// One step of systemd-boot's repair, in the system mounted at ROOT (its paths as the system sees them).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -310,6 +333,15 @@ pub enum Step {
     Same(String, String),
     /// loader.conf (its path) as the install leaves it (boot::write_loader_conf)
     LoaderConf(String),
+    /// Each kernel copied to where its preset has mkinitcpio read the version from (`Sys::kernels`), when that copy is missing or
+    /// is another kernel's: a rollback cut short leaves the newer kernel's there over the older modules. It fails when the modules
+    /// of one are still not listed.
+    Kernels,
+}
+
+/// The keeper's COMMAND inside the system.
+fn keeper(command: &str) -> Step {
+    Step::Run(inside(&["labyrinth-boot-keeper", command]))
 }
 
 impl Step {
@@ -326,6 +358,7 @@ impl Step {
                     boot::MAIN_KERNEL
                 )
             }
+            Step::Kernels => "copy each kernel to where its preset names it, when that copy is missing or is another kernel's".into(),
         }
     }
 
@@ -352,13 +385,12 @@ pub struct SdBoot {
     pub srel: bool,
     /// loader/loader.conf is missing on the EFI partition, or holds nothing (a damaged FAT file system can leave it so)
     pub conf: bool,
-    /// the kernels (package base, version) whose copy in /boot is missing, or is not their own kernel (a rollback cut short
-    /// leaves the newer kernel's copy over the older modules, and mkinitcpio reads the version from it)
-    pub kernels: Vec<(String, String)>,
     /// the system has sbctl's keys
     pub keys: bool,
     /// the firmware's boot entry to write: (disk, the EFI partition's number); None when the firmware has one
     pub entry: Option<(String, String)>,
+    /// the versions of the kernels whose modules depmod has not listed: an update was cut short before that
+    pub unlisted: Vec<String>,
 }
 
 impl SdBoot {
@@ -397,14 +429,15 @@ impl SdBoot {
         if self.conf {
             s.push(Step::LoaderConf(format!("{esp}/loader/loader.conf")));
         }
-        for (base, ver) in &self.kernels {
-            s.push(Step::Copy(format!("/usr/lib/modules/{ver}/vmlinuz"), boot::kernel_copy(base)));
-        }
-        s.push(Step::Run(inside(&["mkinitcpio", "-P"])));
+        // First the presets: mkinitcpio builds nothing for a kernel without one, and says nothing. And the lists of the modules: without
+        // them it says so, but leaves an image that has none where the menu starts it.
+        s.push(keeper("preset"));
+        s.extend(self.unlisted.iter().map(|version| Step::Run(inside(&["depmod", version]))));
+        s.extend([Step::Kernels, Step::Run(inside(&["mkinitcpio", "-P"]))]);
         if self.keys {
             s.push(Step::Run(inside(&["sbctl", "sign-all"])));
         }
-        s.push(Step::Run(inside(&["labyrinth-boot-keeper", "sync"])));
+        s.push(keeper("sync"));
         s
     }
 }
@@ -460,10 +493,14 @@ pub trait Sys {
     fn forget_interrupt(&mut self);
     /// how the system mounted at ROOT starts (`boot::Loader::of`)
     fn loader(&self, root: &str) -> Loader;
-    /// the kernels installed in the system at ROOT: (package base, version), as `boot::kernels`
-    fn kernels(&self, root: &str) -> Vec<(String, String)>;
+    /// the kernels installed in the system at ROOT (`boot::kernels`)
+    fn kernels(&self, root: &str) -> Vec<Kernel>;
+    /// what the system at ROOT misses to start by itself, in words (`update_end::misses`)
+    fn misses(&self, root: &str) -> Vec<String>;
     /// a file copied whole (its folder made when missing)
     fn copy(&mut self, from: &str, to: &str) -> Result<(), String>;
+    /// a file's date is now
+    fn touch(&mut self, p: &str);
     /// a file written whole with DATA (its folder made when missing)
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// two files that are there and the same
@@ -909,8 +946,22 @@ impl Session<'_> {
             self.say(&format!("  that failed (exit code {code}), so what follows it was not run; the shell step can look into it"));
             return Ok(());
         }
-        self.say("GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
+        let misses = self.sys.misses(ROOT);
+        self.ended(&misses, "GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
         Ok(())
+    }
+
+    /// The end of a repair whose steps have all run: DONE, unless the system MISSES something all the same. mkinitcpio makes nothing for
+    /// a kernel that is only half there, and ends as if all were well.
+    fn ended(&mut self, misses: &[String], done: &str) {
+        if misses.is_empty() {
+            return self.say(done);
+        }
+        self.say("The boot loader is written again, but the system still misses something that it starts with:");
+        for miss in misses {
+            self.say(&format!("    {miss}"));
+        }
+        self.say("An update may have been cut short. The rollback step can take the system back to a snapshot from before it.");
     }
 
     /// The firmware's boot entry systemd-boot's repair writes for the EFI partition (ESP, its line in the system's fstab):
@@ -935,15 +986,6 @@ impl Session<'_> {
         let e = esp.dir.clone();
         let entry = self.firmware_entry(esp);
         let at = |p: &str| format!("{ROOT}{p}");
-        let kernels = self
-            .sys
-            .kernels(ROOT)
-            .into_iter()
-            .filter(|(base, ver)| {
-                let copy = at(&boot::kernel_copy(base));
-                !self.sys.exists(&copy) || !self.sys.same(&copy, &at(&format!("/usr/lib/modules/{ver}/vmlinuz")))
-            })
-            .collect();
         let r = SdBoot {
             esp: e.clone(),
             others: self.others(&e, &boot::FOLDERS),
@@ -954,9 +996,9 @@ impl Session<'_> {
                 .read_file(&at(&format!("{e}/loader/loader.conf")))
                 .split('\n')
                 .all(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\0').is_empty()),
-            kernels,
             keys: self.sys.is_dir(&at(sbctl::KEYS)),
             entry: entry.clone().ok(),
+            unlisted: self.sys.kernels(ROOT).into_iter().filter(|k| !k.listed).map(|k| k.version).collect(),
         };
         let steps = r.steps();
         self.say(&format!(
@@ -989,10 +1031,12 @@ impl Session<'_> {
                     self.say(&format!("  sbctl could not sign every file in its list ({why}): a file it names may be gone (`sbctl remove-file FILE` in the shell step takes it out of the list); going on"));
                     unsigned = true;
                 }
-                Some("labyrinth-boot-keeper") => {
-                    self.say(&format!(
-                        "  the older versions' entries could not all be made ({why}): the system's own are in place; going on"
-                    ));
+                // (what a kernel misses without one is said at the end)
+                Some(_) if *s == keeper("preset") => {
+                    self.say(&format!("  not every kernel's preset could be looked after ({why}); going on with those that are there"));
+                }
+                Some(_) if *s == keeper("sync") => {
+                    self.say(&format!("  the older versions' entries could not all be made ({why}); going on"));
                     older = true;
                 }
                 Some("efibootmgr") => {
@@ -1005,13 +1049,19 @@ impl Session<'_> {
                 }
             }
         }
-        if unsigned {
-            self.say("systemd-boot is on the EFI partition and the start-up images are built again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.");
-        } else {
-            self.say(
-                "systemd-boot is repaired: its program is on the EFI partition, and the start-up images are built again and in its menu.",
-            );
+        let mut menu = self.sys.kernels(ROOT);
+        menu.retain(|k| k.uki.as_ref().is_some_and(|uki| self.sys.exists(&at(uki))));
+        let mut misses = self.sys.misses(ROOT);
+        if menu.is_empty() && misses.is_empty() {
+            misses.push("the boot menu has no start-up image of an installed kernel".into());
         }
+        let images = format!("the start-up images of {}", in_words(&menu.iter().map(|k| k.base.as_str()).collect::<Vec<_>>()));
+        let done = if unsigned {
+            format!("systemd-boot is on the EFI partition and {images} are built again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.")
+        } else {
+            format!("systemd-boot is repaired: its program is on the EFI partition, and {images} are built again and in its menu.")
+        };
+        self.ended(&misses, &done);
         if older {
             self.say(
                 "The boot menu's older versions are made again at the next snapshot, or by `labyrinth-boot-keeper sync` in the shell step.",
@@ -1039,9 +1089,33 @@ impl Session<'_> {
             Step::Same(p, of) if self.sys.same(&at(p), &at(of)) => Ok(()),
             Step::Same(p, of) => Err(format!("{p} is missing, or is not a copy of {of}")),
             Step::LoaderConf(_) => self.sys.loader_conf(ROOT),
+            Step::Kernels => self.kernels(),
         };
         self.check()?;
         Ok(done)
+    }
+
+    /// `Step::Kernels` in the system mounted at ROOT.
+    fn kernels(&mut self) -> Result<(), String> {
+        let kernels = self.sys.kernels(ROOT);
+        // On a disk that takes nothing more depmod writes no list and ends as if all were well (kmod 34). mkinitcpio would then put an
+        // image without modules in the place of one that may still start.
+        if let Some(k) = kernels.iter().find(|k| !k.listed) {
+            let folder = format!("/usr/lib/modules/{}", k.version);
+            return Err(format!("the modules of {} are still not listed in {folder}: can that folder be written to?", k.base));
+        }
+        for k in kernels {
+            let (kernel, Some(copy)) = (boot::kernel(&k.version), k.copy) else { continue };
+            let (from, to) = (format!("{ROOT}{kernel}"), format!("{ROOT}{copy}"));
+            if self.sys.exists(&to) && self.sys.same(&to, &from) {
+                // (An image that is older than this copy counts as another kernel's in update_end.rs, and the stick's clock may be behind.)
+                self.sys.touch(&to);
+            } else {
+                self.say(&format!("  doing: {}", Step::Copy(kernel, copy).shown()));
+                self.sys.copy(&from, &to)?;
+            }
+        }
+        Ok(())
     }
 
     fn roll_back(&mut self, dev: &str) -> Res<()> {
@@ -1117,9 +1191,9 @@ impl Session<'_> {
                     let r = SdBoot {
                         esp: boot::BOOT.into(),
                         conf: true,
-                        kernels: vec![("KERNEL".into(), "VERSION".into())],
                         keys: true,
                         entry: part_number(&e.name).map(|n| (e.disk.clone(), n)),
+                        unlisted: v(&["VERSION"]),
                         ..SdBoot::default()
                     };
                     for s in r.steps() {
@@ -1128,7 +1202,7 @@ impl Session<'_> {
                             (_, Some("bootctl")) => "only when the EFI partition holds no other system; else systemd-boot's program is copied there as bootctl copies it, with loader/entries.srel when it is missing",
                             (Step::Same(..), _) => "or of its signed copy, systemd-bootx64.efi.signed, when the system has one",
                             (Step::LoaderConf(_), _) => "only when it is missing or empty",
-                            (Step::Copy(..), _) => "only for a kernel whose copy in /boot is missing or is another kernel's",
+                            (_, Some("depmod")) => "only for a kernel whose modules are not listed: an update was cut short before that",
                             (_, Some("sbctl")) => "only when the system has sbctl's Secure Boot keys",
                             (_, Some("efibootmgr")) => "only when the firmware has no boot entry that starts systemd-boot from this EFI partition",
                             _ => "",
@@ -1302,13 +1376,28 @@ impl Sys for Real {
         Loader::of(root)
     }
 
-    fn kernels(&self, root: &str) -> Vec<(String, String)> {
-        boot::kernels(root)
+    fn kernels(&self, root: &str) -> Vec<Kernel> {
+        // (an ID that cannot be read counts for the unified images alone)
+        let id = boot::os_id(root).unwrap_or_default();
+        let kernel = |(base, version): (String, String)| {
+            let preset = boot::Preset::of(root, &id, &base);
+            Kernel { copy: preset.copy, uki: preset.uki, listed: listed(root, &version), base, version }
+        };
+        boot::kernels(root).into_iter().map(kernel).collect()
+    }
+
+    fn misses(&self, root: &str) -> Vec<String> {
+        // (the images were made just now, or an update's end has judged them)
+        update_end::misses(root, "")
     }
 
     fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
         let data = fs::read(from).map_err(|e| format!("{from}: {e}"))?;
         self.write(to, &data)
+    }
+
+    fn touch(&mut self, p: &str) {
+        let _ = fs::File::options().write(true).open(p).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
@@ -1399,8 +1488,13 @@ mod tests {
         stop: bool,
         /// what efibootmgr lists
         efibootmgr: String,
-        /// the kernels installed in the system: (package base, version)
-        kernels: Vec<(String, String)>,
+        /// the kernels installed in the system, and what it misses once it is repaired
+        kernels: Vec<Kernel>,
+        misses: Vec<String>,
+        /// the disk takes nothing more: depmod (kmod 34) says so, and ends as if all were well
+        read_only: bool,
+        /// the files whose date was made now
+        touched: Vec<String>,
         /// what is found of a hibernated system, one after the other (then nothing), and whether its image can be discarded
         hibernated: VecDeque<Looked>,
         discard_fails: bool,
@@ -1454,7 +1548,11 @@ mod tests {
         fn run(&mut self, argv: &[String]) -> i32 {
             let l = shown(argv);
             self.log.push(format!("run: {l}"));
-            self.code(&l)
+            let code = self.code(&l);
+            if code == 0 && !self.read_only && l.contains(" depmod ") {
+                self.kernels.iter_mut().filter(|k| l.ends_with(&k.version)).for_each(|k| k.listed = true);
+            }
+            code
         }
 
         fn rollback(&mut self, argv: &[String]) -> i32 {
@@ -1536,8 +1634,17 @@ mod tests {
             }
         }
 
-        fn kernels(&self, _: &str) -> Vec<(String, String)> {
+        fn kernels(&self, _: &str) -> Vec<Kernel> {
             self.kernels.clone()
+        }
+
+        fn misses(&self, root: &str) -> Vec<String> {
+            assert_eq!(root, ROOT);
+            self.misses.clone()
+        }
+
+        fn touch(&mut self, p: &str) {
+            self.touched.push(p.into());
         }
 
         fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
@@ -1870,8 +1977,10 @@ mod tests {
                 "    (only when the firmware has no boot entry that starts systemd-boot from this EFI partition)".into(),
                 "    write /boot/loader/loader.conf as the install leaves it: the menu hidden, editor no, the linux-cachyos kernel's image by default".into(),
                 "    (only when it is missing or empty)".into(),
-                "    copy /usr/lib/modules/VERSION/vmlinuz to /boot/vmlinuz-KERNEL".into(),
-                "    (only for a kernel whose copy in /boot is missing or is another kernel's)".into(),
+                inside("labyrinth-boot-keeper preset"),
+                inside("depmod VERSION"),
+                "    (only for a kernel whose modules are not listed: an update was cut short before that)".into(),
+                "    copy each kernel to where its preset names it, when that copy is missing or is another kernel's".into(),
                 inside("mkinitcpio -P"),
                 inside("sbctl sign-all"),
                 "    (only when the system has sbctl's Secure Boot keys)".into(),
@@ -1919,6 +2028,8 @@ mod tests {
     const BOOTCTL: &str = "run: arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no";
     const MKINITCPIO: &str = "run: arch-chroot /run/labyrinth-rescue/root mkinitcpio -P";
     const KEEPER: &str = "run: arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper sync";
+    const PRESET: &str = "run: arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper preset";
+    const DEPMOD: &str = "run: arch-chroot /run/labyrinth-rescue/root depmod 6.18.1-2-cachyos";
     const ENTRY: &str = r"run: arch-chroot /run/labyrinth-rescue/root efibootmgr -q -c -d /dev/vda -p 1 -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'";
     const EFIBOOTMGR: &str = "read: efibootmgr";
 
@@ -1927,9 +2038,10 @@ mod tests {
         let mut f = Fake::new(lsblk, answers);
         f.files[0].1 = fstab.to_string();
         f.files.push((format!("{ROOT}{}", boot::CMDLINE), "quiet root=UUID=b7f3-btrfs rootflags=subvol=@ rw\n".into()));
-        f.kernels = vec![("linux-cachyos".into(), "6.18.1-2-cachyos".into()), ("linux-cachyos-lts".into(), "6.12.9-1-cachyos-lts".into())];
-        for (base, _) in f.kernels.clone() {
-            f.files.push((format!("{ROOT}/boot/vmlinuz-{base}"), String::new()));
+        for (base, version) in [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-cachyos-lts")] {
+            let (copy, uki) = (boot::kernel_copy(base), boot::main_uki("labyrinth", base));
+            f.files.extend([&copy, &uki].map(|file| (format!("{ROOT}{file}"), String::new())));
+            f.kernels.push(Kernel { base: base.into(), version: version.into(), copy: Some(copy), uki: Some(uki), listed: true });
         }
         let esp = boot::esp_in(fstab);
         f.files.push((format!("{ROOT}{esp}/loader/loader.conf"), boot::loader_conf("labyrinth")));
@@ -1966,7 +2078,7 @@ mod tests {
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
                 &DIRS,
                 &[MNT, BOOT_MNT, EFIBOOTMGR, BOOTCTL, ENTRY],
-                &["write /run/labyrinth-rescue/root/boot/loader/loader.conf"],
+                &["write /run/labyrinth-rescue/root/boot/loader/loader.conf", PRESET],
                 &["copy /run/labyrinth-rescue/root/usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz /run/labyrinth-rescue/root/boot/vmlinuz-linux-cachyos-lts"],
                 &[MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT],
                 &RMDIRS,
@@ -1977,8 +2089,9 @@ mod tests {
             "The system starts through systemd-boot.",
             "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
             "  doing: write /boot/loader/loader.conf as the install leaves it",
+            "  doing: copy /usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz to /boot/vmlinuz-linux-cachyos-lts",
             "the keeper signs the older versions' images, all with the system's own keys",
-            "systemd-boot is repaired",
+            "systemd-boot is repaired: its program is on the EFI partition, and the start-up images of linux-cachyos and linux-cachyos-lts are built again and in its menu.",
         ] {
             assert!(f.said(l), "{l} in {:#?}", f.out);
         }
@@ -2008,7 +2121,7 @@ mod tests {
                     &format!("run: mount -t vfat -o umask=0077 /dev/vda1 {r}/efi")
                 ],
                 &[&format!("copy {r}/usr/lib/systemd/boot/efi/systemd-bootx64.efi {r}/efi/EFI/systemd/systemd-bootx64.efi")],
-                &[&format!("write {r}/efi/loader/entries.srel"), MKINITCPIO, KEEPER],
+                &[&format!("write {r}/efi/loader/entries.srel"), PRESET, MKINITCPIO, KEEPER],
                 &[&format!("run: umount -R {r}/efi"), UMNT_BOOT, UMNT],
                 &RMDIRS,
             ])
@@ -2031,6 +2144,16 @@ mod tests {
         let (at_copy, at_build) = (f.log.iter().position(|l| l == copy), f.log.iter().position(|l| l == MKINITCPIO));
         assert!(at_copy.is_some() && at_copy < at_build, "{:#?}", f.log);
         assert!(!f.log.iter().any(|l| l.contains("/boot/vmlinuz-linux-cachyos-lts")), "its own kernel's copy stays");
+        assert_eq!(f.touched, [format!("{ROOT}/boot/vmlinuz-linux-cachyos-lts")], "and is no newer than its image");
+        // one on the root, where the preset has it there; nothing goes to /boot then
+        let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+        f.kernels.truncate(1);
+        f.kernels[0].version = "7.4".into();
+        f.kernels[0].copy = Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos".into());
+        f.efibootmgr = listed("0a0b0c0d-01");
+        assert_eq!(go(&mut f, &[]), 0);
+        let copies: Vec<&String> = f.log.iter().filter(|l| l.starts_with("copy ")).collect();
+        assert_eq!(copies, [&format!("copy {ROOT}/usr/lib/modules/7.4/vmlinuz {ROOT}/var/lib/labyrinth/boot/vmlinuz-linux-cachyos")]);
     }
 
     /// A system repaired before the restart that finishes a kernel update, with Arch's kernel-modules-hook: the old version's
@@ -2041,7 +2164,149 @@ mod tests {
         let root = t.p("root");
         boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.9-1-cachyos"), ("linux-cachyos", "6.18.10-1-cachyos")]);
         boot::test_installed(&root, "linux-cachyos", "6.18.10-1-cachyos");
-        assert_eq!(Real.kernels(&root), [("linux-cachyos".to_string(), "6.18.10-1-cachyos".to_string())]);
+        Real.write(&format!("{root}{}", boot::CMDLINE), b"quiet\n").unwrap();
+        let kernel = |copy: Option<&str>, uki: Option<&str>, listed| Kernel {
+            base: "linux-cachyos".into(),
+            version: "6.18.10-1-cachyos".into(),
+            copy: copy.map(String::from),
+            uki: uki.map(String::from),
+            listed,
+        };
+        let main = Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
+        assert_eq!(Real.kernels(&root), [kernel(Some("/boot/vmlinuz-linux-cachyos"), main, false)]);
+        // where the preset names it, and none where it names a version
+        let preset = |text: &str| boot::write_synced(&at_presets(&root), text.as_bytes(), 0o644).unwrap();
+        fs::create_dir_all(format!("{root}{}", boot::PRESETS)).unwrap();
+        preset(&boot::test_later_preset("linux-cachyos"));
+        assert_eq!(Real.kernels(&root), [kernel(Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos"), main, false)]);
+        preset("ALL_kver=6.18.10-1-cachyos\n");
+        assert_eq!(Real.kernels(&root), [kernel(None, None, false)]);
+        // its modules are listed when depmod came to its end, and a file that a power cut left empty is none
+        let list = |file: &str, text: &str| fs::write(format!("{root}/usr/lib/modules/6.18.10-1-cachyos/modules.{file}"), text).unwrap();
+        for (file, text, done) in [("dep", "a.ko:\n", false), ("devname", "", false), ("devname", "# nodes\n", true), ("dep", "", false)] {
+            list(file, text);
+            assert_eq!(Real.kernels(&root)[0].listed, done, "{file} {text}");
+        }
+        // nor one that a full disk cut short, beside the last file of the time before
+        let folder = "usr/lib/modules/6.18.10-1-cachyos";
+        let files = ["pkgbase", "vmlinuz", "kernel/a.ko.zst", "kernel/b.ko.zst"].map(|f| format!("{folder}/{f}\n")).concat();
+        fs::write(format!("{root}/var/lib/pacman/local/linux-cachyos-6.18.10-1-cachyos/files"), format!("%FILES%\n{files}\n")).unwrap();
+        fs::create_dir_all(format!("{root}/{folder}/kernel")).unwrap();
+        for module in ["a", "b"] {
+            fs::write(format!("{root}/{folder}/kernel/{module}.ko.zst"), "").unwrap();
+        }
+        for (text, done) in [("kernel/a.ko.zst:\nkernel/b.ko.z", false), ("kernel/a.ko.zst:\nkernel/b.ko.zst:\n", true)] {
+            list("dep", text);
+            assert_eq!(Real.kernels(&root)[0].listed, done, "{text}");
+        }
+        fs::remove_file(format!("{root}/etc/os-release")).unwrap();
+        assert_eq!(Real.kernels(&root).len(), 1, "whatever the system's ID is");
+    }
+
+    /// Without the lists no image is built: the one that is there may still start.
+    #[test]
+    fn modules_that_cannot_be_listed_stop_the_repair() {
+        for (kernel, code, why) in [
+            (0, 1, "that failed (exit code 1), so what follows it was not run"),
+            (0, 0, "that failed (the modules of linux-cachyos are still not listed in /usr/lib/modules/6.18.1-2-cachyos: "),
+            (1, 0, "that failed (the modules of linux-cachyos-lts are still not listed in /usr/lib/modules/6.12.9-1-cachyos-lts: "),
+        ] {
+            let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
+            f.kernels[kernel].listed = false;
+            f.differ = vec![format!("{ROOT}/boot/vmlinuz-linux-cachyos-lts")];
+            (f.fail, f.read_only) = (vec![(DEPMOD[5..].into(), code)], code == 0);
+            assert_eq!(go(&mut f, &[]), 0);
+            assert!(f.said(why) && !f.said("repaired"), "{:#?}", f.out);
+            assert_eq!(f.log.iter().filter(|l| l.contains(" depmod ")).count(), 1);
+            let after = [MKINITCPIO, KEEPER, "copy "];
+            assert!(!f.log.iter().any(|l| after.iter().any(|a| l.starts_with(a))), "{:#?}", f.log);
+        }
+    }
+
+    /// An update cut short after a kernel was unpacked: mkinitcpio would leave an image without modules where the menu starts it.
+    #[test]
+    fn modules_that_are_not_listed_are_listed_first() {
+        let cut = || {
+            let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
+            f.efibootmgr = listed("0a0b0c0d-01");
+            f.kernels[0].listed = false;
+            f.files.retain(|(p, _)| !p.contains("/boot/vmlinuz-"));
+            f
+        };
+        let copy = |v: &str, base: &str| format!("copy {ROOT}/usr/lib/modules/{v}/vmlinuz {ROOT}/boot/vmlinuz-{base}");
+        let copies = [copy("6.18.1-2-cachyos", "linux-cachyos"), copy("6.12.9-1-cachyos-lts", "linux-cachyos-lts")];
+        let mut f = cut();
+        assert_eq!(go(&mut f, &[]), 0);
+        let from = f.log.iter().position(|l| l == PRESET).unwrap();
+        assert_eq!(f.log[from..from + 5], seq(&[&[PRESET, DEPMOD, &copies[0], &copies[1], MKINITCPIO]]));
+        assert!(f.said("systemd-boot is repaired"));
+        // all of it is shown before the question
+        let mut f = cut();
+        f.answers = ["yes", "no", "no", "no", "no"].map(String::from).into();
+        assert_eq!(go(&mut f, &[]), 0);
+        let from = f.out.iter().position(|l| l.ends_with(&PRESET[5..])).unwrap();
+        let shown = [&PRESET[5..], &DEPMOD[5..], &Step::Kernels.shown(), &MKINITCPIO[5..]].map(|l| format!("    {l}"));
+        assert_eq!(f.out[from..from + 4], shown);
+        assert!(!f.acts().contains(&DEPMOD));
+        // no image is made without the lists, nor after Ctrl+C in a copy
+        let mut f = cut();
+        f.fail.push((DEPMOD[5..].into(), 1));
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.acts().contains(&MKINITCPIO) && f.said("that failed (exit code 1), so what follows it was not run"));
+        let mut f = cut();
+        f.ctrl_c_at = Some("copy ".into());
+        assert_eq!((go(&mut f, &[]), f.acts().contains(&MKINITCPIO)), (130, false));
+    }
+
+    /// The steps can all end well and leave a system that does not start: it says so, with either loader.
+    #[test]
+    fn a_repaired_system_that_misses_something_is_not_called_repaired() {
+        let miss = "linux-cachyos: /usr/lib/modules/6.18.1-2-cachyos/vmlinuz is missing";
+        for (grub, name) in [(true, "GRUB is repaired"), (false, "systemd-boot is repaired")] {
+            for misses in [vec![], vec![miss.to_string()]] {
+                let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
+                if grub {
+                    f = Fake::new(&[plain()], &["yes", "yes", "no", "no", "no"]);
+                }
+                f.misses = misses;
+                assert_eq!(go(&mut f, &[]), 0);
+                let (whole, says_what) = (f.misses.is_empty(), f.said(&format!("    {miss}")) && f.said("The rollback step can take"));
+                assert_eq!((f.said(name), says_what), (whole, !whole), "{name}");
+            }
+        }
+        // only the kernels that are in the menu are named, and one there must be
+        let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
+        f.files.retain(|(p, _)| !p.ends_with("/labyrinth-linux-cachyos.efi"));
+        f.kernels.push(Kernel { base: "linux-zen".into(), uki: None, ..f.kernels[0].clone() });
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.said("and the start-up images of linux-cachyos-lts are built again and in its menu."), "{:#?}", f.out);
+        let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
+        f.files.retain(|(p, _)| !p.contains("/EFI/Linux/"));
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.said("systemd-boot is repaired") && f.said("    the boot menu has no start-up image of an installed kernel"));
+    }
+
+    #[test]
+    fn real_files_are_compared_and_copied_whole() {
+        let t = crate::testutil::TempDir::new();
+        let (a, b, to) = (t.p("a"), t.p("b"), t.p("no/such/folder/c"));
+        fs::write(&a, vec![1u8; 5000]).unwrap();
+        fs::write(&b, vec![2u8; 5000]).unwrap();
+        assert!(!Real.same(&a, &b), "of one length");
+        assert!(Real.copy(&a, &to).is_ok() && Real.same(&a, &to));
+        let date = || fs::metadata(&to).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(&to).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        Real.touch(&to);
+        assert!(date().elapsed().is_ok_and(|e| e.as_secs() < 600) && Real.same(&a, &to));
+        // a system that has no kernel misses it
+        boot::test_system(&t.p("root"), "labyrinth", &[]);
+        fs::create_dir_all(t.p("root/usr/share/libalpm/hooks")).unwrap();
+        fs::write(t.p("root/usr/share/libalpm/hooks/90-mkinitcpio-install.hook"), "").unwrap();
+        assert_eq!(Real.misses(&t.p("root")), ["linux-cachyos: /usr/lib/modules has no kernel"]);
+    }
+
+    fn at_presets(root: &str) -> String {
+        format!("{root}{}/linux-cachyos.preset", boot::PRESETS)
     }
 
     /// A loader.conf that holds nothing (a damaged FAT file system can leave it so) would leave systemd-boot on its own defaults,
@@ -2072,6 +2337,8 @@ mod tests {
             [
                 "arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no",
                 "check that /efi/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi",
+                "arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper preset",
+                "copy each kernel to where its preset names it, when that copy is missing or is another kernel's",
                 "arch-chroot /run/labyrinth-rescue/root mkinitcpio -P",
                 "arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper sync",
             ]
@@ -2083,9 +2350,9 @@ mod tests {
             signed: true,
             srel: true,
             conf: true,
-            kernels: vec![("linux-cachyos".into(), "6.18.1-2-cachyos".into())],
             keys: true,
             entry: Some(("/dev/nvme0n1".into(), "1".into())),
+            unlisted: v(&["7.4", "6.18"]),
         };
         assert_eq!(
             r.steps(),
@@ -2096,7 +2363,10 @@ mod tests {
                 // as soon as the program it names is in place, so no later failure keeps it from being written
                 Step::Run(inside(&["efibootmgr", "-q", "-c", "-d", "/dev/nvme0n1", "-p", "1", "-w", "-L", "Labyrinth", "-l", ENTRY_FILE])),
                 Step::LoaderConf("/boot/loader/loader.conf".into()),
-                Step::Copy("/usr/lib/modules/6.18.1-2-cachyos/vmlinuz".into(), "/boot/vmlinuz-linux-cachyos".into()),
+                Step::Run(inside(&["labyrinth-boot-keeper", "preset"])),
+                Step::Run(inside(&["depmod", "7.4"])),
+                Step::Run(inside(&["depmod", "6.18"])),
+                Step::Kernels,
                 Step::Run(inside(&["mkinitcpio", "-P"])),
                 Step::Run(inside(&["sbctl", "sign-all"])),
                 Step::Run(inside(&["labyrinth-boot-keeper", "sync"])),
@@ -2148,7 +2418,7 @@ mod tests {
 
         // the firmware's entry that cannot be written is said; the images are built and the summary comes all the same
         let f = go_sd(Some((&ENTRY[5..], 1)), &|_| {});
-        assert_eq!(after(&f, ENTRY), [MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert_eq!(after(&f, ENTRY), [PRESET, MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
         assert!(f.said("  the firmware's boot entry could not be written (exit code 1); going on"));
         assert!(f.said("systemd-boot is repaired") && f.said("The firmware has no boot entry for systemd-boot on this EFI partition"));
 
@@ -2164,6 +2434,12 @@ mod tests {
         assert_eq!(after(&f, MKINITCPIO), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
         assert!(f.said("that failed (exit code 1), so what follows it was not run"));
         assert!(f.acts().iter().position(|a| *a == ENTRY) < f.acts().iter().position(|a| *a == MKINITCPIO), "the entry is there");
+
+        // a keeper that is not there (127) keeps nobody from the presets that are; what a kernel misses without one is said at the end
+        let f = go_sd(Some((&PRESET[5..], 127)), &|_| {});
+        assert_eq!(after(&f, PRESET), [MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+        assert!(f.said("  not every kernel's preset could be looked after (exit code 127); going on"));
+        assert!(f.said("systemd-boot is repaired"));
 
         let f = go_sd(Some(("copy /run/labyrinth-rescue/root/usr/lib/modules/", 1)), &|f| {
             f.files.retain(|(p, _)| !p.ends_with("vmlinuz-linux-cachyos"))
@@ -2257,7 +2533,7 @@ mod tests {
         assert_eq!(go(&mut f, &[]), 130);
         assert_eq!(
             f.acts(),
-            seq(&[&[OPEN, LIST], &DIRS, &[MNT, BOOT_MNT, BOOTCTL, ENTRY, MKINITCPIO, UMNT_BOOT, UMNT], &RMDIRS, &[CLOSE]])
+            seq(&[&[OPEN, LIST], &DIRS, &[MNT, BOOT_MNT, BOOTCTL, ENTRY, PRESET, MKINITCPIO, UMNT_BOOT, UMNT], &RMDIRS, &[CLOSE]])
         );
     }
 

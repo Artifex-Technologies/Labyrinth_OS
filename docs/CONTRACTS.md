@@ -220,9 +220,14 @@ tell the other side.
   labyrinth-tools depends on; the keeper's own images start with it too). A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
   before the transaction (its version changed, or it was removed and is installed again) gets that file back as its preset
   instead, so the preset a kernel had stays and no `.pacsave` is left. On a system that starts through GRUB the keeper writes
-  nothing.
+  nothing. What a preset names counts, and not where a file usually is: the kernel's copy is where `default_kver`, else
+  `ALL_kver` has it, and the unified image where `default_uki` has it. One with the `default_image` above and without a
+  `default_uki` has its unified image at `/boot/EFI/Linux/<id>-<pkgbase>.efi` all the same, and another program than mkinitcpio
+  makes that: no version writes such a preset yet, but the check at an update's end, the rollback, the rescue and the
+  self-check know it, so that a stick can repair a system that is newer than itself.
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
-  by their `sort-key` and the files their `uki` lines name, and checks the presets.
+  by their `sort-key` and the files their `uki` lines name, and checks the presets. The rescue on the USB stick, of whatever
+  version, runs the installed system's own `labyrinth-boot-keeper preset` and `labyrinth-boot-keeper sync`.
 - **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`; on a system, from `labyrinth-tools`:
   `/usr/bin/labyrinth-boot-keeper`, `labyrinth-boot-keeper.service` (`sync`) started by
   `/usr/lib/snapper/plugins/50-labyrinth-boot-keeper` (a link to the program: snapper runs it after every snapshot it makes,
@@ -290,9 +295,11 @@ tell the other side.
   update and its repair the note comes too. Inside the system from the USB stick only `labyrinth-package-hold repair` takes a
   name off it, and pacman alone does not. The note is there when
   - an installed kernel misses something it starts with: its modules' list, which `depmod` makes (`modules.dep` with every
-    module of the package, and `modules.devname`, the last file it writes); and by its mkinitcpio preset its copy in `/boot`,
-    which has to be the kernel itself, signed or not; its start-up image, not older than both the package and that copy, and
-    finished; its unified image, whole, with that kernel in it, and signed when Secure Boot is on and sbctl's keys are there.
+    module of the package, and `modules.devname`, the last file it writes); the partition for `/boot`, when `/etc/fstab` names
+    one and it is not mounted (the update wrote into the folder below, and the repair mounts it first); and by its mkinitcpio
+    preset the copy that the version is read from, usually in `/boot`, which has to be the kernel itself, signed or not; its
+    start-up image, not older than both the package and that copy, and finished; its unified image, whole, with that kernel
+    in it, and signed when Secure Boot is on and sbctl's keys are there.
     What mkinitcpio said in pacman's log tells whether an image was finished; one that pacman was killed in is opened, and
     is finished when its last archive has its end. An image that lacks what a start needs is no finished one either: by the
     log it got no modules, `depmod` had something to say about those in it (a full `/tmp` is enough), or mkinitcpio met an error
@@ -471,8 +478,9 @@ tell the other side.
     `/boot/EFI/Linux/<id>-<pkgbase>.efi`, built from that system's own files and signed inside it with `sbctl sign -o` when it
     has sbctl's keys (when the start-up image of the kernel that starts by itself lacks what a start needs, as the update's note
     has it, nothing is changed; another kernel whose image does gets no unified image, and so no entry in the menu),
-    and `/boot/vmlinuz-<pkgbase>` from its `/usr/lib/modules/<version>/vmlinuz`. Every `<id>-*.efi` in `/boot/EFI/Linux` and
-    every `/boot/vmlinuz-*` that was there moves to `/boot/rollback/<subvolume>/`, named after the subvolume set aside
+    and, where that is the copy that its preset names, `/boot/vmlinuz-<pkgbase>` from its
+    `/usr/lib/modules/<version>/vmlinuz`. Every `<id>-*.efi` in `/boot/EFI/Linux` and every `/boot/vmlinuz-*` that was there
+    moves to `/boot/rollback/<subvolume>/`, named after the subvolume set aside
     (`@broken-DATE`, or `@rolled-back-DATE` after an undo); an undo puts that folder's images back (one that is not signed,
     on a system with sbctl's keys, or whose `.uname` is not the kernel version the system holds, is built again). They are
     all made while the system that starts next still has a name of its own (`@labyrinth-rollback-next`, the copy of the

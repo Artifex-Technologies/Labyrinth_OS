@@ -15,11 +15,13 @@
 //! Such an image is opened and asked for what no start can do without, depmod's lists of its modules for one (no room in /tmp is
 //! enough, and they are cut short). A kernel whose modules depmod could not list does not start either: what opens the disk is a
 //! module. mkinitcpio's first hook takes the files away before the update changes anything, and the preset too: then the one it
-//! kept (`.pacsave`) counts, or the one it writes for a kernel without any (`TEMPLATE`).
+//! kept (`.pacsave`) counts, or the one it writes for a kernel without any (`boot::TEMPLATE`). A preset of ours may leave out the unified
+//! image's name (`boot::Preset`), and that of a system that does not run is read as a text (`misses`).
 //!
 //! What the computer starts with by itself is one kernel with its first image. The rest (a fallback image, a second kernel) is
 //! spare: it is named after the update that did not finish it, and holds nobody back from a restart.
 
+use crate::boot::fat::Disk;
 use crate::boot::{self, at, initramfs, pe, Loader};
 use crate::boot_keeper;
 use crate::rollback::PACMAN_LOCK;
@@ -38,8 +40,6 @@ use std::process::{Command, Stdio};
 pub const PROBLEM: &str = "/run/labyrinth-update-problem.json";
 /// What the note tells a person to run (`repair`).
 const COMMAND: [&str; 3] = [sh::AS_ROOT, "labyrinth-package-hold", "repair"];
-/// mkinitcpio's preset for a kernel that has none.
-const TEMPLATE: &str = "/usr/share/mkinitcpio/hook.preset";
 /// mkinitcpio's hook, which makes the images. One of the same name in /etc is there in its place, and another builder (dracut) has
 /// neither: then nobody here knows what a kernel starts with.
 const MAKER: &str = "90-mkinitcpio-install.hook";
@@ -292,6 +292,11 @@ fn listed(root: &str, k: &Kernel) -> bool {
     k.modules.is_empty() || sh::exists(&format!("{dir}/modules.devname")) && k.modules.iter().all(|f| there(f) || !sh::exists(&at(root, f)))
 }
 
+/// Whether the kernel VERSION at ROOT is `listed`, as far as pacman's database knows its modules.
+pub fn all_listed(root: &str, version: &str) -> bool {
+    kernels(root).iter().filter(|k| k.version == version).all(|k| listed(root, k))
+}
+
 /// What starts by itself at ROOT, by its file's name: a kernel's copy, or a unified image. None when that is not to be told.
 fn default_entry(root: &str) -> Option<String> {
     let read = |path: &str| fs::read_to_string(at(root, path)).ok();
@@ -482,10 +487,19 @@ impl Start {
     }
 }
 
+/// Whether the file system that /etc/fstab at ROOT names for /boot is mounted there, or it names none. Without it an update writes
+/// into the folder below, and the next start finds the files from before on the partition.
+fn boot_is_there(root: &str) -> bool {
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let named = boot::fstab_fields(&fstab).any(|f| f.get(1).is_some_and(|dir| dir.trim_end_matches('/') == boot::BOOT));
+    !named || boot::fat::Real.mounted(root, &at(root, boot::BOOT)).is_some()
+}
+
 /// Everything an installed kernel at ROOT needs to start and that is not as it should be, by what pacman's LOG says of the images
 /// too. What mkinitcpio said of the kernel that runs before its START is history: it has started with that. (Not with an image that is
-/// not whole. The kernel has another one, and a person chose that in the boot menu.)
-fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
+/// not whole. The kernel has another one, and a person chose that in the boot menu.) Without a START it is another system: its presets
+/// are pieces of bash, and nothing in them runs here.
+fn unmade(root: &str, log: &str, start: Option<&Start>) -> Vec<Bad> {
     let mut out = vec![];
     let log = tail(log);
     let made = made(&log);
@@ -500,13 +514,14 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
     // (GRUB is told by itself what to start; and without keys here somebody else signs)
     let signed_only = sh::is_dir(&at(root, crate::sbctl::KEYS)) && fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1));
     let line = if grub { grub_entry(root).0.join(" ") } else { boot::cmdline(root).unwrap_or_default() };
+    let boot_is_there = boot_is_there(root);
     for k in &kernels {
         let second = first.is_some_and(|base| base != k.base);
         let mut bad = |file: &str, spare: bool, how: Cow<'static, str>| {
             let now = made.iter().rfind(|m| m.file == file).is_some_and(|m| m.now);
             out.push(Bad { kernel: k.package.clone(), file: file.into(), how, spare: second || spare, now });
         };
-        let vmlinuz = format!("/usr/lib/modules/{}/vmlinuz", k.version);
+        let vmlinuz = boot::kernel(&k.version);
         let Ok(itself) = fs::read(at(root, &vmlinuz)) else {
             bad(&vmlinuz, false, "is missing".into());
             continue;
@@ -518,35 +533,54 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
             continue;
         }
         let path = format!("{}/{}.preset", boot::PRESETS, k.base);
-        let names = if sh::exists(&at(root, &path)) {
+        let names = if start.is_none() {
+            let p = boot::Preset::of(root, &boot::os_id(root).unwrap_or_default(), &k.base);
+            Some(vec![[p.copy, p.image, p.uki].map(Option::unwrap_or_default).join("\t")])
+        } else if sh::exists(&at(root, &path)) {
             bash(VALUES, [&at(root, &path), &path], "")
         } else {
             let kept = fs::read_to_string(at(root, &format!("{path}.pacsave")));
-            let text = kept.or_else(|_| fs::read_to_string(at(root, TEMPLATE)).map(|t| t.replace("%PKGBASE%", &k.base)));
+            let text = kept.or_else(|_| boot::template(root, &k.base));
             text.ok().and_then(|t| bash(VALUES, ["/dev/stdin", &path], &t))
         };
         let Some(names) = names else {
             bad(&path, false, "cannot be read".into());
             continue;
         };
-        // The files in the column N of what VALUES says, each with whether it is spare: the first name is what starts by itself.
+        // The file in the column N of a LINE of what VALUES says. Where our image has no unified one beside it, that is made elsewhere
+        // (`boot::Preset`).
+        let file = |line: &str, n: usize| match line.split('\t').collect::<Vec<_>>()[..] {
+            [_, image, ""] if n == 2 && !grub && plain(image) == boot::image(&k.base) => {
+                boot::os_id(root).ok().map(|id| boot::main_uki(&id, &k.base))
+            }
+            ref files => files.get(n).filter(|f| f.starts_with('/')).map(|f| plain(f)),
+        };
+        // Those of all lines, each with whether it is spare: the first name is what starts by itself.
         let part = |n: usize| {
-            let files = names.iter().enumerate().filter_map(|(i, l)| Some((l.split('\t').nth(n)?, i > 0)));
-            let mut files: Vec<_> = files.filter(|f| f.0.starts_with('/')).map(|(f, spare)| (plain(f), spare)).collect();
+            let mut files: Vec<_> = names.iter().enumerate().filter_map(|(i, l)| Some((file(l, n)?, i > 0))).collect();
             files.sort();
             files.dedup_by(|b, a| a.0 == b.0);
             files
         };
+        let mut parts = [part(0), part(1), part(2)];
+        if !boot_is_there {
+            let all = parts.concat().len();
+            parts.iter_mut().for_each(|p| p.retain(|(file, _)| !file.starts_with("/boot/")));
+            if parts.concat().len() < all {
+                bad(boot::BOOT, false, "is not mounted".into());
+            }
+        }
+        let [copies, images, unified] = parts;
         // the kernel's copy, unless that is the package's own file or only the kernel's version
         let mut copied = None;
-        for (file, spare) in part(0).iter().filter(|c| !c.0.starts_with("/usr/")) {
+        for (file, spare) in copies.iter().filter(|c| !c.0.starts_with("/usr/")) {
             match fs::read(at(root, file)) {
                 Err(_) => bad(file, *spare, "is missing".into()),
                 Ok(copy) if !pe::same_or_signed(&itself, &copy) => bad(file, *spare, "is not the installed kernel".into()),
                 Ok(_) => copied = fs::metadata(at(root, file)).ok().map(|m| m.mtime()),
             }
         }
-        let started_with = |m: &Made| m.from < start.at && k.version == start.kernel;
+        let started_with = |m: &Made| start.is_some_and(|s| m.from < s.at && k.version == s.kernel);
         // Whether mkinitcpio left IMAGE, whose date is TIME, unfinished, by the last time that it made it. One that it was killed in may
         // have come to its end, or be made by hand since; one that failed may be whole when the computer has started.
         let unfinished = |image: &str, time: i64| {
@@ -562,7 +596,7 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
             made.iter().rfind(|m| m.file == file).filter(|m| m.bare && !started_with(m) && !k.modules.is_empty())?;
             initramfs::starts(root, &k.version, &line, &image()?).err()
         };
-        for (image, spare) in &part(1) {
+        for (image, spare) in &images {
             // Older than the package and than the kernel's copy, which is made just before the image: a rollback writes the copy
             // again without the image, and a clock that was put back leaves an image older than the package.
             let older = |m: &fs::Metadata| k.since.is_some_and(|s| m.mtime() < s) && copied.is_none_or(|c| m.mtime() < c);
@@ -579,7 +613,7 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
                 }
             }
         }
-        for (uki, spare) in &part(2) {
+        for (uki, spare) in &unified {
             let path = at(root, uki);
             // (what GRUB starts is the kernel's copy and the image)
             let spare = *spare || grub && first.is_some();
@@ -601,17 +635,18 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
 }
 
 /// What the system at ROOT misses to start by itself, in words, before it starts next: it is not the one that runs, and pacman's LOG
-/// is not in it. What lies on a partition of its own (/boot on systemd-boot) is not there now, and not looked at.
+/// is not in it. What lies on a partition of its own that is not mounted there (a snapshot's /boot) is not looked at.
 pub fn misses(root: &str, log: &str) -> Vec<String> {
-    let mounts = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
-    let mounts: Vec<String> = boot::fstab_fields(&mounts).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/')))).collect();
-    let elsewhere = |file: &str| mounts.iter().any(|m| m != "/" && file.starts_with(m.as_str()));
-    let bad = unmade(root, log, &Start { at: 0, kernel: String::new() });
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let mounts = boot::fstab_fields(&fstab).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/'))));
+    let away: Vec<String> = mounts.filter(|m| m != "/" && boot::fat::Real.mounted(root, &at(root, m)).is_none()).collect();
+    let elsewhere = |file: &str| away.iter().any(|m| format!("{file}/").starts_with(m.as_str()));
+    let bad = unmade(root, log, None);
     bad.iter().filter(|b| !b.spare && !elsewhere(&b.file)).map(Bad::words).collect()
 }
 
 /// NAMES in words.
-fn in_words(names: &[&str]) -> String {
+pub fn in_words(names: &[&str]) -> String {
     match names {
         [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
         _ => names.concat(),
@@ -628,7 +663,8 @@ fn note(bad: &[&Bad], half: &[String], left: &[String]) -> Value {
         why.push("No kernel is installed.".into());
     } else if !kernels.is_empty() {
         let (s, have) = if kernels.len() == 1 { ("", "does") } else { ("s", "do") };
-        why.push(format!("The kernel{s} {} {have} not have all of the files to start with.", in_words(&kernels)));
+        let away = if bad.iter().any(|b| b.file == boot::BOOT) { ": /boot is not mounted" } else { "" };
+        why.push(format!("The kernel{s} {} {have} not have all of the files to start with{away}.", in_words(&kernels)));
     }
     if !half.is_empty() {
         why.push(format!("An update was cut short in the middle of {}.", in_words(&half)));
@@ -709,7 +745,7 @@ pub fn look(root: &str, end: End, targets: &[String], path: Option<&str>) -> boo
     if let Err(e) = tidy(root) {
         say(&format!("{}: {e}", at(root, ASIDE)));
     }
-    let (mut bad, half) = (unmade(root, &at(root, LOG), &Start::last()), half(root));
+    let (mut bad, half) = (unmade(root, &at(root, LOG), Some(&Start::last())), half(root));
     let mut left = left(root, path.unwrap_or_default());
     match end {
         End::Whole | End::Repaired => left.retain(|n| !targets.contains(n)),
@@ -771,7 +807,7 @@ pub struct Around<'a> {
     pub known: &'a dyn Fn() -> Vec<String>,
     /// what they say of these packages
     pub offers: &'a dyn Fn(&[&str]) -> Vec<Offer>,
-    /// runs pacman and gives its exit code; with false it takes no snapshot of its own
+    /// runs pacman (or `mount`) and gives its exit code; with false it takes no snapshot of its own
     pub run: &'a dyn Fn(&[&str], bool) -> i32,
     /// whether somebody stopped it (Ctrl+C): pacman ends with 0 then as well
     pub stopped: &'a dyn Fn() -> bool,
@@ -793,14 +829,30 @@ pub struct Around<'a> {
 /// them as new ones, over the files that are there. `--overwrite` is for those files, and for one that a package had given up
 /// when the one that takes it had not come.
 pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
+    let kernels = || unmade(root, &at(root, LOG), Some(&Start::last())).into_iter().map(|b| b.kernel).collect::<Vec<_>>();
+    // What an update made while /boot was not mounted lies in the folder below. The files on the partition are from before it, and can
+    // look whole.
+    let mut before = vec![];
+    if !boot_is_there(root) {
+        before = kernels();
+        if (a.run)(&["mount", boot::BOOT], false) != 0 {
+            if (a.stopped)() {
+                return STOPPED;
+            }
+            (a.say)(
+                "/boot could not be mounted. What this computer starts with is there, so nothing is repaired without it. When that stays \
+                 so: labyrinth-rescue, on the USB stick, repairs it or puts the computer back to how it was before the update.",
+            );
+            return 1;
+        }
+    }
     // (left by a repair that was killed)
     if !alone(root, &|| put_back(root, &[])) {
         eprintln!("{BUSY}");
         return 1;
     }
     let (half, moved, was) = (half(root), moved(root), installed(root));
-    let kernels = unmade(root, &at(root, LOG), &Start::last()).into_iter().map(|b| b.kernel).collect();
-    let all = in_order([left(root, path), half.clone(), moved.clone(), kernels].concat());
+    let all = in_order([left(root, path), half.clone(), moved.clone(), before, kernels()].concat());
     let (mut left, lost) = (all.clone(), Unfinished::read(root).lost);
     // what the update takes away for another one
     let mut replaced = vec![];
@@ -937,7 +989,11 @@ mod tests {
         put(&d, "/var/lib/pacman/local/linux-one-headers-7.3-1/desc", "%INSTALLDATE%\n5000\n\n");
         put(&d, "/var/lib/pacman/local/linux-one-headers-7.3-1/files", "%FILES%\nusr/lib/modules/7.3-1/build/vmlinux\n\n");
         put(&d, &format!("{}/{MAKER}", HOOKS[0]), "[Trigger]\n");
-        put(&d, TEMPLATE, "ALL_kver=\"/boot/vmlinuz-%PKGBASE%\"\nPRESETS=('default')\ndefault_image=\"/boot/initramfs-%PKGBASE%.img\"\n");
+        put(
+            &d,
+            boot::TEMPLATE,
+            "ALL_kver=\"/boot/vmlinuz-%PKGBASE%\"\nPRESETS=('default')\ndefault_image=\"/boot/initramfs-%PKGBASE%.img\"\n",
+        );
         put(&d, PRESET, TEXT);
         for (file, text, time) in [(KERNEL, "kernel 7.3-1", 1010), (IMAGE, "an image", 1020), (SPARE, "an image", 1030)] {
             put(&d, file, text);
@@ -961,7 +1017,7 @@ mod tests {
     }
 
     fn all_bad(d: &TempDir, at: i64, version: &str) -> Vec<Bad> {
-        unmade(&d.p(""), &d.p(&LOG[1..]), &Start { at, kernel: version.into() })
+        unmade(&d.p(""), &d.p(&LOG[1..]), Some(&Start { at, kernel: version.into() }))
     }
 
     /// The files that are spare among what is bad.
@@ -1315,6 +1371,7 @@ mod tests {
         // depmod was stopped by a full disk in its first file, or after it
         with_modules(&d, two, &list[..40], true);
         assert_eq!(bad(&d), not);
+        assert_eq!(["7.3-1", "7.4-1"].map(|v| all_listed(&d.p(""), v)), [false, true], "nothing is known of the other");
         with_modules(&d, two, list, false);
         assert_eq!((bad(&d), spare(&d)), (names(&not), vec![]));
         // it never ran
@@ -1355,6 +1412,7 @@ mod tests {
         is(&none, 1020);
         let cannot = [format!("linux-one {IMAGE} lacks the modules of 7.3-1")];
         assert_eq!(bad(&d), cannot);
+        assert_eq!(misses(&d.p(""), &at(&d.p(""), LOG)), [format!("linux-one: {IMAGE} lacks the modules of 7.3-1")], "another system");
         // made again by hand, whenever that was
         is(&some, 1020);
         assert!(bad(&d).is_empty());
@@ -1576,6 +1634,104 @@ mod tests {
         assert_eq!(bad(&d), std::slice::from_ref(&two));
         fs::write(at(&d.p(""), LABYRINTHS), &program[..program.len() - 4000]).unwrap();
         assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image"), two]);
+    }
+
+    /// A preset with our start-up image and no unified one: a later version of the keeper makes that, and it counts all the same.
+    #[test]
+    fn a_unified_image_that_the_preset_does_not_name_counts_too() {
+        let d = with_unified_images();
+        let root = d.p("");
+        let preset = boot::test_later_preset("linux-one");
+        put(&d, PRESET, &preset);
+        let copy = format!("{}/vmlinuz-linux-one", boot::IMAGES);
+        assert_eq!(bad(&d), [format!("linux-one {copy} is missing")], "the copy on the root");
+        assert_eq!(misses(&root, ""), [format!("linux-one: {copy} is missing")]);
+        put(&d, &copy, "kernel 7.3-1");
+        assert_eq!(bad(&d), Vec::<String>::new());
+        let image = fs::read(at(&root, LABYRINTHS)).unwrap();
+        remove(&d, LABYRINTHS);
+        assert_eq!((bad(&d), spare(&d)), (vec![format!("linux-one {LABYRINTHS} is missing")], vec![]));
+        // of a fallback image beside it there is none; one of a person's own without a unified image is another matter
+        let more = preset.replace("'default'", "'default' 'spare'");
+        put(&d, PRESET, &format!("{more}spare_image={IMAGE}\n"));
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is missing")]);
+        // another name's unified image does not stand for it; and where that name is the first one, ours is spare
+        let other = "/boot/EFI/Linux/labyrinth-linux-one-fallback.efi";
+        fs::write(at(&root, other), &image).unwrap();
+        for (names, spared) in [("'default' 'spare'", vec![]), ("'spare' 'default'", vec![LABYRINTHS.to_string()])] {
+            put(&d, PRESET, &format!("{}spare_uki={other}\n", preset.replace("'default'", names)));
+            assert_eq!((bad(&d), spare(&d)), (vec![format!("linux-one {LABYRINTHS} is missing")], spared), "{names}");
+        }
+        put(&d, PRESET, &preset.replace(&boot::image("linux-one"), IMAGE));
+        assert_eq!(bad(&d), Vec::<String>::new());
+        // on GRUB nobody makes one
+        put(&d, PRESET, &preset);
+        fs::write(at(&root, LABYRINTHS), &image[..image.len() / 2]).unwrap();
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image")]);
+        remove(&d, boot::CMDLINE);
+        assert_eq!(bad(&d), Vec::<String>::new());
+    }
+
+    /// Below the place where /boot is mounted there can be files too, of an update that wrote there.
+    #[test]
+    fn boot_that_is_not_mounted_is_said_and_not_what_lies_there() {
+        let d = with_unified_images();
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot/ vfat umask=0077 0 2\n");
+        assert_eq!(bad(&d), names(&["linux-one /boot is not mounted", "linux-two /boot is not mounted"]));
+        remove(&d, LABYRINTHS);
+        put(&d, "/boot/loader/loader.conf", "timeout 3\ndefault labyrinth-linux-two.efi\n");
+        assert_eq!((bad(&d).len(), spare(&d)), (2, names(&["/boot"])), "nothing more is said of it");
+        // a kernel that has nothing there starts without it; and the system that a rollback puts in place has it after the restart
+        put(&d, "/etc/mkinitcpio.d/linux-two.preset", "ALL_kver=6.18-1\nPRESETS=(a)\na_image=/var/lib/a.img\n");
+        put(&d, "/var/lib/a.img", "an image");
+        assert_eq!(bad(&d), names(&["linux-one /boot is not mounted"]));
+        assert_eq!(misses(&d.p(""), &at(&d.p(""), LOG)), Vec::<String>::new());
+        // on GRUB /boot is a folder, and fstab names another one
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot/efi vfat umask=0077 0 2\n");
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is missing")]);
+    }
+
+    /// /boot on a file system of its own, as on each computer that starts through systemd-boot.
+    #[test]
+    fn what_lies_on_a_boot_that_is_mounted_is_looked_at() {
+        let d = with_unified_images();
+        let (root, other) = (d.p(""), format!("/dev/shm/labyrinth-tools-boot-{}", std::process::id()));
+        assert!(Command::new("cp").args(["-a", &at(&root, "/boot"), &other]).status().unwrap().success());
+        remove(&d, "/boot");
+        std::os::unix::fs::symlink(&other, at(&root, "/boot")).unwrap();
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
+        let whole = (bad(&d), misses(&root, ""));
+        fs::remove_file(at(&root, LABYRINTHS)).unwrap();
+        let found = (bad(&d), misses(&root, ""));
+        fs::remove_dir_all(&other).unwrap();
+        assert_eq!(whole, (vec![], vec![]));
+        assert_eq!(found, (vec![format!("linux-one {LABYRINTHS} is missing")], vec![format!("linux-one: {LABYRINTHS} is missing")]));
+    }
+
+    /// A preset is a piece of bash. Another system's is read, and nothing in it runs.
+    #[test]
+    fn nothing_of_another_system_s_preset_runs() {
+        for kept in ["", ".pacsave"] {
+            let d = with_unified_images();
+            let ran = d.p("ran");
+            remove(&d, PRESET);
+            put(&d, &format!("{PRESET}{kept}"), &format!("{}touch '{ran}'\n", boot::preset_text("labyrinth", "linux-one")));
+            remove(&d, LABYRINTHS);
+            assert_eq!(misses(&d.p(""), ""), [format!("linux-one: {LABYRINTHS} is missing")]);
+            assert!(!sh::exists(&ran), "{kept}");
+            // the system's own does, as when mkinitcpio reads it
+            assert!(bad(&d).len() == 1 && sh::exists(&ran), "{kept}");
+        }
+    }
+
+    /// On GRUB a kernel without a preset gets mkinitcpio's own, not ours.
+    #[test]
+    fn another_system_on_grub_whose_kernel_has_no_preset() {
+        let d = system();
+        remove(&d, PRESET);
+        assert_eq!((bad(&d), misses(&d.p(""), "")), (vec![], vec![]));
+        remove(&d, IMAGE);
+        assert_eq!(misses(&d.p(""), ""), [format!("linux-one: {IMAGE} is missing")]);
     }
 
     /// A second kernel on GRUB, with all its files, and GRUB's menu, whose first entry starts FIRST.
@@ -1874,6 +2030,9 @@ mod tests {
         let worst = "This computer may not start again: The kernel";
         assert_eq!(text(&[one, one, three], &[]), format!("{worst} one does not have all of the files to start with. {stay}"));
         assert_eq!(text(&[one, two], &["a"]), format!("{worst}s one and two do not have all of the files to start with. {stay}"));
+        let away = &Bad { file: boot::BOOT.into(), ..bad("one", false) };
+        let text_of_it = format!("{worst} one does not have all of the files to start with: /boot is not mounted. {stay}");
+        assert_eq!(text(&[away], &[]), text_of_it);
         let calm =
             "Some start-up files are not finished: The update could not finish /boot/three. This computer starts by itself without that.";
         assert_eq!(text(&[three], &[]), calm);
@@ -2002,6 +2161,10 @@ mod tests {
         let whole = left(&root, &path).is_empty() && moved(&root).is_empty() && look(&root, End::Unbegun, &[], None);
         let asked = std::cell::RefCell::new(vec![]);
         let run = |argv: &[&str], snapshot: bool| {
+            if argv[0] == "mount" {
+                asked.borrow_mut().push(argv.join(" "));
+                return pacman(argv);
+            }
             // one of a damaged system would be the one that `last-update` goes back to
             assert_eq!(snapshot, whole || argv[1] == "-Sy", "{argv:?}");
             asked.borrow_mut().push(argv[1..].join(" "));
@@ -2082,6 +2245,38 @@ mod tests {
         assert!(told().ends_with(&format!("mine is in no repository. {by_hand}")) && !told().contains("old is"), "{}", told());
         assert_eq!(repaired(&d, 0), (1, names(&["-Su"])), "and it is still named");
         assert_eq!(told(), format!("mine is in no repository. {by_hand}"));
+    }
+
+    /// With /boot not mounted pacman would write into the folder below it once more.
+    #[test]
+    fn the_repair_mounts_boot_first() {
+        let d = system();
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
+        assert_eq!(repaired_by(&d, &|_| 32, &|| false), (1, names(&["mount /boot"])));
+        let told = || fs::read_to_string(d.p("told")).unwrap();
+        assert!(told().starts_with("/boot could not be mounted.") && told().contains("labyrinth-rescue, on the USB stick"), "{}", told());
+        assert_eq!((repaired_by(&d, &|_| 130, &|| true), told()), ((130, names(&["mount /boot"])), "".into()), "Ctrl+C");
+        // (nothing is mounted in a test: without that line /boot counts as there, and it has the files from before)
+        let mounts = |argv: &[&str]| {
+            if argv[0] == "mount" {
+                remove(&d, "/etc/fstab");
+                remove(&d, IMAGE);
+            } else {
+                put(&d, IMAGE, "made again");
+            }
+            0
+        };
+        assert_eq!(repaired_by(&d, &mounts, &|| false), (0, names(&["mount /boot", "-Su --overwrite * linux-one"])));
+        assert!(!sh::exists(&d.p("problem.json")));
+        // what an update made meanwhile lies below the partition, and what is on it can look whole all the same
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
+        let whole = |argv: &[&str]| {
+            if argv[0] == "mount" {
+                remove(&d, "/etc/fstab");
+            }
+            0
+        };
+        assert_eq!(repaired_by(&d, &whole, &|| false), (0, names(&["mount /boot", "-Su --overwrite * linux-one"])));
     }
 
     #[test]

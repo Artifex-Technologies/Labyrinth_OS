@@ -343,7 +343,7 @@ fn non_empty_file(p: &str) -> bool {
 
 /// Step 1 on the system at ROOT, the check that stops the install when it fails: the system starts through systemd-boot (the
 /// installer's /etc/kernel/cmdline is there), systemd-boot's program and loader.conf are on the EFI partition, and every
-/// preset names its UKI and made it. The number of UKIs.
+/// preset has its UKI there (`boot::main_images`). The number of UKIs.
 pub fn check(root: &str) -> Result<usize, String> {
     if Loader::of(root) != Loader::SystemdBoot {
         return Err(format!("{} is missing, so the system was not installed with systemd-boot", boot::CMDLINE));
@@ -354,18 +354,14 @@ pub fn check(root: &str) -> Result<usize, String> {
             return Err(format!("{f} is missing or empty"));
         }
     }
-    let presets = boot::preset_ukis(root);
-    if presets.is_empty() {
+    let images = boot::main_images(root)?;
+    if images.is_empty() {
         return Err(format!("{} has no start-up preset", boot::PRESETS));
     }
-    for (name, uki) in &presets {
-        match uki {
-            None => return Err(format!("{name} makes no unified kernel image")),
-            Some(uki) if !non_empty_file(&at(root, uki)) => return Err(format!("{name} made no unified kernel image at {uki}")),
-            Some(_) => {}
-        }
+    match images.iter().find(|(_, uki)| !non_empty_file(&at(root, uki))) {
+        Some((base, uki)) => Err(format!("{base}.preset made no unified kernel image at {uki}")),
+        None => Ok(images.len()),
     }
-    Ok(presets.len())
 }
 
 /// The boot menu's entry for memtest86+ on the system at ROOT, when the installer copied its program to /boot: Ok(false)
@@ -763,12 +759,14 @@ mod tests {
                 cut(&rel);
                 let e = check(&root).unwrap_err();
                 assert!(e.starts_with(&said), "{esp}: {e}");
+                // empty is as good as missing (all but the line, which `Loader::of` asks for by its name)
+                if rel != boot::CMDLINE {
+                    put(&root, &rel, b"");
+                    assert_eq!(check(&root), Err(e), "{esp}");
+                }
                 back(&rel);
             }
             assert_eq!(check(&root), Ok(2));
-            put(&root, &format!("{esp}/loader/loader.conf"), b"");
-            assert!(check(&root).unwrap_err().contains("loader.conf is missing or empty"));
-            put(&root, &format!("{esp}/loader/loader.conf"), b"timeout 2\n");
             put(&root, "/etc/mkinitcpio.d/linux-zen.preset", b"PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
             assert_eq!(check(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
             for (base, _) in KERNELS.iter().chain([("linux-zen", "")].iter()) {
@@ -1154,7 +1152,7 @@ mod tests {
         assert_eq!(last_steps(&root, &mut |words| words("533760"), &mut stale), 1);
         assert_eq!(
             rebuilt(&root).unwrap_err(),
-            "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi was not built with the system's command line: it carries \
+            "/boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it carries \
              'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
         );
         // loader.conf's default must name a UKI that is there: not the installer's pattern, not a kernel without its UKI
