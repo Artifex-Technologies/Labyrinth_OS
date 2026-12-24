@@ -24,14 +24,14 @@ is read-only.
 pacman was killed in the middle of an update, or a kernel's start-up image could not be made, and the computer still runs:
 do not restart it, and do not let it hibernate. `/run/labyrinth-update-problem.json` says what is wrong, as far as it was
 noticed ([CONTRACTS.md](CONTRACTS.md), "How it ended", has what is looked at). When it says that the computer starts by
-itself all the same, only a fallback image or a second kernel is unfinished, and a restart is fine. This installs the
-packages again and makes their images:
+itself all the same, only a fallback image or a second kernel is unfinished, and a restart is fine. After a power cut in the
+middle of an update, and after a restart in spite of that file, the next start writes it again when the computer still starts
+(not the one that says a restart is fine). This installs the packages again and makes their images:
 
     run0 labyrinth-package-hold repair
 
-Another update does not do that: pacman takes a package that is only half there for installed, and leaves it out. The
-command helps after a restart too, as long as the computer still starts: with a package that is half there and with a kernel
-that misses something. Which other packages were cut short is not known any more by then, so run it before. When pacman
+It also works in the shell inside the system that the stick opens (step 6 below), there without `run0`. Another update does
+not do that: pacman takes a package that is only half there for installed, and leaves it out. When pacman
 stops all the same, or the computer no longer starts, roll back to the snapshot from before the update: with `run0
 labyrinth-rollback last-update`, or from the stick (below); on GRUB an older version from the boot menu can do that too.
 

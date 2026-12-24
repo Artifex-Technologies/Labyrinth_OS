@@ -148,9 +148,20 @@ fn nothing_is_installed_while_an_update_is_unfinished() {
     assert_eq!(said, "SAID This computer may not start again: It is not finished. In a terminal: run0 this repair\n");
     assert_eq!(s.list(), ALPHA);
     // a note about something spare holds nothing back
-    let said = run(r#"{"title": "Some start-up files are not finished", "text": "Spare.", "command": "c", "may_restart": true}"#);
+    let spare = r#"{"title": "Some start-up files are not finished", "text": "Spare.", "command": "c", "may_restart": true}"#;
+    let said = run(spare);
     assert!(said.contains(ASK) && said.contains("SAID Installed: Alpha is ready."), "{said}");
     assert!(!s.list().contains("alpha"), "{}", s.list());
+    // the service's own update is cut short: what is left to build waits for the repair too, and that is no failed try
+    write(&s.d.p("list.json"), BOTH);
+    write(&s.d.p("left"), LEFT);
+    let cut = format!("echo active > {0}state; echo '{1}' > {0}note", s.d.p(""), spare.replace("true", "false"));
+    stub(&s.d.p("bin"), "pkexec", &cut);
+    let said = run(spare);
+    assert!(!said.contains("APPS") && !said.contains("One more step"), "{said}");
+    assert!(said.ends_with("SAID Some start-up files are not finished: Spare. In a terminal: c\n"), "{said}");
+    assert_eq!(s.list(), LEFT);
+    assert!(read(&s.d.p("home/.local/state/labyrinth/first-components.tries")).starts_with("0 "));
 }
 
 #[test]

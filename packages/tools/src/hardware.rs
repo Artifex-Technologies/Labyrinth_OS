@@ -9,14 +9,16 @@
 //! rebuilt for the new chips (their drivers and firmware were chosen for the old ones). When a driver could not be installed it
 //! ends with 1 and says so in the record, so the next start tries again; when no repository has a kernel's module for NVIDIA the
 //! next start looks for it again. Such a start only sees to the drivers: what else was set here may have been changed by the user
-//! since. Output and calls go to /var/log/labyrinth-hardware.log. LABYRINTH_HW_SYS,
-//! LABYRINTH_HW_MODULES, LABYRINTH_HW_RECORD, LABYRINTH_HW_HOOKS and LABYRINTH_HW_LOCK (tests only) are another /sys,
-//! /usr/lib/modules, record, hook folder and lock of pacman's.
+//! since. A start after an update that was cut short changes nothing (update_end.rs): that is repaired first, and the one after it
+//! sees to the drivers. Output and calls go to /var/log/labyrinth-hardware.log. LABYRINTH_HW_SYS, LABYRINTH_HW_MODULES,
+//! LABYRINTH_HW_RECORD, LABYRINTH_HW_HOOKS, LABYRINTH_HW_LOCK and LABYRINTH_HW_PROBLEM (tests only) are another /sys,
+//! /usr/lib/modules, record, hook folder, lock of pacman's and note about an update.
 
 use crate::first_components::let_go_of;
 use crate::gpu;
 use crate::rollback::PACMAN_LOCK;
 use crate::sh::{self, Io};
+use crate::update_end;
 
 const LOG: &str = "/var/log/labyrinth-hardware.log";
 /// The display controllers at the last run, with `UNFINISHED` beside them when it did not come to its end.
@@ -166,6 +168,10 @@ pub fn main(args: &[String]) -> i32 {
     let old = sh::cat(&record);
     // (cat drops the last line break, as $(cat) did)
     if at_start && old.as_deref() == Some(signature.trim_end()) {
+        return 0;
+    }
+    if at_start && !update_end::may_restart(&env_or("LABYRINTH_HW_PROBLEM", update_end::PROBLEM)) {
+        println!("==> the last update was cut short; that has to be repaired first: {}", update_end::command());
         return 0;
     }
     let same = old.as_ref().is_some_and(|old| old.lines().filter(|l| ![UNFINISHED, OLD_IMAGES].contains(l)).eq(controllers.iter()));

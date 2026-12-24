@@ -44,6 +44,7 @@ fn world(chips: &[(&str, &str)], installed: &[&str], install_works: bool) -> Wor
         // not during an install (no such folder)
         ("LABYRINTH_HW_HOOKS".into(), d.p("no-hooks")),
         ("LABYRINTH_HW_LOCK".into(), d.p("db.lck")),
+        ("LABYRINTH_HW_PROBLEM".into(), d.p("problem.json")),
     ];
     World { d, env }
 }
@@ -105,6 +106,26 @@ fn one_package_query_for_every_name() {
     assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-vulkan-intel".to_string()), "steam is installed: {:?}", w.calls());
     assert!(said.contains("not an ASUS computer: removing asusctl"), "{said}");
     assert!(w.calls().contains(&"pacman -Rns --noconfirm asusctl".to_string()), "{:?}", w.calls());
+}
+
+/// The next start does what this one leaves; the installer's own run is about a system that no update has touched.
+#[test]
+fn a_start_after_an_update_that_was_cut_short_changes_nothing() {
+    let w = world(&[NVIDIA], &["vulkan-intel"], true);
+    let record = "0x8086:0xa7a0\n";
+    write(&w.d.p("record"), record);
+    write(&w.d.p("problem.json"), "{\"title\": \"An update was cut short\"}\n");
+    let said = w.run(&["--if-changed"]);
+    assert!(said.contains("repaired first: run0 labyrinth-package-hold repair"), "{said}");
+    assert_eq!((w.calls(), read(&w.d.p("record")).as_str()), (vec![], record));
+    // only a fallback image is missing
+    write(&w.d.p("problem.json"), "{\"may_restart\": true}\n");
+    w.run(&["--if-changed"]);
+    assert!(w.calls().iter().any(|c| c.starts_with("pacman -S ")), "{:?}", w.calls());
+    let w = world(&[NVIDIA], &["vulkan-intel"], true);
+    write(&w.d.p("problem.json"), "{}\n");
+    w.run(&[]);
+    assert!(w.calls().iter().any(|c| c.starts_with("pacman -S ")), "{:?}", w.calls());
 }
 
 /// During Yggdrasil's install (its folder of masked hooks is there): every pacman transaction gets the system's hook folder

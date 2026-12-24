@@ -5,12 +5,14 @@ labyrinth-package-hold: no restart, shutdown or sleep while pacman changes packa
   labyrinth-package-hold wait PID-COUNT  in labyrinth-package-hold@PID-COUNT.service: until that pacman
                                          is done (COUNT: how many packages it changes)
   labyrinth-package-hold end             as root, while no package is being changed: says which installed kernel
-                                         misses something it starts with and what an update left undone. Exit
-                                         code 0: the computer can be restarted.
+                                         misses something it starts with and what an update left undone, also
+                                         one that the power cut off. Exit code 0: the computer can be restarted.
                                          (`end hook` is the pacman hook zzzz-labyrinth-package-hold.hook, the
                                          last of all)
   labyrinth-package-hold repair          as root, in a terminal: finishes an update that was cut short, and
                                          installs again what it left undone
+  labyrinth-package-hold start           in labyrinth-update-look.service, once at each start: `end` after a
+                                         restart or a power cut. Exit code 0 also when something is wrong
 
 A restart in the middle of an update can leave a computer without a kernel. So however pacman was
 started (a terminal, Agora, the first sign-in, a timer), the hook has logind refuse a restart, a
@@ -21,23 +23,26 @@ password (run it as yourself, without sudo or run0: for root nobody can be asked
 The top bar shows how far the update is, from /run/labyrinth-update/state.json. A login screen that
 could not start meanwhile is started at the end.
 
-When an installed kernel misses its copy in /boot, its start-up image, its unified image or the list of
-its modules at the end, or no kernel is installed at all, when a package was left half unpacked, or when pacman ended before its last
-hook, once it had begun to change packages, /run/labyrinth-update-problem.json says so, until all of it
-is installed again, or a restart. When only a fallback image or a second kernel is unfinished, it says
-that the computer starts by itself all the same. Otherwise do not restart, and do not hibernate:
-`run0 labyrinth-package-hold repair` finishes that update and installs those packages again. pacman
-alone does not install a half unpacked one again, and says "invalid or corrupted package" once there is
-a newer one: `repair` helps then too, also when no note is there. The settings files of such a package
-stay as they are, with the new ones beside them as .pacnew: look at those. Any other file of your own
-that lies where a package of that update has one is overwritten, and hooks that run only for a first
-installation (Heimdall's, for example) do not run again. It takes no snapshot, so
-`labyrinth-rollback last-update` still goes back to before that update.
+When an installed kernel misses its copy in /boot, its start-up image, its unified image or the list
+of its modules at the end, or no kernel is installed at all, when a package was left half unpacked,
+or when pacman ended before its last hook, once it had begun to change packages,
+/run/labyrinth-update-problem.json says so, until all of it is installed again. A restart does not
+end that: /var/lib/labyrinth/update.json has the packages, from before the first one changes, so that
+the next start knows of a power cut too. When only a fallback image or a second kernel is unfinished,
+it says once that the computer starts by itself all the same. Otherwise do not restart, and do not
+hibernate: `run0 labyrinth-package-hold repair` finishes that update and installs those packages
+again. pacman alone does not install a half unpacked one again, and says "invalid or corrupted
+package" once there is a newer one: `repair` helps then too, also when no note is there. The settings
+files of such a package stay as they are, with the new ones beside them as .pacnew: look at those.
+Any other file of your own that lies where a package of that update has one is overwritten, and hooks
+that run only for a first installation (Heimdall's, for example) do not run again. It takes no
+snapshot, so `labyrinth-rollback last-update` still goes back to before that update.
 
 Where there is a snapshot from before the update, `labyrinth-rollback` is the other way: back to that.
 The lock of a pacman that was killed while it changed packages is taken away, so that the next one can
 run; `end` and `repair` take away one that was left before that. What is missing is said at the end of
-/var/log/pacman.log, or, when pacman was killed, by journalctl -u 'labyrinth-package-hold@*'
+/var/log/pacman.log; when pacman was killed, by journalctl -u 'labyrinth-package-hold@*'; and after a
+restart or a power cut, by journalctl -b -u labyrinth-update-look
 
 `begin` ends with 75, and the hook stops pacman before it changes anything, when the computer is
 already switching off or restarting. pacman goes on whatever else fails.

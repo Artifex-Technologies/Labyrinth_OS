@@ -316,12 +316,24 @@ struct Finds<'a> {
     manifest: &'a dyn Fn() -> R<Manifest>,
     installed: &'a dyn Fn() -> R<Vec<String>>,
     in_repos: &'a dyn Fn(&str) -> bool,
+    /// whether no update was left unfinished (`whole`)
+    whole: &'a dyn Fn() -> bool,
+}
+
+/// Whether nothing speaks against another update: it would not repair one that was cut short (update_end.rs), and the snapshot from
+/// before it would be one of the damaged system.
+fn whole() -> bool {
+    update_end::may_restart(update_end::PROBLEM)
 }
 
 /// The service's part, as root: the system updated, and everything on the list at PATH installed that needs no build. What is to be
 /// built is left to the session, also when another part failed. RUN runs a program for a user and gives its exit code. A failure is
-/// written down on the list; a restart, which ends this program too, is none.
+/// written down on the list; a restart, which ends this program too, is none, and neither is an update that has to be repaired first.
 fn install(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> R<i32>) -> R<i32> {
+    if !(now.whole)() {
+        eprintln!("{PROG}: an earlier update was cut short; that has to be repaired first: {}", update_end::command());
+        return Ok(1);
+    }
     let done = install_all(path, now, run);
     if !matches!(done, Ok(0)) {
         if let Ok(mut l) = trusted(path) {
@@ -340,8 +352,9 @@ fn install_all(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> 
     (l.begun, l.builds) = (true, vec![]);
     write(path, &l)?;
     let rc = run(&["pacman", "-Syu", "--noconfirm"].map(String::from), &l.user)?;
-    if rc != 0 {
-        return Ok(rc);
+    // (pacman ends with 0 also when it could not make a kernel's start-up image)
+    if rc != 0 || !(now.whole)() {
+        return Ok(rc.max(1));
     }
     let (parts, built) = sorted(&l.ids, &(now.manifest)()?, &(now.installed)()?, now.in_repos)?;
     let mut rc = 0;
@@ -560,8 +573,7 @@ fn session() -> R<i32> {
             return Ok(0); // failed earlier in this session: not again until the next login (no password box at every reconnect)
         }
         settle();
-        // Another update would not repair that, and the snapshot from before it would be one of the damaged system.
-        if !update_end::may_restart(update_end::PROBLEM) {
+        if !whole() {
             restart_wanted()?;
             return Ok(0);
         }
@@ -611,7 +623,8 @@ fn session() -> R<i32> {
     // the list says how it ended (systemd forgets a unit that is over, and calls it a success when somebody stops it)
     let left = known(todo(&list, None)?, &m);
     let mut built = py::load_json(&list).map(|v| builds(&v)).unwrap_or_default();
-    built.retain(|i| left.contains(i));
+    let whole = whole();
+    built.retain(|i| whole && left.contains(i));
     if !built.is_empty() {
         // counted before this box too, which is the likelier one to be left open: it comes after the long update
         let before = counted();
@@ -627,7 +640,9 @@ fn session() -> R<i32> {
         count(before);
     }
     if left.iter().any(|i| !built.contains(i)) {
-        count_failure();
+        if whole {
+            count_failure();
+        }
         return failed(&list, &m, Some(&journal));
     }
     clear(&list);
@@ -662,7 +677,8 @@ pub fn main(argv: &[String]) -> i32 {
         ["install"] => {
             let_go_of(crate::rollback::PACMAN_LOCK);
             let installed = || Ok(apps::pacman_installed()?.unwrap_or_default());
-            install(&list_path(), &Finds { manifest: &manifest, installed: &installed, in_repos: &apps::in_repos }, &mut run_for)
+            let now = Finds { manifest: &manifest, installed: &installed, in_repos: &apps::in_repos, whole: &whole };
+            install(&list_path(), &now, &mut run_for)
         }
         ["-h" | "--help"] => {
             print!("{DOC}");
@@ -770,6 +786,11 @@ mod tests {
     /// `install` with the list TEXT ("ME" in it is this account); END is the exit code of the program whose line begins with it, and
     /// 0 for the others. What it gave, what ran, and the list afterwards.
     fn service_with(text: &str, end: (&str, i32)) -> (R<i32>, Vec<String>, Option<Value>) {
+        service_until(text, end, usize::MAX)
+    }
+
+    /// The same where that many programs have run when an update has been left unfinished.
+    fn service_until(text: &str, end: (&str, i32), programs: usize) -> (R<i32>, Vec<String>, Option<Value>) {
         let d = TempDir::new();
         let list = d.p("list.json");
         fs::write(&list, text.replace("ME", &me())).unwrap();
@@ -779,7 +800,8 @@ mod tests {
             assert_eq!(ran.borrow().as_slice(), [UPDATE]);
             Ok(components())
         };
-        let now = Finds { manifest: &manifest, installed: &|| Ok(vec![]), in_repos: &|_| true };
+        let whole = || ran.borrow().len() < programs;
+        let now = Finds { manifest: &manifest, installed: &|| Ok(vec![]), in_repos: &|_| true, whole: &whole };
         let rc = install(&list, &now, &mut |argv, user| {
             assert_eq!(user, me());
             assert!(begun(&list) && builds(&py::load_json(&list).unwrap()).is_empty(), "said before anything runs");
@@ -810,6 +832,23 @@ mod tests {
             assert_eq!((rc.unwrap(), left), (0, None), "{ids}");
             assert_eq!(ran, [UPDATE, "labyrinth-apps install steam heimdall"]);
         }
+    }
+
+    #[test]
+    fn nothing_is_installed_on_top_of_an_update_that_was_cut_short() {
+        let list = r#"{"user": "ME", "components": ["steam", "razer"]}"#;
+        // from before: not begun with, and no failed try
+        let (rc, ran, left) = service_until(list, FINE, 0);
+        assert_eq!((rc.unwrap(), ran.len()), (1, 0));
+        assert_eq!(left.unwrap(), serde_json::json!({"user": me(), "components": ["steam", "razer"]}));
+        // its own
+        let (rc, ran, left) = service_until(list, FINE, 1);
+        assert_eq!((rc.unwrap(), ran), (1, words(&[UPDATE])));
+        let left = left.unwrap();
+        assert_eq!(
+            (&left["components"], &left[BUILDS], &left["failed"]),
+            (&serde_json::json!(["steam", "razer"]), &serde_json::json!([]), &serde_json::json!(1))
+        );
     }
 
     #[test]

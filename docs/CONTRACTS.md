@@ -263,7 +263,8 @@ tell the other side.
   other keys of a bar item's file (Yggdrasil's docs/INTEGRATIONS.md, `bar-item`). Only logind says whether there is a hold: the
   file may be missing for a moment between two transactions, and it is there without a hold, without `packages`, while the
   first sign-in's update downloads.
-- **How it ended:** `/run/labyrinth-update-problem.json` is there, before the hold goes, when this computer may not start
+- **How it ended:** `/run/labyrinth-update-problem.json` is there, before the hold goes and again some seconds after each
+  start (`labyrinth-update-look.service`; a desktop that looks at it once may be too early), when this computer may not start
   again, when pacman was cut short, or when the update could not make a start-up file that this computer does not start with
   by itself. In the last case, and only then, it has the key `may_restart` with the value `true`: this computer starts all the
   same. It says nothing about what is left to repair. Nothing is held back for such a note, and a desktop only tells about
@@ -276,11 +277,17 @@ tell the other side.
   transactions that were cut short. The hooks for them have not run, or they have not come at all, and another update runs
   the hooks for its own packages only, so each stays named until a later transaction has had it. An ordinary update is not
   the repair, and its snapshot would be one of the unfinished system: no program starts one by itself beside a note without
-  `may_restart` (the first sign-in shows the note in its place), and one that offers an update beside it says so. It is
-  replaced whole, and anybody may read it. It stays while the repair or another update runs, which the hold shows, and is
-  judged anew when that ends. It goes when all is well and nothing is named any more, with a restart, which empties `/run`,
-  and with a rollback that ended well: the restart is right then, and none is written until it comes (an undo brings it
-  back). It is there when
+  `may_restart`, or installs anything (the first sign-in shows the note in its place, and a driver for another graphics card
+  waits), and one that offers an update beside it says so. A service that does it at a start comes after the look
+  (`After=labyrinth-update-look.service`). The file is replaced whole, and anybody may read it. It stays while the repair or
+  another update runs, which the hold shows, and is judged anew when that ends. It goes, and what a desktop shows of it goes
+  with it, when all is well and nothing is named any more (the repair, a later transaction or the look at a start found it
+  so), and with a rollback that ended well: the restart is right then, and none is written until it comes (an undo brings it
+  back). A restart empties `/run` and repairs nothing. So what is still to be installed again is in
+  `/var/lib/labyrinth/update.json` as well, which only labyrinth-tools' programs read, and each start looks once more. The
+  calm note is not written again then. A snapshot has that file inside, so after a rollback to one from between the cut
+  update and its repair the note comes too. Inside the system from the USB stick only `labyrinth-package-hold repair` takes a
+  name off it, and pacman alone does not. The note is there when
   - an installed kernel misses something it starts with: its modules' list, which `depmod` makes (`modules.dep` with every
     module of the package, and `modules.devname`, the last file it writes); and by its mkinitcpio preset its copy in `/boot`,
     which has to be the kernel itself, signed or not; its start-up image, not older than both the package and that copy, and
@@ -312,9 +319,14 @@ tell the other side.
   not say that pacman ended by itself: of one that was killed in its last hooks, after `transaction completed` in its log,
   this note is the only sign.
 
-  A hook that failed in another way is not in it. Nor is a power cut: pacman and the hold end together then. A kernel that
-  cannot start and a half unpacked package are noticed when the next transaction ends, and such a package can stop that one
-  from beginning: the repair is the way out there too. Nothing is written in a chroot, on the live medium and in an older
+  A power cut ends pacman and the hold together, and the next start finds it out: before pacman changes the first package, the
+  hold has written into `update.json` which ones it is about to change and what pacman's database had of each. When that is
+  another now, when one of their files is missing or when pacman's log says that it had begun, all of them have to be
+  installed again, as if pacman had been killed. The last look takes the record away once everything that the update wrote is
+  on the disk. The record is about one btrfs subvolume: the snapshot from before the update has it inside, and there it
+  counts for nothing.
+
+  A hook that failed in another way is not in it. No note is written in a chroot, on the live medium and in an older
   version started from the boot menu. `labyrinth-package-hold end` looks by hand (root; exit code 0: the computer can be
   restarted; what is spare and unfinished it says all the same). It ends with 1 as well when it cannot look, and says why on
   standard error: while packages are being changed, in a system that a rollback has set aside, and in an older version
@@ -330,9 +342,9 @@ tell the other side.
   file stays as it is, also one that nobody changed, with the new one beside it as `.pacnew`, and they count as installed by
   the person, as do the ones that had not come, unless another package brings them. So do those that were lost between two
   versions: nobody knows any more whether the person had asked for them, and as a dependency they would go with the package
-  that needs them one day. (The hold writes their names into `/run/labyrinth-update/lost` for that.) It goes by the packages' names: in place of a version from a file (`pacman
-  -U`) comes the one of the repositories, which pacman says before it asks (of one that was left half unpacked it shows only
-  the version that comes). A file of the person's own that lies where a package has one is
+  that needs them one day. (`update.json` has their names for that.) It goes by the packages' names: in place of a version
+  from a file (`pacman -U`) comes the one of the repositories, which pacman says before it asks (of one that was left half
+  unpacked it shows only the version that comes). A file of the person's own that lies where a package has one is
   overwritten too, for every package that this update brings and not only for those that the note names, also with the lists
   as they are; the repair says so before pacman asks. (Settings files that a package lists as such are safe.) Files that only
   the version cut short had stay. Hooks that run only for a first installation do not run for a package that had come before
@@ -347,8 +359,9 @@ tell the other side.
 - **Where:** `packages/tools/src/package_hold.rs`; on a system, from `labyrinth-tools`: `/usr/bin/labyrinth-package-hold`,
   `/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook` (`begin`; it stops pacman only when the computer is already
   going down, and does nothing where systemd is not running), `/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook`
-  (`end`: the last hook, which writes the note, `packages/tools/src/update_end.rs`) and
-  `labyrinth-package-hold@PID-COUNT.service` (`wait`, which writes it when pacman ended before that hook or in it); from
+  (`end`: the last hook, which writes the note, `packages/tools/src/update_end.rs`),
+  `labyrinth-package-hold@PID-COUNT.service` (`wait`, which writes it when pacman ended before that hook or in it) and
+  `labyrinth-update-look.service` (`start`, once at each start; `packages/tools/src/unfinished.rs` is what it knows); from
   `labyrinth-system-files`: `/usr/share/yggdrasil/integrations/labyrinth-update.conf`,
   `/usr/local/lib/systemd/system/ctrl-alt-del.target`, `/usr/lib/systemd/system/labyrinth-ctrl-alt-del.service` and
   `/usr/lib/systemd/system-preset/50-labyrinth.preset` (keeps systemd's link of that name out of `/etc`).

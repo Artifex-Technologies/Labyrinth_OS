@@ -3,9 +3,9 @@
 //! hooks, and the start-up images are made in those, minutes later; when one of them fails it goes on and ends as if all were well;
 //! and a package it was killed in counts as installed and up to date from then on, and is never installed again.
 //!
-//! labyrinth-package-hold looks, in the last hook of all and when pacman was killed before or in it (package_hold.rs). `look`
-//! leaves a note for the desktop (`PROBLEM`, docs/CONTRACTS.md), which asks before it restarts, and takes it away when all is
-//! well. `repair` is what the note tells a person to run.
+//! labyrinth-package-hold looks, in the last hook of all, when pacman was killed before or in it, and once at each start
+//! (package_hold.rs). `look` leaves a note for the desktop (`PROBLEM`, docs/CONTRACTS.md), which asks before it restarts, and takes
+//! it away when all is well. `repair` is what the note tells a person to run.
 //!
 //! What a kernel starts with is what its mkinitcpio preset names: the kernel's copy, the image, the unified image. The copy is the
 //! kernel itself, or signed since; the unified image has it inside (its date says nothing: objcopy gives it the stub's); the
@@ -24,6 +24,7 @@ use crate::boot::{self, at, initramfs, pe, Loader};
 use crate::boot_keeper;
 use crate::rollback::PACMAN_LOCK;
 use crate::sh;
+use crate::unfinished::{self, Unfinished};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -32,7 +33,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The note. In /run: once the computer has started again, the question is over.
+/// The note. In /run: each start looks anew (`labyrinth-package-hold start`).
 pub const PROBLEM: &str = "/run/labyrinth-update-problem.json";
 /// What the note tells a person to run (`repair`).
 const COMMAND: [&str; 3] = [sh::AS_ROOT, "labyrinth-package-hold", "repair"];
@@ -102,7 +103,8 @@ pub fn hook_runs(root: &str, hook: &str) -> bool {
 
 /// The packages in the FOLDER (`LOCAL` or `ASIDE`) at ROOT: each name with its own folder there.
 fn entries(root: &str, folder: &str) -> Vec<(String, PathBuf)> {
-    let folders = fs::read_dir(at(root, folder)).into_iter().flatten().flatten().map(|e| e.path());
+    let all = fs::read_dir(at(root, folder)).into_iter().flatten().flatten();
+    let folders = all.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path());
     let mut all: Vec<_> = folders.filter_map(|p| Some((p.file_name()?.to_str()?.rsplitn(3, '-').nth(2)?.to_string(), p))).collect();
     all.sort();
     all
@@ -111,6 +113,24 @@ fn entries(root: &str, folder: &str) -> Vec<(String, PathBuf)> {
 /// The names of the installed packages at ROOT, by pacman's database.
 pub fn installed(root: &str) -> Vec<String> {
     entries(root, LOCAL).into_iter().map(|p| p.0).collect()
+}
+
+/// What pacman's database has of each installed package at ROOT, in words that are others after each change of that package: its folder,
+/// and when pacman wrote it.
+pub fn known(root: &str) -> HashMap<String, String> {
+    let words = |folder: &Path| {
+        let written = fs::metadata(folder.join("desc")).map_or(String::new(), |m| format!("{}.{}", m.mtime(), m.mtime_nsec()));
+        format!("{} {written}", folder.file_name().unwrap_or_default().to_string_lossy())
+    };
+    entries(root, LOCAL).into_iter().map(|(name, folder)| (name, words(&folder))).collect()
+}
+
+/// Whether a file of one of the packages NAMES at ROOT is missing, by pacman's database: it deletes the files of an old version first
+/// and what it knows of them then.
+pub fn misses_a_file(root: &str, names: &[String]) -> bool {
+    let gone = |f: &str| f.contains('/') && !f.ends_with('/') && fs::symlink_metadata(at(root, &format!("/{f}"))).is_err();
+    let of = entries(root, LOCAL).into_iter().filter(|p| names.contains(&p.0));
+    of.into_iter().any(|(_, folder)| files(&folder).lines().take_while(|l| *l != "%BACKUP%").any(gone))
 }
 
 /// Whether pacman wrote all it knows of a package into its FOLDER: `desc` and then `files`, once the package is unpacked. Both end
@@ -450,7 +470,8 @@ impl Start {
 }
 
 /// Everything an installed kernel at ROOT needs to start and that is not as it should be, by what pacman's LOG says of the images
-/// too. What mkinitcpio said of the kernel that runs before its START is history: it has started with that.
+/// too. What mkinitcpio said of the kernel that runs before its START is history: it has started with that. (Not with an image that is
+/// not whole. The kernel has another one, and a person chose that in the boot menu.)
 fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
     let mut out = vec![];
     let log = tail(log);
@@ -514,14 +535,13 @@ fn unmade(root: &str, log: &str, start: &Start) -> Vec<Bad> {
         }
         let started_with = |m: &Made| m.from < start.at && k.version == start.kernel;
         // Whether mkinitcpio left IMAGE, whose date is TIME, unfinished, by the last time that it made it. One that it was killed in may
-        // have come to its end, or be made by hand since.
+        // have come to its end, or be made by hand since; one that failed may be whole when the computer has started.
         let unfinished = |image: &str, time: i64| {
             let last = made.iter().rfind(|m| m.file == image && (m.from - 2..=m.to + 2).contains(&time));
             last.is_some_and(|m| match m.ended {
                 Ended::Well => false,
-                _ if started_with(m) => false,
-                Ended::Badly => true,
-                Ended::Unknown => fs::read(at(root, image)).map_or(true, |i| initramfs::modules(&i).is_none()),
+                Ended::Badly if !started_with(m) => true,
+                _ => fs::read(at(root, image)).map_or(true, |i| initramfs::modules(&i).is_none()),
             })
         };
         // Whether FILE was made without modules that it can load, and IMAGE reads the image that is in it now.
@@ -631,6 +651,12 @@ fn noted(path: &str) -> Vec<String> {
     read(path)["packages"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect()
 }
 
+/// The packages at ROOT that have to be installed again: those that it has written down, and those in the note at PATH, which a full
+/// disk does not keep from being there.
+fn left(root: &str, path: &str) -> Vec<String> {
+    in_order(noted(path).into_iter().chain(Unfinished::read(root).left).collect())
+}
+
 /// The title of the note at PATH, and its text with the command.
 pub fn words(path: &str) -> Option<(String, String)> {
     let note = read(path);
@@ -666,7 +692,7 @@ pub fn look(root: &str, end: End, targets: &[String], path: Option<&str>) -> boo
         say(&format!("{}: {e}", at(root, ASIDE)));
     }
     let (mut bad, half) = (unmade(root, &at(root, LOG), &Start::last()), half(root));
-    let mut left = path.map(noted).unwrap_or_default();
+    let mut left = left(root, path.unwrap_or_default());
     match end {
         End::Whole | End::Repaired => left.retain(|n| !targets.contains(n)),
         End::Cut => left.extend_from_slice(targets),
@@ -683,6 +709,12 @@ pub fn look(root: &str, end: End, targets: &[String], path: Option<&str>) -> boo
         if let Err(e) = done {
             say(&format!("{path}: {e}"));
         }
+    }
+    let mut kept = Unfinished::read(root);
+    kept.lost.retain(|n| left.contains(n));
+    kept.left = left.iter().cloned().collect();
+    if let Err(e) = kept.write(root) {
+        say(&format!("{}: {e}", at(root, unfinished::FILE)));
     }
     if matches!(end, End::Whole | End::Cut) {
         bad.retain(of_now);
@@ -706,14 +738,21 @@ pub fn look(root: &str, end: End, targets: &[String], path: Option<&str>) -> boo
     well
 }
 
+/// What a repository says of its package NAME.
+#[derive(Debug, Default, PartialEq)]
+pub struct Offer {
+    pub name: String,
+    pub replaces: Vec<String>,
+    /// what it cannot be installed beside, whatever version that has
+    pub conflicts: Vec<String>,
+}
+
 /// What `repair` asks for and runs.
 pub struct Around<'a> {
     /// the packages that the repositories have
     pub known: &'a dyn Fn() -> Vec<String>,
-    /// what these packages of them replace
-    pub replaced: &'a dyn Fn(&[&str]) -> Vec<String>,
-    /// the packages that were lost between two versions of theirs
-    pub lost: &'a dyn Fn() -> Vec<String>,
+    /// what they say of these packages
+    pub offers: &'a dyn Fn(&[&str]) -> Vec<Offer>,
     /// runs pacman and gives its exit code; with false it takes no snapshot of its own
     pub run: &'a dyn Fn(&[&str], bool) -> i32,
     /// whether somebody stopped it (Ctrl+C): pacman ends with 0 then as well
@@ -743,9 +782,8 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     }
     let (half, moved, was) = (half(root), moved(root), installed(root));
     let kernels = unmade(root, &at(root, LOG), &Start::last()).into_iter().map(|b| b.kernel).collect();
-    let all = in_order([noted(path), half.clone(), moved.clone(), kernels].concat());
-    let mut left = all.clone();
-    let lost = (a.lost)();
+    let all = in_order([left(root, path), half.clone(), moved.clone(), kernels].concat());
+    let (mut left, lost) = (all.clone(), Unfinished::read(root).lost);
     // what the update takes away for another one
     let mut replaced = vec![];
     // Some: pacman's exit code, and those of `left` that are in no repository. None: pacman gave no lists.
@@ -770,11 +808,21 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
             (a.run)(&[&["pacman", how], over, names].concat(), all.is_empty())
         };
         // One that was lost is named with those that are there. Else a package that needs it would bring it as a mere dependency, which
-        // goes with that package one day: the kernel with a graphics driver.
+        // goes with that package one day: the kernel with a graphics driver. (The other way round it harms nobody: one that was a
+        // dependency and is new to pacman now stays when nothing needs it any more.)
         let there = |n: &&str| was.iter().chain(&lost).any(|w| w == n);
         let (mut here, to_come): (Vec<_>, Vec<_>) = names.iter().map(|n| n.as_str()).partition(there);
-        // One that was about to go: `-Su` replaces it, but not when it is asked for by its name.
-        replaced = if to_come.is_empty() { vec![] } else { (a.replaced)(&to_come) };
+        // One that was about to go: `-Su` replaces it, but not when it is asked for by its name. And one that was lost went for another
+        // one when the two cannot be there together: only the end of pacman's log, which said so, was lost with the power.
+        let offers = if names.is_empty() { vec![] } else { (a.offers)(&names.iter().map(String::as_str).collect::<Vec<_>>()) };
+        let against = |o: &Offer, n: &String| o.replaces.contains(n) || o.conflicts.contains(n);
+        let for_it = |n: &String, o: &Offer| match lost.contains(n) {
+            true if o.name == *n => o.conflicts.iter().any(|c| names.contains(c) && !lost.contains(c)),
+            // (two that were lost, each of which says it of the other one: pacman names them, and somebody has to choose)
+            true => against(o, n) && !(lost.contains(&o.name) && offers.iter().any(|x| x.name == *n && against(x, &o.name))),
+            false => to_come.contains(&o.name.as_str()) && o.replaces.contains(n),
+        };
+        replaced = left.iter().filter(|n| offers.iter().any(|o| for_it(n, o))).cloned().collect();
         here.retain(|n| !replaced.iter().any(|r| r == n));
         let code = run("-Su", &here);
         // What the update was still to bring. Not in the same breath: what another package needs comes with that by itself, and
@@ -837,6 +885,7 @@ mod tests {
     use crate::boot::initramfs::tests::cpio;
     use crate::boot::{test_build, test_installed, test_system, uki_preset};
     use crate::testutil::TempDir;
+    use crate::unfinished::tests::in_subvolume;
     use std::time::{Duration, UNIX_EPOCH};
 
     const KERNEL: &str = "/boot/vmlinuz-linux-one";
@@ -1175,12 +1224,18 @@ mod tests {
         fs::write(at(&d.p(""), IMAGE), good_image()).unwrap();
         dated(&d, IMAGE, 1020);
         assert!(bad(&d).is_empty());
-        put(&d, IMAGE, "an image");
         // the computer has started with it since; not when it started with another kernel
-        dated(&d, IMAGE, 1020);
+        put(&d, LOG, &logged(&[(0, FROM), (0, TO), (0, FULL)], None));
         assert_eq!(started(&d, 1020, "7.3-1"), unfinished(IMAGE));
         assert!(started(&d, 1021, "7.3-1").is_empty());
         assert_eq!(started(&d, 1021, "6.18-1"), unfinished(IMAGE));
+        // with the same kernel's other image: this one is cut short
+        for log in [logged(&[(0, FROM), (0, TO), (0, FULL)], None), logged(&[(0, FROM), (0, TO)], None)] {
+            put(&d, LOG, &log);
+            put(&d, IMAGE, "an image");
+            dated(&d, IMAGE, 1020);
+            assert_eq!(started(&d, 1021, "7.3-1"), unfinished(IMAGE), "{log}");
+        }
         // and nothing was killed when all is said
         put(&d, LOG, &logged(&[(0, FROM), (0, TO), (0, DONE)], None));
         assert!(bad(&d).is_empty());
@@ -1661,6 +1716,64 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_takes_the_note_and_not_what_was_left() {
+        let d = system();
+        in_subvolume(&d, 256);
+        let (root, path) = (d.p(""), d.p("problem.json"));
+        let look = |end, targets: &[&str]| {
+            super::look(&root, end, &names(targets), Some(&path));
+            said(&path)
+        };
+        let restarted = || {
+            let _ = fs::remove_file(&path);
+            look(End::Repaired, &[])
+        };
+        assert_eq!(restarted(), None);
+        for name in ["bash", "mesa", "zlib"] {
+            put_in(&d, name);
+        }
+        let v = look(End::Cut, &["mesa", "zlib"]).unwrap();
+        for _ in 0..2 {
+            assert_eq!(restarted().unwrap(), v);
+        }
+        // in the rescue's shell there is no note, and it is said there too
+        assert!(!super::look(&root, End::Unbegun, &[], None));
+        // one that is there again is lost no more
+        let set = |n: &[&str]| names(n).into_iter().collect();
+        Unfinished { left: set(&["mesa", "zlib"]), lost: set(&["mesa", "zlib"]), open: None }.write(&root).unwrap();
+        assert_eq!(look(End::Whole, &["mesa"]).unwrap()["packages"], json!(["zlib"]));
+        assert_eq!(Unfinished::read(&root), Unfinished { left: set(&["zlib"]), lost: set(&["zlib"]), open: None });
+        assert_eq!(restarted().unwrap()["packages"], json!(["zlib"]));
+        // a rollback to a snapshot from after the cut one: it is unfinished there too
+        in_subvolume(&d, 300);
+        assert_eq!(restarted().unwrap()["packages"], json!(["zlib"]));
+        // repaired from there, and from the desktop
+        assert!(super::look(&root, End::Repaired, &names(&["zlib"]), None));
+        assert_eq!((restarted(), Unfinished::read(&root)), (None, Unfinished::default()));
+        // what is spare was said after its own update
+        remove(&d, SPARE);
+        assert_eq!(restarted(), None);
+    }
+
+    #[test]
+    fn each_change_of_a_package_is_known() {
+        let d = system();
+        put_in(&d, "mesa");
+        let known = || super::known(&d.p(""));
+        let (before, at) = (known(), |n: u64| UNIX_EPOCH + Duration::from_secs(n));
+        assert_eq!((before.len(), &before), (3, &known()));
+        let desc = d.p(&format!("{LOCAL}/mesa-1-1/desc")[1..]);
+        // installed again, and killed as it was
+        fs::File::options().write(true).open(&desc).unwrap().set_modified(at(5)).unwrap();
+        let again = known();
+        assert!(again["mesa"] != before["mesa"] && again["linux-one"] == before["linux-one"]);
+        fs::remove_file(&desc).unwrap();
+        assert!(![&before["mesa"], &again["mesa"]].contains(&&known()["mesa"]));
+        fs::rename(d.p(&format!("{LOCAL}/mesa-1-1")[1..]), d.p(&format!("{LOCAL}/mesa-2-1")[1..])).unwrap();
+        assert!(known()["mesa"].starts_with("mesa-2-1 "));
+    }
+
+    #[test]
     fn names_in_words() {
         assert_eq!([in_words(&["a"]), in_words(&["a", "b"]), in_words(&["a", "b", "c"])], ["a", "a and b", "a, b and c"]);
         let bad = |kernel: &str, spare| Bad { kernel: kernel.into(), file: format!("/boot/{kernel}"), how: "", spare, now: true };
@@ -1693,6 +1806,9 @@ mod tests {
             said(&path)
         };
         assert_eq!((half(&root), look(End::Whole)), (vec![], None));
+        // (what is no folder is no package, to pacman either)
+        put(&d, &format!("{LOCAL}/yasm-1-1"), "");
+        assert_eq!((half(&root), installed(&root)), (vec![], names(&["linux-one", "linux-one-headers"])));
         cut_in(&d, "lib32-mesa");
         // `desc` is written first
         put(&d, &format!("{LOCAL}/zlib-1:1.3-4/desc"), "%NAME%\nzlib\n");
@@ -1772,9 +1888,16 @@ mod tests {
         code
     }
 
+    /// What D knows after a restart of an update that was cut short: the packages LEFT, and those LOST.
+    fn cut_short(d: &TempDir, left: &[&str], lost: &[&str]) {
+        let set = |n: &[&str]| names(n).into_iter().collect();
+        Unfinished { left: set(left), lost: set(lost), open: None }.write(&d.p("")).unwrap();
+        let _ = fs::remove_file(d.p("problem.json"));
+    }
+
     /// `repair` with that PACMAN: its exit code and what pacman was asked.
     fn repaired_by(d: &TempDir, pacman: &dyn Fn(&[&str]) -> i32, stopped: &dyn Fn() -> bool) -> (i32, Vec<String>) {
-        let known = || names(&["bash", "libgcc", "linux-one", "mesa", "mesa-old", "needed", "zlib"]);
+        let known = || names(&["bash", "bash-old", "libgcc", "linux-one", "mesa", "mesa-old", "needed", "zlib", "zlib-old"]);
         repaired_with(d, pacman, stopped, &known, true)
     }
 
@@ -1788,7 +1911,7 @@ mod tests {
         yes: bool,
     ) -> (i32, Vec<String>) {
         let (root, path) = (d.p(""), d.p("problem.json"));
-        let whole = noted(&path).is_empty() && moved(&root).is_empty() && look(&root, End::Unbegun, &[], None);
+        let whole = left(&root, &path).is_empty() && moved(&root).is_empty() && look(&root, End::Unbegun, &[], None);
         let asked = std::cell::RefCell::new(vec![]);
         let run = |argv: &[&str], snapshot: bool| {
             // one of a damaged system would be the one that `last-update` goes back to
@@ -1796,16 +1919,30 @@ mod tests {
             asked.borrow_mut().push(argv[1..].join(" "));
             pacman(argv)
         };
-        let replaced = |new: &[&str]| if new.contains(&"mesa") { names(&["mesa-old"]) } else { vec![] };
+        // the new one says that it replaces the old one, or one of the two that it cannot be beside the other, or both do
+        let offers = |of: &[&str]| {
+            let offer = |name: &str, replaces: &[&str], conflicts: &[&str]| Offer {
+                name: name.into(),
+                replaces: names(replaces),
+                conflicts: names(conflicts),
+            };
+            let all = [
+                offer("bash-old", &[], &["bash"]),
+                offer("libgcc", &[], &["needed"]),
+                offer("mesa", &["mesa-old"], &[]),
+                offer("needed", &[], &["libgcc"]),
+                offer("zlib", &[], &["zlib-old"]),
+            ];
+            all.into_iter().filter(|o| of.contains(&o.name.as_str())).collect()
+        };
         let again = || {
             asked.borrow_mut().push("?".into());
             yes
         };
         let look = |end, targets: &[String]| look(&root, end, targets, Some(&path));
-        let lost = || fs::read_to_string(d.p("lost")).unwrap_or_default().lines().map(String::from).collect();
         let told = std::cell::RefCell::new(String::new());
         let say = |line: &str| *told.borrow_mut() += &format!("{line}\n");
-        let around = Around { known, replaced: &replaced, lost: &lost, run: &run, stopped, again: &again, look: &look, say: &say };
+        let around = Around { known, offers: &offers, run: &run, stopped, again: &again, look: &look, say: &say };
         let code = repair(&root, &path, &around);
         put(d, "/told", &told.take());
         (code, asked.into_inner())
@@ -1837,7 +1974,7 @@ mod tests {
         for name in ["bash", "mesa-old", "mine", "old"] {
             put_in(&d, name); // (mesa takes the place of mesa-old: pacman would keep one that it is asked for)
         }
-        put(&d, "/problem.json", r#"{"packages": ["bash", "linux-one", "mesa", "mesa-old", "mine", "needed", "old"]}"#);
+        cut_short(&d, &["bash", "linux-one", "mesa", "mesa-old", "mine", "needed", "old"], &[]);
         let with_needed = |argv: &[&str]| {
             if argv[1] == "-Su" {
                 put_in(&d, "needed");
@@ -1864,15 +2001,50 @@ mod tests {
         // with those that are there: `-Su` would bring it for one that needs it, and it would go with that one
         let d = system();
         put_in(&d, "bash");
-        put(&d, "/problem.json", r#"{"packages": ["bash", "mesa", "zlib"]}"#);
-        put(&d, "/lost", "gone\nzlib\n");
+        cut_short(&d, &["bash", "mesa", "zlib"], &["gone", "zlib"]);
         assert_eq!(repaired(&d, 0), (0, names(&["-Su --overwrite * bash zlib", "-S --overwrite * mesa"])));
         // one that the update replaces does not come back in the way of the new one, and is not missed
         let d = system();
-        put(&d, "/problem.json", r#"{"packages": ["mesa", "mesa-old"]}"#);
-        put(&d, "/lost", "mesa-old\n");
+        cut_short(&d, &["mesa", "mesa-old"], &["mesa-old"]);
         assert_eq!(repaired(&d, 0), (0, names(&["-Su", "-S --overwrite * mesa"])));
         assert_eq!(there(&d, LOCAL), ["linux-one-7.3-1", "linux-one-headers-7.3-1", "mesa-1-1"]);
+    }
+
+    #[test]
+    fn a_package_that_went_for_another_one_is_not_lost() {
+        for (new, old) in [("bash", "bash-old"), ("mesa", "mesa-old"), ("zlib", "zlib-old")] {
+            // the power took the end of pacman's log, which said that the old one was removed
+            for there_already in [true, false] {
+                let d = system();
+                if there_already {
+                    put_in(&d, new);
+                }
+                cut_short(&d, &[old, new], &[old]);
+                let (first, second) = (format!("-Su --overwrite * {new}"), format!("-S --overwrite * {new}"));
+                let asks = if there_already { vec![first] } else { vec!["-Su".into(), second] };
+                assert_eq!(repaired(&d, 0), (0, asks), "{new}");
+                assert!(installed(&d.p("")).contains(&new.to_string()) && !installed(&d.p("")).contains(&old.to_string()), "{new}");
+            }
+            // but one that is there stays, and so does one that was lost beside nothing that takes its place
+            let d = system();
+            put_in(&d, new);
+            put_in(&d, old);
+            cut_short(&d, &[old, new], &[]);
+            assert_eq!(repaired(&d, 0), (0, names(&[&format!("-Su --overwrite * {new} {old}")])));
+            cut_short(&d, &[old], &[old]);
+            assert_eq!(repaired(&d, 0), (0, names(&[&format!("-Su --overwrite * {old}")])));
+        }
+        // both were there, and the power came when the old one was gone and the new version of the other one had not come: pacman would
+        // refuse to install the two
+        for (new, old) in [("mesa", "mesa-old"), ("zlib", "zlib-old")] {
+            let d = system();
+            cut_short(&d, &[old, new], &[old, new]);
+            assert_eq!(repaired(&d, 0), (0, names(&[&format!("-Su --overwrite * {new}")])));
+        }
+        // it does so when each of them says it of the other one, and somebody has to choose
+        let d = system();
+        cut_short(&d, &["libgcc", "needed"], &["libgcc", "needed"]);
+        assert_eq!(repaired(&d, 0), (0, names(&["-Su --overwrite * libgcc needed"])));
     }
 
     #[test]
@@ -1880,11 +2052,10 @@ mod tests {
         // "foo is in IgnorePkg. Install anyway?" no: pacman goes on without it, and ends with 0
         let d = system();
         let says_no = |argv: &[&str]| installs(&d, &argv.iter().filter(|a| **a != "zlib").copied().collect::<Vec<_>>(), 0);
-        for lost in ["", "zlib\n"] {
-            put(&d, "/problem.json", r#"{"packages": ["bash", "zlib"]}"#);
-            put(&d, "/lost", lost);
-            assert_eq!(repaired_by(&d, &says_no, &|| false).0, 1, "{lost}");
-            assert_eq!(noted(&d.p("problem.json")), ["zlib"], "{lost}");
+        for lost in [&[][..], &["zlib"]] {
+            cut_short(&d, &["bash", "zlib"], lost);
+            assert_eq!(repaired_by(&d, &says_no, &|| false).0, 1, "{lost:?}");
+            assert_eq!(noted(&d.p("problem.json")), ["zlib"], "{lost:?}");
             remove(&d, &format!("{LOCAL}/bash-1-1"));
         }
         // half there again, or still: the same
@@ -1903,16 +2074,15 @@ mod tests {
         // `pacman -U one mine`, killed before `mine`: pacman does not know it, so no `pacman -R mine` could take it out of the note
         let d = system();
         put_in(&d, "own");
-        for lost in ["", "mine\n"] {
-            put(&d, "/lost", lost);
-            put(&d, "/problem.json", r#"{"packages": ["bash", "mine", "own"]}"#);
+        for lost in [&[][..], &["mine"]] {
+            cut_short(&d, &["bash", "mine", "own"], lost);
             assert_eq!(repaired(&d, 1).0, 1);
             assert_eq!(noted(&d.p("problem.json")), ["bash", "own"], "also when nothing else came");
         }
         assert_eq!(repaired(&d, 0).0, 1);
         assert_eq!(noted(&d.p("problem.json")), ["own"], "that one is there, and its hooks have not run");
         // without lists nobody knows whose they are
-        put(&d, "/problem.json", r#"{"packages": ["mine"]}"#);
+        cut_short(&d, &["mine"], &[]);
         assert_eq!(repaired_with(&d, &|_| 1, &|| false, &Vec::new, false).0, 1);
         assert_eq!(noted(&d.p("problem.json")), ["mine"]);
     }
@@ -1950,11 +2120,11 @@ mod tests {
         let known = || if fetched.get() { known() } else { vec![] };
         assert_eq!(repaired_with(&d, &|_| 1, &|| false, &known, false), (1, names(&["-Sy"])), "no network");
         assert_eq!((half(&d.p("")), there(&d, ASIDE)), (names(&["bash"]), vec![]), "which says nothing about the package");
-        put(&d, "/problem.json", r#"{"packages": ["mesa"]}"#);
+        cut_short(&d, &["mesa"], &[]);
         remove(&d, &format!("{LOCAL}/bash-2-1"));
         assert_eq!(repaired_with(&d, &|_| 1, &|| false, &known, false), (1, names(&["-Sy"])));
         assert_eq!(noted(&d.p("problem.json")), ["mesa"], "and none of them has come");
-        remove(&d, "/problem.json");
+        cut_short(&d, &[], &[]);
         cut_in(&d, "bash");
         assert_eq!(repaired_with(&d, &pacman, &|| false, &known, false), (0, names(&["-Sy", "-Su --overwrite * bash"])));
     }
