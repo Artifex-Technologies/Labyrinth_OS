@@ -10,20 +10,23 @@
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
 //! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
 //! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-N`, so the snapshots follow the
-//! system's own UKIs (sort-key <id>) in the menu and never become its default; its file is /boot/snapshots/N/<kernel>.efi,
-//! never under /boot/EFI/Linux (systemd-boot lists every file there as an entry of its own). Yggdrasil's installer relies on
-//! that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o` when sbctl's keys are there, and with them it is
-//! never written unsigned (one made before the keys were there is built again, signed); it is written beside its place and
-//! renamed there, and the entry is written last. Entries of this system's that are no longer wanted go (the entry first,
-//! then its file), and so does one whose UKI is not the one its snapshot gives now, which is then built again: an earlier
-//! keeper built it differently, or its number is another snapshot's now. snapper numbers a new snapshot after the highest
-//! number among its snapshots and the folders in /.snapshots, and with UNIQUE_NUMBERS (on in snapper's default
-//! configuration, which the install uses) it keeps the folder of the highest-numbered snapshot it deletes, emptied, until it
-//! makes the next one, so a number never comes back; it does when that setting is off or such a folder was removed by hand.
-//! Files under /boot/snapshots that no entry names (by any of its file lines) go too. A file is built only when /boot keeps
-//! room afterwards for one more of the system's own UKIs, so that the next kernel update still fits. A folder
-//! /boot/rollback/<name> (a rollback keeps the files it replaced there) goes once the subvolume of that name is gone, before
-//! that room is reckoned; when it is too little, the keeper says how much such folders still hold.
+//! system's own UKIs (sort-key <id>) in the menu and never become its default; its file is
+//! /boot/snapshots/N-<kernel>.efi, never under /boot/EFI/Linux (systemd-boot lists every file there as an entry of its
+//! own). No snapshot has a folder of its own there: a power cut does the most harm while a folder is made or deleted
+//! (boot/fat.rs). Yggdrasil's installer relies on that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o`
+//! when sbctl's keys are there, in a folder on the root, and with them no unsigned one gets to /boot (one made before the
+//! keys were there is built again, signed). Files are written and deleted as boot/fat.rs does it, on a /boot that the file
+//! check finds sound, and an entry never names an image that is not on the disk: the image comes first and the entry goes
+//! first. Entries of this system's that are no longer wanted go, and so does one whose UKI is not the one its snapshot
+//! gives now, which is then built again: an earlier keeper built it differently, or its number is another snapshot's now.
+//! snapper numbers a new snapshot after the highest number among its snapshots and the folders in /.snapshots, and with
+//! UNIQUE_NUMBERS (on in snapper's default configuration, which the install uses) it keeps the folder of the
+//! highest-numbered snapshot it deletes, emptied, until it makes the next one, so a number never comes back; it does when
+//! that setting is off or such a folder was removed by hand. Files under /boot/snapshots that no entry names (by any of its
+//! file lines) go too. A file is built only when /boot keeps room afterwards for one more of the system's own UKIs, so that
+//! the next kernel update still fits. A folder /boot/rollback/<name> (a rollback keeps the files it replaced there) goes
+//! once the subvolume of that name is gone, before that room is reckoned; when it is too little, the keeper says how much
+//! such folders still hold.
 //!
 //! Two things start `sync` (labyrinth-boot-keeper.service). snapper runs the programs in its plugin folder after every
 //! snapshot it makes, changes or deletes, the hourly ones and its clean-up's included, and the package links this program
@@ -79,20 +82,23 @@
 //!
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
-//! (`generator_main`) mounts /boot and /efi read-only there. `sync` and `guard` exit 0 also when they could not do their work
-//! (they say why), so that their callers go on; only when a hibernated system could not be started again does `guard` never
-//! return, so that the older version does not go on. `preset` exits 1 when a preset could not be put back or written, which
-//! pacman shows.
+//! (`generator_main`) mounts /boot and /efi read-only there. `sync` exits 1 when it could not begin its work, on a damaged /boot
+//! for one, so that the rescue and a rollback can say that the older versions are missing (its unit takes that for a normal end);
+//! when only one version could not be made, it says why and exits 0. `guard` exits 0 also when it could not do its work; only when a
+//! hibernated system could not be started again does it never return, so that the older version does not go on. `preset` exits 1
+//! when a preset could not be put back or written, which pacman shows.
 
+use crate::boot::fat::{self, Disk, Sound};
 use crate::boot::{self, at, fstab_fields, Loader};
+use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
 use crate::rollback::{local_time, xml};
 use crate::sh::{self, Io};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant, SystemTime};
 
 pub const DOC: &str = include_str!("doc/labyrinth-boot-keeper.txt");
@@ -100,8 +106,10 @@ const PROG: &str = "labyrinth-boot-keeper";
 /// snapper's snapshots of the root
 const SNAPSHOTS: &str = "/.snapshots";
 const ENTRIES: &str = "/boot/loader/entries";
-/// The snapshots' UKIs, one folder per snapshot (an entry names a file as /snapshots/N/<kernel>.efi on its partition)
+/// The snapshots' UKIs (an entry names a file as /snapshots/N-<kernel>.efi on its partition)
 const FILES: &str = "/boot/snapshots";
+/// Where an image is made that has to be signed; there only while that is done.
+const WORK: &str = "/var/cache/labyrinth-boot";
 /// How many snapshots from before an update get an entry
 const KEEP: usize = 2;
 /// A snapshot folder made less than this ago without its info.xml or subvolume is one snapper is still making
@@ -217,7 +225,7 @@ pub fn entry_name(n: u64, base: &str) -> String {
 
 /// The entry's file on its partition (/boot), as its `uki` line names it.
 pub fn uki_file(n: u64, base: &str) -> String {
-    format!("/snapshots/{n}/{base}.efi")
+    format!("/snapshots/{n}-{base}.efi")
 }
 
 /// A snapshot entry (Boot Loader Specification type #1): no options, the UKI holds its command line.
@@ -225,23 +233,42 @@ pub fn entry_text(id: &str, n: u64, base: &str, title: &str) -> String {
     format!("title {title}\nsort-key {id}-snapshot-{n}\nuki {}\n", uki_file(n, base))
 }
 
-/// The values of an entry's KEY lines (`key value`).
+/// The values of an entry's KEY lines (`key value`), read as systemd-boot reads them (`line_get_key_value` of its efi-string.c): a
+/// line ends at either of the two line breaks, and quotes around a value go.
 fn entry_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
-    text.lines().filter_map(move |l| l.trim().split_once(char::is_whitespace).filter(|(k, _)| *k == key).map(|(_, v)| v.trim()))
+    const BLANK: [char; 2] = [' ', '\t'];
+    text.split(['\n', '\r']).filter_map(move |l| {
+        let v = l.trim_matches(BLANK).strip_prefix(key)?.strip_prefix(BLANK)?.trim_start_matches(BLANK);
+        let bare = ['"', '\''].iter().find_map(|q| v.strip_prefix(*q)?.strip_suffix(*q));
+        Some(bare.unwrap_or(v))
+    })
 }
 
-/// The files an entry names on its partition, by every key of the Boot Loader Specification that names one (`linux`,
-/// `initrd`, `efi`, `devicetree`, `devicetree-overlay` with its list, `uki`), as "/path" in lower case: the partition is FAT,
-/// whose names the firmware finds in any case.
+/// The path of a file on its partition as an entry has it, as "/path" in small letters: the partition is FAT, whose names the
+/// firmware finds in any case, and both slashes are one to systemd-boot, and several of them too.
+fn path(value: &str) -> String {
+    let parts = value.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".");
+    parts.map(|p| format!("/{}", p.to_ascii_lowercase())).collect()
+}
+
+/// Whether systemd-boot takes the file NAME in loader/entries for an entry.
+fn is_entry(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".conf")
+}
+
+/// The files an entry names on its partition (`path`), by every key that names one: those of systemd-boot, and `devicetree-overlay`
+/// with its list, which only the Boot Loader Specification has.
 fn named_files(text: &str) -> Vec<String> {
-    let mut out = vec![];
-    for key in ["linux", "initrd", "efi", "devicetree", "devicetree-overlay", "uki"] {
-        for v in entry_values(text, key) {
-            let paths: Vec<&str> = if key == "devicetree-overlay" { v.split_whitespace().collect() } else { vec![v] };
-            out.extend(paths.into_iter().map(|p| format!("/{}", p.trim_start_matches('/').to_ascii_lowercase())));
-        }
+    let one = ["linux", "initrd", "efi", "devicetree", "uki", "extra"].into_iter().flat_map(|key| entry_values(text, key));
+    one.chain(entry_values(text, "devicetree-overlay").flat_map(str::split_whitespace)).map(path).collect()
+}
+
+/// What became of a file or a folder that `Sound` was to delete: an error when it is still there.
+fn gone(done: io::Result<bool>) -> io::Result<()> {
+    match done? {
+        true => Ok(()),
+        false => Err(io::Error::other("its content is also that of a file that is needed")),
     }
-    out
 }
 
 /// A top-level subvolume's names from `btrfs subvolume list`'s output (the lines of "top level 5").
@@ -271,6 +298,8 @@ pub struct Keeper<'a> {
     pub subvolumes: &'a dyn Fn() -> Option<Vec<String>>,
     /// The bytes free on the file system of a path
     pub free: &'a dyn Fn(&str) -> Option<u64>,
+    /// /boot, as boot/fat.rs writes to it
+    pub disk: &'a dyn Disk,
     /// How long to wait for a snapshot snapper is still making
     pub settle: Duration,
     /// What it said, in order
@@ -341,15 +370,21 @@ impl Keeper<'_> {
         self.uki(w).is_ok_and(|u| u.matches(&file))
     }
 
-    /// One look at the snapshots and the menu, and the menu made to match.
-    fn pass(&mut self, id: &str) {
+    /// The images that the computer starts from, one for each kernel of each system on /boot.
+    fn images(&self) -> Vec<String> {
+        let dir = self.p("/boot/EFI/Linux");
+        fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())).collect()
+    }
+
+    /// One look at the snapshots and the menu, and the menu made to match on the SOUND /boot.
+    fn pass(&mut self, sound: &Sound, id: &str) {
+        let images = self.images();
         let snaps = self.settled();
         let want = self.wanted(&snaps);
         let entries = self.p(ENTRIES);
         let ours = format!("{id}-snapshot-");
-        // the entries: ours that are not wanted, or whose image is not the snapshot's now, go; every file an entry names
-        // under snapshots/ is kept
-        let mut named: HashSet<String> = HashSet::new();
+        // the entries: ours that are not wanted, or whose image is not the snapshot's now, go
+        let mut alone = true;
         let mut have: HashSet<(u64, String)> = HashSet::new();
         let mut names: Vec<String> =
             fs::read_dir(&entries).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -357,31 +392,32 @@ impl Keeper<'_> {
         for name in names {
             let path = format!("{entries}/{name}");
             if name.starts_with(".snapshot-") {
-                // a temporary file of ours that was never renamed
-                let _ = fs::remove_file(&path);
+                // a hidden file of ours that a run left which was cut short
+                let _ = sound.remove(&path, &images);
                 continue;
             }
-            if !name.ends_with(".conf") {
+            if !is_entry(&name) {
                 continue;
             }
-            let text = fs::read_to_string(&path).unwrap_or_default();
-            let mine = name.starts_with("snapshot-") && entry_values(&text, "sort-key").any(|k| k.starts_with(&ours));
+            let text = fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            // (one without content is of a run that was cut short)
+            let mine =
+                name.starts_with("snapshot-") && (!sh::non_empty(&path) || entry_values(&text, "sort-key").any(|k| k.starts_with(&ours)));
             if !mine {
-                named.extend(named_files(&text));
+                alone &= sh::base(MEMTEST_ENTRY) == name;
                 continue;
             }
-            let files: Vec<String> = entry_values(&text, "uki").map(|f| format!("/{}", f.trim_start_matches('/'))).collect();
             let fits = want.iter().find(|w| {
                 entry_name(w.n, &w.base) == name
-                    && files == [uki_file(w.n, &w.base)]
+                    && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)])
                     && entry_values(&text, "sort-key").eq([format!("{id}-snapshot-{}", w.n).as_str()])
             });
             match fits {
                 Some(w) if self.current(w) => {
                     let (text_now, file) = (entry_text(id, w.n, &w.base, &w.title), uki_file(w.n, &w.base));
                     if text != text_now {
-                        if let Err(e) = boot::write_synced(&path, text_now.as_bytes(), 0o644) {
-                            self.say(format!("{path}: {e}"));
+                        if let Err(e) = sound.put(&path, text_now.as_bytes()) {
+                            self.say(e);
                         }
                     }
                     // one made before sbctl's keys were there is built again, signed, over it
@@ -389,49 +425,72 @@ impl Keeper<'_> {
                     if self.sign.is_none() || signed() {
                         have.insert((w.n, w.base.clone()));
                     }
-                    named.insert(file.to_ascii_lowercase());
                 }
-                _ => match fs::remove_file(&path) {
+                _ => match gone(sound.remove(&path, &images)) {
                     Ok(()) => self.say(format!("removed the entry {name}")),
-                    Err(e) => {
-                        self.say(format!("{path} could not be removed: {e}"));
-                        named.extend(named_files(&text));
-                    }
+                    Err(e) => self.say(format!("{path} could not be removed: {e}")),
                 },
             }
         }
-        // the files under /boot/snapshots that no entry names, and their folders once empty
-        let files = self.p(FILES);
-        let mut folders: Vec<String> =
-            fs::read_dir(&files).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        folders.sort();
-        for folder in folders {
-            let dir = format!("{files}/{folder}");
-            if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-                continue;
-            }
-            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if e.file_type().is_ok_and(|t| !t.is_dir()) && !named.contains(&format!("/snapshots/{folder}/{name}").to_ascii_lowercase())
-                {
-                    match fs::remove_file(e.path()) {
-                        Ok(()) if !name.starts_with('.') => self.say(format!("removed /boot/snapshots/{folder}/{name}")),
-                        Ok(()) => {}
-                        Err(err) => self.say(format!("/boot/snapshots/{folder}/{name} could not be removed: {err}")),
-                    }
-                }
-            }
-            let _ = fs::remove_dir(&dir);
+        // (on the disk before the images go: no entry may ever name one that is gone)
+        if let Err(e) = sound.settle() {
+            return self.say(format!("/boot cannot be written to: {e}"));
         }
-        self.rollback_folders();
+        self.unnamed(sound, &images);
+        for dir in [boot::BOOT, "/boot/loader", ENTRIES, FILES] {
+            for path in sound.left(&self.p(dir)) {
+                let _ = sound.remove(&path, &images);
+            }
+        }
+        if alone {
+            self.pieces(sound, id, &images);
+        }
+        self.rollback_folders(sound, &images);
+        // (nor has it a name still that comes back now in another place: a cut would leave both)
+        if let Err(e) = sound.settle() {
+            return self.say(format!("/boot cannot be written to: {e}"));
+        }
         // what is missing, the newest snapshot first
         for w in want.iter().filter(|w| !have.contains(&(w.n, w.base.clone()))) {
-            self.add(id, w);
+            self.add(sound, id, w);
         }
     }
 
-    /// A wanted entry that is not there: its UKI built, signed when it must be, placed; then the entry.
-    fn add(&mut self, id: &str, w: &Want) {
+    /// The files that the entries on /boot name, in small letters.
+    fn named(&self) -> io::Result<HashSet<String>> {
+        let mut named = HashSet::new();
+        for (name, _) in
+            self.disk.names(&self.p(ENTRIES)).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(vec![]) } else { Err(e) })?
+        {
+            let path = self.p(&format!("{ENTRIES}/{name}"));
+            if is_entry(&name) && !sh::is_dir(&path) {
+                named.extend(named_files(&String::from_utf8_lossy(&fs::read(path)?)));
+            }
+        }
+        Ok(named)
+    }
+
+    /// The files in /boot/snapshots that no entry names go.
+    fn unnamed(&mut self, sound: &Sound, images: &[String]) {
+        let named = match self.named() {
+            Ok(named) => named,
+            Err(e) => return self.say(format!("{ENTRIES} cannot be read ({e}): the files in {FILES} stay")),
+        };
+        for (name, _) in self.disk.names(&self.p(FILES)).unwrap_or_default() {
+            let path = self.p(&format!("{FILES}/{name}"));
+            if sh::is_dir(&path) || named.contains(&format!("/snapshots/{name}").to_ascii_lowercase()) {
+                continue;
+            }
+            match gone(sound.remove(&path, images)) {
+                Ok(()) if !name.starts_with('.') => self.say(format!("removed {FILES}/{name}")),
+                Ok(()) => {}
+                Err(err) => self.say(format!("{FILES}/{name} could not be removed: {err}")),
+            }
+        }
+    }
+
+    /// A wanted entry that is not there: its UKI built, signed when it must be, placed on the SOUND /boot; then the entry.
+    fn add(&mut self, sound: &Sound, id: &str, w: &Want) {
         let what = format!("snapshot {} ({})", w.n, w.base);
         let uki = match self.uki(w) {
             Ok(u) => u,
@@ -442,35 +501,96 @@ impl Keeper<'_> {
             Err(e) => return self.say(format!("{what}: no entry: {e}")),
         };
         let boot_dir = self.p(boot::BOOT);
-        let need = size * if self.sign.is_some() { 2 } else { 1 } + boot::reserve(&self.root, id, size);
+        let need = size + boot::reserve(&self.root, id, size);
         match (self.free)(&boot_dir) {
             Some(free) if free >= need => {}
-            free => return self.say(format!("{what}: no entry: {}", boot::no_room(free, need, boot::tree_bytes(&self.p(boot::ROLLBACK))))),
+            free => return self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need))),
         }
         let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
-        if let Err(e) = sh::mkdir_p(&self.p(&format!("{FILES}/{}", w.n))) {
+        if let Err(e) = sound.folder(&self.p(FILES)) {
             return self.say(format!("{what}: no entry: {e}"));
         }
-        if let Err(e) = boot::place(&dest, &|out| uki.write(out), self.sign) {
+        if let Err(e) = self.image(sound, &uki, &dest) {
             return self.say(format!("{what}: no entry: {e}"));
         }
         let entries = self.p(ENTRIES);
         let entry = format!("{entries}/{}", entry_name(w.n, &w.base));
-        let written =
-            sh::mkdir_p(&entries).and_then(|()| boot::write_synced(&entry, entry_text(id, w.n, &w.base, &w.title).as_bytes(), 0o644));
+        let folder = sound.folder(&entries).map_err(|e| format!("{entries}: {e}"));
+        let written = folder.and_then(|()| sound.put(&entry, entry_text(id, w.n, &w.base, &w.title).as_bytes()));
         match written {
             Ok(()) => {
                 self.say(format!("{what}: entry {} written{}", entry_name(w.n, &w.base), if self.sign.is_some() { ", signed" } else { "" }))
             }
+            // (no entry may ever name an image that is gone)
+            Err(e) if sh::non_empty(&entry) => self.say(format!("{what}: its entry could not be written again: {e}")),
             Err(e) => {
-                let _ = fs::remove_file(&dest);
+                let _ = sound.remove(&dest, &self.images());
                 self.say(format!("{what}: the entry could not be written ({e}); its image was removed"));
             }
         }
     }
 
-    /// /boot/rollback/<name> goes once the subvolume <name> (a system a rollback kept aside) is gone.
-    fn rollback_folders(&mut self) {
+    /// What the file check of a start has saved in /boot's top folder goes, on a /boot whose entries are all this system's. But where
+    /// another system has a folder or an image, it may be that one's. And what is missing may be in there as long as a program that the
+    /// system starts with is not whole, IMAGES among them, or one of its kernels has no image: with that kernel in it, and signed when
+    /// it has to be.
+    fn pieces(&mut self, sound: &Sound, id: &str, images: &[String]) {
+        let pieces = fat::pieces(&self.root);
+        if pieces.is_empty() {
+            return;
+        }
+        let files = |dir: &str, begin: &str| {
+            let names = self.disk.names(&self.p(dir)).unwrap_or_default().into_iter().map(|(n, _)| n);
+            names.filter(|n| n.starts_with(begin)).map(|n| format!("{}/{n}", self.p(dir))).collect::<Vec<_>>()
+        };
+        let folders = files("/boot/EFI", "").iter().map(|f| sh::base(f).to_string()).collect();
+        let own = |image: &String| sh::base(image).starts_with(&format!("{id}-"));
+        if !(boot::others(folders, &boot::FOLDERS).is_empty() && images.iter().all(own)) {
+            return;
+        }
+        let programs = [files("/boot/EFI/BOOT", ""), files("/boot/EFI/systemd", ""), files(boot::BOOT, "vmlinuz-")].concat();
+        let starts = |image: &String| {
+            let read = |b: Vec<u8>| boot::initramfs::modules(&b).is_some();
+            boot::pe::section(image, ".initrd").is_ok_and(read) && (self.sign.is_none() || boot::pe::signed_file(image))
+        };
+        let made = |(base, version): &(String, String)| {
+            let there = boot::pe::section(&self.p(&boot::main_uki(id, base)), ".linux");
+            let same = |kernel: Vec<u8>| there.is_ok_and(|there| boot::pe::same_or_signed(&kernel, &there));
+            fs::read(self.p(&format!("/usr/lib/modules/{version}/vmlinuz"))).is_ok_and(same)
+        };
+        let kernels = boot::kernels(&self.root);
+        let whole = programs.iter().chain(images).all(|p| boot::pe::whole(p)) && images.iter().all(starts);
+        if !whole || kernels.is_empty() || !kernels.iter().all(made) {
+            return;
+        }
+        for (name, size) in pieces {
+            match gone(sound.remove(&self.p(&format!("{}/{name}", boot::BOOT)), images)) {
+                Ok(()) => self
+                    .say(format!("removed /boot/{name} ({size} bytes): pieces of files that the file check has saved after a power cut")),
+                Err(e) => self.say(format!("/boot/{name} could not be removed: {e}")),
+            }
+        }
+    }
+
+    /// UKI at DEST on the SOUND /boot. One that has to be signed is made and signed in WORK, so that no unsigned one is ever on /boot.
+    fn image(&self, sound: &Sound, uki: &boot::Uki, dest: &str) -> Result<(), String> {
+        let Some(sign) = self.sign else { return sound.make(dest, &|f| uki.write_to(f)) };
+        let work = self.p(WORK);
+        let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
+        let _ = fs::remove_dir_all(&work);
+        let copy = |f: &mut fs::File| fs::File::open(&signed).and_then(|mut from| io::copy(&mut from, f)).map(drop);
+        let folder = sh::mkdir_p_mode(&work, 0o700).map_err(|e| format!("{work}: {e}"));
+        let done = folder
+            .and_then(|()| uki.write(&unsigned).map_err(|e| format!("{unsigned}: {e}")))
+            .and_then(|()| sign(&unsigned, &signed))
+            .and_then(|()| sound.make(dest, &|f| copy(f).map_err(|e| format!("{dest}: {e}"))));
+        let _ = fs::remove_dir_all(&work);
+        done
+    }
+
+    /// /boot/rollback/<name> goes once the subvolume <name> (a system a rollback kept aside) is gone, but for a file that has the
+    /// content of one of IMAGES.
+    fn rollback_folders(&mut self, sound: &Sound, images: &[String]) {
         let dir = self.p(boot::ROLLBACK);
         let mut kept: Vec<String> = fs::read_dir(&dir)
             .into_iter()
@@ -487,7 +607,7 @@ impl Keeper<'_> {
             return self.say("the subvolumes could not be listed: /boot/rollback is left as it is".into());
         };
         for name in kept.into_iter().filter(|n| !subvolumes.contains(n)) {
-            match sh::rm_rf(&format!("{dir}/{name}")) {
+            match gone(sound.remove_all(&format!("{dir}/{name}"), images)) {
                 Ok(()) => self.say(format!("removed /boot/rollback/{name}: the subvolume {name} is gone")),
                 Err(e) => self.say(format!("/boot/rollback/{name} could not be removed: {e}")),
             }
@@ -495,45 +615,48 @@ impl Keeper<'_> {
     }
 
     /// The menu's snapshot entries made to match the snapshots (see the top of this file). Writes nothing on a system that
-    /// starts through GRUB, or in a session from a snapshot entry.
-    pub fn sync(&mut self) {
+    /// starts through GRUB, or in a session from a snapshot entry. False: it could not begin.
+    pub fn sync(&mut self) -> bool {
         match session(&self.root, &proc_cmdline(&self.root)) {
-            Session::Grub => return,
+            Session::Grub => return true,
             Session::Older => {
-                return self.say("this is an older version started from the boot menu: its boot files are not changed".into())
+                self.say("this is an older version started from the boot menu: its boot files are not changed".into());
+                return true;
             }
             Session::Main => {}
         }
-        let id = match boot::os_id(&self.root) {
-            Ok(id) => id,
-            Err(e) => return self.say(format!("the system's ID cannot be read: {e}")),
-        };
+        let done = self.follow();
+        done.map_err(|why| self.say(why)).is_ok()
+    }
+
+    fn follow(&mut self) -> Result<(), String> {
+        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
         // one keeper at a time (the service, which snapper's plugin and the path unit start, and the finishing step or a
         // rollback may start one each)
-        let lock = match fs::File::open(self.p(boot::BOOT)) {
-            Ok(f) => f,
-            Err(e) => return self.say(format!("/boot: {e}")),
-        };
+        let lock = fs::File::open(self.p(boot::BOOT)).map_err(|e| format!("/boot: {e}"))?;
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
         // a rollback (or its undo) moves the collection out of the running system into the one that starts next, and runs the
         // keeper in that one; the path unit then starts this one too, which must not take the entries for gone. A system
-        // without snapper's configuration has none either
+        // without snapper's configuration has none either.
         if !sh::is_dir(&self.p(SNAPSHOTS)) {
-            return self.say(format!(
+            self.say(format!(
                 "there is no {SNAPSHOTS} (no snapper configuration, or a rollback moved it into the system that starts next): the \
                  entries are left as they are"
             ));
+            return Ok(());
         }
+        let sound = fat::sound(self.disk, &self.root, boot::BOOT).map_err(|why| format!("nothing was changed: {why}"))?;
         // a snapshot made, completed, deleted, or deleted and made again under its number (its date tells)
         let state =
             |k: &Self| snapshots(&k.p(SNAPSHOTS), SystemTime::now()).into_iter().map(|s| (s.n, s.complete, s.date)).collect::<Vec<_>>();
         for _ in 0..5 {
             let before = state(self);
-            self.pass(&id);
+            self.pass(&sound, &id);
             if state(self) == before {
                 break;
             }
         }
+        Ok(())
     }
 }
 
@@ -839,14 +962,6 @@ fn guard() -> i32 {
 
 // ---- the program
 
-/// Whether /boot is a mount of its own (an EFI or boot partition), not a folder of the root.
-fn boot_mounted() -> bool {
-    match (fs::metadata(boot::BOOT), fs::metadata("/")) {
-        (Ok(b), Ok(r)) => b.is_dir() && b.dev() != r.dev(),
-        _ => false,
-    }
-}
-
 /// The names of the root btrfs's top-level subvolumes.
 fn subvolumes() -> Option<Vec<String>> {
     let (code, out) = sh::capture(&["btrfs", "subvolume", "list", "/"], Io::Null);
@@ -861,10 +976,6 @@ fn sync() -> i32 {
         eprintln!("{PROG}: {}", sh::needs_root());
         return 1;
     }
-    if !boot_mounted() {
-        say("/boot is not mounted: nothing was changed");
-        return 0;
-    }
     let sign = |input: &str, out: &str| boot::sign(input, out);
     let keys = sh::is_dir(crate::sbctl::KEYS);
     let mut keeper = Keeper {
@@ -872,11 +983,11 @@ fn sync() -> i32 {
         sign: if keys { Some(&sign) } else { None },
         subvolumes: &subvolumes,
         free: &boot::free_bytes,
+        disk: &fat::Real,
         settle: Duration::from_secs(10),
         said: vec![],
     };
-    keeper.sync();
-    0
+    i32::from(!keeper.sync())
 }
 
 fn preset() -> i32 {

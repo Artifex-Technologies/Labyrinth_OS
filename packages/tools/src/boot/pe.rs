@@ -75,14 +75,15 @@ fn small(v: u64, what: &str) -> Result<u32, String> {
     u32::try_from(v).map_err(|_| format!("{what} does not fit a PE header"))
 }
 
-/// The size of the certificate table a PE32+ program's headers name (0 when it is not signed).
-fn certificates(b: &[u8]) -> Result<u32, String> {
+/// Where the certificate table begins that a PE32+ program's headers name, and its size (0 when it is not signed).
+fn certificates(b: &[u8]) -> Result<(u32, u32), String> {
     let pe = u32_at(b, 0x3c)? as usize;
     let (opt_size, opt) = (u16_at(b, pe + 20)? as usize, pe + 24);
     if u32_at(b, opt + 108)? as usize > SECURITY_DIRECTORY && opt_size >= 112 + 8 * (SECURITY_DIRECTORY + 1) {
-        u32_at(b, opt + 112 + 8 * SECURITY_DIRECTORY + 4)
+        let at = opt + 112 + 8 * SECURITY_DIRECTORY;
+        Ok((u32_at(b, at)?, u32_at(b, at + 4)?))
     } else {
-        Ok(0)
+        Ok((0, 0))
     }
 }
 
@@ -91,7 +92,7 @@ fn certificates(b: &[u8]) -> Result<u32, String> {
 pub fn signed(head: &[u8]) -> bool {
     head.get(..2) == Some(b"MZ")
         && u32_at(head, 0x3c).is_ok_and(|pe| head.get(pe as usize..pe as usize + 4) == Some(b"PE\0\0"))
-        && certificates(head).is_ok_and(|n| n != 0)
+        && certificates(head).is_ok_and(|(_, size)| size != 0)
 }
 
 /// A section's header: (name, virtual size, address, raw size, raw start, characteristics).
@@ -125,7 +126,7 @@ pub fn signed_file(path: &str) -> bool {
     fs::File::open(path).and_then(|f| f.take(HEADERS_MAX).read_to_end(&mut head)).is_ok() && signed(&head)
 }
 
-/// Whether the PE program at PATH has all that its headers name: one whose writing was cut short ends before.
+/// Whether the PE program at PATH has all that its headers name, its signature too: one whose writing was cut short ends before.
 pub fn whole(path: &str) -> bool {
     let read = || -> io::Result<(Vec<u8>, u64)> {
         let f = fs::File::open(path)?;
@@ -134,7 +135,8 @@ pub fn whole(path: &str) -> bool {
         Ok((head, len))
     };
     let Ok((head, len)) = read() else { return false };
-    headers(&head).is_ok_and(|all| all.iter().all(|h| u64::from(h.3) + u64::from(h.4) <= len))
+    let there = |at: u32, size: u32| u64::from(at) + u64::from(size) <= len;
+    headers(&head).is_ok_and(|all| all.iter().all(|h| there(h.4, h.3))) && certificates(&head).is_ok_and(|(at, size)| there(at, size))
 }
 
 /// Section NAME of the PE program at PATH as the firmware loads it: its virtual size, at most its raw size (a virtual size of
@@ -177,7 +179,7 @@ pub fn layout(stub: &[u8], sections: &[(&str, u64)]) -> Result<Layout, String> {
         return Err("the stub's alignments are not powers of two".into());
     }
     let head_size = u32_at(stub, opt + 60)? as usize;
-    if certificates(stub)? != 0 {
+    if certificates(stub)?.1 != 0 {
         return Err("the stub is signed already (it has a certificate table)".into());
     }
     let table = opt + opt_size;
@@ -546,8 +548,10 @@ pub mod tests {
         put_u32(&mut zero, h + 8, 0);
         fs::write(&p, &zero).unwrap();
         assert_eq!(super::section(&p, ".cmdline").unwrap().len(), 0x200);
-        // (one cut short may have the kernel, and not the image behind it)
+        // (one cut short may have the kernel, and not the image behind it, or not all of its signature)
         assert!(whole(&p));
+        fs::write(&p, &b[..b.len() - 1]).unwrap();
+        assert!(signed_file(&p) && !whole(&p));
         fs::write(&p, &b[..0x800 + 4]).unwrap();
         assert!(super::section(&p, ".cmdline").unwrap_err().contains("its .cmdline section"), "cut short");
         assert!(super::section(&p, ".text").is_ok() && !whole(&p) && !whole(&t.p("missing.efi")));

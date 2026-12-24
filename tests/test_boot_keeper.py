@@ -89,6 +89,7 @@ class TheUnits(unittest.TestCase):
         self.assertIn("WantedBy=paths.target", path)
         self.assertIn("Type=oneshot", service)
         self.assertIn("ExecStart=/usr/bin/labyrinth-boot-keeper sync", service)
+        self.assertIn("SuccessExitStatus=1", service, "a /boot that is damaged is no failed service")
         self.assertIn("RequiresMountsFor=/boot /.snapshots", service)
         for name, text in zip(KEEPER, (path, service)):
             self.assertIn("ConditionPathExists=/etc/kernel/cmdline", text, name + ": systemd-boot only")

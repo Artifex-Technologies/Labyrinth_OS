@@ -67,6 +67,55 @@ A test install from before this package keeps building its images with systemd's
 one: it has to be installed again, with new keys, since an image signed before stays startable while its key is in the
 firmware.
 
+## A power cut while /boot is written to
+
+`/boot` is a FAT file system, since firmware reads no other. FAT has no journal, and one change of it is several writes to the
+disk. I cut the power after each of them, on images of such a file system whose free space was full of old files and folders, and
+looked at what was left:
+
+- **A file renamed over another one**, which is how a file is replaced as a whole elsewhere: in up to half of the cases the name
+  led to a file that cannot be read.
+- **Two names exchanged** (`renameat2` with `RENAME_EXCHANGE`): the name always led to the whole old file or the whole new one.
+  In the middle of it both names lead to the same content. The file check at the next start then empties the one that comes
+  second in the folder.
+- **A file deleted while another name leads to the same content:** that one cannot be read afterwards.
+- **A long name** takes several entries in its folder. When these lie in two sectors, a cut can leave half of the name. The file
+  check does not repair that, and Linux 7.3 stops all writing to `/boot` when it comes upon one at the end of a folder.
+- **A name in a sector that its folder had not reached yet** can be on the disk before the sector in front of it. A folder ends at
+  its first entry that was never used, so nobody sees the new file then, the file check included, and its room is lost.
+- **A folder that is made, or that gets longer:** its new part can be reached before it is on the disk. What lay in that place
+  before is then taken for names. The file check at the next start goes by them, and so it can cut a file off that is whole, even
+  one that the system starts with.
+
+So `labyrinth-boot-keeper` writes the older versions in the boot menu like this (`packages/tools/src/boot/fat.rs`):
+
+1. The file check has to find the file system sound (`fsck.fat -n`, which changes nothing). While another program writes, it finds
+   faults that are none, so it is asked up to three times, a second apart. With a fault that stays nothing is written or deleted.
+   The keeper says which one it is, and `labyrinth-boot-keeper --help` how it is repaired. What the check at a start leaves as it
+   is, and what is about no file (the label, for one), does not count.
+2. The new file is made beside the old one under a hidden name, written to the disk and read back from there. An image that has to
+   be signed is made and signed in `/var/cache/labyrinth-boot` first, and only the signed one is copied to `/boot`.
+3. Each new name goes where all of its entries lie in one sector, which a disk writes whole or not at all. The kernel puts a name
+   into the first gap that is long enough. So files without content (`FILL0000.TMP` and so on) fill the gaps before that place,
+   and go again right after. A sector that is full is on the disk before the next one gets a name.
+4. The two names are exchanged. All that was written before is on the disk by then, and the exchange itself is before anything
+   else happens. The hidden name stands behind the other one in the folder, so the file check would empty the hidden one.
+5. The old file is deleted, but no file whose content another name leads to as well.
+6. All images are in one folder, `/boot/snapshots`, which the first run makes: that is at the end of the installation, when a
+   power cut costs nothing but another try. A new folder stands behind everything else that is in `/boot`, because the file check
+   leaves a content that two names lead to with the first of them. About 30 of the keeper's names fit into a folder before it gets
+   longer, more than it ever has there. A folder is deleted only when the system is gone whose boot files a rollback has kept in
+   it. Its name is off the disk then before its place is free, or the file check would need up to three starts to repair what a
+   cut leaves.
+
+The next run takes away what one that was cut short has left: hidden files, `FILL0000.TMP` and its like, and the pieces of files
+that the check at a start saves as `/boot/FSCK0000.REC` and so on, each of which can be as large as an image. The pieces go only
+when each installed kernel has its whole image there, signed if it has to be, and what there is of systemd-boot is whole, so that
+nothing is lost that is missing elsewhere. They stay where another system has a folder, an image or a menu entry on the same
+partition, since they can be its files. The keeper names them when `/boot` has no room.
+
+What does not go this way yet is under [Known limitations](#known-limitations).
+
 ## The kernel command line
 
 The installed system's command line is inside each unified kernel image, so under Secure Boot the image's signature covers it,
@@ -143,6 +192,19 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
 - While Secure Boot is off, the words on [the kernel command line](#the-kernel-command-line) do not hold against somebody who can
   set the board's SMBIOS strings (in its firmware, or as a virtual machine's host): the stub adds such a string to the line
   then, and the last word of a kind counts. Only `noresume` cannot be taken back.
+- A power cut can still leave a system that does not start by itself, because these do not write to `/boot`
+  [as above](#a-power-cut-while-boot-is-written-to):
+  - mkinitcpio writes the system's own images straight over the old ones, and `labyrinth-rollback` and `labyrinth-rescue` move
+    files by renames. The older versions in the boot menu start all the same.
+  - systemd replaces systemd-boot by a rename, at the first start after an update of it. A cut there can take the menu away, with
+    the older versions in it.
+
+  The rescue on the USB stick repairs both ([RESCUE.md](RESCUE.md)).
+- A power cut in the few milliseconds in which a folder on `/boot` is made or gets longer can cost a file that is whole: an older
+  version's image, or one that the system starts with, which the rescue makes again. After the installation the keeper makes
+  no folder, unless somebody has deleted `/boot/snapshots`, and `/boot/loader/entries` gets longer only with many entries that
+  are not its own. Such a cut can also leave files with made-up names, `FSCK0000.003` for one. In `/boot/loader/entries` nothing
+  takes them away; they do no harm.
 - The start knows the system's disk by its UUID. Another encrypted disk with the same UUID in its place opens under the same
   name, without asking when it brings a key for this computer's TPM, and is then taken for the system's, a hibernated memory on
   it included. On an unencrypted install any drive with the file system's UUID can take the system's place, for `resume=` too.

@@ -128,8 +128,8 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      removed kernel or memtest): the rescue goes on, says that not every file was signed, and does not end with "systemd-boot
      is repaired"; `sbctl remove-file FILE` in the shell step takes a gone file out of the list.
    - **The older versions.** `labyrinth-boot-keeper sync` makes the menu's older versions again, signed with the system's
-     keys. When it fails, the rescue says so and goes on: they follow at the next snapshot, or `labyrinth-boot-keeper sync`
-     in the shell step.
+     keys. When it fails, on a damaged `/boot` for one, the rescue says so and goes on: they follow at the next snapshot, or
+     `labyrinth-boot-keeper sync` in the shell step.
 
    Any other step that fails (the boot loader, `loader.conf`, a kernel copy, `mkinitcpio`) stops the repair: what follows it
    is not run, and the shell step can look into it. A system whose `/etc/fstab` names its EFI partition at `/efi` but no boot

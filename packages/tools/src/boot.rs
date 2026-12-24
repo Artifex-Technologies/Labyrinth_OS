@@ -10,10 +10,11 @@
 //! snapshot's files and the running system's stub (`Uki`, with the PE writer in
 //! boot/pe.rs: no binutils at run time), signs it when sbctl's keys are there (`sign`: `sbctl sign -o`, never `-s`, so the
 //! file never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does), and
-//! writes every file whole (`write_synced`, `place`, `stage`). The menu's settings are one file on the EFI
+//! writes every file whole (`write_synced`, `stage`; on /boot as boot/fat.rs says). The menu's settings are one file on the EFI
 //! partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again (`write_loader_conf`); a word for
 //! the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
+pub mod fat;
 pub mod initramfs;
 pub mod pe;
 
@@ -569,8 +570,12 @@ impl Uki {
     /// Writes it to OUT (a new file, 0600, flushed to the disk).
     pub fn write(&self, out: &str) -> Result<(), String> {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out).map_err(|e| format!("{out}: {e}"))?;
-        pe::write(&self.stub, &self.sections, &mut io::BufWriter::new(&mut f))?;
+        self.write_to(&mut f)?;
         f.sync_all().map_err(|e| format!("{out}: {e}"))
+    }
+
+    pub fn write_to(&self, f: &mut fs::File) -> Result<(), String> {
+        pe::write(&self.stub, &self.sections, &mut io::BufWriter::new(f)).map(drop)
     }
 }
 
@@ -655,12 +660,6 @@ pub fn sync_fs(path: &str) -> io::Result<()> {
     }
 }
 
-/// FROM renamed to TO on the same file system, and that on the disk.
-pub fn rename_synced(from: &str, to: &str) -> io::Result<()> {
-    fs::rename(from, to)?;
-    sync_renamed(to)
-}
-
 /// A file written whole or not at all: a temporary file beside it, flushed to the disk, renamed over it, and that flushed.
 pub fn write_synced(path: &str, data: &[u8], mode: u32) -> io::Result<()> {
     sh::replace_file(path, data, mode, None)?;
@@ -691,19 +690,38 @@ pub fn tree_bytes(dir: &str) -> u64 {
         .sum()
 }
 
-/// Why new files do not fit on /boot: FREE (None: unknown) against NEED bytes, and KEPT, what /boot/rollback holds (the
-/// files of systems a rollback set aside, which go once those subvolumes are deleted), said when it holds any.
-pub fn no_room(free: Option<u64>, need: u64, kept: u64) -> String {
+/// Why new files do not fit on the /boot of the system at ROOT: FREE (None: unknown) against NEED bytes, and what else takes room
+/// there: /boot/rollback (the files of systems a rollback set aside, which go once those subvolumes are deleted), and what the
+/// file check has saved (`fat::pieces`).
+pub fn no_room(root: &str, free: Option<u64>, need: u64) -> String {
+    let mb = |bytes: u64| bytes.div_ceil(1_000_000);
     let free = free.map_or("unknown".to_string(), |f| format!("{} MB", f / 1_000_000));
-    let mut why = format!("/boot has {free} free, {} MB are needed", need.div_ceil(1_000_000));
+    let mut why = format!("/boot has {free} free, {} MB are needed", mb(need));
+    let kept = tree_bytes(&at(root, ROLLBACK));
     if kept > 0 {
         why += &format!(
             "; {} MB of it are in {ROLLBACK}, the boot files of earlier systems a rollback kept, which go once those systems are deleted",
-            kept.div_ceil(1_000_000)
+            mb(kept)
         );
+    }
+    let (names, sizes): (Vec<_>, Vec<_>) = fat::pieces(root).into_iter().unzip();
+    if !names.is_empty() {
+        let all = names.join(" and ");
+        why +=
+            &format!("; {} MB of it are in {all}, pieces of files that the file check has saved after a power cut", mb(sizes.iter().sum()));
     }
     why
 }
+
+/// The folders of NAMES, those in EFI on an EFI partition, that are none of OURS: another system's.
+pub fn others(names: Vec<String>, ours: &[&str]) -> Vec<String> {
+    let mut others: Vec<String> = names.into_iter().filter(|n| !ours.iter().any(|o| n.eq_ignore_ascii_case(o))).collect();
+    others.sort();
+    others
+}
+
+/// What a system that starts through systemd-boot has there.
+pub const FOLDERS: [&str; 3] = ["BOOT", "systemd", "Linux"];
 
 /// The bytes /boot (of the system at ROOT, with the ID) must keep free after new files: room for one more of the system's own
 /// UKIs, the largest of those in /boot/EFI/Linux and SIZE, so that the next kernel update still fits (mkinitcpio writes a new
@@ -719,35 +737,35 @@ pub fn reserve(root: &str, id: &str, size: u64) -> u64 {
 /// What signs a file: (input, output that is not there yet), as `sign`.
 pub type Signer<'a> = &'a dyn Fn(&str, &str) -> Result<(), String>;
 
-/// The random bytes in the name of a file `stage` makes (twice as many hex digits).
+/// The random bytes in a hidden name (twice as many hex digits).
 const STAGED_RANDOM: usize = 4;
 
-/// The file NAME (in the same folder) is one `stage` made for and that was never renamed: `.<file>.<8 hex digits>`; None for
-/// any other name.
+/// A new name beside DEST that no boot menu shows: `.<file>.<8 hex digits>`.
+pub fn hidden(dest: &str) -> String {
+    let dir = Path::new(dest).parent().map_or(".".into(), |p| p.to_string_lossy());
+    format!("{dir}/.{}.{}", sh::base(dest), sh::random_hex(STAGED_RANDOM))
+}
+
+/// The file that NAME, one of `hidden`'s names, stands beside; None for any other name.
 pub fn staged_for(name: &str) -> Option<&str> {
     let (file, random) = name.strip_prefix('.')?.rsplit_once('.')?;
     let hex = random.len() == 2 * STAGED_RANDOM && random.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
     (hex && !file.is_empty()).then_some(file)
 }
 
-/// A new file for DEST, made beside it under a temporary name and left there, flushed to the disk: WRITE makes it (a new file),
-/// SIGN (when given) signs it into a second one, which is the one kept. Its path; nothing is left when it fails. `place` puts
-/// it at DEST at once; a rollback renames several such files together, once all of them are made.
+/// A new file for DEST, made beside it under a hidden name (`hidden`) and left there, on the disk and read back from it
+/// (`fat::flushed`): WRITE makes it (a new file), SIGN (when given) signs it into a second one, which is the one kept. Its path;
+/// nothing is left when it fails. (For a rollback, which renames several such files together once all of them are made.)
 pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<String, String> {
-    let dir = Path::new(dest).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned());
-    let name = sh::base(dest);
-    let unsigned = format!("{dir}/.{name}.{}", sh::random_hex(STAGED_RANDOM));
-    let signed = format!("{dir}/.{name}.{}", sh::random_hex(STAGED_RANDOM));
+    let (unsigned, signed) = (hidden(dest), hidden(dest));
     let made = (|| {
         write(&unsigned)?;
-        match sign {
-            Some(sign) => {
-                sign(&unsigned, &signed)?;
-                fs::File::open(&signed).and_then(|f| f.sync_all()).map_err(|e| format!("{signed}: {e}"))?;
-                Ok(signed.clone())
-            }
-            None => Ok(unsigned.clone()),
-        }
+        let made = match sign {
+            Some(sign) => sign(&unsigned, &signed).map(|()| &signed)?,
+            None => &unsigned,
+        };
+        fat::flushed(made).map_err(|e| format!("{made}: {e}"))?;
+        Ok(made.clone())
     })();
     for f in [&unsigned, &signed] {
         if made.as_ref() != Ok(f) {
@@ -755,17 +773,6 @@ pub fn stage(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Optio
         }
     }
     made
-}
-
-/// A new file at DEST (`stage`), renamed there: DEST is the old file or the whole new one, never half of one, and never
-/// unsigned when a signer was given.
-pub fn place(dest: &str, write: &dyn Fn(&str) -> Result<(), String>, sign: Option<Signer>) -> Result<(), String> {
-    let made = stage(dest, write, sign)?;
-    let done = rename_synced(&made, dest).map_err(|e| format!("{dest}: {e}"));
-    if done.is_err() {
-        let _ = fs::remove_file(&made);
-    }
-    done
 }
 
 /// For the tests of the modules that use this one: a system at ROOT with kernel BASE (version VER), its image, os-release
@@ -1110,8 +1117,8 @@ mod tests {
 
     #[test]
     fn signing_never_puts_a_file_into_sbctl_s_list() {
-        let argv = sign_argv("/boot/snapshots/3/.linux.efi.1a2b", "/boot/snapshots/3/.linux.efi.3c4d");
-        assert_eq!(argv, ["sbctl", "sign", "-o", "/boot/snapshots/3/.linux.efi.3c4d", "/boot/snapshots/3/.linux.efi.1a2b"]);
+        let argv = sign_argv("/boot/EFI/Linux/.a.efi.1a2b", "/boot/EFI/Linux/.a.efi.3c4d");
+        assert_eq!(argv, ["sbctl", "sign", "-o", "/boot/EFI/Linux/.a.efi.3c4d", "/boot/EFI/Linux/.a.efi.1a2b"]);
         assert!(!argv.iter().any(|a| a.starts_with("-s") || *a == "--save"), "never -s");
         // inside another system (a rollback's): its sbctl, the paths as it sees them
         let inside = sign_inside_argv("/run/r.1/", "/run/r.1/boot/EFI/Linux/.a.efi.1a2b", "/run/r.1/boot/EFI/Linux/.a.efi.3c4d").unwrap();
@@ -1127,47 +1134,46 @@ mod tests {
     fn room_on_boot_and_what_a_rollback_keeps_there() {
         let t = TempDir::new();
         assert_eq!(tree_bytes(&t.p("none")), 0);
-        put(&t, "rollback/@broken-1/labyrinth-linux-cachyos.efi", &"x".repeat(1_500_000));
-        put(&t, "rollback/@broken-1/vmlinuz-linux-cachyos", &"x".repeat(600_000));
-        put(&t, "rollback/@rolled-back-2/x", "yz");
-        assert_eq!(tree_bytes(&t.p("rollback")), 2_100_002);
-        assert_eq!(no_room(Some(5_900_000), 7_000_001, 0), "/boot has 5 MB free, 8 MB are needed");
-        assert_eq!(
-            no_room(None, 1, 2_100_002),
-            "/boot has unknown free, 1 MB are needed; 3 MB of it are in /boot/rollback, the boot files of earlier systems a \
-             rollback kept, which go once those systems are deleted"
-        );
+        let root = t.p("");
+        assert_eq!(no_room(&root, Some(5_900_000), 7_000_001), "/boot has 5 MB free, 8 MB are needed");
+        put(&t, "boot/rollback/@broken-1/labyrinth-linux-cachyos.efi", &"x".repeat(1_500_000));
+        put(&t, "boot/rollback/@broken-1/vmlinuz-linux-cachyos", &"x".repeat(600_000));
+        put(&t, "boot/rollback/@rolled-back-2/x", "yz");
+        assert_eq!(tree_bytes(&t.p("boot/rollback")), 2_100_002);
+        let kept = "/boot has unknown free, 1 MB are needed; 3 MB of it are in /boot/rollback, the boot files of earlier systems a \
+                    rollback kept, which go once those systems are deleted";
+        assert_eq!(no_room(&root, None, 1), kept);
+        // and what the file check has saved
+        for (name, bytes) in [("FSCK0000.REC", 700_000), ("FSCK0001.REC", 700_000), ("other", 9_000_000)] {
+            put(&t, &format!("boot/{name}"), &"x".repeat(bytes));
+        }
+        let pieces = "2 MB of it are in FSCK0000.REC and FSCK0001.REC, pieces of files that the file check has saved after a power cut";
+        assert_eq!(no_room(&root, None, 1), format!("{kept}; {pieces}"));
     }
 
     #[test]
-    fn a_file_is_placed_whole_and_signed_when_asked() {
+    fn a_file_is_made_beside_the_old_one_and_signed_when_asked() {
         let t = TempDir::new();
         let dest = t.p("x.efi");
         fs::write(&dest, "old").unwrap();
-        let fail = |_: &str| -> Result<(), String> { Err("no".into()) };
-        assert!(place(&dest, &fail, None).is_err());
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "old");
+        let count = || fs::read_dir(t.p("")).unwrap().count();
         let write = |p: &str| fs::write(p, "new").map_err(|e| e.to_string());
-        let refuse = |_: &str, _: &str| -> Result<(), String> { Err("sbctl failed".into()) };
-        assert_eq!(place(&dest, &write, Some(&refuse)).unwrap_err(), "sbctl failed");
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "old", "never an unsigned file where a signed one belongs");
         let sign = |i: &str, o: &str| -> Result<(), String> {
             assert!(!Path::new(o).exists(), "sbctl's output is new");
             fs::write(o, format!("signed {}", fs::read_to_string(i).unwrap())).map_err(|e| e.to_string())
         };
-        place(&dest, &write, Some(&sign)).unwrap();
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "signed new");
-        place(&dest, &write, None).unwrap();
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "new");
-        assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 1, "no temporary file is left");
-        // made and left beside it, for a rename later: only the signed one stays
-        let made = stage(&dest, &write, Some(&sign)).unwrap();
-        assert!(sh::base(&made).starts_with(".x.efi."), "{made}");
-        assert_eq!(fs::read_to_string(&made).unwrap(), "signed new");
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "new", "the file there is not touched");
-        assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 2);
-        assert!(stage(&dest, &write, Some(&refuse)).is_err());
-        assert_eq!(fs::read_dir(t.p("")).unwrap().count(), 2, "nothing is left when it fails");
+        // nothing is left when it cannot be written, signed or read back
+        assert_eq!(stage(&dest, &|_| Err("no".into()), Some(&sign)).unwrap_err(), "no");
+        assert_eq!(stage(&dest, &write, Some(&|_, _| Err("sbctl failed".into()))).unwrap_err(), "sbctl failed");
+        assert!(stage(&dest, &|_| Ok(()), None).unwrap_err().ends_with("No such file or directory (os error 2)"));
+        assert_eq!(count(), 1);
+        // of the two files only the signed one stays
+        for (sign, text) in [(None, "new"), (Some(&sign as Signer), "signed new")] {
+            let made = stage(&dest, &write, sign).unwrap();
+            assert_eq!((staged_for(sh::base(&made)), count()), (Some("x.efi"), 2), "{made}");
+            assert_eq!((fs::read_to_string(&made).unwrap(), fs::read_to_string(&dest).unwrap()), (text.into(), "old".into()));
+            fs::remove_file(made).unwrap();
+        }
     }
 
     #[test]

@@ -182,7 +182,7 @@ pub fn stage(
     let boot_dir = at(root, boot::BOOT);
     match free(&boot_dir) {
         Some(f) if f >= need => {}
-        f => return Err(boot::no_room(f, need, boot::tree_bytes(&at(root, boot::ROLLBACK)))),
+        f => return Err(boot::no_room(root, f, need)),
     }
     let mut st = Staged { boot: boot_dir, moves: vec![], made: vec![], aside: folder(root, aside), back: back.map(|b| folder(root, b)) };
     let go_on = || if stop() { Err(STOPPED.to_string()) } else { Ok(()) };
@@ -349,7 +349,7 @@ mod tests {
             ("vmlinuz-linux-cachyos", "kernel 6.19"),
             ("vmlinuz-linux-cachyos-lts", "kernel lts 6.12"),
             ("loader/loader.conf", "timeout 2\n"),
-            ("snapshots/3/linux-cachyos.efi", "snapshot 3"),
+            ("snapshots/3-linux-cachyos.efi", "snapshot 3"),
             ("memtest86+/memtest86x64.efi", "memtest"),
         ] {
             put(&root, &format!("/boot/{f}"), text.as_bytes());
@@ -500,7 +500,7 @@ mod tests {
                 "rollback/@broken-2026-12-17-101500/labyrinth-linux-cachyos.efi",
                 "rollback/@broken-2026-12-17-101500/vmlinuz-linux-cachyos",
                 "rollback/@broken-2026-12-17-101500/vmlinuz-linux-cachyos-lts",
-                "snapshots/3/linux-cachyos.efi",
+                "snapshots/3-linux-cachyos.efi",
                 "vmlinuz-linux-cachyos",
             ],
             "the kernel the new system lacks has neither a UKI nor a copy, and no temporary file is left"

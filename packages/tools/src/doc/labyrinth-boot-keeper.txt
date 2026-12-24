@@ -15,5 +15,19 @@ labyrinth-boot-keeper.service runs sync: its path unit starts it when /.snapshot
 as its plugin (/usr/lib/snapper/plugins/50-labyrinth-boot-keeper, a link to it) after every snapshot it makes, changes or
 deletes; under that name it only starts the service, without waiting, and always exits 0.
 
+sync changes nothing on a /boot in which the file check (fsck.fat -n) finds a fault: it says which one, and ends with exit
+code 1. The next start checks /boot and repairs most faults, some of them only over two or three starts. But it repairs a
+broken file by cutting it off. So when the fault is in a file under /boot/EFI, make that one again before the restart, with
+the device of /boot in place of DEVICE (findmnt /boot names it):
+
+  umount /boot && fsck.fat -a DEVICE; mount /boot && mkinitcpio -P
+
+(for a file in /boot/EFI/BOOT or /boot/EFI/systemd also `bootctl install`). A fault that is still there after three starts
+is one that the check cannot repair: then the file system of /boot has to be made anew.
+
+sync also takes away what a power cut has left on /boot, and the pieces of files that the check has saved there afterwards
+as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
+system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
+
 On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
 menu, sync and preset change nothing. Run as root.

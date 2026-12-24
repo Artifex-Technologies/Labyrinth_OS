@@ -10,8 +10,9 @@ RequiresMountsFor=/boot /.snapshots
 
 [Service]
 Type=oneshot
-# exits 0 also when it could not do its work; what it did and why not is in the journal
+# exits 1 when it could not begin its work (a damaged /boot), which is no failed service: what it did and why not is in the journal
 ExecStart=/usr/bin/labyrinth-boot-keeper sync
+SuccessExitStatus=1
 Nice=19
 IOSchedulingClass=idle
 # it writes /boot and reads the snapshots and the subvolume list (btrfs, sbctl), nothing of the users'

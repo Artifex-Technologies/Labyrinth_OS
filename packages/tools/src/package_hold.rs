@@ -797,10 +797,11 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(w.over.recv_timeout(SOON), Ok(0));
-        // one that is gone already: ready all the same, so that nothing waits for it, and over at once
+        // one that is gone already: over at once, so that nothing waits for it, whether logind has answered by then or not
+        fs::write(d.p("hangs"), "").unwrap();
         let w = waiting(&d, child.id(), 1);
-        w.ready.recv_timeout(SOON).unwrap();
         assert_eq!(w.over.recv_timeout(SOON), Ok(0));
+        fs::remove_file(d.p("hangs")).unwrap();
         // pacman's own lock taken away by hand: it goes on, and so does the hold
         fs::write(d.p("db.lck"), "").unwrap();
         let mut child = process_called(&d, "pacman");

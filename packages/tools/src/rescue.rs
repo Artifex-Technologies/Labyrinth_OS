@@ -870,10 +870,7 @@ impl Session<'_> {
 
     /// The names of the EFI partition's folders (under EFI, at ESP in the system) other than these, without case.
     fn others(&self, esp: &str, ours: &[&str]) -> Vec<String> {
-        let mut n: Vec<String> =
-            self.sys.names(&format!("{ROOT}{esp}/EFI")).into_iter().filter(|n| !ours.iter().any(|o| n.eq_ignore_ascii_case(o))).collect();
-        n.sort();
-        n
+        boot::others(self.sys.names(&format!("{ROOT}{esp}/EFI")), ours)
     }
 
     /// GRUB written again, on a system installed with it (before systemd-boot): `grub_commands`, the fallback copy only when
@@ -949,7 +946,7 @@ impl Session<'_> {
             .collect();
         let r = SdBoot {
             esp: e.clone(),
-            others: self.others(&e, &["BOOT", "systemd", "Linux"]),
+            others: self.others(&e, &boot::FOLDERS),
             signed: self.sys.exists(&at(PROGRAM_SIGNED)),
             srel: !self.sys.exists(&at(&format!("{e}/loader/entries.srel"))),
             conf: self
