@@ -186,8 +186,8 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    while its boot files are made: the images in `/boot/rollback/@broken-DATE/` go back (one that is not signed, on a system
    that signs them, or one of another kernel than the system holds, is built again), the kernel copies come from the system it
    puts back, and the replaced ones go to `/boot/rollback/@rolled-back-DATE/`. `/boot` must have room for all the new files at
-   once and, after them, for one more of the system's images, as the keeper keeps it, so that the next kernel update still
-   fits; otherwise nothing is changed, and the refusal says how much the folders in `/boot/rollback` hold. Temporary files
+   once and, after them, for one more of the system's images and a fifth, as the keeper keeps it, so that the next kernel update
+   still fits; otherwise nothing is changed, and the refusal says how much the folders in `/boot/rollback` hold. Temporary files
    that an earlier run cut short left on `/boot`, and a `@labyrinth-rollback-next` it left, are removed first. When making or
    signing the boot files fails, nothing has changed (the copy is deleted) and the command says so; when putting them in
    place fails, the previous system is put back as it was. When `/boot` itself cannot be put back then, it holds part of the
@@ -199,7 +199,10 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    before the renames it stops with nothing changed, and once they have begun the run finishes. A power cut between the
    renames and the boot files in place can leave the new system with the previous one's boot files: the repair (step 4)
    builds its own again, and `labyrinth-rollback undo` puts the previous system back with its own. A rollback to a snapshot
-   from before systemd-boot, or to one without a kernel, is refused before anything changes.
+   from before systemd-boot, or to one without a kernel, is refused before anything changes, and so is one to a snapshot whose
+   kernel could not start: the start-up image of the one that starts by itself was cut short, or lacks what opens the disk. The
+   refusal says what is wrong with it, and another snapshot can be whole. A second kernel with such an image has no entry in the
+   menu until its image is made again.
 
    Until the computer restarts, the system that runs and the one that starts next share `/boot`: a kernel or package update
    in between would write the running system's kernel and images over the new ones. So after a rollback or an undo on the

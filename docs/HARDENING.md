@@ -57,6 +57,13 @@ names it under `Current Stub` (`...-labyrinth`). It is built from the systemd re
 `scripts/vm/boot-stub.sh` shows in a virtual machine that systemd's stub takes each of these and mine none. When the stub is
 updated, the images are built again in the same update, and the older versions' images the next time the keeper runs.
 
+A signature should be for what was made a moment ago from files on the root, never for a file that was read from `/boot`, where
+somebody may have changed it. The images of the older versions, and those that a rollback makes, are built, signed and looked at in a
+folder on the root or in memory, and the signed file is then copied to `/boot`. The rest is not there yet: mkinitcpio builds the
+system's own images on `/boot` and its sbctl hook signs them there. sbctl's own pacman hook, at every kernel update, and a repair
+with the rescue stick have sbctl sign the other files in its list (systemd-boot, the memory tester) where they lie, whoever has put
+them there.
+
 That closes the way through the stub, not every way past the start. What the system in the start-up image could still take
 from outside is kept out by [the kernel command line](#the-kernel-command-line), but for one thing: it opens a disk, and
 takes up a hibernated memory on it, without knowing whether it is this install's own ([Known

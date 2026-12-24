@@ -21,5 +21,7 @@ comes back. Start the computer once and shut it down first, or discard the image
 
 On a system that starts through systemd-boot, the system that starts next gets its own boot files (signed when it has
 Secure Boot keys) before it becomes the system; the ones they replace are kept in /boot/rollback/<the system set aside>/ and
-go once it is deleted. Until the restart both systems share /boot: package installs and updates wait for it (pacman refuses
-them and says why).
+go once it is deleted. When the start-up image of the kernel that starts by itself lacks something that it cannot start
+without, this says what, and nothing is changed: take another snapshot then. A second kernel with such an image gets no entry
+in the start menu. Until the restart both systems share /boot: package installs and updates wait for it (pacman refuses them
+and says why).

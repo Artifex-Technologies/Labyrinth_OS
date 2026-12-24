@@ -37,6 +37,13 @@ impl Source {
             Source::File(p) => fs::metadata(p).map(|m| m.len()).map_err(|e| format!("{p}: {e}")),
         }
     }
+
+    pub fn read(&self) -> io::Result<Vec<u8>> {
+        match self {
+            Source::Bytes(b) => Ok(b.clone()),
+            Source::File(p) => fs::read(p),
+        }
+    }
 }
 
 /// The stub with its headers changed for the new sections, where each section's raw data starts, and the whole file's size.
