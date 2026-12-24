@@ -102,16 +102,10 @@ pub fn install(args: &[String]) -> i32 {
 
 const PANEL: &str = "/usr/bin/yggdrasil-panel";
 
-/// Does a process run whose whole command line is exactly the panel's path (pgrep -f '^/usr/bin/yggdrasil-panel$')?
+/// Does the panel run: a process of its name, started with nothing but its path?
 pub fn panel_running() -> bool {
-    sh::processes().iter().any(|pid| {
-        std::fs::read(format!("/proc/{pid}/cmdline"))
-            .map(|c| {
-                let joined: Vec<u8> = c.strip_suffix(b"\0").unwrap_or(&c).iter().map(|&b| if b == 0 { b' ' } else { b }).collect();
-                joined == PANEL.as_bytes()
-            })
-            .unwrap_or(false)
-    })
+    let words = |pid: &String| std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    sh::named("yggdrasil-panel").iter().any(|pid| words(pid).strip_suffix(b"\0") == Some(PANEL.as_bytes()))
 }
 
 pub fn notify_activate() -> i32 {

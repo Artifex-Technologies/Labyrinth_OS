@@ -6,7 +6,7 @@
 //!                                   Piper; --stop, --to FILE.wav, --lines (a sentence per line of standard input)
 //!
 //! whisper-cli, sarina-tone, labyrinth-ask-sarina, curl, Piper (its venv's python), the voice service's client
-//! (/usr/bin/sarina-voice speak-voiced), pw-play, pkill and cp are still those programs; reading sarina.env, the clean-up of what
+//! (/usr/bin/sarina-voice speak-voiced), pw-play and cp are still those programs; reading sarina.env, the clean-up of what
 //! whisper heard, the markdown and think blocks taken out of an answer, the names said as spelled (sarina-say.json; the script ran
 //! Python for it) and the loudness of the speech for the panel's voice island (the script ran the venv's Python for it) are done
 //! here.
@@ -24,7 +24,9 @@
 //!   - speak: a spelling in sarina-say.json is said as written (Python read backslashes in it as escapes and group references,
 //!     and a bad one stopped it: nothing was said); the file's JSON is read as JSON (Python also took NaN and Infinity);
 //!   - speak: stopped with SIGTERM (--stop, a new answer) it removes its recording and pid file as bash's EXIT trap did; Python
-//!     is not needed for the names or the loudness.
+//!     is not needed for the names or the loudness;
+//!   - speak: the client, Piper and the player end with it (sh::ends_with_us), so a stop ends one process. The script had pkill
+//!     look for what it had started, which can take a minute while any program on the computer hangs (LAB-217).
 
 use crate::sh::{self, Io};
 use std::ffi::{CString, OsString};
@@ -535,7 +537,7 @@ struct Speak {
 }
 
 impl Speak {
-    /// Stop whatever is being said now: the speaking process (when it is this program) and what it started.
+    /// Stop whatever is being said now: the speaking process (when it is this program), and what it started ends with it.
     fn stop(&self) {
         if !sh::is_file(&self.pidfile) {
             return;
@@ -545,7 +547,6 @@ impl Speak {
             let cmdline = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
             let cmdline: Vec<u8> = cmdline.iter().map(|&c| if c == 0 { b' ' } else { c }).collect();
             if String::from_utf8_lossy(&cmdline).contains("labyrinth-sarina-speak") {
-                sh::run(&["pkill", "-TERM", "-P", &p], Io::Inherit, Io::Null);
                 if let Ok(pid) = p.parse::<i32>() {
                     unsafe { libc::kill(pid, libc::SIGTERM) };
                 }
@@ -577,7 +578,7 @@ impl Speak {
         }
         let text = OsString::from_vec(line.to_vec());
         let program = var_or("LABYRINTH_SARINA_VOICE_PROGRAM", "/usr/bin/sarina-voice");
-        voiced_by(sh::status(&[OsString::from(program), OsString::from("speak-voiced"), text]))
+        voiced_by(sh::run_with_us(&[OsString::from(program), OsString::from("speak-voiced"), text], Io::Inherit, Io::Inherit))
     }
 
     /// The voice and Piper: (python, model), or why not.
@@ -618,7 +619,7 @@ impl Speak {
 /// `printf '%s' TEXT | PY -P -m piper -m MODEL -f WAV >/dev/null 2>&1`
 fn run_piper(py: &str, model: &str, wav: &str, text: &[u8]) -> bool {
     let _ = std::io::stdout().flush();
-    let child = Command::new(py)
+    let child = sh::ends_with_us(&mut Command::new(py))
         .args(["-P", "-m", "piper", "-m", model, "-f", wav])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -636,7 +637,7 @@ fn run_piper(py: &str, model: &str, wav: &str, text: &[u8]) -> bool {
 
 fn play(wav: &str) {
     let player = var_or("LABYRINTH_PLAYER", "pw-play");
-    sh::run(&[player.as_str(), wav], Io::Null, Io::Null);
+    sh::run_with_us(&[player.as_str(), wav], Io::Null, Io::Null);
 }
 
 pub fn speak(args: &[OsString]) -> i32 {
