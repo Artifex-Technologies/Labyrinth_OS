@@ -1,0 +1,22 @@
+[Unit]
+Description=Labyrinth: look whether an update was cut short before this start
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# never in an older version started from the boot menu
+ConditionKernelCommandLine=!systemd.volatile=overlay
+# these install nothing while an update that was cut short is to be repaired
+Before=labyrinth-hardware-setup.service labyrinth-first-install.service
+
+[Service]
+Type=oneshot
+# exits 0 also when something is wrong; what it is is in the journal and in the desktop's note
+ExecStart=/usr/bin/labyrinth-package-hold start
+Nice=19
+IOSchedulingClass=idle
+# it reads /boot and pacman's database, nothing of the users'
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -7,10 +7,16 @@
 # under [General] in /etc/bluetooth/main.conf, only on Labyrinth and only when no Privacy line is there. Nothing is restarted:
 # it applies at the next boot. The package's pacman hook runs it again after bluez is installed or updated.
 #
+# What tells a person of an update that a power cut has ended (labyrinth-package-hold) is on the disk before the update goes on. pacman
+# writes nothing out itself, and the files would be there and empty after a cut in the half minute or so until the system does. (-d:
+# without it Labyrinth's sync writes out all that is in memory.)
+#
 # An install from before 2026-11-20 has labyrinth-distress's polkit file without that package. pacman installs no package over a
 # file that no package owns, so the file goes while the package's program is not there; the package brings it again.
 
 post_install() {
+  sync -d usr/bin/labyrinth-package-hold usr/lib/systemd/system/labyrinth-{update-look,package-hold@}.service \
+    usr/share/libalpm/hooks/*-labyrinth-package-hold.hook || true
   usr/bin/labyrinth-os-release "$1" || true
   usr/bin/labyrinth-bluetooth-privacy || true
   [ -e usr/bin/labyrinth-distress ] || rm -f usr/share/polkit-1/actions/org.labyrinth.distress.policy

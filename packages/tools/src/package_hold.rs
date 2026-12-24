@@ -40,13 +40,19 @@
 //! meanwhile.) A pacman that was killed while it changed packages leaves its lock, with which nothing could be repaired: `wait` takes
 //! that away.
 //!
+//! A power cut ends pacman, the hold and all of `/run` together, and so does a restart in spite of the note. So `begin` writes down
+//! which packages are about to change, on the disk (unfinished.rs), and the last look takes that away or leaves in it what is still to
+//! be repaired. `start` looks once at each start (labyrinth-update-look.service) and leaves the note again.
+//!
 //! Where systemd is not running (a chroot: the image's build, the installer) it does nothing; in a chroot that shares /run with
 //! the system around it (arch-chroot) systemctl does nothing, and what it says of that is not shown. The hold does not cover
 //! the update that installs this package: pacman reads its hooks before.
 
+use crate::boot::{self, at};
 use crate::sh;
-use crate::update_end::{self, End};
-use crate::{boot, first_components, kernel_modules};
+use crate::unfinished::{self, Open, Unfinished};
+use crate::update_end::{self, End, Offer};
+use crate::{first_components, kernel_modules};
 use serde_json::json;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -81,9 +87,7 @@ const LAST_HOOK: &str = "zzzz-labyrinth-package-hold.hook";
 const LOOKED: &str = "/run/labyrinth-update/looked";
 /// The packages of the transaction, one a line, from its first hook on (`begin`): pacman's log names each only once it is done.
 const TARGETS: &str = "/run/labyrinth-update/packages";
-/// The packages that a killed pacman had taken out of its database and not put in again, one a line (`wait`): `repair` has them
-/// count as installed by the person, as they may have been.
-const LOST: &str = "/run/labyrinth-update/lost";
+const LOG: &str = "/var/log/pacman.log";
 
 /// What the computer is about to do.
 #[derive(Clone, Copy, PartialEq)]
@@ -272,8 +276,11 @@ struct Log {
 impl Log {
     fn from_its_end(path: &str) -> Log {
         let len = fs::metadata(path).map(|m| m.len());
-        let (at, done) = (*len.as_ref().unwrap_or(&0), len.is_ok().then_some(0));
-        Log { path: path.into(), at, done, begun: false, ended: false, removed: vec![] }
+        Log { done: len.is_ok().then_some(0), ..Log::from(path, len.unwrap_or(0)) }
+    }
+
+    fn from(path: &str, at: u64) -> Log {
+        Log { path: path.into(), at, done: None, begun: false, ended: false, removed: vec![] }
     }
 
     /// The lines written since the last look; one still being written waits for the next.
@@ -378,19 +385,143 @@ fn set_aside() -> bool {
     sh::exists(&update_end::put_away(update_end::PROBLEM))
 }
 
-/// The note for the desktop about a transaction with the packages TARGETS that ended so. Not where all is thrown away, and not in a
+/// Whether it is judged here how a transaction ends. Not where all is thrown away or a rollback has set the system aside, and not in a
 /// chroot, which shares /run with the running system but is another one.
+fn judged() -> bool {
+    kernel_modules::running_system() && !thrown_away() && !set_aside()
+}
+
+/// The note for the desktop about a transaction with the packages TARGETS that ended so. It is under way no more then.
 fn look(end: End, targets: &[String]) {
-    if kernel_modules::running_system() && !thrown_away() && !set_aside() {
-        update_end::look("", end, targets, Some(update_end::PROBLEM));
+    if !judged() {
+        return;
+    }
+    // The log can be elsewhere (`LogFile` in pacman.conf), or on a disk that was full: a pacman that was killed seems to have changed
+    // nothing then.
+    let left = if end == End::Unbegun && changed("") { settle("") } else { vec![] };
+    let (end, targets) = if left.is_empty() { (end, targets) } else { (End::Cut, &left[..]) };
+    update_end::look("", end, targets, Some(update_end::PROBLEM));
+    close("", end);
+}
+
+/// Of each package that `pacman -Si` SAID something about, in English: what it replaces, and what it cannot be installed beside.
+fn offers(said: &str) -> Vec<Offer> {
+    let mut all: Vec<Offer> = vec![];
+    for (key, value) in said.lines().filter_map(|l| l.split_once(':')) {
+        let names = value.split_whitespace();
+        match (key.trim_end(), all.last_mut()) {
+            ("Name", _) => all.push(Offer { name: value.trim().into(), ..Offer::default() }),
+            ("Replaces", Some(o)) => o.replaces = names.filter_map(|n| n.split(['<', '>', '=']).next()).map(String::from).collect(),
+            // (with some versions only: it can be there in another one)
+            ("Conflicts With", Some(o)) => o.conflicts = names.filter(|n| !n.contains(['<', '>', '='])).map(String::from).collect(),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// What is left of a transaction that was cut short, which was to change the packages BEFORE, each with whether it was installed then:
+/// those that have to be installed again, and those of them that were lost. THERE tells which are installed now, and REMOVED are those
+/// that pacman says it has removed.
+fn cut(before: &[(String, bool)], there: &dyn Fn(&String) -> bool, removed: &[String]) -> (Vec<String>, Vec<String>) {
+    // One that is gone was to go when pacman says that it has removed it. Without that it was lost between its old version and its new
+    // one: pacman takes the old one out of its database first. One that was not there before was to come, and may be all that is left
+    // of the one it replaces.
+    let left: Vec<_> = before.iter().filter(|(name, _)| there(name) || !removed.contains(name)).collect();
+    let lost = left.iter().filter(|(name, was)| *was && !there(name)).map(|p| p.0.clone()).collect();
+    (left.into_iter().map(|p| p.0.clone()).collect(), lost)
+}
+
+/// KEPT for the system at ROOT. When that cannot be written (a full disk), the note in /run still names the packages, until a restart, but
+/// nothing says which of them were lost: `repair` takes such a one for one that was still to come.
+fn keep(root: &str, kept: &Unfinished) {
+    if let Err(e) = kept.write(root) {
+        eprintln!("{PROG}: {}: {e}", at(root, unfinished::FILE));
     }
 }
 
-/// The packages that those replace of which `pacman -Si` SAID this.
-fn replaces(said: &str) -> Vec<String> {
-    let lines = said.lines().filter_map(|l| l.strip_prefix("Replaces")?.trim_start().strip_prefix(':'));
-    let name = |n: &str| n.split(['<', '>', '=']).next().unwrap_or_default().to_string();
-    lines.flat_map(str::split_whitespace).map(name).collect()
+/// Whether pacman's database at ROOT is another one than before the transaction that is under way.
+fn changed(root: &str) -> bool {
+    Unfinished::read(root).open.is_some_and(|open| open.changed(&update_end::known(root)))
+}
+
+/// The transaction that was under way at ROOT has ended so, and what is left of it is written down. Only for the one that it was: a look
+/// for another reason (a start, an undo) can end while a pacman is at work, and a power cut would go unnoticed.
+fn close(root: &str, end: End) {
+    let mut kept = Unfinished::read(root);
+    if kept.open.take().is_none() {
+        return;
+    }
+    if end == End::Whole {
+        // What it wrote is on the disk before nothing there says any more that it was under way. A power cut leaves empty files else.
+        for path in ["/", "/boot"].map(|p| at(root, p)) {
+            if let Err(e) = boot::sync_fs(&path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+                eprintln!("{PROG}: {path}: {e}"); // (the next start judges it)
+                return;
+            }
+        }
+    }
+    keep(root, &kept);
+}
+
+/// The transaction at ROOT that nobody saw the end of, when there was one: the power went, or its pacman was killed with the hold. When
+/// it had begun to change its packages, these have to be installed again. (One of them can have missed a file for a long time. Then they
+/// are named also when it was cut off before its first change, and `repair` does no harm.)
+fn settle(root: &str) -> Vec<String> {
+    let Some(open) = Unfinished::read(root).open else { return vec![] };
+    let (mut left, mut lost, now) = (vec![], vec![], update_end::known(root));
+    let mut log = Log::from(&at(root, LOG), open.log);
+    log.read();
+    // (each of these can be on the disk without the others when the power goes)
+    let names: Vec<_> = open.packages.iter().map(|p| p.0.clone()).collect();
+    if log.begun || open.changed(&now) || update_end::misses_a_file(root, &names) {
+        let before: Vec<_> = open.packages.iter().map(|(name, was)| (name.clone(), was.is_some())).collect();
+        (left, lost) = cut(&before, &|name| now.contains_key(name), &log.removed);
+    }
+    settled(root, &open, &left, lost);
+    left
+}
+
+/// Written down: of the transaction OPEN at ROOT, which is over, these are LEFT, and these of them LOST. That took a while to find out. A
+/// pacman that began meanwhile has done the same before it wrote down its own, which stays.
+fn settled(root: &str, open: &Open, left: &[String], lost: Vec<String>) {
+    let mut kept = Unfinished::read(root);
+    if kept.open.as_ref() != Some(open) {
+        return;
+    }
+    kept.open = None;
+    kept.left.extend(left.iter().cloned());
+    kept.lost.extend(lost);
+    keep(root, &kept);
+}
+
+/// Written down before pacman goes on: it is about to change the packages NAMES at ROOT.
+fn open(root: &str, names: &[String]) {
+    settle(root);
+    let (mut kept, known) = (Unfinished::read(root), update_end::known(root));
+    let packages = names.iter().map(|name| (name.clone(), known.get(name).cloned())).collect();
+    kept.open = Some(Open { packages, log: fs::metadata(at(root, LOG)).map_or(0, |m| m.len()) });
+    keep(root, &kept);
+}
+
+/// At each start: whether an update was cut short before it, and whether the installed kernels have what they start with.
+fn start() -> i32 {
+    if sh::euid() != 0 {
+        eprintln!("{PROG}: {}", sh::needs_root());
+        return 1;
+    }
+    if !judged() {
+        return 0;
+    }
+    first_components::let_go_of(crate::rollback::PACMAN_LOCK);
+    // (what a pacman changes that runs already is looked at when it ends)
+    if !sh::exists(crate::rollback::PACMAN_LOCK) {
+        let left = settle("");
+        // What is spare was said after the update that did not finish it.
+        let end = if left.is_empty() { End::Repaired } else { End::Cut };
+        update_end::look("", end, &left, Some(update_end::PROBLEM));
+    }
+    0
 }
 
 /// `end` by hand, or `repair`: what is wrong with this system, or its REPAIR. The exit code is 0 when it can be restarted.
@@ -413,13 +544,14 @@ fn by_hand(repair: bool) -> i32 {
     // In the rescue's shell the note is another system's, the stick's: there it is only said.
     let note = kernel_modules::running_system().then_some(update_end::PROBLEM);
     let look = |end, targets: &[String]| update_end::look("", end, targets, note);
+    first_components::let_go_of(crate::rollback::PACMAN_LOCK);
+    if sh::exists(crate::rollback::PACMAN_LOCK) {
+        eprintln!("{PROG}: {}", update_end::BUSY);
+        return 1;
+    }
+    let left = settle("");
     if !repair {
-        first_components::let_go_of(crate::rollback::PACMAN_LOCK);
-        if sh::exists(crate::rollback::PACMAN_LOCK) {
-            eprintln!("{PROG}: {}", update_end::BUSY);
-            return 1;
-        }
-        return i32::from(!look(End::Unbegun, &[]));
+        return i32::from(!look(if left.is_empty() { End::Unbegun } else { End::Cut }, &left));
     }
     let known = || {
         let (_, names) = sh::capture(&["pacman", "-Slq"], sh::Io::Inherit);
@@ -430,12 +562,11 @@ fn by_hand(repair: bool) -> i32 {
     sh::catch_signals();
     let around = update_end::Around {
         known: &known,
-        replaced: &|names| {
+        offers: &|names| {
             // its words in English, whatever the person's language is
             let said = Command::new("pacman").arg("-Si").args(names).env("LC_ALL", "C").output().map(|o| o.stdout).unwrap_or_default();
-            replaces(&String::from_utf8_lossy(&said))
+            offers(&String::from_utf8_lossy(&said))
         },
-        lost: &|| if note.is_some() { targets(LOST) } else { vec![] },
         run: &|argv, snapshot| sh::status_with(argv, if snapshot { &[] } else { &[("SNAP_PAC_SKIP", "y")] }),
         stopped: &sh::interrupted,
         again: &|| {
@@ -458,7 +589,8 @@ struct Around<'a> {
     shown: &'a str,
     looked: &'a str,
     targets: &'a str,
-    lost: &'a str,
+    /// writes down which packages were lost
+    lose: &'a dyn Fn(Vec<String>),
     /// whether pacman runs `LAST_HOOK`; without it nobody can tell that a transaction was cut short
     last_hook: &'a dyn Fn() -> bool,
     /// the names of the installed packages
@@ -490,7 +622,7 @@ fn wait(what: &str, a: &Around) -> i32 {
     let _ = fs::remove_file(a.looked);
     let mut targets = targets(a.targets);
     let there = (a.installed)();
-    let new: Vec<String> = targets.iter().filter(|t| !there.contains(t)).cloned().collect();
+    let before: Vec<_> = targets.iter().map(|t| (t.clone(), there.contains(t))).collect();
     let asked = Instant::now();
     let mut hold = Hold::ask(a.systemd_inhibit);
     let mut told = false;
@@ -529,7 +661,6 @@ fn wait(what: &str, a: &Around) -> i32 {
         }
     }
     log.read();
-    first_components::let_go_of(a.lock);
     let looked = fs::remove_file(a.looked).is_ok();
     let whole = log.ended || looked && log.lost();
     let end = match (log.begun, whole) {
@@ -538,17 +669,10 @@ fn wait(what: &str, a: &Around) -> i32 {
         _ if !(a.last_hook)() => End::Whole,
         _ => {
             eprintln!("{PROG}: pacman ended before its last hook");
-            // One that is gone was to go when pacman says that it has removed it. Without that it was lost between its old version and
-            // its new one: pacman takes the old one out of its database first. One that was not there before was to come, and may be all
-            // that is left of the one it replaces.
             let there = (a.installed)();
-            targets.retain(|t| there.contains(t) || !log.removed.contains(t));
-            for name in targets.iter().filter(|t| !new.contains(t) && !there.contains(t)) {
-                // (to those of a transaction before)
-                if let Err(e) = sh::append(a.lost, format!("{name}\n").as_bytes()) {
-                    eprintln!("{PROG}: {}: {e}", a.lost);
-                }
-            }
+            let (left, lost) = cut(&before, &|name| there.contains(name), &log.removed);
+            targets = left;
+            (a.lose)(lost);
             End::Cut
         }
     };
@@ -556,6 +680,8 @@ fn wait(what: &str, a: &Around) -> i32 {
     if !looked || !whole {
         (a.look)(end, &targets);
     }
+    // (the next pacman writes down what it is about to do: not before that look is over)
+    first_components::let_go_of(a.lock);
     drop(hold);
     let _ = fs::remove_file(a.shown);
     if !gave_up_before && gave_up() {
@@ -572,18 +698,26 @@ pub fn main(args: &[String]) -> i32 {
             let pid = maker(std::os::fd::AsFd::as_fd(&stdin)).unwrap_or_else(|| above(std::os::unix::process::parent_id()));
             // A logind that hangs: pacman goes on after this, and the service goes on trying.
             let start = &mut |unit: &str| sh::quiet(&["timeout", "15", "systemctl", "start", unit]);
-            begin(BOOTED, TARGETS, pid, stdin, start, &mut going)
+            let end = begin(BOOTED, TARGETS, pid, stdin, start, &mut going);
+            if end == 0 && sh::is_dir(BOOTED) && judged() {
+                open("", &targets(TARGETS));
+            }
+            end
         }
         [c, what] if c == "wait" => {
             let around = Around {
                 systemd_inhibit: "systemd-inhibit",
                 planned: "/run/systemd/shutdown/scheduled",
                 lock: crate::rollback::PACMAN_LOCK,
-                log: "/var/log/pacman.log",
+                log: LOG,
                 shown: STATE,
                 looked: LOOKED,
                 targets: TARGETS,
-                lost: LOST,
+                lose: &|lost| {
+                    let mut kept = Unfinished::read("");
+                    kept.lost.extend(lost);
+                    keep("", &kept);
+                },
                 last_hook: &|| update_end::hook_runs("", LAST_HOOK),
                 installed: &|| update_end::installed(""),
                 look: &look,
@@ -600,6 +734,7 @@ pub fn main(args: &[String]) -> i32 {
             }
             0
         }
+        [c] if c == "start" => start(),
         [c] if c == "end" || c == "repair" => by_hand(c == "repair"),
         [h] if h == "-h" || h == "--help" => {
             print!("{DOC}");
@@ -685,11 +820,14 @@ mod tests {
                 shown: &p("state.json"),
                 looked: &p("looked"),
                 targets: &p("targets"),
-                lost: &p("lost"),
+                lose: &|lost| fs::write(p("lost"), lost.join("\n")).unwrap(),
                 last_hook: &|| sh::exists(&p("last.hook")),
                 installed: &|| targets(&p("installed")),
                 look: &|end, targets| {
                     assert!(sh::exists(&p("held")) || sh::exists(&p("hangs")), "the note is there when the hold goes");
+                    if sh::exists(&p("db.lck")) {
+                        fs::write(p("locked"), "").unwrap();
+                    }
                     fs::write(p("end"), format!("{end:?} {}", targets.join(" "))).unwrap();
                 },
                 run: &run,
@@ -722,11 +860,22 @@ mod tests {
     const STILL: Duration = Duration::from_millis(1500);
 
     #[test]
-    fn what_a_package_replaces() {
-        let said = "Repository      : one\nName            : new\nReplaces        : old  older<2\nDepends On      : needed\n\n\
-                    Name            : other\nReplaces        : None\n";
-        assert_eq!(replaces(said), ["old", "older", "None"], "nothing is called None");
-        assert!(replaces("").is_empty());
+    fn what_a_repository_says_of_its_packages() {
+        let said = "Repository      : one\nName            : new\nDescription     : Name: it is new\n\
+                    Conflicts With  : old  other<2\nReplaces        : old  older<2\nDepends On      : needed\n\n\
+                    Name            : last\nConflicts With  : None\nReplaces        : None\n";
+        let words = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        let offer = |name: &str, replaces: &[&str], conflicts: &[&str]| Offer {
+            name: name.into(),
+            replaces: words(replaces),
+            conflicts: words(conflicts),
+        };
+        assert_eq!(
+            offers(said),
+            [offer("new", &["old", "older"], &["old"]), offer("last", &["None"], &["None"])],
+            "nothing is called None"
+        );
+        assert!(offers("").is_empty());
     }
 
     #[test]
@@ -942,7 +1091,6 @@ mod tests {
             fs::write(d.p("db.lck"), "").unwrap();
             fs::write(d.p("targets"), "mesa\nnew\nold\nzlib\n").unwrap();
             fs::write(d.p("installed"), "bash\nmesa\nold\nzlib\n").unwrap();
-            fs::write(d.p("lost"), "before\n").unwrap();
             if hook {
                 fs::write(d.p("last.hook"), "").unwrap();
             }
@@ -957,10 +1105,118 @@ mod tests {
             assert_eq!(w.over.recv_timeout(SOON), Ok(0));
             assert_eq!(fs::read_to_string(d.p("end")).unwrap(), says, "{log}");
             // `old` alone: `new` never was there, and the others are
-            let lost = if says == format!("Cut {all}") { "before\nold\n" } else { "before\n" };
-            assert_eq!(fs::read_to_string(d.p("lost")).unwrap(), lost, "{log}");
+            let lost = match says.split_once(' ').unwrap() {
+                ("Cut", names) => Some(if names == all { "old" } else { "" }),
+                _ => None,
+            };
+            assert_eq!(fs::read_to_string(d.p("lost")).ok().as_deref(), lost, "{log}");
             assert!(!sh::exists(&d.p("db.lck")), "a killed pacman's lock stops the repair: {log}");
+            assert!(sh::exists(&d.p("locked")), "no other pacman comes before the look is over: {log}");
         }
+    }
+
+    #[test]
+    fn a_transaction_that_the_power_cut_off_is_known_at_the_next_start() {
+        let local = |name: &str| format!("var/lib/pacman/local/{name}/desc");
+        let put = |d: &TempDir, path: &str, text: &str| {
+            fs::create_dir_all(d.p(path.rsplit_once('/').unwrap().0)).unwrap();
+            fs::write(d.p(path), text).unwrap();
+        };
+        let removed = "[T] [ALPM] transaction started\n[T] [ALPM] removed old (1-1)\n";
+        let set = |names: &str| names.split_whitespace().map(String::from).collect();
+        // mesa is about to be updated, old to be removed, new to come and zlib to be installed again
+        for (what, log, left, lost) in [
+            ("nothing", "", "", ""),
+            ("nothing", "[T] [ALPM] running '60-mkinitcpio-remove.hook'...\n", "", ""),
+            // (a package's script before its first file)
+            ("nothing", "[T] [ALPM] transaction started\n", "mesa new old zlib", ""),
+            ("a file", "", "mesa new old zlib", ""),
+            ("old", removed, "mesa new zlib", ""),
+            // the power took the end of the log too
+            ("old", "", "mesa new old zlib", "old"),
+            ("mesa", removed, "mesa new zlib", "mesa"),
+            ("mesa", "", "mesa new old zlib", "mesa old"),
+            ("again", "", "mesa new old zlib", ""),
+            ("comes", "", "mesa new old zlib", ""),
+        ] {
+            let d = TempDir::new();
+            let root = d.p("");
+            for name in ["bash-1-1", "mesa-1-1", "old-1-1", "zlib-1-1"] {
+                put(&d, &local(name), "");
+            }
+            // (an empty folder and a settings file are gone: a person or a cleaner may take them away)
+            let files = "%FILES%\nusr/\nusr/lib/\nusr/lib/mesa/\nusr/lib/mesa.so\nusr/lib/mesa.so.1\n\n%BACKUP%\netc/mesa.conf\tabc\n\n";
+            put(&d, "var/lib/pacman/local/mesa-1-1/files", files);
+            put(&d, "usr/lib/mesa.so.1", "");
+            std::os::unix::fs::symlink("mesa.so.0", d.p("usr/lib/mesa.so")).unwrap();
+            put(&d, "var/lib/pacman/local/bash-1-1/files", "%FILES%\nusr/bin/bash\n\n");
+            put(&d, "var/log/pacman.log", "[T] [ALPM] transaction started\n[T] [ALPM] removed mesa (0-1)\n");
+            open(&root, &["mesa", "new", "old", "zlib"].map(String::from));
+            assert!(Unfinished::read(&root).open.is_some());
+            match what {
+                "old" | "mesa" => fs::remove_dir_all(d.p(&format!("var/lib/pacman/local/{what}-1-1"))).unwrap(),
+                "again" => {
+                    fs::File::options().write(true).open(d.p(&local("zlib-1-1"))).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap()
+                }
+                "comes" => fs::create_dir(d.p("var/lib/pacman/local/new-1-1")).unwrap(),
+                "a file" => fs::remove_file(d.p("usr/lib/mesa.so")).unwrap(),
+                _ => {}
+            }
+            if what == "mesa" {
+                fs::remove_dir_all(d.p("var/lib/pacman/local/old-1-1")).unwrap();
+            }
+            sh::append(&d.p("var/log/pacman.log"), log.as_bytes()).unwrap();
+            let after = Unfinished { left: set(left), lost: set(lost), open: None };
+            assert_eq!(settle(&root), left.split_whitespace().collect::<Vec<_>>(), "{what} {log}");
+            assert_eq!(Unfinished::read(&root), after, "{what} {log}");
+            assert!(settle(&root).is_empty());
+            // the next transaction adds its own
+            open(&root, &["bash".into()]);
+            let bash = update_end::known(&root).remove("bash");
+            let log = fs::metadata(d.p("var/log/pacman.log")).unwrap().len();
+            let open = Some(Open { packages: vec![("bash".into(), bash)], log });
+            assert_eq!(Unfinished::read(&root), Unfinished { open, ..after.clone() }, "{what} {log}");
+            // no look but its own takes that away
+            for end in [End::Repaired, End::Unbegun] {
+                update_end::look(&root, end, &[], None);
+                assert!(Unfinished::read(&root).open.is_some(), "{what} {log}");
+            }
+            assert!(!changed(&root));
+            close(&root, End::Whole);
+            assert_eq!(Unfinished::read(&root), after, "{what} {log}");
+        }
+    }
+
+    #[test]
+    fn a_look_that_takes_long_leaves_the_next_pacman_what_it_wrote() {
+        let d = TempDir::new();
+        let root = d.p("");
+        for name in ["bash-1-1", "mesa-1-1"] {
+            fs::create_dir_all(d.p(&format!("var/lib/pacman/local/{name}"))).unwrap();
+        }
+        // cut short, and being looked at when a pacman begins
+        open(&root, &["bash".into()]);
+        fs::remove_dir(d.p("var/lib/pacman/local/bash-1-1")).unwrap();
+        let first = Unfinished::read(&root).open.unwrap();
+        open(&root, &["mesa".into()]);
+        let now = Unfinished::read(&root);
+        assert!(now.left.contains("bash") && now.open.as_ref() != Some(&first), "it judged the first one itself: {now:?}");
+        settled(&root, &first, &["bash".into()], vec!["bash".into()]);
+        assert_eq!(Unfinished::read(&root), now);
+        // (its own look takes it away)
+        settled(&root, now.open.as_ref().unwrap(), &[], vec![]);
+        assert_eq!(Unfinished::read(&root), Unfinished { open: None, ..now });
+    }
+
+    #[test]
+    fn the_look_at_a_start_comes_before_what_installs_there() {
+        let unit = repo("packages/tools/units/system/labyrinth-update-look.service");
+        let before = unit.lines().find_map(|l| l.strip_prefix("Before=")).unwrap();
+        assert_eq!(before, "labyrinth-hardware-setup.service labyrinth-first-install.service");
+        // and labyrinth-tools has the disk write both at once: a power cut in the same update would leave them empty
+        let install = repo("packages/pkgbuilds/labyrinth-tools/labyrinth-tools.install");
+        let flushed = install.split_once("post_install() {\n").unwrap().1.trim_start();
+        assert!(flushed.starts_with("sync -d usr/bin/labyrinth-package-hold "), "{flushed}");
     }
 
     #[test]
@@ -1179,6 +1435,14 @@ mod tests {
         for f in ["labyrinth-package-hold", "labyrinth-package-hold@.service", "01-labyrinth-package-hold.hook", sh::base(LAST_HOOK)] {
             assert!(pkgbuild.split([' ', '"', ';', '\n', '/']).any(|w| w == f), "{f}");
         }
+        // the look at each start
+        let name = "labyrinth-update-look.service";
+        let look = repo(&format!("packages/tools/units/system/{name}"));
+        for line in ["ExecStart=/usr/bin/labyrinth-package-hold start", "ConditionKernelCommandLine=!systemd.volatile=overlay"] {
+            assert!(look.lines().any(|l| l == line), "{line}\n{look}");
+        }
+        assert!(pkgbuild.contains(&format!(" {name}; do")) && pkgbuild.contains(&format!("/multi-user.target.wants/{name}\"\n")));
+        assert!(contract.contains(&format!("`{name}`")) && contract.contains(&format!("`{}`", unfinished::FILE)));
     }
 
     #[test]

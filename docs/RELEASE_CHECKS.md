@@ -164,6 +164,10 @@ These need root, a built ISO, a VM or real hardware:
      box updates the whole system.
   5. `sudo pacman -S --noconfirm` of a larger package, and `sudo kill -9` of that pacman while it runs: the hold and the top bar's
      item are gone within two seconds.
+  6. In another, switch the VM off hard (`quit` in QEMU's monitor) in an update that brings `labyrinth-tools` and a kernel, half
+     a minute or more after the first package was changed. After the next start (with the second kernel when the first one does
+     not start) `/run/labyrinth-update-problem.json` is there, and `journalctl -b -u labyrinth-update-look` says what is wrong.
+     After `run0 labyrinth-package-hold repair` and a restart neither says anything any more.
 
 - **The images' stub**, after a new `labyrinth-boot-stub`: `scripts/vm/boot-stub.sh STUB` with the built stub says
   `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
