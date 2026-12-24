@@ -1,10 +1,11 @@
 //! The boot files a rollback and its undo change on a system that starts through systemd-boot (src/boot.rs). They are on
 //! /boot, outside the subvolumes, so putting another @ in place does not bring back the kernel its modules belong to. The
 //! system that starts next gets, for each kernel it holds, its unified kernel image (UKI) /boot/EFI/Linux/<id>-<kernel>.efi and
-//! the kernel's copy /boot/vmlinuz-<kernel>, which its presets read the kernel's version from (`ALL_kver`: a copy of another
-//! kernel over these modules makes every later `mkinitcpio -P` fail). The UKIs of its ID and the kernel copies that were there,
-//! also those of kernels it does not hold, go into /boot/rollback/<the subvolume set aside>/, so that an undo puts them back;
-//! the keeper removes that folder once the subvolume is gone.
+//! the kernel's copy /boot/vmlinuz-<kernel>, where that is the one its preset reads the kernel's version from (`boot::Preset`: a
+//! copy of another kernel over these modules makes every later `mkinitcpio -P` fail; one on the root is in the system itself).
+//! The UKIs of its ID and the kernel copies that were there, also those of kernels it does not hold, go into
+//! /boot/rollback/<the subvolume set aside>/, so that an undo puts them back; the keeper removes that folder once the subvolume
+//! is gone.
 //!
 //! In three steps: `plan` says what goes where; `stage` checks that /boot has room and makes every new file beside its place,
 //! a UKI signed when a signer is given (and then never unsigned), while nothing a start reads changes; `Staged::commit` does
@@ -34,8 +35,7 @@ pub enum Source {
 /// What a rollback or an undo does with the boot files.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
-    /// The kernels of the system that starts next, (package base, version), each with where its UKI comes from; each also
-    /// gets its copy, written from its /usr/lib/modules/<version>/vmlinuz.
+    /// The kernels of the system that starts next, (package base, version), each with where its UKI comes from.
     pub kernels: Vec<(String, String, Source)>,
     /// What goes into the folder of the system set aside, as paths under /boot: every UKI of the system's ID in
     /// /boot/EFI/Linux and every kernel copy in /boot, the replaced ones and those of kernels it does not hold.
@@ -188,11 +188,14 @@ pub fn stage(
             built.push((base.as_str(), uki.size()?, uki));
         }
     }
-    let kernel = |ver: &str| at(root, &format!("/usr/lib/modules/{ver}/vmlinuz"));
+    // each kernel that gets its copy in /boot, with that
+    let ours = |base: &str| boot::Preset::of(root, &id, base).copy.filter(|c| *c == boot::kernel_copy(base));
+    let copy = |(base, ver, _): &(String, String, Source)| Some((at(root, &boot::kernel(ver)), at(root, &ours(base)?)));
+    let copies: Vec<(String, String)> = plan.kernels.iter().filter_map(copy).collect();
     sweep(root, &id);
     let mut need: u64 = built.iter().map(|b| b.1).sum::<u64>() + boot::reserve(root, &id, built.iter().map(|b| b.1).max().unwrap_or(0));
-    for (_, ver, _) in &plan.kernels {
-        need += fs::metadata(kernel(ver)).map_err(|e| format!("{}: {e}", kernel(ver)))?.len();
+    for (kernel, _) in &copies {
+        need += fs::metadata(kernel).map_err(|e| format!("{kernel}: {e}"))?.len();
     }
     let boot_dir = at(root, boot::BOOT);
     match free(&boot_dir) {
@@ -225,12 +228,11 @@ pub fn stage(
             st.made.push(made.clone());
             st.moves.push((made, dest));
         }
-        for (base, ver, _) in &plan.kernels {
+        for (kernel, dest) in &copies {
             go_on()?;
-            let dest = at(root, &boot::kernel_copy(base));
-            let made = boot::stage(&dest, &|out| copy_synced(&kernel(ver), out))?;
+            let made = boot::stage(dest, &|out| copy_synced(kernel, out))?;
             st.made.push(made.clone());
-            st.moves.push((made, dest));
+            st.moves.push((made, dest.clone()));
         }
         Ok::<(), String>(())
     })();
@@ -469,6 +471,28 @@ mod tests {
         let uki = at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
         assert_eq!(boot::pe::section(&uki, ".uname").unwrap(), b"6.18.10-1-cachyos");
         assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos"), b"kernel 6.18.10-1-cachyos");
+    }
+
+    /// A preset can have the kernel's copy on the root: that is in the system itself, and /boot gets none, nor room for it.
+    #[test]
+    fn a_kernel_s_copy_goes_to_boot_only_where_its_preset_has_it_there() {
+        let version = "ALL_kver=6.18.1-2-cachyos\ndefault_uki=/boot/EFI/Linux/labyrinth-linux-cachyos.efi\n".to_string();
+        for (preset, copies) in
+            [(boot::preset_text("labyrinth", "linux-cachyos"), 1), (boot::test_later_preset("linux-cachyos"), 0), (version, 0)]
+        {
+            let t = TempDir::new();
+            let root = rolled(&t);
+            put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", preset.as_bytes());
+            let p = plan(&root, "labyrinth", &boot::kernels(&root), None, false);
+            let uki = boot::Uki::of(&root, "linux-cachyos", &boot::cmdline(&root).unwrap()).unwrap().size().unwrap();
+            let need = uki + boot::reserve(&root, "labyrinth", uki) + copies * "kernel 6.18.1-2-cachyos".len() as u64;
+            let room = |free: u64| stage(&root, &p, "@broken-1", None, None, &|_| Some(free), &never);
+            assert!(room(need - 1).is_err(), "{preset}");
+            room(need).unwrap().commit(RENAME, FLUSH).unwrap();
+            let there = files(&at(&root, boot::BOOT), |n| n.starts_with("vmlinuz-"));
+            assert_eq!(there.len() as u64, copies, "{there:?} with {preset}");
+            assert!(read(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi").starts_with(b"MZ"), "{preset}");
+        }
     }
 
     #[test]

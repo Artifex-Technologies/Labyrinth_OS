@@ -96,12 +96,14 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    files say how it starts: systemd-boot when it has `/etc/kernel/cmdline`, else GRUB. Every program then runs inside the
    system (`arch-chroot`), so its own programs, settings and Secure Boot keys are used; the files the rescue writes itself
    are written whole (a temporary file beside the new one, flushed to the disk, then renamed). Before "Run them?" the rescue
-   lists the exact steps, with what it found decided.
+   lists the steps, with what it found decided; which kernel's copy has to be written it finds out when it comes to that.
 
    **On systemd-boot**, as the installer left it:
 
        bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no
        efibootmgr -q -c -d DISK -p N -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'
+       labyrinth-boot-keeper preset
+       depmod VERSION
        mkinitcpio -P
        sbctl sign-all
        labyrinth-boot-keeper sync
@@ -118,8 +120,15 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      from this EFI partition (its PARTUUID); another disk's systemd-boot does not count. `DISK` and `N` are the EFI
      partition's disk and number. When it fails, the rescue says so and goes on; the shell step can run the line again.
    - **What the menu needs.** `loader/loader.conf` on the EFI partition when it is missing or empty, with the lines the
-     install leaves: `timeout menu-hidden`, `editor no`, `default labyrinth-linux-cachyos.efi`. Each kernel's copy,
-     `/boot/vmlinuz-<kernel>` (the presets read the kernel's version from it), from the system's own
+     install leaves: `timeout menu-hidden`, `editor no`, `default labyrinth-linux-cachyos.efi`.
+   - **What mkinitcpio needs.** `labyrinth-boot-keeper preset` puts back the preset of a kernel that has none (an update cut
+     short leaves it as `.pacsave`): mkinitcpio makes nothing for such a kernel, and says nothing. When that program does not
+     run, the rescue says so and goes on with the presets that are there. `depmod` runs for each kernel whose modules are not
+     listed: `modules.dep` or `modules.devname` is missing or empty (an update was cut short after the kernel was unpacked), or
+     `modules.dep` lacks a module of the package (a full disk). Without the lists mkinitcpio puts not one module into the image
+     that starts by itself. So when they are still not whole after `depmod`, which on a disk that takes nothing more says so
+     and ends as if all were well, the repair stops, and every image stays as it is. Then each kernel's copy, where its preset
+     names it (usually `/boot/vmlinuz-<kernel>`; mkinitcpio reads the version from it), from the system's own
      `/usr/lib/modules/<version>/vmlinuz` when it is missing or is another kernel's (a rollback cut short leaves the newer
      kernel's copy over the older modules).
    - **The images.** `mkinitcpio -P` builds every unified kernel image again; its sbctl hook signs each one when the system
@@ -131,9 +140,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      keys. When it fails, on a damaged `/boot` for one, the rescue says so and goes on: they follow at the next snapshot, or
      `labyrinth-boot-keeper sync` in the shell step.
 
-   Any other step that fails (the boot loader, `loader.conf`, a kernel copy, `mkinitcpio`) stops the repair: what follows it
-   is not run, and the shell step can look into it. A system whose `/etc/fstab` names its EFI partition at `/efi` but no boot
-   partition at `/boot` is not repaired, since the start-up images would land on the system's own partition.
+   Any other step that fails (the boot loader, `loader.conf`, `depmod`, a kernel copy, `mkinitcpio`) stops the repair: what
+   follows it is not run, and the shell step can look into it. A system whose `/etc/fstab` names its EFI partition at `/efi`
+   but no boot partition at `/boot` is not repaired, since the start-up images would land on the system's own partition.
 
    **On GRUB** (a system installed before systemd-boot), as the installer did it:
 
@@ -148,6 +157,11 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    the rescue says so before "Run them?": leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`,
    after any grub-install options that set-up used) before switching it on. An encrypted disk needs nothing more:
    grub-install finds the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
+
+   **At the end**, with either loader, the rescue looks at what the system starts with, as the look after an update does: the
+   installed kernel, the list of its modules, and the files that its preset names. When something is missing all the same, it
+   says what, and does not call the system repaired: mkinitcpio makes nothing for a kernel that an update left half unpacked,
+   and says nothing either. The next step can take the system back to a snapshot from before that update.
 5. **Roll back to a snapshot.** The list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
    shows what it will do, and after a yes `labyrinth-rollback --device DEV --yes N` does it: the current system is kept as
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
@@ -175,10 +189,11 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    that starts next its own boot files, before it becomes the system. Nothing else changes while they are made and it
    has a name of its own (`@labyrinth-rollback-next`, or `@broken-DATE` on an undo): for each kernel it holds, its
    unified kernel image, built from its own kernel, start-up image, os-release and command line, and its kernel's copy in
-   `/boot`. This runs inside the copy (`arch-chroot`, with the boot partition its `/etc/fstab` names mounted at its `/boot`),
-   and when it has sbctl's keys each image is signed with them (`sbctl sign -o`), from the stick too, never with the keys of
-   the system the rollback runs on. Meanwhile `/boot` is locked against `labyrinth-boot-keeper`: when the keeper is changing
-   the menu, the rollback says so and waits for it. Only when the boot files are all made do the rest follow, back to back:
+   `/boot`, where its preset names that. This runs inside the copy (`arch-chroot`, with the boot partition its `/etc/fstab`
+   names mounted at its `/boot`), and when it has sbctl's keys each image is signed with them (`sbctl sign -o`), from the
+   stick too, never with the keys of the system the rollback runs on. Meanwhile `/boot` is locked against
+   `labyrinth-boot-keeper`: when the keeper is changing the menu, the rollback says so and waits for it. Only when the boot
+   files are all made do the rest follow, back to back:
    the copy becomes `@` as above, the file system is written
    out to the disk, and the boot files take their places. The files they replace, and those of kernels the snapshot does not
    hold, go to `/boot/rollback/@broken-DATE/`; `labyrinth-boot-keeper sync`, in the same chroot, then makes the menu's older
@@ -276,7 +291,7 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
   alone and said so, and the stick is never a candidate.
 - Change anything before a yes, or close a partition it did not open.
 - Delete a system: a rollback keeps the previous one, and the repair writes only the boot loader's own files, the start-up
-  images and their entries.
+  images and their entries, and what the images are made with: a kernel's preset, its copy and the lists of its modules.
 - Use the network.
 
 ## When pacman stops at every package

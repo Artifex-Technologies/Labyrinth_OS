@@ -770,7 +770,7 @@ mod tests {
         let err = fix(&r, &mut mkinitcpio(&r, 0, true, &mut ran)).unwrap_err();
         assert_eq!(
             err,
-            "after mkinitcpio -P, /boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi was not built with the system's command line: it \
+            "after mkinitcpio -P, /boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it \
              carries 'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
         );
         assert_eq!(ran, ["mkinitcpio -P", "mkinitcpio -P"]);

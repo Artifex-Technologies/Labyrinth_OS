@@ -37,6 +37,8 @@ pub const CMDLINE_D: &str = "/etc/cmdline.d";
 pub const IMAGES: &str = "/var/lib/labyrinth/boot";
 /// mkinitcpio's presets.
 pub const PRESETS: &str = "/etc/mkinitcpio.d";
+/// The one that its hook writes for a kernel without any; on systemd-boot the keeper is there first, with ours (`uki_preset`).
+pub const TEMPLATE: &str = "/usr/share/mkinitcpio/hook.preset";
 /// The EFI stub, the start of every UKI: systemd's, built by labyrinth-boot-stub with a patch that leaves out what it takes from
 /// outside the signed image (a start-up image a menu entry names, credentials, extension images and add-ons from the EFI
 /// partition). It is under /usr/lib/initcpio so that mkinitcpio's pacman hook builds the images again when it changes.
@@ -364,6 +366,16 @@ pub fn kernel_copy(base: &str) -> String {
     format!("/boot/vmlinuz-{base}")
 }
 
+/// The kernel VERSION in its package.
+pub fn kernel(version: &str) -> String {
+    format!("/usr/lib/modules/{version}/vmlinuz")
+}
+
+/// Kernel BASE's start-up image, on the root.
+pub fn image(base: &str) -> String {
+    format!("{IMAGES}/initramfs-{base}.img")
+}
+
 /// The preset of kernel BASE on a system with the ID: its UKI (`main_uki`), its start-up image inside the root subvolume,
 /// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey) with our stub (`STUB`: mkinitcpio would
 /// take systemd's), the kernel's copy (`kernel_copy`).
@@ -375,10 +387,11 @@ pub fn preset_text(id: &str, base: &str) -> String {
          \n\
          PRESETS=('default')\n\
          \n\
-         default_image=\"{IMAGES}/initramfs-{base}.img\"\n\
+         default_image=\"{}\"\n\
          default_uki=\"{}\"\n\
          default_options=\"--no-ukify --uefistub {STUB}\"\n",
         kernel_copy(base),
+        image(base),
         main_uki(id, base)
     )
 }
@@ -401,32 +414,69 @@ pub fn uki_preset(root: &str, base: &str) -> io::Result<()> {
     write_synced(&format!("{presets}/{base}.preset"), preset_text(&id, base).as_bytes(), 0o644)
 }
 
-/// A preset's `default_uki` as bash leaves it (the last one, without its quotes); None when it has none or it is empty.
-pub fn preset_uki(text: &str) -> Option<String> {
-    let v = text.lines().filter_map(|l| l.trim().strip_prefix("default_uki=")).next_back()?;
-    let v = match v.chars().next() {
-        Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
-        _ => v.split_whitespace().next().unwrap_or(""),
-    };
-    (!v.is_empty()).then(|| v.to_string())
+/// mkinitcpio's own preset for kernel BASE of the system at ROOT (`TEMPLATE`).
+pub fn template(root: &str, base: &str) -> io::Result<String> {
+    Ok(fs::read_to_string(at(root, TEMPLATE))?.replace("%PKGBASE%", base))
 }
 
-/// The presets of the system at ROOT (/etc/mkinitcpio.d/*.preset), by name, each with the UKI it makes (`preset_uki`).
-pub fn preset_ukis(root: &str) -> Vec<(String, Option<String>)> {
-    let dir = at(root, PRESETS);
-    let mut out: Vec<(String, Option<String>)> = fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".preset"))
-        .map(|n| {
-            let uki = fs::read_to_string(format!("{dir}/{n}")).ok().as_deref().and_then(preset_uki);
-            (n, uki)
-        })
-        .collect();
-    out.sort();
-    out
+/// The files of a kernel that its preset names.
+#[derive(Debug, PartialEq)]
+pub struct Preset {
+    /// The copy of the kernel that mkinitcpio reads the version from. None where the preset names the version, or the kernel in its
+    /// package.
+    pub copy: Option<String>,
+    /// the start-up image
+    pub image: Option<String>,
+    /// The unified image that the menu starts. mkinitcpio makes it as well; or, where the preset names our start-up image (`image`)
+    /// and no unified one, whoever puts that into the menu (`main_uki`): a later version of the keeper.
+    pub uki: Option<String>,
+}
+
+impl Preset {
+    /// By the TEXT of kernel BASE's preset on a system with the ID.
+    pub fn read(id: &str, base: &str, text: &str) -> Preset {
+        // As bash leaves it: the last one, without its quotes. What only bash can work out (`$`) is not known here.
+        let set = |name: &str| {
+            let lines = text.lines().map(|l| l.trim().trim_start_matches("export "));
+            let v = lines.filter_map(|l| l.strip_prefix(name)?.strip_prefix('=')).next_back()?;
+            let v = match v.chars().next() {
+                Some(q @ ('"' | '\'')) => v[1..].split(q).next(),
+                _ => v.split(|c: char| c.is_whitespace() || c == ';').next(),
+            };
+            v.filter(|v| !v.is_empty() && !v.contains(['$', '`'])).map(String::from)
+        };
+        Preset {
+            copy: set("default_kver").or_else(|| set("ALL_kver")).filter(|c| c.starts_with('/') && !c.starts_with("/usr/")),
+            image: set("default_image"),
+            uki: set("default_uki").or_else(|| (set("default_image")? == image(base)).then(|| main_uki(id, base))),
+        }
+    }
+
+    /// Kernel BASE's in the system at ROOT, which has the ID. Where there is none: the one that mkinitcpio kept (`.pacsave`), which
+    /// comes back in its place, or the one that is written then: ours (`uki_preset`), and on GRUB mkinitcpio's own.
+    pub fn of(root: &str, id: &str, base: &str) -> Preset {
+        let path = at(root, &format!("{PRESETS}/{base}.preset"));
+        let text = fs::read(&path).or_else(|_| fs::read(format!("{path}.pacsave"))).map(|t| String::from_utf8_lossy(&t).into_owned());
+        let new = || match Loader::of(root) {
+            Loader::SystemdBoot => preset_text(id, base),
+            Loader::Grub => template(root, base).unwrap_or_default(),
+        };
+        Preset::read(id, base, &text.unwrap_or_else(|_| new()))
+    }
+}
+
+/// The presets of the system at ROOT (/etc/mkinitcpio.d/*.preset), each kernel's base with its unified image in the menu
+/// (`Preset::uki`). Err: one that has none.
+pub fn main_images(root: &str) -> Result<Vec<(String, String)>, String> {
+    let id = os_id(root).map_err(|e| format!("the system's ID cannot be read ({e})"))?;
+    let names = fs::read_dir(at(root, PRESETS)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let mut bases: Vec<String> = names.filter_map(|n| n.strip_suffix(".preset").map(String::from)).collect();
+    bases.sort();
+    let uki = |base: String| match Preset::of(root, &id, &base).uki {
+        Some(uki) => Ok((base, uki)),
+        None => Err(format!("{base}.preset makes no unified kernel image")),
+    };
+    bases.into_iter().map(uki).collect()
 }
 
 // ---- the menu: systemd-boot's settings on the EFI partition
@@ -535,7 +585,7 @@ impl Uki {
             (None, _) => return Err(format!("{base}: no kernel of that package in {}", at(root, "/usr/lib/modules"))),
             (Some(_), Some(_)) => return Err(format!("{base}: more than one kernel of that package in {}", at(root, "/usr/lib/modules"))),
         };
-        let image = at(root, &format!("{IMAGES}/initramfs-{base}.img"));
+        let image = at(root, &image(base));
         if !fs::metadata(&image).is_ok_and(|m| m.is_file()) {
             return Err(format!("{base}: no start-up image at {image}"));
         }
@@ -546,7 +596,7 @@ impl Uki {
             (".cmdline", pe::Source::Bytes(format!("{line}\n\0").into_bytes())),
             (".uname", pe::Source::Bytes(version.clone().into_bytes())),
             (".initrd", pe::Source::File(image)),
-            (".linux", pe::Source::File(at(root, &format!("/usr/lib/modules/{version}/vmlinuz")))),
+            (".linux", pe::Source::File(at(root, &kernel(&version)))),
         ];
         Ok(Uki { stub, sections })
     }
@@ -612,19 +662,18 @@ pub fn uki_cmdline(path: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(b.strip_suffix(b"\n").unwrap_or(b)).into_owned())
 }
 
-/// After `mkinitcpio -P` on the system at ROOT: every preset names its UKI, and each carries the command line mkinitcpio
-/// merges now (`cmdline`: /etc/kernel/cmdline and the drop-ins). The number of UKIs.
+/// After `mkinitcpio -P` on the system at ROOT: every preset has its UKI (`main_images`), and each carries the command line
+/// mkinitcpio merges now (`cmdline`: /etc/kernel/cmdline and the drop-ins). The number of UKIs.
 pub fn ukis_carry_cmdline(root: &str) -> Result<usize, String> {
     let line = cmdline(root).map_err(|e| format!("the system's command line cannot be read ({e})"))?;
-    let presets = preset_ukis(root);
-    for (name, uki) in &presets {
-        let uki = uki.as_deref().ok_or_else(|| format!("{name} makes no unified kernel image"))?;
+    let images = main_images(root)?;
+    for (_, uki) in &images {
         let carried = uki_cmdline(&at(root, uki))?;
         if carried != line {
             return Err(format!("{uki} was not built with the system's command line: it carries '{}'", carried.trim_end()));
         }
     }
-    Ok(presets.len())
+    Ok(images.len())
 }
 
 /// sbctl's command that signs INPUT into OUT: `-o`, and never `-s` (saved to sbctl's list), so a file that goes later never
@@ -811,8 +860,8 @@ pub fn test_system(root: &str, id: &str, kernels: &[(&str, &str)]) {
     w(STUB, &pe::tests::stub());
     for (base, ver) in kernels {
         w(&format!("/usr/lib/modules/{ver}/pkgbase"), format!("{base}\n").as_bytes());
-        w(&format!("/usr/lib/modules/{ver}/vmlinuz"), format!("kernel {ver}").as_bytes());
-        w(&format!("{IMAGES}/initramfs-{base}.img"), &test_image(base, ver));
+        w(&kernel(ver), format!("kernel {ver}").as_bytes());
+        w(&image(base), &test_image(base, ver));
     }
 }
 
@@ -829,15 +878,20 @@ pub fn test_installed(root: &str, base: &str, version: &str) {
 /// the command line as it merges it now.
 #[cfg(test)]
 pub fn test_build(root: &str) {
-    let (id, line) = (os_id(root).unwrap(), cmdline(root).unwrap());
-    for (_, uki) in preset_ukis(root) {
-        let uki = uki.unwrap();
-        let base = uki.strip_prefix(&format!("/boot/EFI/Linux/{id}-")).unwrap().strip_suffix(".efi").unwrap();
+    let line = cmdline(root).unwrap();
+    for (base, uki) in main_images(root).unwrap() {
         let out = at(root, &uki);
         fs::create_dir_all(Path::new(&out).parent().unwrap()).unwrap();
         let _ = fs::remove_file(&out);
-        Uki::of(root, base, &line).unwrap().write(&out).unwrap();
+        Uki::of(root, &base, &line).unwrap().write(&out).unwrap();
     }
+}
+
+/// For the tests: kernel BASE's preset as a later version writes it, with the kernel's copy on the root too, and without a unified
+/// image, which the keeper makes then.
+#[cfg(test)]
+pub fn test_later_preset(base: &str) -> String {
+    format!("ALL_kver=\"{IMAGES}/vmlinuz-{base}\"\nPRESETS=('default')\ndefault_image=\"{}\"\n", image(base))
 }
 
 #[cfg(test)]
@@ -975,28 +1029,69 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_s_uki_as_bash_leaves_it() {
-        assert_eq!(preset_uki(&preset_text("labyrinth", "linux-cachyos")).as_deref(), Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi"));
-        assert_eq!(preset_uki("default_uki='/a.efi'\n  default_uki=\"/b.efi\" # the last one\n").as_deref(), Some("/b.efi"));
-        assert_eq!(preset_uki("default_uki=/c.efi\n").as_deref(), Some("/c.efi"));
-        assert_eq!(preset_uki("#default_uki=\"/boot/EFI/Linux/x.efi\"\ndefault_image=\"/boot/x.img\"\n"), None, "a comment");
-        assert_eq!(preset_uki("default_uki=\"\"\n"), None);
+    fn what_a_preset_names_as_bash_leaves_it() {
+        let uki = |text: &str| Preset::read("labyrinth", "linux-cachyos", text).uki;
+        let main = Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi".to_string());
+        let image = Some("/var/lib/labyrinth/boot/initramfs-linux-cachyos.img".to_string());
+        let ours = Preset { copy: Some("/boot/vmlinuz-linux-cachyos".into()), image: image.clone(), uki: main.clone() };
+        assert_eq!(Preset::read("labyrinth", "linux-cachyos", &preset_text("labyrinth", "linux-cachyos")), ours);
+        assert_eq!(uki("default_uki='/a.efi'\n  default_uki=\"/b.efi\" # the last one\n").as_deref(), Some("/b.efi"));
+        for text in ["default_uki=/c.efi\n", "default_uki=/c.efi # no quotes\n", "export default_uki=/c.efi;\n"] {
+            assert_eq!(uki(text).as_deref(), Some("/c.efi"), "{text}");
+        }
+        assert_eq!(uki("#default_uki=\"/boot/EFI/Linux/x.efi\"\ndefault_image=\"/boot/x.img\"\n"), None, "a comment");
+        assert_eq!(uki("default_uki=\"\"\n"), None);
+        // our start-up image, and no unified one
+        let later = test_later_preset("linux-cachyos");
+        let copy = Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos".to_string());
+        assert_eq!(Preset::read("labyrinth", "linux-cachyos", &later), Preset { copy, image, uki: main.clone() });
+        assert_eq!(uki(&format!("{later}default_uki=\"\"\n")), main);
+        assert_eq!(uki(&format!("{later}default_uki=/c.efi\n")).as_deref(), Some("/c.efi"));
+        assert_eq!(Preset::read("labyrinth", "linux-zen", &later).uki, None, "another kernel's");
+
+        let copy = |text: &str| Preset::read("labyrinth", "linux-cachyos", text).copy;
+        assert_eq!(copy("ALL_kver=/boot/a\ndefault_kver='/boot/b'\n").as_deref(), Some("/boot/b"), "the name's own counts first");
+        let version = "ALL_kver=\"/usr/lib/modules/6.18.1-2-cachyos/vmlinuz\"\n";
+        for none in ["", "ALL_kver=6.18.1-2-cachyos\n", version, "k=linux\nALL_kver=\"/boot/vmlinuz-$k\"\n"] {
+            assert_eq!(copy(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_main_images_by_the_presets() {
         let t = TempDir::new();
         let root = t.p("");
-        assert!(preset_ukis(&root).is_empty());
+        assert!(main_images(&root).unwrap_err().starts_with("the system's ID cannot be read"));
         put(&t, "etc/os-release", "ID=labyrinth\n");
+        assert_eq!(main_images(&root), Ok(vec![]));
         uki_preset(&root, "linux-cachyos-lts").unwrap();
-        uki_preset(&root, "linux-cachyos").unwrap();
-        put(&t, "etc/mkinitcpio.d/linux-zen.preset", "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset", &test_later_preset("linux-cachyos"));
         put(&t, "etc/mkinitcpio.d/notes.txt", "default_uki=/n.efi\n");
-        assert_eq!(
-            preset_ukis(&root),
-            [
-                ("linux-cachyos-lts.preset".to_string(), Some("/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi".to_string())),
-                ("linux-cachyos.preset".to_string(), Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi".to_string())),
-                ("linux-zen.preset".to_string(), None),
-            ]
-        );
+        let pair = |base: &str| (base.to_string(), main_uki("labyrinth", base));
+        assert_eq!(main_images(&root), Ok(vec![pair("linux-cachyos"), pair("linux-cachyos-lts")]));
+        put(&t, "etc/mkinitcpio.d/linux-zen.preset", "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+        assert_eq!(main_images(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
+    }
+
+    #[test]
+    fn a_kernel_s_preset_is_there_or_the_one_that_comes() {
+        let t = TempDir::new();
+        let root = t.p("");
+        let new = || Preset::of(&root, "labyrinth", "linux-cachyos");
+        assert_eq!(new(), Preset { copy: None, image: None, uki: None }, "GRUB, and mkinitcpio has none for it");
+        put(&t, &TEMPLATE[1..], "ALL_kver=/boot/a-%PKGBASE%\ndefault_image=/boot/%PKGBASE%.img\n");
+        let its = Preset { copy: Some("/boot/a-linux-cachyos".into()), image: Some("/boot/linux-cachyos.img".into()), uki: None };
+        assert_eq!(new(), its);
+        put(&t, &CMDLINE[1..], "quiet\n");
+        assert_eq!(new(), Preset::read("labyrinth", "linux-cachyos", &preset_text("labyrinth", "linux-cachyos")));
+        let copy = || new().copy.unwrap();
+        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset.pacsave", "ALL_kver=/boot/kept\n");
+        assert_eq!(copy(), "/boot/kept");
+        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset", &test_later_preset("linux-cachyos"));
+        assert_eq!(copy(), "/var/lib/labyrinth/boot/vmlinuz-linux-cachyos");
+        // (one letter of a comment in another alphabet's bytes)
+        fs::write(t.p("etc/mkinitcpio.d/linux-cachyos.preset"), b"# f\xfcr mich\nALL_kver=/boot/mine\n").unwrap();
+        assert_eq!(copy(), "/boot/mine");
     }
 
     #[test]

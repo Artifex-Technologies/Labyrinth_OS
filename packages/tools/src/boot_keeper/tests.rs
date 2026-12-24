@@ -945,6 +945,26 @@ fn a_pacsave_beside_a_preset_in_use_is_left_alone() {
     assert_eq!(fs::read_to_string(format!("{preset}.pacsave")).unwrap(), "# an older one\n");
 }
 
+/// (Also for root, whom no mode of a folder stops.)
+#[test]
+fn a_preset_that_cannot_be_put_back_or_written_is_said() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    let preset = at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset");
+    // a folder does not take the place of a link
+    fs::create_dir_all(format!("{preset}.pacsave")).unwrap();
+    std::os::unix::fs::symlink("/nowhere/at/all", &preset).unwrap();
+    let (said, code) = presets(&root, NORMAL, true);
+    assert!(code == 1 && said[0].starts_with("the preset for linux-cachyos could not be put back"), "{code} {said:?}");
+    fs::remove_dir(format!("{preset}.pacsave")).unwrap();
+    fs::remove_file(&preset).unwrap();
+    fs::remove_file(at(&root, "/etc/os-release")).unwrap();
+    let (said, code) = presets(&root, NORMAL, true);
+    assert!(code == 1 && said[0].starts_with("the preset for linux-cachyos could not be written"), "{code} {said:?}");
+}
+
 #[test]
 fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
     let t = TempDir::new();

@@ -556,7 +556,7 @@ impl Keeper<'_> {
         let made = |(base, version): &(String, String)| {
             let there = boot::pe::section(&self.p(&boot::main_uki(id, base)), ".linux");
             let same = |kernel: Vec<u8>| there.is_ok_and(|there| boot::pe::same_or_signed(&kernel, &there));
-            fs::read(self.p(&format!("/usr/lib/modules/{version}/vmlinuz"))).is_ok_and(same)
+            fs::read(self.p(&boot::kernel(version))).is_ok_and(same)
         };
         let kernels = boot::kernels(&self.root);
         let whole = programs.iter().chain(images).all(|p| boot::pe::whole(p)) && images.iter().all(starts);

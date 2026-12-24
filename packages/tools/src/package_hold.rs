@@ -1213,6 +1213,8 @@ mod tests {
         let unit = repo("packages/tools/units/system/labyrinth-update-look.service");
         let before = unit.lines().find_map(|l| l.strip_prefix("Before=")).unwrap();
         assert_eq!(before, "labyrinth-hardware-setup.service labyrinth-first-install.service");
+        // and after /boot, also where /etc/fstab says `nofail`: before it is mounted it counts as not mounted
+        assert!(unit.lines().any(|l| l == "WantsMountsFor=/boot"));
         // and labyrinth-tools has the disk write both at once: a power cut in the same update would leave them empty
         let install = repo("packages/pkgbuilds/labyrinth-tools/labyrinth-tools.install");
         let flushed = install.split_once("post_install() {\n").unwrap().1.trim_start();

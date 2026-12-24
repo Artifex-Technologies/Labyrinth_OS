@@ -23,9 +23,9 @@ password (run it as yourself, without sudo or run0: for root nobody can be asked
 The top bar shows how far the update is, from /run/labyrinth-update/state.json. A login screen that
 could not start meanwhile is started at the end.
 
-When an installed kernel misses its copy in /boot, its start-up image, its unified image or the list
-of its modules at the end, or no kernel is installed at all, when a package was left half unpacked,
-or when pacman ended before its last hook, once it had begun to change packages,
+When an installed kernel misses its copy, its start-up image, its unified image or the list of its
+modules at the end, when /boot is not mounted, no kernel is installed at all or a package was left
+half unpacked, or when pacman ended before its last hook, once it had begun to change packages,
 /run/labyrinth-update-problem.json says so, until all of it is installed again. A restart does not
 end that: /var/lib/labyrinth/update.json has the packages, from before the first one changes, so that
 the next start knows of a power cut too. When only a fallback image or a second kernel is unfinished,
