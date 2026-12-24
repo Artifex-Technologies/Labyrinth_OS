@@ -43,3 +43,4 @@
 2026-12-20 dnsmasq
 2026-12-20 nftables
 2026-12-20 limbo-git
+2026-12-23 swtpm

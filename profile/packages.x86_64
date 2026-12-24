@@ -147,6 +147,7 @@ labyrinth-distress
 qemu-desktop
 libvirt
 edk2-ovmf
+swtpm
 dnsmasq
 nftables
 limbo-git

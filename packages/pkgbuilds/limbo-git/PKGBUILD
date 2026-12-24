@@ -4,7 +4,7 @@
 # one (Artifex/Limbo), the same way sarina-git is built from Sarina. It builds from the commit that checkout
 # is on (committed work only). Layout needed: <dir>/Limbo and
 # <dir>/Labyrinth_OS/packages/pkgbuilds/limbo-git/PKGBUILD. Limbo's runtime (libvirt, QEMU, ...) is not a
-# dependency: the "virtualization" component, or `sudo limbo setup`, installs it. Limbo's own
+# dependency: Labyrinth OS has it in the base system, elsewhere `sudo limbo setup` installs it. Limbo's own
 # packaging/arch/PKGBUILD is the version for other Arch systems (it builds from GitHub).
 # One binary since 2026-11-15: /usr/bin/limbo is limbo-rs, the Rust build (the daemon that limbo.service runs, and
 # every command). The Go build it was ported from left Limbo's repository that day (Limbo's docs/RUST_PORT.md).
@@ -23,6 +23,8 @@ makedepends=('git' 'rust')
 optdepends=(
   'libvirt: manages guests'
   'qemu-base: the hypervisor'
+  'edk2-ovmf: the UEFI firmware of a new Windows guest'
+  'swtpm: the TPM 2.0 of a new Windows guest'
   'dnsmasq: DHCP/DNS on each guest network'
   'nftables: each guest firewall'
   'openssh: validation runs'
