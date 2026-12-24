@@ -47,8 +47,9 @@ stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pyc
 share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
 mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines, the unified kernel image preset, and unified
 kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
-lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, and written
-beside their place, synced and renamed into it.
+lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there.
+`src/boot/fat.rs` holds how the keeper writes to `/boot`, so that a power cut at any moment leaves the whole old file or the whole
+new one ([HARDENING.md](../../docs/HARDENING.md#a-power-cut-while-boot-is-written-to)).
 
 `src/hibernation.rs` is what the rescue, the rollback, the keeper's guard and `labyrinth-hibernated` share: whether a hibernated
 system's image waits in its swap, looked for before anything has the system mounted read-write, and the image discarded on purpose.
@@ -71,9 +72,10 @@ $CAP env CARGO_BUILD_JOBS=4 nice -n 19 cargo test
 cargo fmt --check && $CAP env CARGO_BUILD_JOBS=4 nice -n 19 cargo clippy --all-targets -- -D warnings
 ```
 
-`cargo test` runs the unit tests in each module and the tests in `tests/` (the agent's gate and recorder, the components, the
-hardware setup, the quarantine and the scan, each on made-up systems). The repository's Python and shell tests of these
-programs run against the debug build, as CI does:
+`cargo test` (which needs `dosfstools`) runs the unit tests in each module and the tests in `tests/` (the agent's gate and
+recorder, the components, the hardware setup, the quarantine and the scan, each on made-up systems). `tests/boot_fat.rs` needs
+root, for a FAT file system in an image, and does nothing without: `cargo test --test boot_fat --no-run` names its program, which
+is then run as root. The repository's Python and shell tests of these programs run against the debug build, as CI does:
 
 ```bash
 d=packages/tools/target/debug

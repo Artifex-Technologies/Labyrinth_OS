@@ -44,8 +44,11 @@ exactly these advisories, by the RUSTSEC ids listed in `checks.yml`.
 
 ## What it cannot check
 
-These need a built ISO, a VM or real hardware:
+These need root, a built ISO, a VM or real hardware:
 
+- **Writing to `/boot` on a real FAT file system** (root; a loop device and a mount of its own that nobody else sees): after a
+  change of `packages/tools/src/boot/fat.rs`, `cargo test --test boot_fat --no-run` in `packages/tools` names a program, which is
+  run as root. Without root its tests say that they were skipped.
 - **Building the ISO:** `labyrinth-publish-repo build && sudo scripts/build.sh` (the first as a normal user, since makepkg
   refuses root; needs archiso, the CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB).
   Only the files git tracks in `profile/` go into the image; the build names each untracked one it leaves out.
@@ -119,10 +122,10 @@ These need a built ISO, a VM or real hardware:
      layout: with one other than US, a password with y, z or '-' typed at that layout's keys signs in.
   4. A kernel update rebuilds both images (signed, with Secure Boot set up), and snap-pac's `pre` snapshot gets an entry per
      kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
-     newest pre/post pair removes its entries and `/boot/snapshots/<n>` with no other step. An older version starts with its own
-     kernel and modules, its root read-only under an overlay. Between the kernel update and the restart a driver that was not
-     loaded still loads (`sudo modprobe ntfs3`) and `/run/labyrinth-kernel-replaced` holds the running kernel's version; after
-     the restart neither that file nor the old version's folder in `/usr/lib/modules` is there.
+     newest pre/post pair removes its entries and its images (`/boot/snapshots/<n>-*.efi`) with no other step. An older version
+     starts with its own kernel and modules, its root read-only under an overlay. Between the kernel update and the restart a
+     driver that was not loaded still loads (`sudo modprobe ntfs3`) and `/run/labyrinth-kernel-replaced` holds the running
+     kernel's version; after the restart neither that file nor the old version's folder in `/usr/lib/modules` is there.
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
      and again after `labyrinth-rollback undo`, `/boot/vmlinuz-<kernel>` is each time the running system's kernel, and `undo`
      brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,

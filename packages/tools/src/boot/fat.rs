@@ -1,0 +1,1202 @@
+//! Writing to /boot and /efi so that the computer starts after a power cut at any moment (LAB-143). They are FAT, which has no
+//! journal. What a cut leaves there was tried write by write (docs/HARDENING.md, "A power cut while /boot is written to"):
+//!
+//! - A file renamed over another one can leave the name with neither of them. Two names that are exchanged always have the old
+//!   file and the new one. So a new file is made under a hidden name, and then the two names are exchanged (`Sound::swap`).
+//! - Between the two halves of an exchange both names lead to the same content. The file check at the next start empties the one
+//!   that comes second in the folder. So the hidden name stands behind the other one, and a file that shares its content is not
+//!   deleted: that would take it from the other name too (`Sound::remove`).
+//! - A long name takes several entries in its folder. When they lie in two sectors, a cut can leave half a name. The file check
+//!   does not repair that, and the kernel stops all writing to /boot when it finds one behind the end of the folder. So every
+//!   name is made where all of it lies in one sector (`Sound::name`).
+//! - A folder ends at its first entry that was never used. What stands behind that on the disk is seen by nobody, the file check
+//!   included, and takes room for ever. So a sector is on the disk before the next one gets a name (`Sound::gap`).
+//! - The name of a new folder can be on the disk before the folder. What lay there before is taken for what is in it then, and the
+//!   file check cannot always repair that. So folders are made and deleted as seldom as can be, each one alone between two flushes
+//!   and behind all other names: where two names lead to one content, the check leaves it to the first (`Sound::folder`,
+//!   `Sound::remove_all`).
+//! - Writing to a FAT file system that is damaged can make it worse. So whatever writes here needs a `Sound`, and only the file
+//!   check gives one (`sound`).
+
+use super::{at, hidden, staged_for, sync_dir, sync_fs};
+use crate::sh;
+use std::cell::Cell;
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::hash::Hasher;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::process::Command;
+use std::time::Duration;
+
+/// What this module asks of the computer.
+pub trait Disk {
+    /// The device of the file system that is mounted on the folder DIR, and whether it is FAT; None when the folder is on the same
+    /// file system as ROOT, the system it belongs to.
+    fn mounted(&self, root: &str, dir: &str) -> Option<(String, bool)>;
+    /// The exit code of the file check of DEVICE, which changes nothing, and what it said.
+    fn check(&self, device: &str) -> (i32, String);
+    /// The names in the folder DIR in the order in which FAT has them there, each with the place where its entries begin, in bytes.
+    fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>>;
+    /// The length of the folder DIR, in bytes: that of its clusters.
+    fn length(&self, dir: &str) -> io::Result<u64>;
+    /// Where on the disk the content of the file PATH begins; 0 when it has none.
+    fn begins(&self, path: &str) -> io::Result<u32>;
+    fn exchange(&self, a: &str, b: &str) -> io::Result<()>;
+    /// Everything that was written to the file system of the folder DIR is on the disk after this, every name too.
+    fn settle(&self, dir: &str) -> io::Result<()>;
+    /// The file PATH is on the disk, and what is there is what was written (`flushed`).
+    fn flushed(&self, path: &str) -> io::Result<()> {
+        flushed(path)
+    }
+    fn wait(&self, time: Duration);
+}
+
+/// An entry in a FAT folder, in bytes. A name takes one for each 13 letters and one more; a short one in capitals takes that one alone.
+const ENTRY: u64 = 32;
+/// What a disk writes whole or not at all.
+const SECTOR: u64 = 512;
+
+/// This computer.
+pub struct Real;
+
+impl Disk for Real {
+    fn mounted(&self, root: &str, dir: &str) -> Option<(String, bool)> {
+        let (d, r) = (fs::metadata(dir).ok()?, fs::metadata(at(root, "/")).ok()?);
+        if !d.is_dir() || d.dev() == r.dev() {
+            return None;
+        }
+        let path = CString::new(dir).ok()?;
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(path.as_ptr(), &mut s) } != 0 {
+            return None;
+        }
+        Some((format!("/dev/block/{}:{}", libc::major(d.dev()), libc::minor(d.dev())), s.f_type == libc::MSDOS_SUPER_MAGIC))
+    }
+
+    fn check(&self, device: &str) -> (i32, String) {
+        match Command::new("fsck.fat").args(["-n", device]).env("LC_ALL", "C").output() {
+            Ok(o) => (o.status.code().unwrap_or(128), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()),
+            Err(e) => (127, format!("fsck.fat: {e}")),
+        }
+    }
+
+    fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>> {
+        // (std tells no places)
+        let path = CString::new(dir)?;
+        let open = unsafe { libc::opendir(path.as_ptr()) };
+        if open.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let (mut names, mut begins) = (vec![], 0);
+        let end = loop {
+            // at the end there is no entry, and no error either
+            unsafe { *libc::__errno_location() = 0 };
+            let e = unsafe { libc::readdir64(open) };
+            if e.is_null() {
+                break io::Error::last_os_error();
+            }
+            let name = unsafe { CStr::from_ptr(std::ptr::addr_of!((*e).d_name).cast()) }.to_string_lossy().into_owned();
+            if name != "." && name != ".." {
+                names.push((name, begins));
+            }
+            // each one tells where the next one begins (for the first one of the top folder, that is 2 and not 0)
+            begins = unsafe { (*e).d_off } as u64 / ENTRY * ENTRY;
+        };
+        unsafe { libc::closedir(open) };
+        match end.raw_os_error() {
+            Some(0) => Ok(names),
+            _ => Err(end),
+        }
+    }
+
+    fn length(&self, dir: &str) -> io::Result<u64> {
+        Ok(fs::metadata(dir)?.len())
+    }
+
+    fn begins(&self, path: &str) -> io::Result<u32> {
+        const FIBMAP: libc::Ioctl = 1;
+        let mut block: libc::c_int = 0;
+        match unsafe { libc::ioctl(fs::File::open(path)?.as_raw_fd(), FIBMAP, &mut block) } {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(block as u32),
+        }
+    }
+
+    fn exchange(&self, a: &str, b: &str) -> io::Result<()> {
+        sh::rename_exchange(a, b)
+    }
+
+    fn settle(&self, dir: &str) -> io::Result<()> {
+        // Both, in this order: syncfs writes the names of the files, but does not have the disk empty its cache. fsync of a folder
+        // does that, and alone it writes no names.
+        sync_fs(dir)?;
+        sync_dir(dir)
+    }
+
+    fn wait(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+}
+
+/// How the findings of `fsck.fat -n` begin that are about no file's content: the dirty bit, which each FAT file system has while it
+/// is mounted for writing, the copy of the first sector, the count of free clusters, the label.
+const HARMLESS: [&str; 13] = [
+    "fsck.fat ",
+    "Dirty bit is set. ",
+    "There are differences between boot sector and its backup.",
+    "There is no backup boot sector.",
+    "And there is no space for creating one!",
+    "Created backup of boot sector ",
+    "Free cluster summary ",
+    "There is no label in boot sector, ",
+    "Label in boot sector is ",
+    "Label '",
+    "Volume label '",
+    "Warning: Filesystem is FAT32 according to fat_length and fat32_length fields,",
+    "Leaving filesystem unchanged.",
+];
+
+/// How the findings begin that are about a part of a long name. The check leaves it as it is, and says so in the last line.
+const PART: [&str; 6] = [
+    "Unfinished long file name ",
+    "Long filename fragment ",
+    "A new long file name starts within an old one.",
+    "Unexpected long filename sequence number ",
+    "Checksum in long filename part wrong ",
+    "Wrong checksum for long file name ",
+];
+
+/// What the file check of DEVICE, which ended with CODE, has SAID; Err: the first lines about what is wrong.
+fn judge(device: &str, code: i32, said: &str) -> Result<(), String> {
+    // "  Not automatically fixing this.", "  Not dropping it in auto-mode.": the check at a start does not repair it either, so nothing is
+    // gained by waiting for that
+    let stays = |f: &[&str]| f.iter().any(|l| l.starts_with("  Not "));
+    // a finding is a line and those after it that begin with a space, and one about a part of a name, in which there can be a line
+    // break, ends with its last line
+    let goes_on = |f: &[&str]| PART.iter().any(|p| f[0].starts_with(p)) && !stays(f);
+    let mut findings: Vec<Vec<&str>> = vec![];
+    for line in said.lines().filter(|l| !l.is_empty()) {
+        match findings.last_mut() {
+            Some(last) if line.starts_with(' ') || goes_on(last) => last.push(line),
+            _ => findings.push(vec![line]),
+        }
+    }
+    // "DEVICE: 12 files, 3456/7890 clusters"
+    let count = |l: &str| l.strip_prefix(device).is_some_and(|l| l.starts_with(": ") && l.ends_with(" clusters"));
+    findings.retain(|f| !(count(f[0]) || stays(f) || HARMLESS.iter().any(|h| f[0].starts_with(h))));
+    match (code, findings.concat()) {
+        (0 | 1, wrong) if wrong.is_empty() => Ok(()),
+        (code, wrong) if wrong.is_empty() => Err(format!("it ended with {code}")),
+        (_, wrong) => Err(wrong.into_iter().take(3).map(str::trim).collect::<Vec<_>>().join(" ")),
+    }
+}
+
+/// That the file system mounted on a folder may be written to. `sound` alone makes one, and what writes to /boot asks for it.
+pub struct Sound<'a> {
+    disk: &'a dyn Disk,
+    /// that folder
+    dir: String,
+    /// Only on FAT does the order of the names matter, and can two of them have one content.
+    fat: bool,
+    /// How many files `gap` has made. None has the name of an earlier one: the disk may still have that, and then a cut leaves both.
+    filled: Cell<usize>,
+}
+
+/// Whether the file system mounted on DIR (/boot or /efi) of the system at ROOT may be written to; Err: why not. A fault counts when
+/// it is there three times, a second apart: while another program writes, the check finds some that are none.
+pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>, String> {
+    let folder = at(root, dir);
+    let (device, fat) = disk.mounted(root, &folder).ok_or_else(|| format!("{dir} is not mounted"))?;
+    let sound = Sound { disk, dir: folder, fat, filled: Cell::new(0) };
+    if !fat {
+        return Ok(sound);
+    }
+    let mut wrong = String::new();
+    for n in 0..3 {
+        if n > 0 {
+            disk.wait(Duration::from_secs(1));
+        }
+        disk.settle(&sound.dir).map_err(|e| format!("{dir} cannot be written to: {e}"))?;
+        let (code, said) = disk.check(&device);
+        match judge(&device, code, &said) {
+            Ok(()) => return Ok(sound),
+            Err(why) if code > 1 => wrong = format!("the file check of {dir} could not be made ({why})"),
+            Err(why) => {
+                wrong = format!("the file check of {dir} finds a fault ({why}); `labyrinth-boot-keeper --help` says how that is repaired")
+            }
+        }
+    }
+    Err(wrong)
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or(".", |(dir, _)| dir)
+}
+
+/// The most files that `Sound::gap` makes.
+const MOST: usize = 2048;
+
+/// Whether NAME is BEGIN, four digits and END.
+fn numbered(name: &str, begin: &str, end: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    n.strip_prefix(begin).and_then(|n| n.strip_suffix(end)).is_some_and(|n| n.len() == 4 && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// The new file PATH without content.
+fn empty(path: &str) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map(drop)
+}
+
+impl Sound<'_> {
+    /// (`sound` was asked about one file system, and says nothing about another one.)
+    fn holds(&self, path: &str) -> io::Result<()> {
+        match path.strip_prefix(&self.dir) {
+            Some(rest) if rest.starts_with('/') => Ok(()),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{path} is not in {}", self.dir))),
+        }
+    }
+
+    /// Where in its folder the name of PATH begins; None when it is not there.
+    fn place(&self, path: &str) -> io::Result<Option<u64>> {
+        // (FAT does not tell the case of letters apart)
+        Ok(self.disk.names(parent(path))?.into_iter().find(|(n, _)| n.eq_ignore_ascii_case(sh::base(path))).map(|(_, at)| at))
+    }
+
+    /// The new file or folder PATH, which MAKE makes, where its name gets to the disk whole or not at all: with all of its entries in
+    /// one sector. And behind the name of the file FIRST, when that is given.
+    fn name(&self, path: &str, first: Option<&str>, make: &dyn Fn(&str) -> io::Result<()>) -> io::Result<()> {
+        self.holds(path)?;
+        if !self.fat {
+            return make(path);
+        }
+        let mut fill = vec![];
+        let made = self.gap(path, first, &mut fill).and_then(|gap| {
+            make(path)?;
+            if self.place(path)? != Some(gap) {
+                let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
+                return Err(io::Error::other(format!("another program writes to {} too", parent(path))));
+            }
+            Ok(())
+        });
+        for name in fill {
+            let _ = fs::remove_file(name);
+        }
+        made
+    }
+
+    /// Makes the first gap in the folder of PATH that is long enough for it one that `name` can use; where that begins. A new name goes
+    /// into the first one. So files without content, whose names take one entry each, fill everything (they are added to FILL),
+    /// until enough of them stand in a row where PATH may stand; these go again.
+    fn gap(&self, path: &str, first: Option<&str>, fill: &mut Vec<String>) -> io::Result<u64> {
+        let (dir, need) = (parent(path), sh::base(path).encode_utf16().count().div_ceil(13) + 1);
+        let behind = first.map_or(Ok(None), |f| self.place(f))?;
+        let (mut length, mut row) = (self.disk.length(dir)?, vec![]);
+        for _ in 0..MOST {
+            let name = format!("{dir}/FILL{:04}.TMP", self.filled.replace(self.filled.get() + 1) % 10000);
+            match empty(&name) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                done => done?,
+            }
+            let at = self.place(&name)?.unwrap_or_default();
+            row.push(at);
+            fill.push(name);
+            // before a name is there that counts, the new part of a folder that has got longer is on the disk, and a sector that is
+            // full now, in which the folder ended there
+            let now = self.disk.length(dir)?;
+            if now != std::mem::replace(&mut length, now) || (at + ENTRY).is_multiple_of(SECTOR) {
+                self.settle()?;
+            }
+            let Some(last) = row.len().checked_sub(need).map(|n| &row[n..]) else { continue };
+            let (begin, end) = (last[0], last[need - 1]);
+            if begin + (need as u64 - 1) * ENTRY == end && begin / SECTOR == end / SECTOR && behind.is_none_or(|b| b < begin) {
+                for name in fill.drain(fill.len() - need..) {
+                    fs::remove_file(name)?;
+                }
+                return Ok(begin);
+            }
+        }
+        Err(io::Error::other(format!("no place for {path} in {MOST} tries")))
+    }
+
+    /// The file DEST gets the content of MADE, which is on the disk and stands behind it, and MADE that of DEST; and that is on the disk
+    /// too. Err: both are what they were.
+    fn swap(&self, made: &str, dest: &str) -> io::Result<()> {
+        if self.fat && self.place(made)? <= self.place(dest)? {
+            return Err(io::Error::other(format!("{made} does not stand behind it")));
+        }
+        self.settle()?;
+        self.disk.exchange(made, dest)?;
+        self.settle().inspect_err(|_| {
+            let _ = self.disk.exchange(made, dest);
+        })
+    }
+
+    /// The folder PATH, and those on the way to it. Each is on the disk before anything goes into it: the disk may get the name of a
+    /// folder before the folder, and only the second restart repairs that.
+    pub fn folder(&self, path: &str) -> io::Result<()> {
+        if sh::is_dir(path) {
+            return Ok(());
+        }
+        self.holds(path)?;
+        let dir = parent(path);
+        self.folder(dir)?;
+        let last = self.disk.names(dir)?.pop().map(|(name, _)| format!("{dir}/{name}"));
+        self.name(path, last.as_deref(), &|p| fs::create_dir(p))?;
+        self.settle()
+    }
+
+    /// Deletes the file PATH, unless its content is also that of one of the files MAIN, or of the one that it is the hidden file of:
+    /// false then.
+    pub fn remove(&self, path: &str, main: &[String]) -> io::Result<bool> {
+        self.holds(path)?;
+        if self.fat {
+            let begins = self.disk.begins(path)?;
+            let beside = staged_for(sh::base(path)).map(|name| format!("{}/{name}", parent(path)));
+            let shares = |m: &String| m != path && self.disk.begins(m).is_ok_and(|b| b == begins);
+            if begins != 0 && main.iter().chain(&beside).any(shares) {
+                return Ok(false);
+            }
+        }
+        fs::remove_file(path).map(|()| true)
+    }
+
+    /// Deletes the folder DIR with all that is in it, as `remove` does; false when something of it stays. What was in it is gone from
+    /// the disk before the folder goes, and nothing else waits for the disk with that.
+    pub fn remove_all(&self, dir: &str, main: &[String]) -> io::Result<bool> {
+        self.holds(dir)?;
+        let mut gone = true;
+        for e in fs::read_dir(dir)? {
+            let e = e?;
+            let path = e.path().to_string_lossy().into_owned();
+            gone &= if e.file_type()?.is_dir() { self.remove_all(&path, main)? } else { self.remove(&path, main)? };
+        }
+        if gone {
+            self.settle()?;
+            // An open folder keeps its cluster. So its name is gone from the disk before that is free: a name that leads to a free one
+            // takes the file check up to three starts.
+            let open = fs::File::open(dir)?;
+            fs::remove_dir(dir)?;
+            self.settle()?;
+            drop(open);
+            self.settle()?;
+        }
+        Ok(gone)
+    }
+
+    /// All that was written and deleted so far, on the disk.
+    pub fn settle(&self) -> io::Result<()> {
+        self.disk.settle(&self.dir)
+    }
+
+    /// Deletes the hidden files of DEST: a run that was cut short left them.
+    fn clear(&self, dest: &str) -> io::Result<()> {
+        let dir = parent(dest);
+        for (name, _) in self.disk.names(dir)? {
+            if staged_for(&name).is_some_and(|n| n.eq_ignore_ascii_case(sh::base(dest))) {
+                self.remove(&format!("{dir}/{name}"), &[])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The file DEST anew, with what WRITE writes. DEST is the old file or the whole new one, whenever the power goes; one that was
+    /// not there yet is without content until then.
+    pub fn make(&self, dest: &str, write: &dyn Fn(&mut fs::File) -> Result<(), String>) -> Result<(), String> {
+        let wrong = |e: io::Error| format!("{dest}: {e}");
+        self.holds(dest).and_then(|()| self.clear(dest)).map_err(wrong)?;
+        // (an exchange takes two names)
+        let new = !sh::exists(dest);
+        if new {
+            self.name(dest, None, &empty).map_err(wrong)?;
+        }
+        let made = hidden(dest);
+        let done = (|| {
+            self.name(&made, Some(dest), &empty).map_err(wrong)?;
+            write(&mut fs::OpenOptions::new().write(true).open(&made).map_err(wrong)?)?;
+            self.disk.flushed(&made).and_then(|()| self.swap(&made, dest)).map_err(wrong)
+        })();
+        // Nothing is deleted while the disk may still have an exchange that was taken back. When the new file is in its place, an old
+        // one that cannot be deleted only takes room, until the next one is made.
+        let settled = if done.is_err() { self.settle() } else { Ok(()) };
+        let _ = settled.and_then(|()| {
+            let _ = self.remove(&made, &[]);
+            if done.is_err() && new {
+                let _ = self.remove(dest, &[]);
+            }
+            self.settle()
+        });
+        done
+    }
+
+    /// The small file DEST with this content, as `make` does it.
+    pub fn put(&self, dest: &str, data: &[u8]) -> Result<(), String> {
+        self.make(dest, &|f| f.write_all(data).map_err(|e| format!("{dest}: {e}")))
+    }
+
+    /// The files of `gap` that a run left in the folder DIR which was cut short.
+    pub fn left(&self, dir: &str) -> Vec<String> {
+        let names = self.disk.names(dir).unwrap_or_default().into_iter().filter(|(n, _)| numbered(n, "FILL", ".TMP"));
+        names.map(|(n, _)| format!("{dir}/{n}")).filter(|p| !sh::non_empty(p)).collect()
+    }
+}
+
+/// The files in the top folder of the /boot of the system at ROOT in which the file check of a start has put what no file had any
+/// more, each with its size: pieces of those that were written when the power went. Nobody takes them away, and one can be as large
+/// as an image.
+pub fn pieces(root: &str) -> Vec<(String, u64)> {
+    let all = fs::read_dir(at(root, super::BOOT)).into_iter().flatten().flatten().filter_map(|e| {
+        let (name, m) = (e.file_name().to_string_lossy().into_owned(), e.metadata().ok()?);
+        (m.is_file() && numbered(&name, "FSCK", ".REC")).then_some((name, m.len()))
+    });
+    let mut all: Vec<_> = all.collect();
+    all.sort();
+    all
+}
+
+/// The file PATH on the disk, and read from there: Err when these are not the bytes that were written.
+pub fn flushed(path: &str) -> io::Result<()> {
+    gives_back(path, &|| Ok(Box::new(fs::File::open(path)?)))
+}
+
+/// `flushed`; AGAIN opens the file once it is no longer in memory.
+fn gives_back(path: &str, again: &dyn Fn() -> io::Result<Box<dyn Read>>) -> io::Result<()> {
+    // (against a disk that errs and not against a person: any sum does)
+    let sum = |f: &mut dyn Read| -> io::Result<u64> {
+        let (mut sum, mut b) = (std::collections::hash_map::DefaultHasher::new(), vec![0; 1 << 20]);
+        loop {
+            match f.read(&mut b)? {
+                0 => return Ok(sum.finish()),
+                n => sum.write(&b[..n]),
+            }
+        }
+    };
+    let mut f = fs::File::open(path)?;
+    let written = sum(&mut f)?;
+    f.sync_all()?;
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    if sum(&mut *again()?)? != written {
+        return Err(io::Error::other("the disk does not give back what was written to it"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::io::{Seek, SeekFrom};
+
+    /// A FAT file system in the folder of a test. A new name goes into the first gap that is long enough, as the kernel does it.
+    pub struct Fat {
+        /// the entries of each folder, each with the name that it belongs to; "" is a free one
+        entries: RefCell<HashMap<String, Vec<String>>>,
+        /// the names that did not get into one sector
+        pub torn: RefCell<Vec<String>>,
+        /// the entries of each folder as the disk has them; None is one that was never used, and the folder ends there
+        disk: RefCell<HashMap<String, Vec<Option<String>>>>,
+        /// the names that got to the disk behind the end that their folder had there
+        pub unseen: RefCell<Vec<String>>,
+        /// the names that came into being while the disk still had the same one in another place of the folder
+        pub twice: RefCell<Vec<String>>,
+        /// where files begin, when it is not where they do on the real disk
+        begin: RefCell<HashMap<String, u32>>,
+        /// what the next checks find, a line for each; nothing is wrong once they are used up
+        pub finds: RefCell<Vec<&'static str>>,
+        /// what was asked, in order
+        pub asked: RefCell<Vec<String>>,
+        /// what fails from now on: the first letters of what is asked
+        pub fails: Cell<&'static str>,
+        /// it is mounted, and it is FAT
+        pub mounted: Option<bool>,
+        /// the end of the folder that cannot be read
+        pub unread: Option<&'static str>,
+        /// looks at the files each time that all of them are on the disk
+        pub watch: RefCell<Box<dyn Fn()>>,
+    }
+
+    impl Fat {
+        pub(crate) fn new() -> Fat {
+            Fat {
+                entries: Default::default(),
+                torn: Default::default(),
+                disk: Default::default(),
+                unseen: Default::default(),
+                twice: Default::default(),
+                begin: Default::default(),
+                finds: Default::default(),
+                asked: Default::default(),
+                fails: Cell::new("-"),
+                mounted: Some(true),
+                unread: None,
+                watch: RefCell::new(Box::new(|| ())),
+            }
+        }
+
+        fn ask(&self, what: String) -> io::Result<()> {
+            let fails = what.starts_with(self.fails.get());
+            self.asked.borrow_mut().push(what);
+            if fails {
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            } else {
+                Ok(())
+            }
+        }
+
+        /// The files NAMES made in DIR, one after the other, each with its name as its content.
+        fn makes(&self, dir: &str, names: &[&str]) {
+            for n in names {
+                fs::write(format!("{dir}/{n}"), n).unwrap();
+                self.names(dir).unwrap();
+            }
+        }
+
+        /// The file A has the content of B from now on, as a power cut leaves them.
+        pub fn shares(&self, a: &str, b: &str) {
+            let begins = self.begins(b).unwrap();
+            self.begin.borrow_mut().insert(a.into(), begins);
+        }
+
+        /// What was asked since the last time.
+        pub fn said(&self) -> String {
+            self.asked.take().join(", ")
+        }
+    }
+
+    impl Disk for Fat {
+        fn mounted(&self, _: &str, _: &str) -> Option<(String, bool)> {
+            self.mounted.map(|fat| ("/dev/block/8:1".into(), fat))
+        }
+        fn check(&self, device: &str) -> (i32, String) {
+            if self.ask("check".into()).is_err() {
+                return (127, "fsck.fat: it is not there".into());
+            }
+            let mut finds = self.finds.borrow_mut();
+            let line = if finds.is_empty() { String::new() } else { format!("{}\n", finds.remove(0)) };
+            (1, format!("{MOUNTED}{line}{device}: 12 files, 3456/7890 clusters\n"))
+        }
+        fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>> {
+            if self.unread.is_some_and(|end| dir.ends_with(end)) {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            let there = there(dir)?;
+            let mut folders = self.entries.borrow_mut();
+            let entries = folders.entry(dir.into()).or_default();
+            for e in entries.iter_mut().filter(|e| !there.contains(e)) {
+                e.clear();
+            }
+            for name in there.iter().filter(|n| !n.is_empty()) {
+                if !entries.contains(name) {
+                    let need = takes(name);
+                    let gap = (0..).find(|&at| (at..at + need).all(|n| entries.get(n).is_none_or(|e| e.is_empty()))).unwrap();
+                    entries.resize(entries.len().max(gap + need), String::new());
+                    entries[gap..gap + need].fill(name.clone());
+                    let there = |(n, e): (usize, &Option<String>)| e.as_ref() == Some(name) && !(gap..gap + need).contains(&n);
+                    if self.disk.borrow().get(dir).is_some_and(|d| d.iter().enumerate().any(there)) {
+                        self.twice.borrow_mut().push(name.clone());
+                    }
+                    if gap / 16 != (gap + need - 1) / 16 {
+                        self.torn.borrow_mut().push(name.clone());
+                    }
+                }
+            }
+            let begins = |n: &String| entries.iter().position(|e| e == n).unwrap() as u64 * ENTRY;
+            let mut names: Vec<(String, u64)> = there.iter().map(|n| (n.clone(), begins(n))).collect();
+            names.sort_by_key(|n| n.1);
+            Ok(names)
+        }
+        fn length(&self, dir: &str) -> io::Result<u64> {
+            self.names(dir)?;
+            Ok((self.entries.borrow()[dir].len().max(1) as u64 * ENTRY).next_multiple_of(4096))
+        }
+        fn begins(&self, path: &str) -> io::Result<u32> {
+            let m = fs::metadata(path)?;
+            Ok(self.begin.borrow().get(path).copied().unwrap_or(if m.len() == 0 { 0 } else { m.ino() as u32 }))
+        }
+        fn exchange(&self, a: &str, b: &str) -> io::Result<()> {
+            self.ask(format!("exchange {}", sh::base(b)))?;
+            let names = self.names(parent(b))?;
+            let at = |path: &str| names.iter().position(|n| n.0 == sh::base(path));
+            assert!(self.mounted == Some(false) || at(b).is_some() && at(a) > at(b), "{a} does not stand behind {b}: {names:?}");
+            sh::rename_exchange(a, b)
+        }
+        fn settle(&self, _: &str) -> io::Result<()> {
+            self.ask("settle".into())?;
+            let folders: Vec<String> = self.entries.borrow().keys().cloned().collect();
+            for dir in folders.iter().filter(|dir| self.names(dir).is_ok()) {
+                self.disk.borrow_mut().insert(dir.clone(), self.entries.borrow()[dir].iter().cloned().map(Some).collect());
+            }
+            self.watch.borrow()();
+            Ok(())
+        }
+        fn flushed(&self, path: &str) -> io::Result<()> {
+            self.ask("read back".into())?;
+            // of its folder, the kernel writes the sector with its name and no other one
+            let (dir, name) = (parent(path), sh::base(path));
+            let at = self.names(dir)?.into_iter().find(|n| n.0 == name).unwrap().1;
+            let (entries, mut disk) = (self.entries.borrow()[dir].clone(), self.disk.borrow_mut());
+            let there = disk.entry(dir.into()).or_default();
+            let sector = (at / SECTOR * 16) as usize;
+            there.resize(there.len().max(sector + 16), None);
+            for (n, e) in there.iter_mut().enumerate().skip(sector).take(16) {
+                *e = entries.get(n).cloned();
+            }
+            let end = there.iter().position(Option::is_none).unwrap_or(there.len());
+            let unseen = there[end..].iter().flatten().filter(|n| !n.is_empty()).cloned();
+            self.unseen.borrow_mut().extend(unseen);
+            flushed(path)
+        }
+        fn wait(&self, time: Duration) {
+            let _ = self.ask(format!("wait {}", time.as_secs()));
+        }
+    }
+
+    /// What the check says about every FAT file system that is mounted for writing.
+    const MOUNTED: &str = "fsck.fat 4.2 (2021-01-31)\nThere are differences between boot sector and its backup.\n\
+        This is mostly harmless. Differences: (offset:original/backup)\n  65:01/00\n  Not automatically fixing this.\n\
+        Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.\n Automatically removing dirty bit.\n\n\
+        Leaving filesystem unchanged.\n";
+
+    /// How many entries a name takes.
+    fn takes(name: &str) -> usize {
+        let (base, end) = name.split_once('.').unwrap_or((name, ""));
+        let short = |s: &str, most| s.len() <= most && s.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        if !base.is_empty() && short(base, 8) && short(end, 3) {
+            1
+        } else {
+            name.len().div_ceil(13) + 1
+        }
+    }
+
+    /// The names in DIR.
+    fn there(dir: &str) -> io::Result<Vec<String>> {
+        let mut names: Vec<String> =
+            fs::read_dir(dir)?.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?;
+        names.sort();
+        Ok(names)
+    }
+
+    /// A folder with a FAT file system in it that is sound.
+    fn boot(d: &TempDir) -> String {
+        d.p("").trim_end_matches('/').to_string()
+    }
+
+    fn read(p: &str) -> String {
+        fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}"))
+    }
+
+    #[test]
+    fn only_a_sound_file_system_is_written_to() {
+        let d = "/dev/block/8:1";
+        let count = format!("{d}: 12 files, 3456/7890 clusters\n");
+        assert_eq!(judge(d, 0, &format!("fsck.fat 4.2 (2021-01-31)\n{count}")), Ok(()));
+        assert_eq!(judge(d, 1, &format!("{MOUNTED}{count}")), Ok(()));
+        for (wrong, why) in [
+            ("/a.efi\n  Contains a free cluster (2345). Assuming EOF.", "/a.efi Contains a free cluster (2345). Assuming EOF."),
+            ("/a  and\n/b\n  share clusters.\n  Truncating second to 0 bytes.", "/a  and /b share clusters."),
+            ("FATs differ but appear to be intact.\n  Using first FAT.", "FATs differ but appear to be intact. Using first FAT."),
+            ("Reclaimed 12 unused clusters (49152 bytes).", "Reclaimed 12 unused clusters (49152 bytes)."),
+            ("/dev/block/8:16: 12 files, 3456/7890 clusters", "/dev/block/8:16: 12 files, 3456/7890 clusters"),
+            ("a line of a newer version", "a line of a newer version"),
+            ("Unfinished long file name \"a\".\n  Not auto-correcting this.\n/b\n  Bad", "/b Bad"),
+        ] {
+            assert_eq!(judge(d, 1, &format!("{MOUNTED}{wrong}\n{count}")), Err(why.into()));
+        }
+        // about no file's content, or nothing that a start repairs
+        for harmless in [
+            "Free cluster summary wrong (1 vs. really 2)\n  Auto-correcting.",
+            "Volume label 'A' stored in root directory and label 'B' stored in boot sector and different.\n  Auto-copying volume label.",
+            "This is mostly harmless. Differences: (offset:original/backup)\n  0:eb/00, 1:58/00\n  , 8:66/00\n  Not automatically fixing this.",
+            "/snapshots\n  Has a large number of bad entries. (27/73)\n  Not dropping it in auto-mode.",
+            "There is no backup boot sector.\nAnd there is no space for creating one!",
+            // names with a line break in them
+            "Unfinished long file name \"a\nb\".\n  (Start may have been overwritten by c\nd)\n  Not auto-correcting this.",
+            "Long filename fragment \"a\nb\" found outside a LFN sequence.\n  (Maybe the start bit is missing on the last fragment)\n  \
+             Not auto-correcting this.",
+            "A new long file name starts within an old one.\n  It could be that the LFN start bit is wrong here\n  if \"a\nb\" seems to \
+             match \"c\".\n  Not auto-correcting this.",
+            "Unexpected long filename sequence number (2 vs. expected 1).\n  It could be that just the number is wrong\n  if \"a\nb\" \
+             seems to match \"c\".\n  Not auto-correcting this.",
+            "Checksum in long filename part wrong (0a vs. expected 0b).\n  It could be that just the checksum is wrong\n  if \"a\nb\" \
+             seems to match \"c\".\n  Not auto-correcting this.",
+            "Wrong checksum for long file name \"a\nb\".\n  (Short name c may have changed without updating the long name)\n  Not \
+             auto-correcting this.",
+        ] {
+            assert_eq!(judge(d, 1, &format!("{MOUNTED}{harmless}\n{count}")), Ok(()), "{harmless}");
+        }
+        // it could not do its work, or is not there
+        for (code, said) in [(2, ""), (8, MOUNTED), (127, "fsck.fat: No such file or directory"), (128, "")] {
+            assert!(judge(d, code, said).is_err(), "{code}");
+        }
+
+        let finds = |lines: &[&'static str]| {
+            let f = Fat::new();
+            f.finds.replace(lines.to_vec());
+            (sound(&f, "", "/boot").err(), f.said())
+        };
+        assert_eq!(finds(&[]), (None, "settle, check".into()));
+        // another program was writing, and is done
+        assert_eq!(
+            finds(&["Reclaimed 12 unused clusters"; 2]),
+            (None, "settle, check, wait 1, settle, check, wait 1, settle, check".into())
+        );
+        let why = "the file check of /boot finds a fault (Reclaimed 12 unused clusters); `labyrinth-boot-keeper --help` says how that is \
+                   repaired";
+        assert_eq!(finds(&["Reclaimed 12 unused clusters"; 3]).0.as_deref(), Some(why));
+        // what cannot be checked, or put on the disk, is not written to either
+        for (fails, why) in
+            [("check", "the file check of /boot could not be made (fsck.fat: it is not there)"), ("settle", "/boot cannot be written to: ")]
+        {
+            let f = Fat::new();
+            f.fails.set(fails);
+            assert!(sound(&f, "", "/boot").err().unwrap().starts_with(why), "{fails}");
+        }
+        // a folder of the root is not /boot, and a file system of another kind (a container's) needs none of this
+        assert_eq!(sound(&Fat { mounted: None, ..Fat::new() }, "", "/boot").err().unwrap(), "/boot is not mounted");
+        let other = Fat { mounted: Some(false), ..Fat::new() };
+        assert!(sound(&other, "", "/boot").is_ok() && other.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_file_check_that_is_installed_speaks_as_expected() {
+        let d = TempDir::new();
+        let img = d.p("fat");
+        let made = Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "BOOT", "-C", &img, "40000"]).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let mut f = fs::OpenOptions::new().read(true).write(true).open(&img).unwrap();
+        let mut says = |at: u64, bytes: &[u8]| {
+            f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(bytes)).unwrap();
+            let (code, said) = Real.check(&img);
+            (code, judge(&img, code, &said))
+        };
+        // as it is made, mounted for writing (the dirty bit), and with another label in one of its places
+        assert_eq!(says(0, &[]), (0, Ok(())));
+        assert_eq!(says(65, &[1]), (1, Ok(())));
+        assert_eq!(says(71, b"NO NAME    "), (1, Ok(())));
+        // a cluster that no file has, in the first of its two tables
+        let (code, why) = says(32 * 512 + 5 * 4, &[0xff, 0xff, 0xff, 0x0f]);
+        assert_eq!(
+            (code, why.unwrap_err().as_str()),
+            (1, "FATs differ but appear to be intact. Using first FAT. Reclaimed 1 unused cluster (512 bytes).")
+        );
+        assert_ne!(Real.check(&d.p("none")).0, 0);
+    }
+
+    #[test]
+    fn what_is_mounted_on_a_folder() {
+        // (every computer has /proc; no test can mount a FAT)
+        let (device, fat) = Real.mounted("", "/proc").unwrap();
+        assert!(device.starts_with("/dev/block/0:") && !fat, "{device}");
+        assert_eq!(Real.mounted("", "/"), None);
+        let d = TempDir::new();
+        fs::create_dir(d.p("boot")).unwrap();
+        assert_eq!(Real.mounted(&d.p(""), &d.p("boot")), None, "a folder of the system at ROOT, wherever that is mounted itself");
+        assert_eq!(Real.mounted(&d.p(""), &d.p("none")), None);
+    }
+
+    #[test]
+    fn nothing_is_written_outside_of_the_file_system_that_was_checked() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        for p in ["boot", "boot-other"] {
+            fs::create_dir(d.p(p)).unwrap();
+            fs::write(d.p(&format!("{p}/a")), "old").unwrap();
+        }
+        let s = sound(&f, &d.p(""), "/boot").unwrap();
+        for out in [d.p("boot-other/a"), d.p("a"), d.p("boot")] {
+            assert!(s.put(&out, b"new").is_err() && s.remove(&out, &[]).is_err(), "{out}");
+        }
+        fs::create_dir(d.p("boot-empty")).unwrap();
+        assert!(s.folder(&d.p("boot-other/new")).is_err() && s.remove_all(&d.p("boot-empty"), &[]).is_err());
+        assert_eq!(
+            (read(&d.p("boot-other/a")), there(&d.p("")).unwrap().len(), there(&d.p("boot-other")).unwrap()),
+            ("old".into(), 3, vec!["a".into()])
+        );
+    }
+
+    #[test]
+    fn a_name_gets_to_the_disk_whole_or_not_at_all() {
+        // whatever is in the folder: the names of files and gaps of every length, before and behind the end of a sector
+        for (n, first) in (0..40).flat_map(|n| [(n, false), (n, true)]) {
+            let (d, f) = (TempDir::new(), Fat::new());
+            let dir = boot(&d);
+            let old: Vec<String> = (0..n).map(|i| format!("A{i}")).collect();
+            f.makes(&dir, &old.iter().map(String::as_str).collect::<Vec<_>>());
+            if first {
+                f.makes(&dir, &["the-one-that-comes-first.conf"]);
+            }
+            f.makes(&dir, &["the-last-one-of-them-all.conf"]);
+            // gaps of one entry, of two, of three ... in front
+            let gone = old.iter().enumerate().filter(|(i, _)| ![0, 2, 5, 9, 14, 20, 27, 35].contains(i));
+            gone.for_each(|(_, name)| fs::remove_file(d.p(name)).unwrap());
+            let before = f.names(&dir).unwrap();
+            f.torn.take();
+            let s = sound(&f, &dir, "").unwrap();
+            let (new, dest) = (d.p(".the-one-that-comes-first.conf.12345678"), d.p("the-one-that-comes-first.conf"));
+            s.name(&new, first.then_some(&dest), &empty).unwrap();
+            assert_eq!(f.torn.take(), Vec::<String>::new(), "{n}");
+            assert!(!first || s.place(&new).unwrap() > s.place(&dest).unwrap(), "{n}");
+            fs::remove_file(&new).unwrap();
+            assert_eq!(f.names(&dir).unwrap(), before, "{n}: what filled the gaps is gone, and nothing else");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_gets_longer_is_on_the_disk_before_its_new_names() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, main) = (boot(&d), d.p("a-name-of-four-entries-for-the-test.efi"));
+        f.makes(&dir, &(0..127).map(|i| format!("A{i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        let s = sound(&f, &dir, "").unwrap();
+        assert_eq!(f.length(&dir).unwrap(), 4096);
+        // what was asked when the name came into being
+        f.said();
+        s.name(&main, None, &|p| {
+            assert_eq!((f.said().as_str(), f.length(&dir).unwrap()), ("settle, settle", 8192));
+            empty(p)
+        })
+        .unwrap();
+        assert_eq!((s.place(&main).unwrap(), f.said().as_str()), (Some(4096), ""));
+        // the disk does not take it: no name either
+        f.makes(&dir, &(0..125).map(|i| format!("B{i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        f.fails.set("settle");
+        assert!(s.name(&d.p(".hidden.12345678"), None, &empty).is_err());
+        assert_eq!(there(&dir).unwrap().len(), 127 + 1 + 125);
+    }
+
+    #[test]
+    fn a_name_that_did_not_get_its_place_is_none() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, new) = (boot(&d), d.p("new.efi"));
+        f.makes(&dir, &["A", "a-long-name-with-a-gap-in-front", "B"]);
+        let s = sound(&f, &dir, "").unwrap();
+        // another program deletes a file in front in that very moment
+        let other = |p: &str| {
+            fs::remove_file(d.p("a-long-name-with-a-gap-in-front")).unwrap();
+            empty(p)
+        };
+        let why = s.name(&new, None, &other).unwrap_err().to_string();
+        assert!(why.starts_with("another program writes to "), "{why}");
+        assert_eq!(there(&dir).unwrap(), ["A", "B"]);
+        // files that are there under the names of those that fill the gaps are left alone
+        for p in ["FILL0000.TMP", "FILL0002.TMP"] {
+            fs::write(d.p(p), "").unwrap();
+        }
+        sound(&f, &dir, "").unwrap().name(&new, None, &empty).unwrap();
+        assert_eq!(there(&dir).unwrap(), ["A", "B", "FILL0000.TMP", "FILL0002.TMP", "new.efi"]);
+        // and there is an end to it
+        let full = d.p("full");
+        fs::create_dir(&full).unwrap();
+        struct Never(Fat);
+        impl Disk for Never {
+            fn mounted(&self, root: &str, dir: &str) -> Option<(String, bool)> {
+                self.0.mounted(root, dir)
+            }
+            fn check(&self, device: &str) -> (i32, String) {
+                self.0.check(device)
+            }
+            fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>> {
+                Ok(there(dir)?.into_iter().map(|n| (n, 0)).collect())
+            }
+            fn length(&self, _: &str) -> io::Result<u64> {
+                Ok(4096)
+            }
+            fn begins(&self, path: &str) -> io::Result<u32> {
+                self.0.begins(path)
+            }
+            fn exchange(&self, a: &str, b: &str) -> io::Result<()> {
+                self.0.exchange(a, b)
+            }
+            fn settle(&self, dir: &str) -> io::Result<()> {
+                self.0.settle(dir)
+            }
+            fn wait(&self, time: Duration) {
+                self.0.wait(time)
+            }
+        }
+        let f = Never(Fat::new());
+        let s = sound(&f, &full, "").unwrap();
+        let why = s.name(&format!("{full}/new.efi"), None, &empty).unwrap_err().to_string();
+        assert!(why.starts_with("no place for ") && there(&full).unwrap().is_empty(), "{why}");
+        // a file system of another kind tells no places, and needs none
+        let f = Never(Fat { mounted: Some(false), ..Fat::new() });
+        sound(&f, &full, "").unwrap().name(&format!("{full}/new.efi"), None, &empty).unwrap();
+        assert_eq!(there(&full).unwrap(), ["new.efi"]);
+    }
+
+    #[test]
+    fn a_folder_is_on_the_disk_before_anything_goes_into_it() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let dir = boot(&d);
+        let s = sound(&f, &dir, "").unwrap();
+        f.said();
+        s.folder(&d.p("rollback/12")).unwrap();
+        assert_eq!((f.said().as_str(), sh::is_dir(&d.p("rollback/12"))), ("settle, settle", true));
+        s.folder(&d.p("rollback/12")).unwrap();
+        assert_eq!(f.said(), "", "it is there");
+        // the file check goes through the folders in their order: what it takes for the content of a new one costs none of the others
+        let long = "a-long-name-that-goes-and-leaves-a-gap";
+        f.makes(&dir, &[long, "last"]);
+        fs::remove_file(d.p(long)).unwrap();
+        s.folder(&d.p("snapshots")).unwrap();
+        assert!(s.place(&d.p("snapshots")).unwrap() > s.place(&d.p("last")).unwrap());
+        f.said();
+        // and what was in it is gone before the folder goes, and the folder's name before its cluster: that is free when nobody has it open
+        fs::write(d.p("rollback/12/a"), "x").unwrap();
+        *f.watch.borrow_mut() = {
+            let (dir, seen) = (d.p("rollback/12"), Cell::new(0));
+            Box::new(move || {
+                let gone = |e: io::Result<fs::DirEntry>| {
+                    fs::read_link(e.unwrap().path()).is_ok_and(|p| p.to_string_lossy() == format!("{dir} (deleted)"))
+                };
+                let open = fs::read_dir("/proc/thread-self/fd").unwrap().any(gone);
+                assert_eq!((there(&dir).ok(), open), [(Some(vec![]), false), (None, true), (None, false)][seen.get()]);
+                seen.set(seen.get() + 1);
+            })
+        };
+        assert!(s.remove_all(&d.p("rollback/12"), &[]).unwrap());
+        assert_eq!((f.said().as_str(), sh::exists(&d.p("rollback/12"))), ("settle, settle, settle", false));
+        *f.watch.borrow_mut() = Box::new(|| ());
+        f.fails.set("settle");
+        assert!(s.remove_all(&d.p("rollback"), &[]).is_err() && sh::is_dir(&d.p("rollback")));
+        assert!(s.folder(&d.p("other")).is_err());
+    }
+
+    #[test]
+    fn a_new_file_takes_the_place_of_the_old_one_by_an_exchange() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, main) = (boot(&d), d.p("main.efi"));
+        f.makes(&dir, &["main.efi"]);
+        let s = sound(&f, &dir, "").unwrap();
+        let new = |text: &str| {
+            let made = hidden(&main);
+            s.name(&made, Some(&main), &empty).unwrap();
+            fs::write(&made, text).unwrap();
+            made
+        };
+        f.said();
+        let made = new("second");
+        s.swap(&made, &main).unwrap();
+        assert_eq!((read(&main), read(&made)), ("second".into(), "main.efi".into()));
+        assert_eq!(f.said(), "settle, exchange main.efi, settle");
+        // it fails, or cannot be put on the disk: the old one is where it was, and the new one is hidden
+        let made = new("third");
+        for fails in ["exchange", "settle"] {
+            f.fails.set(fails);
+            assert!(s.swap(&made, &main).is_err());
+            assert_eq!((read(&main), read(&made)), ("second".into(), "third".into()), "{fails}");
+        }
+        f.fails.set("-");
+        // in front of it, or without it: nothing is exchanged (FAT finds a name in any case of its letters)
+        f.said();
+        for (a, b) in [(&main, &made), (&main, &d.p("MAIN.EFI")), (&d.p("none"), &main)] {
+            assert!(s.swap(a, b).is_err(), "{a} {b}");
+        }
+        assert_eq!((f.said().as_str(), read(&main)), ("", "second".into()));
+        // on another kind of file system the order means nothing
+        let other = Fat { mounted: Some(false), ..Fat::new() };
+        sound(&other, &dir, "").unwrap().swap(&main, &made).unwrap();
+        assert_eq!((read(&main), read(&made)), ("third".into(), "second".into()));
+    }
+
+    #[test]
+    fn a_flush_that_fails_after_the_exchange_is_taken_back() {
+        // the disk takes everything until the exchange, and nothing afterwards
+        struct Late(Fat);
+        impl Disk for Late {
+            fn mounted(&self, root: &str, dir: &str) -> Option<(String, bool)> {
+                self.0.mounted(root, dir)
+            }
+            fn check(&self, device: &str) -> (i32, String) {
+                self.0.check(device)
+            }
+            fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>> {
+                self.0.names(dir)
+            }
+            fn length(&self, dir: &str) -> io::Result<u64> {
+                self.0.length(dir)
+            }
+            fn begins(&self, path: &str) -> io::Result<u32> {
+                self.0.begins(path)
+            }
+            fn exchange(&self, a: &str, b: &str) -> io::Result<()> {
+                let done = self.0.exchange(a, b);
+                self.0.fails.set("settle");
+                done
+            }
+            fn settle(&self, dir: &str) -> io::Result<()> {
+                self.0.settle(dir)
+            }
+            fn wait(&self, time: Duration) {
+                self.0.wait(time)
+            }
+        }
+        let (d, f) = (TempDir::new(), Late(Fat::new()));
+        let (dir, main) = (boot(&d), d.p("main.efi"));
+        f.0.makes(&dir, &["main.efi"]);
+        let s = sound(&f, &dir, "").unwrap();
+        f.0.said();
+        assert!(s.put(&main, b"new").is_err());
+        assert_eq!(read(&main), "main.efi");
+        // the disk may have the exchange and not that it was taken back: then the new file is the main one there, and it stays
+        assert_eq!(there(&dir).unwrap().len(), 2);
+        assert_eq!(f.0.said(), "settle, exchange main.efi, settle, exchange main.efi, settle");
+    }
+
+    #[test]
+    fn a_file_is_made_whole_or_not_at_all() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, main) = (boot(&d), d.p("main.efi"));
+        f.makes(&dir, &["main.efi"]);
+        let s = sound(&f, &dir, "").unwrap();
+        s.put(&main, b"small").unwrap();
+        s.put(&d.p("small.conf"), b"small").unwrap();
+        let both = ["main.efi", "small.conf"];
+        assert_eq!(
+            (read(&main), read(&d.p("small.conf")), there(&dir).unwrap()),
+            ("small".into(), "small".into(), both.map(String::from).to_vec())
+        );
+        // what a run left that was cut short is gone, and nothing else
+        for p in [".main.efi.12345678", ".MAIN.EFI.12345679", ".small.conf.12345678", ".main.efi.old"] {
+            fs::write(d.p(p), "left").unwrap();
+        }
+        s.put(&main, b"small").unwrap();
+        assert_eq!(there(&dir).unwrap(), [".main.efi.old", ".small.conf.12345678", "main.efi", "small.conf"]);
+        for p in [".small.conf.12345678", ".main.efi.old"] {
+            fs::remove_file(d.p(p)).unwrap();
+        }
+        // while it is written, the old one is there, or one without content
+        for (dest, old) in [(&main, "small"), (&d.p("first.efi"), "")] {
+            s.make(dest, &|f| {
+                assert_eq!(read(dest), old);
+                f.write_all(b"image").map_err(|e| e.to_string())
+            })
+            .unwrap();
+            assert_eq!(read(dest), "image");
+        }
+        let all = ["first.efi", "main.efi", "small.conf"].map(String::from).to_vec();
+        // the content is on the disk before its name is, and the old file goes last
+        f.said();
+        s.put(&main, b"image").unwrap();
+        assert_eq!(f.said(), "read back, settle, exchange main.efi, settle, settle");
+        // nothing is left behind when it cannot be written, is not what was written, or cannot be put in its place
+        for dest in [&main, &d.p("second.efi")] {
+            assert_eq!(s.make(dest, &|_| Err("no".into())), Err("no".into()));
+            for fails in ["read back", "exchange"] {
+                f.fails.set(fails);
+                assert!(s.put(dest, b"none").is_err());
+                f.fails.set("-");
+                assert_eq!((read(&main), there(&dir).unwrap()), ("image".into(), all.clone()), "{dest} {fails}");
+            }
+        }
+        assert_eq!(f.torn.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_name_that_a_new_file_takes_is_in_one_sector() {
+        // the next name, of two entries, would lie in two
+        let (d, f) = (TempDir::new(), Fat::new());
+        let dir = boot(&d);
+        f.makes(&dir, &(0..15).map(|n| format!("A{n}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        sound(&f, &dir, "").unwrap().put(&d.p("new.conf"), b"new").unwrap();
+        assert_eq!(f.torn.take(), Vec::<String>::new());
+        // and there is a gap in front of a file that gets a new content
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, long) = (boot(&d), "a-long-name-that-goes-and-leaves-a-gap-of-five-entries");
+        f.makes(&dir, &[long, "last.conf"]);
+        fs::remove_file(d.p(long)).unwrap();
+        assert_eq!(sound(&f, &dir, "").unwrap().put(&d.p("last.conf"), b"new"), Ok(()));
+    }
+
+    #[test]
+    fn no_name_gets_to_the_disk_behind_the_end_of_its_folder_or_twice() {
+        // however many names are there: the new file's own name, its hidden one, or what fills a gap can be the last one of a sector
+        for (n, dest) in (0..40).flat_map(|n| [(n, "new.conf"), (n, "A0")]) {
+            let (d, f) = (TempDir::new(), Fat::new());
+            let dir = boot(&d);
+            f.makes(&dir, &(0..n).map(|i| format!("A{i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+            sound(&f, &dir, "").unwrap().put(&d.p(dest), b"new").unwrap();
+            assert_eq!([f.unseen.take(), f.torn.take(), f.twice.take()].concat(), Vec::<String>::new(), "{dest} beside {n}");
+        }
+    }
+
+    #[test]
+    fn what_a_power_cut_leaves() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let boot = d.p("boot");
+        fs::create_dir_all(d.p("boot/FSCK0002.REC")).unwrap();
+        for p in ["FSCK0000.REC", "fsck0012.rec", "FILL0003.TMP", "FSCK1.REC", "FSCKABCD.REC", "FSCK0000.RECORD", "FILL0004.TMP", "a.efi"] {
+            fs::write(format!("{boot}/{p}"), if p == "FILL0003.TMP" { "" } else { "piece" }).unwrap();
+        }
+        // (empty ones of somebody else)
+        for p in ["FILL1.TMP", "FILLABCD.TMP", "FILL0003.TXT", "FOLDER.TMP", "FSCK0003.TMP"] {
+            fs::write(format!("{boot}/{p}"), "").unwrap();
+        }
+        let s = sound(&f, &d.p(""), "/boot").unwrap();
+        assert_eq!(s.left(&boot), [format!("{boot}/FILL0003.TMP")]);
+        assert_eq!(s.left(&d.p("none")), Vec::<String>::new());
+        assert_eq!(pieces(&d.p("")), [("FSCK0000.REC".into(), 5), ("fsck0012.rec".into(), 5)]);
+        assert_eq!(pieces(&d.p("none")), []);
+    }
+
+    #[test]
+    fn a_file_that_shares_its_content_stays() {
+        let (d, f) = (TempDir::new(), Fat::new());
+        let (dir, main, left) = (boot(&d), d.p("main.efi"), d.p("old/.main.efi.12345678"));
+        fs::create_dir_all(d.p("old/sub")).unwrap();
+        f.makes(&dir, &["main.efi"]);
+        fs::write(&left, "left").unwrap();
+        fs::write(d.p("old/sub/file"), "file").unwrap();
+        let s = sound(&f, &dir, "").unwrap();
+        // a power cut between the two halves of an exchange or of a rename
+        f.shares(&left, &main);
+        let mains = [d.p("gone.efi"), main.clone()];
+        assert!(!s.remove(&left, &mains).unwrap());
+        assert!(!s.remove_all(&d.p("old"), &mains).unwrap());
+        assert_eq!(there(&d.p("old")).unwrap(), [".main.efi.12345678"], "the rest of the folder is gone");
+        f.begin.borrow_mut().clear();
+        assert!(s.remove_all(&d.p("old"), &mains).unwrap() && !sh::exists(&d.p("old")));
+        // one that stands beside the file it was made for needs no list
+        let beside = d.p(".main.efi.12345678");
+        fs::write(&beside, "left").unwrap();
+        f.shares(&beside, &main);
+        assert!(!s.remove(&beside, &[]).unwrap() && s.put(&main, b"new").is_ok());
+        assert_eq!((read(&main), read(&beside)), ("new".into(), "left".into()));
+        f.begin.borrow_mut().clear();
+        assert!(s.remove(&beside, &[]).unwrap());
+        // one of them is not another one, and empty ones begin nowhere, all of them
+        for text in ["new", ""] {
+            for p in [d.p("empty"), main.clone()] {
+                fs::write(p, text).unwrap();
+            }
+            assert!(s.remove(&d.p("empty"), &mains).unwrap() && s.remove(&main, &mains).unwrap(), "{text}");
+        }
+        assert!(s.remove(&main, &mains).is_err());
+    }
+
+    #[test]
+    fn what_was_written_is_read_back() {
+        let d = TempDir::new();
+        let (a, mut text) = (d.p("a"), vec![7; 3 << 20]);
+        fs::write(&a, &text).unwrap();
+        flushed(&a).unwrap();
+        assert!(flushed(&d.p("none")).is_err());
+        // the disk gives something else
+        let gives = |text: &[u8]| gives_back(&a, &|| Ok(Box::new(io::Cursor::new(text.to_vec())))).is_ok();
+        assert!(gives(&text) && !gives(&text[1..]) && !gives(&[]));
+        text[2 << 20] = 8;
+        assert!(!gives(&text) && gives_back(&a, &|| Err(io::Error::from_raw_os_error(libc::EIO))).is_err());
+    }
+
+    #[test]
+    fn an_exchange_gives_both_names_the_other_s_content() {
+        let d = TempDir::new();
+        for f in ["a", "b"] {
+            fs::write(d.p(f), f).unwrap();
+        }
+        Real.exchange(&d.p("a"), &d.p("b")).unwrap();
+        assert_eq!((read(&d.p("a")), read(&d.p("b"))), ("b".into(), "a".into()));
+        assert!(Real.exchange(&d.p("a"), &d.p("none")).is_err());
+    }
+}

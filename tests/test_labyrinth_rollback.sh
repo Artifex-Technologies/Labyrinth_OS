@@ -407,7 +407,7 @@ look2 bash -c '[[ $(cat "$0/@/etc/marker") == current && $(stat -c %i "$0/@/.sna
 pass "systemd-boot: when its images cannot be signed, nothing changes: the system, its subvolumes and /boot are as they were"
 
 T2 1 --yes >"$W/out" 2>"$W/err" || fail "systemd-boot: rollback to 1: $(cat "$W/err")"
-grep -qF "labyrinth-boot-keeper sync did not run" "$W/err" || fail "systemd-boot: the keeper's run is not said: $(cat "$W/err")"
+grep -qF "labyrinth-boot-keeper sync did not do its work" "$W/err" || fail "systemd-boot: the keeper's run is not said: $(cat "$W/err")"
 grep -qF "Its boot files: linux-cachyos 6.18.1-1-cachyos (built)" "$W/out" || fail "systemd-boot: rollback: $(cat "$W/out")"
 k=$(kept @broken-)
 [[ $k == @broken-* ]] || fail "systemd-boot: no system was set aside"
