@@ -62,9 +62,29 @@ somebody may have changed it. So every unified kernel image, the system's own, a
 built, signed and looked at in a folder on the root or in memory, and the signed file is then copied to `/boot`. An older
 version's is made of the kernel and the start-up image that its snapshot holds. mkinitcpio's own sbctl hook, which signed what it
 found on `/boot`, does not run any more. (mkinitcpio itself reads one thing there: a processor's microcode, when no package has put
-it on the root. The processor checks its maker's signature on that.) The rest is not there yet: sbctl's own pacman hook, at every
-kernel update, and a repair with the rescue stick have sbctl sign the other files in its list (systemd-boot, the memory tester)
-where they lie, whoever has put them there.
+it on the root. The processor checks its maker's signature on that.)
+
+Two more programs can start from there:
+
+- **systemd-boot.** Its package puts the program on the root, the signed copy lies beside it, and at the next start
+  `systemd-boot-update.service` copies that one onto the EFI partition. sbctl signs whatever its list names, a program that a power
+  cut has cut short too: it would have a good signature and start nothing. So the unit asks `labyrinth-boot-keeper loader` first,
+  and the rescue does. The program has to be whole, and the signed copy has to be whole, of this program, and signed with the
+  system's own keys. When it is not, it is signed again. When the program itself is damaged, a whole signed copy still counts,
+  though nobody can tell then whether it is of the same version. When nothing can be signed, what is on the EFI partition stays.
+  bootctl copies nothing over a systemd-boot of the same version. So after a change of keys the one on the EFI partition keeps
+  its old signature. `labyrinth-selfcheck` says so, with the command: `run0 bootctl install --variables=no`.
+- **The memory tester.** Its package puts the program straight onto `/boot`. The keeper takes it from there only when it has the
+  SHA-256 that pacman has written down for it, keeps it on the root (`/var/lib/labyrinth/boot/memtest86x64.efi`), signs it
+  there and puts it in its place. When something else lies there at a start, the kept one comes back.
+
+None of this protects from somebody who can write on the root. Whether systemd-boot's program is the right one is not checked, only
+that it is whole, and what pacman has written down is a file on the root like any other. Who can change those can also read
+the keys. The encryption of the disk is there for that. sbctl's own pacman hook stays as well and signs all files in sbctl's
+list at every update of a kernel, and a repair with the stick does (`sbctl sign-all`), each file where it lies. So nothing on
+`/boot` or `/efi` belongs into that list. Yggdrasil's installer has put its own there until now (systemd-boot and the memory
+tester), and somebody can have added one on purpose, so nothing here takes an entry out by itself. `labyrinth-selfcheck` names
+each, with the command that does.
 
 That closes the way through the stub, not every way past the start. What the system in the start-up image could still take
 from outside is kept out by [the kernel command line](#the-kernel-command-line), but for one thing: it opens a disk, and
@@ -78,6 +98,27 @@ but one that was signed before, with systemd's, stays startable while its key is
 A system with systemd-boot that goes back from this version of `labyrinth-tools` to an older one needs `labyrinth-boot-keeper
 leave` first. Its presets have `labyrinth-boot-keeper` make the image on `/boot`, an older one does not know how to, and
 `mkinitcpio` would end with an error each time.
+
+## The Secure Boot keys
+
+What the computer starts is signed with keys in `/var/lib/sbctl`, on the root. The folder is a btrfs subvolume of its own
+there, and a snapshot leaves out a subvolume that is inside what it is made of. With a copy of the keys in each snapshot, a
+key that was changed would still be on the disk for as long as the oldest one, and a rollback would sign with it. On an
+install from before that the next start makes a subvolume of the folder. Until those snapshots go, the ones that were made
+earlier keep the copy that they have.
+
+A rollback and its undo give the system that starts next the present keys before the two systems change places, so that a power cut
+leaves none without them. The system that was set aside has them too until the restart. So the key is on the disk twice in that
+time. The first start after that takes it out of the system that was set aside, but only when the running system's own keys
+are whole and belong to its certificate. Others than its own stay there, unless the firmware is known to have its own: a rollback
+by an earlier version can have brought old keys back, and those in the system set aside are the right ones then. If the running
+system has none, it takes those of the system that was set aside last.
+
+When there are no keys anywhere, it depends on the firmware. With Secure Boot on, no image is made that would not start: the
+old one stays, and the update says why. With Secure Boot off, the images are made without a signature, and the update, the
+start and `labyrinth-selfcheck` say that Secure Boot has to stay off until it is set up anew, since the firmware may still
+have the old certificate. The installer's copy of that certificate, by which Settings knows that Secure Boot is set up, is
+called `/var/lib/yggdrasil-install/secure-boot.pem.no-keys` then. When the keys come back it gets its name back too.
 
 ## A power cut while /boot is written to
 

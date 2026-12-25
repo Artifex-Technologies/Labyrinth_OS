@@ -123,7 +123,10 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      the other system's; the rescue then copies systemd-boot's program to `EFI/systemd/systemd-bootx64.efi` itself, as bootctl
      copies it (the system's signed copy, `systemd-bootx64.efi.signed`, when it has one), and writes `loader/entries.srel`
      when it is missing. Either way it checks that the program on the EFI partition is the system's: in a chroot bootctl may
-     exit 0 having done nothing.
+     exit 0 having done nothing. Before that it looks whether what would be copied is whole and, when the system has Secure Boot
+     keys, signed with them; when it is not signed it signs it, inside the system. If the system has none that would start the
+     computer (an update of systemd was cut short), the one on the EFI partition stays, the rest is repaired, and the end says so:
+     `pacman -S systemd` in the shell step brings a whole one, and then this step once more.
    - **The firmware's boot entry**, right after the program is in place, so that a later step that fails does not leave the
      firmware without it: efibootmgr writes it when the firmware has none that starts `\EFI\systemd\systemd-bootx64.efi`
      from this EFI partition (its PARTUUID); another disk's systemd-boot does not count. `DISK` and `N` are the EFI
@@ -143,13 +146,12 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      kernel's copy over the older modules).
    - **The images.** `mkinitcpio -P` builds every start-up image again and has `labyrinth-boot-keeper` make its unified kernel
      image of it (by an earlier version's preset it makes that itself), signed when the system has its Secure Boot keys
-     (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list
-     (systemd-boot's program, the fallback copy, memtest) again. sbctl would also sign a file that is cut short: while one of
-     the list is, the rescue names it and has `sbctl sign FILE` sign each of the others. `sbctl sign-all` exits 1 when a file
-     in its list is gone (a removed kernel or memtest): the rescue goes on, says that not every file was signed, and does not
-     end with "systemd-boot is repaired"; `sbctl remove-file FILE` in the shell step takes a gone file out of the list. When
-     `mkinitcpio` ends with an error the rescue goes on to that all the same, for the boot loader's program is new by then and
-     has to be signed. It does not end with "systemd-boot is repaired" either: what mkinitcpio said stands above, and the look
+     (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list again, fwupd's program for one.
+     sbctl would also sign a file that is cut short: while one of the list is, the rescue names it and has `sbctl sign FILE` sign
+     each of the others. `sbctl sign-all` exits 1 when a file in its list is gone (of a package that was removed): the rescue goes
+     on, says that not every file was signed, and does not end with "systemd-boot is repaired"; `sbctl remove-file FILE` in the
+     shell step takes a gone file out of the list. The memory tester is left to the system's next start. When `mkinitcpio` ends
+     with an error the rescue goes on to that all the same. It does not end with "systemd-boot is repaired" either: what mkinitcpio said stands above, and the look
      at the end names what the computer lacks to start by itself. Of the other kernels it names only an image of
      `default_uki` that is cut short or, on a system with sbctl's keys, not signed; for the rest what mkinitcpio said
      counts. mkinitcpio also ends with an error when a preset that is not Labyrinth's makes an image that nothing signs, and
@@ -189,8 +191,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): snap-pac takes its snapshots while pacman holds it, so a
    system made from one would refuse every package install and update. The snapshot keeps its lock; when the copy's cannot be
    removed, nothing changes.
-   A snapshot leaves out the subvolumes nested in the system: the snapshot collection and `/swap`, which holds the swap file
-   for hibernation. So both move into the new system, and back again on undo. A move keeps the swap file in its place on the
+   A snapshot leaves out the subvolumes nested in the system: the snapshot collection, `/swap`, which holds the swap file
+   for hibernation, and on systemd-boot the [Secure Boot keys](HARDENING.md#the-secure-boot-keys), of which the new system gets a
+   copy. The first two move into the new system, and back again on undo. A move keeps the swap file in its place on the
    disk, so the resume offset on the kernel line still fits (unless the swap file was made anew after the snapshot: then run
    `run0 labyrinth-install-bootfinish hibernation` once in the new system, [INSTALLER.md](INSTALLER.md#hibernation-later)). When `/swap` cannot move, the rollback still finishes: it says
    where the swap file stays and how to move it by hand, and `labyrinth-rollback status` says it again. Until it is moved,
@@ -219,15 +222,18 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    - one whose kernel could not start, the one that starts by itself: the kernel or its start-up image was cut short, the image
      lacks what opens the disk, or its preset has the unified image in another folder than `/boot/EFI/Linux`, or names it in a
      way that only a shell can read. A second kernel like that has no entry in the menu until this is put right;
-   - with Secure Boot on, one without keys.
+   - with Secure Boot on, any, when there are no keys to sign its images with.
 
    The old boot files go, so an `undo` has to make them again. When the present system could not be put back like that, since it
    is the one that lacks something, the rollback says so before the question, and why.
 
    Making the files runs inside the copy (`arch-chroot`, with the boot partition its `/etc/fstab` names mounted at its
    `/boot`). A boot partition that is not mounted anywhere, as when this runs from the stick, gets the file check of a start
-   first, as in step 4. When it has sbctl's keys each image is made in memory, signed with them there (`sbctl sign -o`), from
-   the stick too, never with the keys of the system the rollback runs on, and only then copied to `/boot`. `/boot` is locked
+   first, as in step 4. The Secure Boot keys are those of the present system, not the ones that a snapshot may still have from
+   earlier: the firmware may not take those any more. The copy gets them first
+   ([HARDENING.md](HARDENING.md#the-secure-boot-keys)), and when the present system has none, the ones of the system that was set
+   aside last. Then each image is made in memory, signed there inside the copy (`sbctl sign -o`), from the stick too, never with
+   the keys of the stick, and only then copied to `/boot`. `/boot` is locked
    against `labyrinth-boot-keeper` meanwhile (when the keeper is changing the menu, the rollback says so and waits for it),
    the file check has to find it sound (`fsck.fat -n`), and it needs room for all the new files beside the old ones. The new
    files have hidden names until all of them are on the disk. Only then do the two systems change places as above, then each
@@ -281,8 +287,17 @@ It names the partition (`Partition: ...`) and the systems kept. With that partit
     run0 btrfs subvolume delete /mnt/@broken-DATE
     run0 umount /mnt
 
+Restart once between the rollback and this: that start takes out of the kept system what it has of the
+[Secure Boot keys](HARDENING.md#the-secure-boot-keys), a subvolume of its own that nothing can be deleted around.
+
 When `labyrinth-rollback status` says the swap file or the snapshot collection stayed in the kept system, move it out first, as
 it says: deleting the kept system would delete it too.
+
+When btrfs says `Directory not empty` and neither of the two is in there, that subvolume still is. It stays when the system that
+runs has no whole keys of its own, or others than the kept one: the start says so (`journalctl -b -u labyrinth-boot-check`). When
+those keys are not needed any more, delete it first:
+
+    run0 btrfs subvolume delete /mnt/@broken-DATE/var/lib/sbctl
 
 ### Boot files that an earlier rollback kept
 
@@ -321,17 +336,18 @@ system):
 When `SYSTEM` is not among the names, the disk never got the change, and `@` is the system from before: move nothing, and
 restart. Else:
 
-    run0 mv -T /mnt/@ /mnt/@set-aside
+    run0 mv -T /mnt/@ /mnt/@rolled-back-by-hand
     run0 mv -T /mnt/SYSTEM /mnt/@
 
 A rollback by version 1.1.0 or an earlier one can leave no `@` at all when a power cut stopped it. Leave out the first `mv` then;
 `SYSTEM` is the newest `@broken-DATE`, and after an undo the newest `@rolled-back-DATE`.
 
 The snapshot collection and the swap file belong in the `@` that starts: when `/mnt/@/.snapshots` or `/mnt/@/swap` is missing or
-an empty folder, move the real one there, never a copy of it. After the lines above it is in `@set-aside`. When the previous
-system was put back but one of the two could not go with it, it is in `@labyrinth-rollback-next`, the rollback's own copy (after
-an undo, in the `@broken-DATE` it tried to put back). The command says which, and `labyrinth-rollback status` says it again with
-the commands to paste. With that name for `PLACE` (leave out the first line when `/mnt` is still mounted from the lines above):
+an empty folder, move the real one there, never a copy of it. After the lines above it is in `@rolled-back-by-hand`. When the
+previous system was put back but one of the two could not go with it, it is in `@labyrinth-rollback-next`, the rollback's own
+copy (after an undo, in the `@broken-DATE` it tried to put back). The command says which, and `labyrinth-rollback status` says
+it again with the commands to paste. With that name for `PLACE` (leave out the first line when `/mnt` is still mounted from
+the lines above):
 
     run0 mount -o subvolid=5 PARTITION /mnt
     run0 rmdir /mnt/@/.snapshots

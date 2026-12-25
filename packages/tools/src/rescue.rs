@@ -20,19 +20,21 @@
 //! started since the power went, and what writes there needs a file system without a fault (boot/fat.rs). Both loaders are UEFI
 //! only, as Yggdrasil's installer (yggdrasil-install-system) installs them, and the stick itself starts only with Secure Boot off:
 //!
-//! - systemd-boot (a system with /etc/kernel/cmdline; Yggdrasil's docs/CONTRACTS.md, "systemd-boot installs"): `bootctl install`
-//!   when the EFI partition holds no other system; else systemd-boot's program copied there as bootctl copies it (the system's
-//!   signed copy, systemd-bootx64.efi.signed, when it has one), since bootctl would also replace the firmware's fallback copy,
-//!   which may be the other system's, with loader/entries.srel when it is missing. Then a check that the program there is the
-//!   system's (in a chroot bootctl may exit 0 having done nothing); the firmware's boot entry (efibootmgr) when it has none
-//!   that starts systemd-boot from this EFI partition, right after the program it names is in place, so that no later step's
-//!   failure keeps it from being written; loader.conf as the install leaves it (boot::loader_conf) when it is missing
-//!   or empty; `labyrinth-boot-keeper preset`, the preset of a kernel that has none; `depmod` for a kernel whose modules are
-//!   not listed (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the
-//!   version from it, from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, after which
-//!   labyrinth-boot-keeper makes the images that the menu starts, signed when the system has sbctl's keys; with those keys
-//!   `sbctl sign-all`, for what is in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others; and
-//!   `labyrinth-boot-keeper sync`, the older versions in the boot menu.
+//! - systemd-boot (a system with /etc/kernel/cmdline; Yggdrasil's docs/CONTRACTS.md, "systemd-boot installs"): `bootctl
+//!   install` when the EFI partition holds no other system; else systemd-boot's program copied there as bootctl copies it (the
+//!   system's signed copy, systemd-bootx64.efi.signed, when it has one), since bootctl would also replace the firmware's
+//!   fallback copy, which may be the other system's, with loader/entries.srel when it is missing. Before that a look whether
+//!   what the system has of it is whole, and signed when there are keys (`programs::loader`, as before systemd's own unit):
+//!   when nothing would start the computer, the one that is there stays. Then a check that the program there is the system's
+//!   (in a chroot bootctl may exit 0 having done nothing); the firmware's boot entry (efibootmgr) when it has none that starts
+//!   systemd-boot from this EFI partition, right after the program it names is in place, so that no later step's failure keeps
+//!   it from being written; loader.conf as the install leaves it (boot::loader_conf) when it is missing or empty;
+//!   `labyrinth-boot-keeper preset`, the preset of a kernel that has none; `depmod` for a kernel whose modules are not listed
+//!   (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the version from it,
+//!   from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, which gives each start-up image
+//!   to the system's keeper for its unified image, signed when there are keys; with those keys `sbctl sign-all`, for what is
+//!   in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others; and `labyrinth-boot-keeper
+//!   sync`, the older versions in the boot menu.
 //! - GRUB (a system installed before systemd-boot): `grub-install --target=x86_64-efi --efi-directory=/boot/efi
 //!   --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
 //!   system, then `grub-mkconfig`. Nothing is signed: where the system has sbctl's keys (Secure Boot set up by hand), the
@@ -46,8 +48,9 @@
 //! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
 use crate::boot::{self, fat, Loader};
+use crate::boot_keeper::programs;
 use crate::hibernation::{self, Found, Looked};
-use crate::sbctl;
+use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, in_words};
 use serde_json::Value;
@@ -66,11 +69,6 @@ const BASE: &str = "/run/labyrinth-rescue";
 pub const ROOT: &str = "/run/labyrinth-rescue/root";
 /// GPT's type of an EFI system partition, as lsblk writes it
 const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
-/// systemd-boot's program in the installed system, which bootctl copies onto the EFI partition
-const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
-/// Its copy signed with the system's Secure Boot keys (`sbctl sign -s -o`, when the installer set Secure Boot up), which bootctl
-/// copies instead whenever it is there (bootctl(1), "SIGNED .EFI FILES")
-const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
 /// The file the firmware's boot entry starts (the installer's): the same path on every EFI partition, so only an entry that
 /// also names this EFI partition counts
 const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
@@ -289,6 +287,10 @@ fn inside(a: &[&str]) -> Vec<String> {
     c
 }
 
+/// How it is with the boot loader at the end of a repair.
+const WRITTEN: &str = "The boot loader is written again";
+const ONE_FROM_BEFORE: &str = "systemd-boot on the EFI partition is the one that was there";
+
 /// GRUB written again inside the system mounted at ROOT, as the installer wrote it: its own copy, the firmware's fallback copy
 /// (`fallback`), then the menu.
 pub fn grub_commands(fallback: bool) -> Vec<Vec<String>> {
@@ -333,6 +335,8 @@ fn listed(root: &str, version: &str) -> bool {
 /// One step of systemd-boot's repair, in the system mounted at ROOT (its paths as the system sees them).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
+    /// what bootctl copies of systemd-boot looked at, and signed again where it has to be (`programs::loader`)
+    Program,
     /// a program run inside it (arch-chroot)
     Run(Vec<String>),
     /// a file copied whole (from, to)
@@ -358,6 +362,9 @@ impl Step {
     /// The step as the session shows it.
     pub fn shown(&self) -> String {
         match self {
+            Step::Program => {
+                "look whether systemd-boot's program is whole, and signed when there are Secure Boot keys (else sign it)".into()
+            }
             Step::Run(c) => shown(c),
             Step::Copy(from, to) => format!("copy {from} to {to}"),
             Step::Write(p, text) => format!("write {p}: {}", text.trim_end()),
@@ -379,6 +386,11 @@ impl Step {
             _ => None,
         }
     }
+
+    /// Whether it puts systemd-boot's program onto the EFI partition, or looks whether it is there.
+    fn is_of_the_program(&self) -> bool {
+        matches!(self, Step::Copy(..) | Step::Same(..)) || self.program() == Some("bootctl")
+    }
 }
 
 /// What systemd-boot's repair of the system mounted at ROOT does, read from it before anything runs (`steps`).
@@ -389,7 +401,7 @@ pub struct SdBoot {
     /// what else the EFI partition holds (another system's folders under EFI): systemd-boot's program is then copied, not
     /// installed with bootctl
     pub others: Vec<String>,
-    /// the system has systemd-boot's signed copy
+    /// the system has systemd-boot's signed copy, or keys to sign it with (`Step::Program`)
     pub signed: bool,
     /// loader/entries.srel is missing on the EFI partition
     pub srel: bool,
@@ -407,9 +419,9 @@ impl SdBoot {
     /// What bootctl copies onto the EFI partition: the signed copy when there is one.
     fn source(&self) -> &'static str {
         if self.signed {
-            PROGRAM_SIGNED
+            boot::PROGRAM_SIGNED
         } else {
-            PROGRAM
+            boot::PROGRAM
         }
     }
 
@@ -417,7 +429,7 @@ impl SdBoot {
     pub fn steps(&self) -> Vec<Step> {
         let esp = &self.esp;
         let on_esp = format!("{esp}{}", boot::LOADER);
-        let mut s = vec![];
+        let mut s = vec![Step::Program];
         if self.others.is_empty() {
             let (esp_path, boot_path) = (format!("--esp-path={esp}"), format!("--boot-path={}", boot::BOOT));
             let mut a = vec!["bootctl", "install", &esp_path];
@@ -523,6 +535,8 @@ pub trait Sys {
     fn same(&self, a: &str, b: &str) -> bool;
     /// loader.conf of the system at ROOT written as the install leaves it (`boot::loader_conf`)
     fn loader_conf(&mut self, root: &str) -> Result<(), String>;
+    /// systemd-boot's program in the system at ROOT as bootctl may copy it (`programs::loader`): what was done; Err: it may not
+    fn program(&mut self, root: &str) -> Result<Vec<String>, String>;
     /// whether the system on the btrfs DEV is hibernated (`hibernation::look`)
     fn hibernated(&mut self, dev: &str) -> Looked;
     /// its image discarded (`hibernation::discard`)
@@ -977,17 +991,17 @@ impl Session<'_> {
             return Ok(());
         }
         let misses = self.sys.misses(ROOT);
-        self.ended(&misses, "GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.");
+        self.ended(&misses, "GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.", WRITTEN);
         Ok(())
     }
 
-    /// The end of a repair whose steps have all run: DONE, unless the system MISSES something all the same. mkinitcpio makes nothing for
-    /// a kernel that is only half there, and ends as if all were well.
-    fn ended(&mut self, misses: &[String], done: &str) {
+    /// The end of a repair whose steps have all run: DONE, unless the system MISSES something all the same; then LOADER says how it is with
+    /// the boot loader. mkinitcpio makes nothing for a kernel that is only half there, and ends as if all were well.
+    fn ended(&mut self, misses: &[String], done: &str, loader: &str) {
         if misses.is_empty() {
             return self.say(done);
         }
-        self.say("The boot loader is written again, but the system still misses something that it starts with:");
+        self.say(&format!("{loader}, but the system still misses something that it starts with:"));
         for miss in misses {
             self.say(&format!("    {miss}"));
         }
@@ -1016,17 +1030,19 @@ impl Session<'_> {
         let e = esp.dir.clone();
         let entry = self.firmware_entry(esp);
         let at = |p: &str| format!("{ROOT}{p}");
+        // (one without content is none: `keys::there`)
+        let keys = !self.sys.read_file(&at(&format!("{}/db/db.key", sbctl::KEYS))).is_empty();
         let r = SdBoot {
             esp: e.clone(),
             others: self.others(&e, &boot::FOLDERS),
-            signed: self.sys.exists(&at(PROGRAM_SIGNED)),
+            signed: keys || self.sys.exists(&at(boot::PROGRAM_SIGNED)),
             srel: !self.sys.exists(&at(&format!("{e}/loader/entries.srel"))),
             conf: self
                 .sys
                 .read_file(&at(&format!("{e}/loader/loader.conf")))
                 .split('\n')
                 .all(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\0').is_empty()),
-            keys: self.sys.is_dir(&at(sbctl::KEYS)),
+            keys,
             entry: entry.clone().ok(),
             unlisted: self.sys.kernels(ROOT).into_iter().filter(|k| !k.listed).map(|k| k.version).collect(),
         };
@@ -1044,7 +1060,9 @@ impl Session<'_> {
             ));
         }
         if r.keys {
-            self.say("The system has sbctl's Secure Boot keys (/var/lib/sbctl/keys): labyrinth-boot-keeper signs each image that it makes, the system's own and the older versions', and sbctl signs what is in its list again, all with the system's own keys.");
+            self.say(
+                "The system has Secure Boot keys (/var/lib/sbctl/keys): what the computer starts is signed with them, inside the system.",
+            );
         }
         if let Err(why) = entry {
             self.say(&format!("{why}."));
@@ -1052,10 +1070,19 @@ impl Session<'_> {
         if !self.yes("Run them?")? {
             return Ok(());
         }
-        let (mut unsigned, mut older, mut no_entry, mut failed) = (false, false, false, None);
+        let (mut unsigned, mut older, mut no_entry) = (false, false, false);
+        // (why the program on the EFI partition was left as it is, and why mkinitcpio failed)
+        let (mut left, mut failed) = (None, None);
         for s in &steps {
+            if left.is_some() && s.is_of_the_program() {
+                continue;
+            }
             let Err(why) = self.step(s)? else { continue };
             match s.program() {
+                _ if *s == Step::Program => {
+                    self.say(&format!("  systemd-boot on the EFI partition stays as it is ({why}); going on"));
+                    left = Some(why);
+                }
                 Some("sbctl") => {
                     self.say(&format!("  sbctl could not sign every file in its list ({why}); going on"));
                     unsigned = true;
@@ -1090,8 +1117,18 @@ impl Session<'_> {
             misses.push("the boot menu has no start-up image of an installed kernel".into());
         }
         let images = format!("the start-up images of {}", in_words(&menu.iter().map(|k| k.base.as_str()).collect::<Vec<_>>()));
-        let done = if let Some(why) = &failed {
-            format!("systemd-boot is on the EFI partition and {images} are in its menu, but mkinitcpio ended with an error ({why}): what it said stands above, and an image may be the one from before.")
+        let done = if left.is_some() || failed.is_some() {
+            let program = if left.is_some() { ONE_FROM_BEFORE } else { "systemd-boot is on the EFI partition" };
+            let mut done = format!("{program}, and {images} are {}in its menu.", if failed.is_none() { "built again and " } else { "" });
+            if let Some(why) = &failed {
+                done += &format!(
+                    " But mkinitcpio ended with an error ({why}): what it said stands above, and an image may be the one from before."
+                );
+            }
+            if left.as_ref().is_some_and(|why: &String| why.contains(" is damaged")) {
+                done += " When the computer does not start with it, install its package again in the shell step (`pacman -S systemd`), and repair the boot loader once more.";
+            }
+            done
         } else if unsigned {
             format!("systemd-boot is on the EFI partition and {images} are built again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.")
         } else if menu.iter().any(|k| k.cut) {
@@ -1099,7 +1136,7 @@ impl Session<'_> {
         } else {
             format!("systemd-boot is repaired: its program is on the EFI partition, and {images} are built again and in its menu.")
         };
-        self.ended(&misses, &done);
+        self.ended(&misses, &done, if left.is_some() { ONE_FROM_BEFORE } else { WRITTEN });
         for file in menu.iter().filter(|k| k.cut).filter_map(|k| k.uki.as_ref()) {
             self.say(&format!("{file} is cut short: it does not start, and it must not be signed. The shell step can run `mkinitcpio -P`, which makes it again."));
         }
@@ -1124,6 +1161,7 @@ impl Session<'_> {
         }
         let at = |p: &str| format!("{ROOT}{p}");
         let done = match s {
+            Step::Program => self.sys.program(ROOT).map(|said| said.iter().for_each(|line| self.say(&format!("    {line}")))),
             Step::Run(c) if s.program() == Some("sbctl") => self.sign(c)?,
             Step::Run(c) => match self.exec(c)? {
                 0 => Ok(()),
@@ -1485,6 +1523,15 @@ impl Sys for Real {
         self.write(&path, text.as_bytes())
     }
 
+    fn program(&mut self, root: &str) -> Result<Vec<String>, String> {
+        let (work, sign) = (format!("{root}.boot"), |input: &str, out: &str| boot::sign_inside(root, input, out));
+        let keys = keys::there(&boot::at(root, keys::DIR));
+        // (inside the system there is no run0)
+        let here = |s: String| s.replace(&format!("`{} ", sh::AS_ROOT), "`");
+        let looked = programs::loader(root, keys.then_some((&work, &sign)));
+        looked.map(|said| said.into_iter().map(here).collect()).map_err(here)
+    }
+
     fn hibernated(&mut self, dev: &str) -> Looked {
         hibernation::look(dev)
     }
@@ -1575,6 +1622,8 @@ mod tests {
         discard_fails: bool,
         /// files that are not the same as the one they are compared with
         differ: Vec<String>,
+        /// what the system has of systemd-boot may not be copied
+        program: Option<&'static str>,
         /// devices that are mounted already
         mounted: Vec<String>,
         /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
@@ -1766,6 +1815,12 @@ mod tests {
         fn loader_conf(&mut self, root: &str) -> Result<(), String> {
             let esp = boot::esp_in(&self.read_file(&format!("{root}/etc/fstab")));
             self.write(&format!("{root}{esp}/loader/loader.conf"), boot::loader_conf("labyrinth").as_bytes())
+        }
+
+        fn program(&mut self, root: &str) -> Result<Vec<String>, String> {
+            assert_eq!(root, ROOT);
+            self.log.push(PROGRAM.into());
+            self.program.map_or_else(|| Ok(vec!["signed systemd-boot".into()]), |why| Err(why.into()))
         }
 
         fn hibernated(&mut self, dev: &str) -> Looked {
@@ -2068,6 +2123,7 @@ mod tests {
                 "  On systemd-boot:".to_string(),
                 "    mount /dev/vda1 /run/labyrinth-rescue/root/boot".into(),
                 "    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)".into(),
+                "    look whether systemd-boot's program is whole, and signed when there are Secure Boot keys (else sign it)".into(),
                 inside("bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no"),
                 "    (only when the EFI partition holds no other system; else systemd-boot's program is copied there as bootctl copies it, with loader/entries.srel when it is missing)".into(),
                 "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi".into(),
@@ -2124,6 +2180,9 @@ mod tests {
 
     const BOOT_MNT: &str = "run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/boot";
     const UMNT_BOOT: &str = "run: umount -R /run/labyrinth-rescue/root/boot";
+    const PROGRAM: &str = "look at systemd-boot's program";
+    /// The system has Secure Boot keys.
+    const KEY: &str = "/var/lib/sbctl/keys/db/db.key";
     const BOOTCTL: &str = "run: arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no";
     const MKINITCPIO: &str = "run: arch-chroot /run/labyrinth-rescue/root mkinitcpio -P";
     const KEEPER: &str = "run: arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper sync";
@@ -2166,8 +2225,7 @@ mod tests {
     fn systemd_boot_repaired_on_its_own_efi_partition() {
         let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
         f.files.retain(|(p, _)| !p.ends_with("/loader/loader.conf") && !p.ends_with("/vmlinuz-linux-cachyos-lts"));
-        f.files.push((format!("{ROOT}{PROGRAM_SIGNED}"), String::new()));
-        f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
+        f.files.push((format!("{ROOT}{KEY}"), "a key".into()));
         f.names.push((format!("{ROOT}/boot/EFI"), v(&["BOOT", "systemd", "Linux"])));
         f.efibootmgr = listed("6a7b8c9d-01");
         assert_eq!(go(&mut f, &[]), 0);
@@ -2177,7 +2235,7 @@ mod tests {
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
                 &DIRS,
-                &[MNT, CHECK, BOOT_MNT, EFIBOOTMGR, BOOTCTL, ENTRY],
+                &[MNT, CHECK, BOOT_MNT, EFIBOOTMGR, PROGRAM, BOOTCTL, ENTRY],
                 &["write /run/labyrinth-rescue/root/boot/loader/loader.conf", PRESET],
                 &["copy /run/labyrinth-rescue/root/usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz /run/labyrinth-rescue/root/boot/vmlinuz-linux-cachyos-lts"],
                 &[MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT],
@@ -2190,7 +2248,10 @@ mod tests {
             "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
             "  doing: write /boot/loader/loader.conf as the install leaves it",
             "  doing: copy /usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz to /boot/vmlinuz-linux-cachyos-lts",
-            "sbctl signs what is in its list again, all with the system's own keys",
+            "The system has Secure Boot keys (/var/lib/sbctl/keys): what the computer starts is signed with them, inside the system.",
+            "    look whether systemd-boot's program is whole, and signed",
+            "  doing: look whether systemd-boot's program is whole, and signed",
+            "    signed systemd-boot",
             "systemd-boot is repaired: its program is on the EFI partition, and the start-up images of linux-cachyos and linux-cachyos-lts are built again and in its menu.",
         ] {
             assert!(f.said(l), "{l} in {:#?}", f.out);
@@ -2254,7 +2315,7 @@ mod tests {
                     CHECK,
                     &format!("run: mount -t vfat -o umask=0077 /dev/vda1 {r}/efi")
                 ],
-                &[&format!("copy {r}/usr/lib/systemd/boot/efi/systemd-bootx64.efi {r}/efi/EFI/systemd/systemd-bootx64.efi")],
+                &[PROGRAM, &format!("copy {r}/usr/lib/systemd/boot/efi/systemd-bootx64.efi {r}/efi/EFI/systemd/systemd-bootx64.efi")],
                 &[&format!("write {r}/efi/loader/entries.srel"), PRESET, MKINITCPIO, KEEPER],
                 &[&format!("run: umount -R {r}/efi"), UMNT_BOOT, UMNT],
                 &RMDIRS,
@@ -2262,12 +2323,26 @@ mod tests {
         );
         assert!(f.said("the EFI partition also holds Microsoft, and bootctl would also replace the firmware's fallback copy"));
         assert!(f.said("The firmware already has a boot entry that starts systemd-boot from /dev/vda1: it is left as it is."));
-        assert!(f.said("systemd-boot is repaired") && !f.said("Secure Boot keys"));
+        assert!(f.said("systemd-boot is repaired") && !f.said("The system has Secure Boot keys"));
         assert_eq!(f.read_file(&format!("{r}/efi/loader/entries.srel")), "type1\n");
     }
 
     /// A rollback cut short (or whose putting back failed) leaves the newer kernel's copy in /boot over the system's older
     /// modules: it is written again from the system's own kernel before mkinitcpio reads its version from it.
+    /// bootctl takes the signed copy wherever there is one, so what comes onto the EFI partition is compared with that.
+    #[test]
+    fn a_signed_copy_counts_without_the_keys_to_it() {
+        for signed in [false, true] {
+            let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
+            f.efibootmgr = listed("0a0b0c0d-01");
+            if signed {
+                f.files.push((format!("{ROOT}{}", boot::PROGRAM_SIGNED), String::new()));
+            }
+            assert_eq!(go(&mut f, &[]), 0);
+            assert_eq!(f.said(&format!("is a copy of {}", boot::PROGRAM_SIGNED)), signed, "{:#?}", f.out);
+        }
+    }
+
     #[test]
     fn a_kernel_copy_of_another_kernel_is_written_again() {
         let mut f = sd(&[luks(false), luks(true)], &["yes", "yes", "yes", "no", "no", "no"], FSTAB_SD);
@@ -2499,6 +2574,7 @@ mod tests {
         assert_eq!(
             steps(&r),
             [
+                "look whether systemd-boot's program is whole, and signed when there are Secure Boot keys (else sign it)",
                 "arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no",
                 "check that /efi/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi",
                 "arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper preset",
@@ -2521,9 +2597,10 @@ mod tests {
         assert_eq!(
             r.steps(),
             [
-                Step::Copy(PROGRAM_SIGNED.into(), "/boot/EFI/systemd/systemd-bootx64.efi".into()),
+                Step::Program,
+                Step::Copy(boot::PROGRAM_SIGNED.into(), "/boot/EFI/systemd/systemd-bootx64.efi".into()),
                 Step::Write("/boot/loader/entries.srel".into(), "type1\n".into()),
-                Step::Same("/boot/EFI/systemd/systemd-bootx64.efi".into(), PROGRAM_SIGNED.into()),
+                Step::Same("/boot/EFI/systemd/systemd-bootx64.efi".into(), boot::PROGRAM_SIGNED.into()),
                 // as soon as the program it names is in place, so no later failure keeps it from being written
                 Step::Run(inside(&["efibootmgr", "-q", "-c", "-d", "/dev/nvme0n1", "-p", "1", "-w", "-L", "Labyrinth", "-l", ENTRY_FILE])),
                 Step::LoaderConf("/boot/loader/loader.conf".into()),
@@ -2563,7 +2640,7 @@ mod tests {
     fn systemd_boot_s_failures() {
         let go_sd = |fail: Option<(&str, i32)>, edit: &dyn Fn(&mut Fake)| {
             let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
-            f.dirs.push(format!("{ROOT}/var/lib/sbctl/keys"));
+            f.files.push((format!("{ROOT}{KEY}"), "a key".into()));
             if let Some((c, code)) = fail {
                 f.fail.push((c.to_string(), code));
             }
@@ -2591,9 +2668,32 @@ mod tests {
         let f = go_sd(None, &|f| f.differ.push(format!("{ROOT}/boot/EFI/systemd/systemd-bootx64.efi")));
         assert_eq!(after(&f, BOOTCTL), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
         assert!(f.said(
-            "that failed (/boot/EFI/systemd/systemd-bootx64.efi is missing, or is not a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi)"
+            "that failed (/boot/EFI/systemd/systemd-bootx64.efi is missing, or is not a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed)"
         ));
         assert!(!f.said("systemd-boot is repaired"));
+
+        // what the system has of it would start nothing: the one on the EFI partition stays, and the rest is done
+        for others in [&["BOOT", "systemd", "Linux"][..], &["Microsoft", "systemd"]] {
+            let f = go_sd(None, &|f| {
+                f.program = Some("systemd-boot is damaged");
+                f.differ.push(format!("{ROOT}/boot/EFI/systemd/systemd-bootx64.efi"));
+                f.names.push((format!("{ROOT}/boot/EFI"), v(others)));
+            });
+            assert_eq!(after(&f, PROGRAM), [ENTRY, PRESET, MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+            assert!(f.said("  systemd-boot on the EFI partition stays as it is (systemd-boot is damaged); going on"));
+            let end = "systemd-boot on the EFI partition is the one that was there, and the start-up images of linux-cachyos and \
+                       linux-cachyos-lts are built again and in its menu. When the computer does not start with it, install its package";
+            assert!(f.said(end) && f.said("(`pacman -S systemd`)") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
+        }
+        // the package helps only where the program is damaged; and mkinitcpio can fail as well
+        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| f.program = Some("systemd-boot is not signed with the Secure Boot keys"));
+        assert_eq!(after(&f, MKINITCPIO)[..2], [SIGN, KEEPER]);
+        let end = "systemd-boot on the EFI partition is the one that was there, and the start-up images of linux-cachyos and \
+                   linux-cachyos-lts are in its menu. But mkinitcpio ended with an error (exit code 1): what it said stands above";
+        assert!(f.said(end) && !f.said("pacman -S systemd") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
+        let f = go_sd(None, &|f| (f.program, f.misses) = (Some("systemd-boot is damaged"), v(&["no modules"])));
+        assert!(f.said("systemd-boot on the EFI partition is the one that was there, but the system still misses something"));
+        assert!(!f.said("The boot loader is written again"), "{:#?}", f.out);
 
         // systemd-boot's program is new: it is signed all the same
         let (mine, by_hand) = ("/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi", "is not signed, and nothing here signs it");
@@ -2601,7 +2701,7 @@ mod tests {
             let f = go_sd(Some((&MKINITCPIO[5..], code)), &|f| f.kernels[1].unsigned = theirs);
             assert_eq!(after(&f, MKINITCPIO), [SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
             assert_eq!(f.said("  mkinitcpio ended with an error (exit code 1); going on"), code == 1);
-            assert_eq!(f.said("in its menu, but mkinitcpio ended with an error (exit code 1): what it said stands above"), code == 1);
+            assert_eq!(f.said("in its menu. But mkinitcpio ended with an error (exit code 1): what it said stands above"), code == 1);
             assert_eq!(f.said("systemd-boot is repaired"), code == 0, "{:#?}", f.out);
             // (with Secure Boot off an image of somebody's own preset starts as it is)
             assert_eq!(f.said(&format!("{mine} {by_hand}")) && f.said(&format!("`sbctl sign {mine}`")), theirs);
@@ -2626,7 +2726,7 @@ mod tests {
             );
             assert!(!f.said("sbctl remove-file"), "none of them is gone: {:#?}", f.out);
             // (what mkinitcpio said weighs more than what is not signed)
-            assert_eq!(f.said("in its menu, but mkinitcpio ended with an error (exit code 1)"), code == 1, "{:#?}", f.out);
+            assert_eq!(f.said("in its menu. But mkinitcpio ended with an error (exit code 1)"), code == 1, "{:#?}", f.out);
             assert!(f.said(&format!("{mine}{cut}")) && !f.said(by_hand) && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
         }
         // (and when it is in nobody's list)
@@ -2659,17 +2759,39 @@ mod tests {
 
         // the older layout (keys in /usr/share/secureboot/keys) was not set up by the installer: nothing signed
         let f = go_sd(None, &|f| {
-            f.dirs.clear();
+            f.files.retain(|(p, _)| !p.ends_with(KEY));
             f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
         });
         assert!(f.acts().contains(&MKINITCPIO) && !f.acts().contains(&SIGN));
+        // a key without content is none
+        let f = go_sd(None, &|f| f.files.iter_mut().filter(|(p, _)| p.ends_with(KEY)).for_each(|(_, key)| key.clear()));
+        assert!(f.acts().contains(&MKINITCPIO) && !f.acts().contains(&SIGN));
 
-        // without the keys nothing is said of signing
+        // without the keys nothing is said of a missing signature
         let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| {
-            f.dirs.clear();
+            f.files.retain(|(p, _)| !p.ends_with(KEY));
             f.kernels[1].unsigned = true;
         });
-        assert!(f.said("  mkinitcpio ended with an error (exit code 1); going on") && !f.said("signed"), "{:#?}", f.out);
+        assert!(f.said("  mkinitcpio ended with an error (exit code 1); going on"), "{:#?}", f.out);
+        assert!(!f.said(by_hand) && !f.said("did not sign"), "{:#?}", f.out);
+    }
+
+    /// The look at what the system has of systemd-boot is made with its keys, and what it says can be typed inside the system.
+    #[test]
+    fn the_look_at_systemd_boot_has_the_system_s_keys() {
+        let t = crate::testutil::TempDir::new();
+        let root = t.p("root");
+        fs::create_dir_all(&root).unwrap();
+        assert!(Real.program(&root).unwrap_err().contains(" is damaged: `pacman -S systemd` brings it again"));
+        // with Secure Boot on, and keys that the firmware does not have, nothing is signed again
+        for (path, data) in [(boot::SECURE_BOOT, &[6, 0, 0, 0, 1][..]), (sbctl::FIRMWARE_DB, b"another one")] {
+            Real.write(&boot::at(&root, path), data).unwrap();
+        }
+        sbctl::tests::keys(&root, b"this one");
+        for (key, asks) in [("", false), ("a key", true)] {
+            Real.write(&boot::at(&root, KEY), key.as_bytes()).unwrap();
+            assert_eq!(Real.program(&root).unwrap_err() == sbctl::NOT_ENROLLED, asks, "{key:?}");
+        }
     }
 
     /// The boot partitions as the system's /etc/fstab names them: a boot partition must be there beside an EFI partition at
@@ -2757,7 +2879,13 @@ mod tests {
         assert_eq!(go(&mut f, &[]), 130);
         assert_eq!(
             f.acts(),
-            seq(&[&[OPEN, LIST], &DIRS, &[MNT, CHECK, BOOT_MNT, BOOTCTL, ENTRY, PRESET, MKINITCPIO, UMNT_BOOT, UMNT], &RMDIRS, &[CLOSE]])
+            seq(&[
+                &[OPEN, LIST],
+                &DIRS,
+                &[MNT, CHECK, BOOT_MNT, PROGRAM, BOOTCTL, ENTRY, PRESET, MKINITCPIO, UMNT_BOOT, UMNT],
+                &RMDIRS,
+                &[CLOSE]
+            ])
         );
     }
 

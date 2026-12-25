@@ -62,6 +62,7 @@ impl Session {
             .env("XDG_RUNTIME_DIR", self.d.p("run"))
             .env("LABYRINTH_FIRST_COMPONENTS", self.d.p("list.json"))
             .env("LABYRINTH_FIRST_COMPONENTS_SETTLE", "0")
+            .env("LABYRINTH_FIRST_COMPONENTS_REPLACED", self.d.p("replaced"))
             .env("LABYRINTH_COMPONENTS", self.d.p("components.json"))
             .env("AGORA_SUDO", self.d.p("no-password-box"));
         c
@@ -122,6 +123,16 @@ fn it_says_what_is_coming_asks_once_and_says_when_it_is_done() {
     // the next sign-in: nothing
     write(&s.d.p("state"), "inactive\n");
     assert_eq!(s.run(), (0, vec![]));
+}
+
+#[test]
+fn a_restart_is_asked_for_when_the_update_replaced_the_running_kernel() {
+    let s = Session::new(ALPHA);
+    write(&s.d.p("replaced"), "7.0.0-1-made-up\n");
+    let (rc, said) = s.run();
+    assert_eq!((rc, said.len()), (0, 4), "{said:?}");
+    assert!(said[2].starts_with("SAID Installed: Alpha is ready."), "{said:?}");
+    assert_eq!(said[3], "SAID Please restart the computer when it suits you: The update brought a new kernel.");
 }
 
 /// An update left something unfinished: the next one would not repair that, and its snapshot would be one of the damaged system.

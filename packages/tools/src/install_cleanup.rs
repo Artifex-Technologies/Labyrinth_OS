@@ -14,6 +14,7 @@
 //! Not 1:1: an error (a file that cannot be removed or written) is said in this program's words on standard error, where the
 //! script let rm, install or bash say it; the exit code is 1 in both.
 
+use crate::sbctl::keys;
 use crate::{boot, sh};
 use std::fs;
 use std::io;
@@ -231,6 +232,13 @@ fn run(r: &str) -> Res {
     // the LTS kernel is the way back when a new kernel or NVIDIA module breaks the boot
     if !installed.iter().any(|k| k == "linux-cachyos-lts") {
         say("WARNING: linux-cachyos-lts is not installed; there is no fallback kernel");
+    }
+
+    // the installer makes the Secure Boot keys after this. Never against a mock root
+    if r.is_empty() {
+        if let Some(why) = keys::at_install(&keys::Real, r) {
+            say(&format!("WARNING: {why}"));
+        }
     }
 
     // 5. the drivers and device tools this computer needs, and no others, now that the presets are written and before the

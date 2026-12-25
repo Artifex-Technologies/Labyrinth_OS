@@ -3,12 +3,14 @@ use crate::boot::fat::tests::Fat;
 use crate::boot::pe::tests::{section, sections};
 use crate::boot::MORE;
 use crate::hibernation::Place;
+use crate::sbctl::tests::keys;
 use crate::testutil::{efi_variable, TempDir};
 use std::cell::RefCell;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
 mod images;
+mod programs;
 
 fn put(root: &str, rel: &str, text: &[u8]) {
     let p = at(root, rel);
@@ -86,6 +88,20 @@ fn keeper<'a>(
     // (it lives as long as the test's process: a keeper only borrows it)
     let disk = Box::leak(Box::new(Fat::new()));
     Keeper { root: root.to_string(), sign, subvolumes, free, disk, settle: Duration::ZERO, game: &|| false, said: vec![] }
+}
+
+const OURS: &[u8] = b"the certificate of this system";
+const THEIRS: &[u8] = b"the certificate of somebody else";
+
+/// What sbctl does with the keys that the system at ROOT has: it signs what it is given, whole or not.
+fn sbctl(root: &str) -> impl Fn(&str, &str) -> Result<(), String> {
+    let certificate = crate::sbctl::certificate(root).expect("the system has keys");
+    move |from, to| {
+        assert!(!from.contains("/boot/"), "{from} is read to be signed");
+        let mut b = fs::read(from).map_err(|e| e.to_string())?;
+        crate::boot::pe::tests::sign_with(&mut b, &certificate);
+        fs::write(to, b).map_err(|e| e.to_string())
+    }
 }
 
 fn plenty(_: &str) -> Option<u64> {
@@ -513,11 +529,8 @@ fn what_the_file_check_saved_goes_once_the_system_s_images_are_whole() {
     // (an archive is filled up with zeros behind its end)
     let end = start.windows(7).position(|w| w == b"TRAILER").unwrap();
     let (whole, endless) = (image(&start), image(&start[..end]));
-    let sign = |i: &str, o: &str| -> Result<(), String> {
-        let mut b = fs::read(i).map_err(|e| e.to_string())?;
-        crate::boot::pe::tests::sign(&mut b);
-        fs::write(o, b).map_err(|e| e.to_string())
-    };
+    keys(&root, OURS);
+    let sign = sbctl(&root);
     let runs = |sign: Option<boot::Signer>| {
         put(&root, "/boot/FSCK0000.REC", b"piece");
         let mut k = keeper(&root, sign, &plenty, &none);
@@ -560,10 +573,12 @@ fn what_the_file_check_saved_goes_once_the_system_s_images_are_whole() {
     put(&root, MEMTEST_ENTRY, b"title Memory test\nefi /memtest86+/memtest86x64.efi\n");
     let why = "removed /boot/FSCK0000.REC (5 bytes): pieces of files that the file check has saved after a power cut";
     assert_eq!(run(), (false, vec![why.to_string()]));
-    let mut signed = whole.clone();
-    crate::boot::pe::tests::sign(&mut signed);
-    put(&root, main, &signed);
-    assert_eq!(runs(Some(&sign)), (false, vec![why.to_string()]));
+    for (certificate, stays) in [(THEIRS, true), (OURS, false)] {
+        let mut signed = whole.clone();
+        crate::boot::pe::tests::sign_with(&mut signed, certificate);
+        put(&root, main, &signed);
+        assert_eq!(runs(Some(&sign)), (stays, if stays { vec![] } else { vec![why.to_string()] }));
+    }
 }
 
 #[test]
@@ -686,6 +701,8 @@ fn signed_with_the_keys_or_not_at_all() {
     assert!(!boot::pe::signed(&fs::read(&file).unwrap()));
     // the keys came later: each image built again, signed, in its place; the entries as they were
     let (work, boot) = (at(&root, WORK), at(&root, "/boot"));
+    keys(&root, OURS);
+    let ours = sbctl(&root);
     let sign = |i: &str, o: &str| -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         assert!([i, o].iter().all(|p| p.starts_with(&work)), "no unsigned image on /boot: {i} {o}");
@@ -693,9 +710,7 @@ fn signed_with_the_keys_or_not_at_all() {
             (fs::metadata(&work).unwrap().permissions().mode() & 0o777, tree(&boot).iter().any(|f| f.contains("unsigned"))),
             (0o700, false)
         );
-        let mut b = fs::read(i).map_err(|e| e.to_string())?;
-        crate::boot::pe::tests::sign(&mut b);
-        fs::write(o, b).map_err(|e| e.to_string())
+        ours(i, o)
     };
     // (a run that was cut short left something where they are made)
     for f in ["unsigned.efi", "signed.efi"] {
@@ -722,10 +737,16 @@ fn signed_with_the_keys_or_not_at_all() {
         (unsigned.clone(), false),
         "no file left beside them, or where they were signed"
     );
-    // signed ones stay as they are
+    // signed ones stay as they are, as long as the keys are the same
     let mut k = keeper(&root, Some(&sign), &plenty, &none);
     k.sync();
     assert_eq!(k.said, Vec::<String>::new());
+    keys(&root, b"the certificate of new keys");
+    let new = sbctl(&root);
+    let mut k = keeper(&root, Some(&new), &plenty, &none);
+    k.sync();
+    assert_eq!((entries(&root), k.said.iter().filter(|l| l.ends_with("written, signed")).count()), (unsigned.clone(), 2));
+    assert!(boot::pe::signed_with(&file, b"the certificate of new keys"));
     // where they are made there is no place for them
     fs::remove_file(&file).unwrap();
     fs::remove_dir_all(at(&root, "/var/cache")).unwrap();
@@ -767,11 +788,8 @@ fn an_older_version_starts_with_this_system_s_stub() {
     let t = TempDir::new();
     let root = system(&t, &[(3, "pre", "pacman -Syu")]);
     fs::remove_file(at(&root, "/.snapshots/3/snapshot/usr/lib/initcpio/labyrinth/linuxx64.efi.stub")).unwrap();
-    let sign = |i: &str, o: &str| -> Result<(), String> {
-        let mut b = fs::read(i).map_err(|e| e.to_string())?;
-        crate::boot::pe::tests::sign(&mut b);
-        fs::write(o, b).map_err(|e| e.to_string())
-    };
+    keys(&root, OURS);
+    let sign = sbctl(&root);
     keeper(&root, Some(&sign), &plenty, &none).sync();
     let (made, file) = (entries(&root), at(&root, "/boot/snapshots/3-linux-cachyos.efi"));
     assert!(made.iter().any(|e| e.contains("snapshot-3-linux-cachyos.conf")), "{made:?}");
@@ -787,6 +805,27 @@ fn an_older_version_starts_with_this_system_s_stub() {
     assert_eq!(entries(&root), made);
 }
 
+/// One from before Secure Boot was set up is made again with the keys. While nothing here can sign so that the firmware takes it, it stays,
+/// and nobody is told the same at every run.
+#[test]
+fn an_older_version_without_a_signature_stays_until_it_can_have_one() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    keeper(&root, None, &plenty, &none).sync();
+    let (made, file) = (tree(&at(&root, "/boot")), at(&root, "/boot/snapshots/3-linux-cachyos.efi"));
+    let unsigned = fs::read(&file).unwrap();
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+    for (firmware, signed) in [(THEIRS, false), (OURS, true)] {
+        put(&root, crate::sbctl::FIRMWARE_DB, &[&[7, 0, 0, 0][..], firmware].concat());
+        let mut k = keeper(&root, Some(&sign), &plenty, &none);
+        k.sync();
+        assert_eq!((k.said.is_empty(), fs::read(&file).unwrap() == unsigned), (!signed, !signed), "{:?}", k.said);
+        assert_eq!((boot::pe::signed_with(&file, OURS), tree(&at(&root, "/boot")) == made), (signed, true));
+    }
+}
+
 #[test]
 fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     let t = TempDir::new();
@@ -795,11 +834,8 @@ fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
     // the system's own UKI is the larger one: the room kept is its size
     put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi", &[1; 10_000]);
     assert!(size < 10_000);
-    let sign = |i: &str, o: &str| -> Result<(), String> {
-        let mut b = fs::read(i).map_err(|e| e.to_string())?;
-        crate::boot::pe::tests::sign(&mut b);
-        fs::write(o, b).map_err(|e| e.to_string())
-    };
+    keys(&root, OURS);
+    let sign = sbctl(&root);
     for sign in [None, Some(&sign as boot::Signer)] {
         // one byte short of the image with its entry, and one more of the system's own, which may be a fifth larger
         let short = move |_: &str| Some(size + MORE + 11_999);

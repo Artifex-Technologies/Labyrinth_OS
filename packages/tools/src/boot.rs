@@ -53,6 +53,10 @@ pub const BOOT: &str = "/boot";
 pub const FRESH_INSTALL: &str = "Fresh Labyrinth OS install";
 /// systemd-boot's program on the EFI partition (what bootctl installs, and the firmware's boot entry starts).
 pub const LOADER: &str = "/EFI/systemd/systemd-bootx64.efi";
+/// The same in the system, as its package brings it
+pub const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+/// And signed: `bootctl` copies this one when it is there
+pub const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
 /// The kernel the menu starts by default: loader.conf's `default` names its UKI.
 pub const MAIN_KERNEL: &str = "linux-cachyos";
 /// What an earlier version of labyrinth-rollback kept of the files that it replaced on /boot, one folder per subvolume it set aside; the
@@ -806,19 +810,9 @@ impl Uki {
         Ok(format!("{:x}", out.sum.finalize()))
     }
 
-    /// Made and signed by SIGN in the folder WORK, which is made for it and is not on /boot: the signed file there. These programs
-    /// have no other unified image signed, so each was made a moment ago from files on the root. /boot is not encrypted, and what lies
-    /// there may be somebody else's.
+    /// Made and signed by SIGN in the folder WORK (`signed_in`): the signed file there.
     fn signed(&self, work: &str, sign: Signer) -> Result<String, String> {
-        let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
-        let _ = fs::remove_dir_all(work);
-        sh::mkdir_p_mode(work, 0o700).map_err(|e| format!("{work}: {e}"))?;
-        self.write(&unsigned).map_err(|e| format!("{unsigned}: {e}"))?;
-        sign(&unsigned, &signed)?;
-        if !(self.matches(&signed) && pe::signed_file(&signed)) {
-            return Err(format!("{signed} is not the signed image that was to be made"));
-        }
-        Ok(signed)
+        signed_in(work, sign, &|file| self.write(file), &|file| self.matches(file))
     }
 
     /// Whether the system at ROOT, whose kernel this is, starts with it: the kernel is a whole program, the command line names the
@@ -880,6 +874,30 @@ pub fn ukis_carry_cmdline(root: &str) -> Result<usize, String> {
     Ok(images.len())
 }
 
+/// What WRITE makes in the folder WORK, which is made for it and is not on /boot, signed there by SIGN: the signed file, which IS_IT knows.
+/// These programs have nothing else signed, so all of it was made a moment ago from files on the root. /boot is not encrypted, and what
+/// lies there may be somebody else's.
+fn signed_in(work: &str, sign: Signer, write: &dyn Fn(&str) -> Result<(), String>, is_it: &dyn Fn(&str) -> bool) -> Result<String, String> {
+    let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
+    let _ = fs::remove_dir_all(work);
+    sh::mkdir_p_mode(work, 0o700).map_err(|e| format!("{work}: {e}"))?;
+    write(&unsigned).map_err(|e| format!("{unsigned}: {e}"))?;
+    sign(&unsigned, &signed)?;
+    if !(is_it(&signed) && pe::signed_file(&signed)) {
+        return Err(format!("{signed} is not the signed image that was to be made"));
+    }
+    Ok(signed)
+}
+
+/// The EFI program with this content signed by SIGN in the folder WORK, which is gone again then.
+pub fn signed_program(program: &[u8], work: &str, sign: Signer) -> Result<Vec<u8>, String> {
+    let write = |file: &str| fs::write(file, program).map_err(|e| e.to_string());
+    let is_it = |file: &str| fs::read(file).is_ok_and(|signed| pe::same_or_signed(program, &signed));
+    let done = signed_in(work, sign, &write, &is_it).and_then(|signed| fs::read(&signed).map_err(|e| format!("{signed}: {e}")));
+    let _ = fs::remove_dir_all(work);
+    done
+}
+
 /// sbctl's command that signs INPUT into OUT: `-o`, and never `-s` (saved to sbctl's list), so a file that goes later never
 /// makes `sbctl sign-all` fail.
 pub fn sign_argv<'a>(input: &'a str, out: &'a str) -> [&'a str; 5] {
@@ -888,7 +906,14 @@ pub fn sign_argv<'a>(input: &'a str, out: &'a str) -> [&'a str; 5] {
 
 /// INPUT signed with sbctl's keys into OUT (which must not be there yet), by `sign_argv`.
 pub fn sign(input: &str, out: &str) -> Result<(), String> {
-    signed_by(&sign_argv(input, out), out)
+    signed_by(&sign_argv(input, out), out).and_then(|()| with_the_keys("", out))
+}
+
+/// Whether OUT is signed with the keys of the system at ROOT. sbctl's configuration can name others, and what is signed with those is
+/// taken for something that is not signed at each look.
+fn with_the_keys(root: &str, out: &str) -> Result<(), String> {
+    let why = format!("sbctl signs with other keys than those in {}", crate::sbctl::KEYS);
+    crate::sbctl::signed(root, out).then_some(()).ok_or(why)
 }
 
 /// `sign_argv` run inside the system at ROOT (arch-chroot, which shows this system's /run there): INPUT and OUT are in /run.
@@ -902,7 +927,7 @@ pub fn sign_inside_argv<'a>(root: &'a str, input: &'a str, out: &'a str) -> Resu
 /// `sign` inside the system at ROOT (`sign_inside_argv`): its own sbctl with its own keys, also when this program runs from the
 /// rescue stick, whose sbctl has none.
 pub fn sign_inside(root: &str, input: &str, out: &str) -> Result<(), String> {
-    signed_by(&sign_inside_argv(root, input, out)?, out)
+    signed_by(&sign_inside_argv(root, input, out)?, out).and_then(|()| with_the_keys(root, out))
 }
 
 /// ARGV, an sbctl signing that writes OUT, run: Err with sbctl's last words when it failed or OUT is not there.
@@ -1226,6 +1251,20 @@ pub(crate) mod tests {
         let t = TempDir::new();
         fs::create_dir_all(t.p("boot")).unwrap();
         assert!(lock(&t.p(""), &mut || panic!("nobody has it"), &|| false).unwrap().is_some());
+    }
+
+    #[test]
+    fn what_sbctl_signs_with_other_keys_is_not_signed() {
+        let t = TempDir::new();
+        let root = t.p("");
+        // (sbctl's own configuration can name other keys)
+        crate::sbctl::tests::keys(&root, b"the system's certificate");
+        for (certificate, good) in [(&b"the system's certificate"[..], true), (b"another one", false)] {
+            let (file, mut signed) = (t.p("signed.efi"), pe::tests::stub());
+            pe::tests::sign_with(&mut signed, certificate);
+            fs::write(&file, signed).unwrap();
+            assert_eq!(with_the_keys(&root, &file).is_ok(), good);
+        }
     }
 
     #[test]

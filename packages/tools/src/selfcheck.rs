@@ -10,10 +10,11 @@
 //! Not 1:1 otherwise: a tool's output that is not UTF-8 has its bad bytes replaced (the script stopped); kernel module folders whose names
 //! are not UTF-8 have their bad bytes replaced; JSON with NaN, Infinity or a lone surrogate counts as not JSON.
 
-use crate::boot::at;
+use crate::boot::{self, at, Loader};
 use crate::kernel_modules;
 use crate::py::{self, Crash, Value, R};
 use crate::pycompat::decimal;
+use crate::sbctl::{self, keys};
 use crate::sh;
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
@@ -252,6 +253,36 @@ fn kernel(root: &str, rel: &str) -> R<(Status, &'static str, String)> {
     })
 }
 
+/// The check of the Secure Boot keys of the system at ROOT; None: it never had any. (GRUB's own files are on /boot, and the installer has
+/// sbctl sign them there.)
+fn secure_boot_keys(root: &str) -> Option<(Status, String)> {
+    if let Some(why) = keys::trouble(root) {
+        return Some((Status::Warn, why));
+    }
+    if !keys::there(&at(root, keys::DIR)) {
+        return None;
+    }
+    if Loader::of(root) != Loader::SystemdBoot {
+        return Some((Status::Ok, keys::DIR.to_string()));
+    }
+    let mut said = vec![];
+    // (`bootctl` leaves one of the same version there, whoever has signed it)
+    let first = format!("{}/EFI/systemd/systemd-bootx64.efi", boot::esp(root));
+    if boot::pe::whole(&at(root, &first)) && !sbctl::signed(root, &at(root, &first)) {
+        let again = format!("{} bootctl install --variables=no", sh::AS_ROOT);
+        said.push(format!(
+            "{first} is not signed with the present keys, so nothing starts once the firmware has only those. To renew it: {again}"
+        ));
+    }
+    let outside = keys::outside(&std::fs::read_to_string(at(root, sbctl::FILES_JSON)).unwrap_or_default());
+    if !outside.is_empty() {
+        let what = "sbctl signs what it finds on /boot or /efi, where any other system on this computer can put a program of its own";
+        let out = format!("To take a file out of its list: {} sbctl remove-file FILE", sh::AS_ROOT);
+        said.push(format!("{what}: {}. {out}", outside.join(", ")));
+    }
+    Some(if said.is_empty() { (Status::Ok, keys::DIR.to_string()) } else { (Status::Warn, said.join(". ")) })
+}
+
 /// What is wrong with the login screen, or None. `display_manager` is where display-manager.service points (empty when it
 /// points nowhere), `greetd_config` the text of /etc/greetd/config.toml.
 pub fn login_screen_problem(display_manager: &str, greetd_config: &str) -> Option<String> {
@@ -353,6 +384,9 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     add(status, name, &detail);
     let (status, detail) = apparmor("/sys");
     add(status, "AppArmor", &detail);
+    if let Some((status, detail)) = secure_boot_keys("") {
+        add(status, "Secure Boot keys", &detail);
+    }
 
     // screens and the panel
     let (_, listed) = run(&["yggdrasil-compositor", "ctl", "outputs"]);
@@ -702,6 +736,63 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         std::fs::write(odd.join("modules.order"), "").unwrap();
         assert_eq!(installed_kernels(&root).unwrap(), [lts, "7.4-\u{fffd}"]);
+    }
+
+    #[test]
+    fn the_secure_boot_keys() {
+        let d = TempDir::new();
+        let root = d.p("root");
+        let put = |path: &str, text: &str| {
+            let path = at(&root, path);
+            std::fs::create_dir_all(path.rsplit_once('/').unwrap().0).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let entry = |key: &str, out: &str| format!(r#""{key}":{{"file":"{key}","output_file":"{out}"}}"#);
+        let own = entry("/usr/lib/a.efi", "/usr/lib/a.efi.signed");
+        let list = |others: &[String]| put(sbctl::FILES_JSON, &format!("{{{}}}", [std::slice::from_ref(&own), others].concat().join(",")));
+        put("/etc/kernel/cmdline", "quiet");
+        // (every system with sbctl has its folder and its list)
+        list(&[]);
+        assert_eq!(secure_boot_keys(&root), None);
+        put("/var/lib/yggdrasil-install/secure-boot.pem", "the certificate");
+        assert_eq!(secure_boot_keys(&root), Some((Status::Warn, keys::trouble(&root).unwrap())));
+        keys::tests::keys_in(&at(&root, keys::DIR), 1);
+        let key = at(&root, &format!("{}/keys/db/db.pem", keys::DIR));
+        let certificate = std::fs::read(&key).unwrap();
+        std::fs::write(&key, "half").unwrap();
+        assert_eq!(secure_boot_keys(&root), Some((Status::Warn, keys::trouble(&root).unwrap())), "damaged");
+        std::fs::write(&key, certificate).unwrap();
+        let fine = Some((Status::Ok, "/var/lib/sbctl".to_string()));
+        assert_eq!(secure_boot_keys(&root), fine);
+        list(&[entry("/boot/a.efi", "/boot/a.efi"), entry("/usr/lib/b.efi", "/efi/b.efi")]);
+        let before = std::fs::read(at(&root, sbctl::FILES_JSON)).unwrap();
+        let (status, said) = secure_boot_keys(&root).unwrap();
+        assert!(status == Status::Warn && said.contains(": /boot/a.efi, /usr/lib/b.efi. "), "{said}");
+        assert!(said.ends_with("run0 sbctl remove-file FILE") && before == std::fs::read(at(&root, sbctl::FILES_JSON)).unwrap());
+        // the systemd-boot that the computer starts, signed with the present keys, with others, not at all, and one that nobody can read
+        list(&[]);
+        for (esp, fstab) in [("/boot", ""), ("/efi", "UUID=1 /efi vfat rw 0 2\n")] {
+            put("/etc/fstab", fstab);
+            let program = at(&root, &format!("{esp}/EFI/systemd/systemd-bootx64.efi"));
+            let own = sbctl::certificate(&root).unwrap();
+            for (signed, right) in [(Some(&own[..]), true), (Some(b"another"), false), (None, false)] {
+                let mut b = boot::pe::tests::stub();
+                signed.iter().for_each(|certificate| boot::pe::tests::sign_with(&mut b, certificate));
+                std::fs::create_dir_all(program.rsplit_once('/').unwrap().0).unwrap();
+                std::fs::write(&program, b).unwrap();
+                let (status, said) = secure_boot_keys(&root).unwrap();
+                assert_eq!(status, if right { Status::Ok } else { Status::Warn }, "{said}");
+                assert_eq!(said.starts_with(&format!("{esp}/EFI/systemd/systemd-bootx64.efi is not signed with the present keys")), !right);
+            }
+            list(&[entry("/boot/a.efi", "/boot/a.efi")]);
+            let said = secure_boot_keys(&root).unwrap().1;
+            assert!(said.contains(" bootctl install --variables=no. sbctl signs what it finds on /boot or /efi"), "both: {said}");
+            list(&[]);
+            std::fs::remove_file(&program).unwrap();
+        }
+        list(&[entry("/boot/a.efi", "/boot/a.efi")]);
+        std::fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
+        assert_eq!(secure_boot_keys(&root), fine, "GRUB");
     }
 
     /// Fixed 2026-11-11: a warning before a failure left the exit status at 2 (a warning); a failure is 1 wherever it comes.

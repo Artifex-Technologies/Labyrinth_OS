@@ -1,6 +1,8 @@
-//! labyrinth-boot-keeper: the unified kernel images on a system that starts through systemd-boot (src/boot.rs), its own and those of
-//! the boot menu's older versions, and what keeps such a version from changing the system it is older than. Its help is
-//! src/doc/labyrinth-boot-keeper.txt. The system's own images (`image`, `check` and `removed`) are in src/boot_keeper/images.rs.
+//! labyrinth-boot-keeper: the unified kernel images on a system that starts through systemd-boot (src/boot.rs), its own and
+//! those of the boot menu's older versions, and what keeps such a version from changing the system it is older than. Its help
+//! is src/doc/labyrinth-boot-keeper.txt. The system's own images (`image`, `check` and `removed`) are in
+//! src/boot_keeper/images.rs, systemd-boot and the memory tester (`loader` and `programs`) in src/boot_keeper/programs.rs.
+//! `check` also looks after the keys for Secure Boot (src/sbctl/keys.rs) and the memory tester.
 //!
 //! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every
 //! package transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds;
@@ -89,22 +91,25 @@
 //!
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work; labyrinth-boot-generator
-//! (`generator_main`) mounts /boot and /efi read-only there, so `image` exits 1. It does so whenever it could not make the image that
-//! it is asked for, and mkinitcpio ends with an error then. `check` and `removed` exit 1 when an image is not as it should be
-//! afterwards. `sync` exits 1 when it could not begin its work, on a damaged /boot for one, so that the rescue and a rollback can say
-//! that the older versions are missing (the units take that for a normal end); when only one version could not be made, it says why
-//! and exits 0. `guard` exits 0 also when it could not do its work; only when a
-//! hibernated system could not be started again does it never return, so that the older version does not go on. `preset` exits 1
-//! when a preset could not be put back or written, which pacman shows.
+//! (`generator_main`) mounts /boot and /efi read-only there, so `image` exits 1, and `loader` too. `image` does so whenever it
+//! could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when bootctl must not copy
+//! the systemd-boot that the system has. `check`, `programs` and `removed` exit 1 when something of theirs is not as it should
+//! be afterwards. `sync` exits 1 when it could not begin its work, on a damaged /boot for one, so that the rescue and a
+//! rollback can say that the older versions are missing (the units take that for a normal end); when only one version could not
+//! be made, it says why and exits 0. `guard` exits 0 also when it could not do its work; only when a hibernated system could
+//! not be started again does it never return, so that the older version does not go on. `preset` exits 1 when a preset could
+//! not be put back or written, which pacman shows.
 
 mod images;
+pub mod programs;
 
 use crate::boot::fat::{self, Disk, Sound};
 use crate::boot::{self, at, fstab_fields, placed, Loader, Preset};
 use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
 use crate::package_hold;
-use crate::rollback::{local_time, xml};
+use crate::rollback::{local_time, xml, PENDING};
+use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use std::collections::HashSet;
 use std::fs;
@@ -383,6 +388,11 @@ impl Keeper<'_> {
         self.uki(w).is_ok_and(|u| u.matches(&file))
     }
 
+    /// Whether the program FILE on /boot has the signature that it has to have: that of the present keys, where there are any.
+    fn signed(&self, file: &str) -> bool {
+        self.sign.is_none() || sbctl::signed(&self.root, file)
+    }
+
     /// The images that the computer starts from, one for each kernel of each system on /boot.
     fn images(&self) -> Vec<String> {
         let dir = self.p("/boot/EFI/Linux");
@@ -433,9 +443,8 @@ impl Keeper<'_> {
                             self.say(e);
                         }
                     }
-                    // one made before sbctl's keys were there is built again, signed, over it
-                    let signed = || boot::pe::signed_file(&self.p(&format!("{}{file}", boot::BOOT)));
-                    if self.sign.is_none() || signed() {
+                    // one made before the keys were there, or with others, is built again, signed, over it, when it can be
+                    if self.signed(&self.p(&format!("{}{file}", boot::BOOT))) || self.cannot_sign().is_err() {
                         have.insert((w.n, w.base.clone()));
                     }
                 }
@@ -562,11 +571,19 @@ impl Keeper<'_> {
         }
     }
 
-    /// Why no image can be made that this computer starts: the firmware wants a signature, and nothing here gives one.
+    /// Why no image can be made that this computer starts: the firmware wants a signature, and nothing here gives one that it takes. Where
+    /// the keys are only not mounted none is made either: they are there, and the next start may want one.
     fn cannot_sign(&self) -> Result<(), String> {
-        match self.sign.is_none() && boot::secure_boot(&self.root) {
-            true => Err("Secure Boot is on, and there are no keys to sign it with".into()),
-            false => Ok(()),
+        let on = boot::secure_boot(&self.root);
+        match self.sign {
+            None if keys::not_mounted(&self.root) => Err(keys::NOT_MOUNTED.into()),
+            None if on => {
+                Err("Secure Boot is on, and there are no keys to sign it with. Switch Secure Boot off in the firmware's settings, \
+                               then update again"
+                    .into())
+            }
+            Some(_) if on && sbctl::enrolled(&self.root) == Some(false) => Err(sbctl::NOT_ENROLLED.into()),
+            _ => Ok(()),
         }
     }
 
@@ -654,7 +671,7 @@ impl Keeper<'_> {
         let programs = [files("/boot/EFI/BOOT", ""), files("/boot/EFI/systemd", ""), files(boot::BOOT, "vmlinuz-")].concat();
         let starts = |image: &String| {
             let read = |b: Vec<u8>| boot::initramfs::whole(&b);
-            boot::pe::section(image, ".initrd").is_ok_and(read) && (self.sign.is_none() || boot::pe::signed_file(image))
+            boot::pe::section(image, ".initrd").is_ok_and(read) && self.signed(image)
         };
         let made = |(base, version): &(String, String)| self.has_kernel(&boot::main_uki(id, base), version);
         let kernels = boot::kernels(&self.root);
@@ -1117,8 +1134,38 @@ fn game() -> bool {
     sh::exists(GAMETIME) && sh::run(&[GAMETIME, "status"], Io::Null, Io::Null) == 0
 }
 
+/// What there is to do for the Secure Boot keys at a start of the system at ROOT (`keys::at_a_start`), before `check` looks at the images
+/// that are signed with them. The lines to say.
+fn keys_first(root: &str, on: &dyn keys::Btrfs) -> Vec<String> {
+    if session(root, &proc_cmdline(root)) != Session::Main {
+        return vec![];
+    }
+    let mut wait = || say("waiting for another program that changes /boot");
+    // (a rollback or an undo has it from before it gives the next system its keys until its mark is there)
+    match boot::lock(root, &mut wait, &|| false) {
+        Ok(_locked) if held(&at(root, PENDING)).1 == 0 => keys::at_a_start(on, root),
+        _ => vec![],
+    }
+}
+
+fn check() -> i32 {
+    match sh::euid() {
+        0 => a_start("", &keys::Real, &with_keeper),
+        _ => with_keeper(&|_| 1),
+    }
+}
+
+/// What a keeper is made for; its exit code.
+type Work<'a> = &'a dyn Fn(&mut Keeper) -> i32;
+
+/// The look of each start at the system at ROOT: at its keys first, which can come back by it, and then by WITH what the computer starts.
+fn a_start(root: &str, on: &dyn keys::Btrfs, with: &dyn Fn(Work) -> i32) -> i32 {
+    print_all((keys_first(root, on), 0));
+    with(&|k| k.check().max(k.memory_tester()))
+}
+
 /// WORK by the keeper of this system, which root alone may have do anything; its exit code.
-fn with_keeper(work: &dyn Fn(&mut Keeper) -> i32) -> i32 {
+fn with_keeper(work: Work) -> i32 {
     if Loader::of("/") != Loader::SystemdBoot {
         return 0;
     }
@@ -1127,7 +1174,7 @@ fn with_keeper(work: &dyn Fn(&mut Keeper) -> i32) -> i32 {
         return 1;
     }
     let sign = |input: &str, out: &str| boot::sign(input, out);
-    let keys = sh::is_dir(crate::sbctl::KEYS);
+    let keys = keys::there(keys::DIR);
     work(&mut Keeper {
         root: String::new(),
         sign: if keys { Some(&sign) } else { None },
@@ -1251,8 +1298,10 @@ pub fn main(args: &[String]) -> i32 {
     match args.get(1..).unwrap_or_default() {
         [c] if c == "sync" => with_keeper(&|k| i32::from(!k.sync())),
         [c, made @ ..] if c == "image" && (2..=3).contains(&made.len()) => image(made),
-        [c] if c == "check" => with_keeper(&|k| k.check()),
+        [c] if c == "check" => check(),
         [c] if c == "removed" => with_keeper(&|k| k.removed()),
+        [c] if c == "loader" => with_keeper(&|k| k.loader()),
+        [c] if c == "programs" => with_keeper(&|k| k.programs()),
         [c] if c == "preset" => preset(),
         [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),

@@ -213,7 +213,9 @@ These need root, a built ISO, a VM or real hardware:
   3. `scripts/vm/run-iso.sh disk` for every start of the installed system. At the first start
      `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sudo sbctl verify`
      shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
-     signed, and `sudo find /boot -maxdepth 1 -name 'vmlinuz-*'` prints nothing. From the start after it Secure Boot is on
+     signed, and `sudo find /boot -maxdepth 1 -name 'vmlinuz-*'` prints nothing.
+     `sudo btrfs subvolume show /var/lib/sbctl` calls it a subvolume, and `sudo ls -A /.snapshots/1/snapshot/var/lib/sbctl` lists
+     nothing. `journalctl -b -u labyrinth-boot-check` says nothing of the memory tester. From the start after it Secure Boot is on
      (OVMF turns it on once a platform key exists; `bootctl status` says so, and names the stub with `-labyrinth` at the end),
      and systemd-boot, the image and the desktop start. A main image with one byte changed does not start, and neither does a
      hand-written entry that names a kernel copied to `/boot` by hand; an older version still starts, and in the next start of
@@ -226,9 +228,10 @@ These need root, a built ISO, a VM or real hardware:
      signed without `-s`, are not in that list: there a plain `sbctl verify` shows the list and `/efi` (Windows' programs
      unsigned: sbctl checks against its own keys only) and no image, and naming the images does not help, since its sandbox
      (Landlock) reads only that EFI partition and the list's files ("permission denied. Can't read file"). `ESP_PATH=/boot
-     sbctl verify` shows the list (systemd-boot's program on `/efi`, its signed copy in `/usr/lib/systemd/boot/efi` and
-     memtest) and every program on `/boot`: every image signed. On either layout memtest's 32-bit `memtest86ia32.efi`, which
-     no entry starts, shows unsigned.
+     sbctl verify` shows the list (only systemd-boot's signed copy in `/usr/lib/systemd/boot/efi`) and every program on `/boot`:
+     every image and memtest signed. systemd-boot's program on the EFI partition is in neither, so run the same there with
+     `ESP_PATH=/efi` too: it must show `/efi/EFI/systemd/systemd-bootx64.efi` signed. On either layout memtest's 32-bit
+     `memtest86ia32.efi`, which no entry starts, shows unsigned.
   4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
      scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
      setup, then Device Manager > Secure Boot Configuration), delete `EFI/systemd` and a unified kernel image and repair them
@@ -238,7 +241,28 @@ These need root, a built ISO, a VM or real hardware:
      `sbctl verify` (step 3's command for the layout) shows what step 3 lists, signed and unsigned.
   5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
      snapshot's kernel and `sbctl verify` shows what step 3 lists. Then `labyrinth-rollback undo` from the stick, with the same
-     result for the system that it puts back.
+     result for the system that it puts back. After the start that follows each of the two,
+     `journalctl -b -u labyrinth-boot-check` says that the copy of the keys is gone from the system that was set aside.
+  6. systemd-boot and the memory tester. Cut the signed copy short and restart:
+     `sudo truncate -s 50000 /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`. After that
+     `journalctl -b -u systemd-boot-update` says that it was signed again. Then the same with that file and the one without
+     `.signed`:
+
+     ```sh
+     sudo truncate -s 50000 /usr/lib/systemd/boot/efi/systemd-bootx64.efi /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+     ```
+
+     The unit is skipped and says which one is damaged, the computer starts all the same, and `sudo pacman -S systemd` puts both
+     right. Last `sudo truncate -s 50000 /boot/memtest86+/memtest86x64.efi`: the next start puts it back, and it starts from the
+     menu. (On an install by an installer that still signed that file on `/boot`, run `sudo pacman -S memtest86+-efi` first.)
+  7. A rollback on the installed system with Secure Boot on (`sudo labyrinth-rollback 1`, restart): it starts, and
+     `sudo ls /var/lib/sbctl/keys/db` lists `db.key` and `db.pem`. After that start the kept system can be deleted as
+     [RESCUE.md](RESCUE.md#deleting-a-kept-system) says. The same on an install without the set-up, whose kept system has the
+     folder too, without keys.
+  8. No keys: `sudo mv /var/lib/sbctl/keys /root/`, restart. The journal of `labyrinth-boot-check` and `labyrinth-selfcheck` say
+     that the keys are gone, and Yggdrasil's Settings call Secure Boot not set up. With Secure Boot on `sudo mkinitcpio -P` says
+     that it cannot sign, and the images from before stay and start. With Secure Boot off it makes them without a signature.
+     `sudo mv /root/keys /var/lib/sbctl/` and a restart: the keys are back, and all is signed again.
 
 The encrypted-disk install with GRUB (Labyrinth OS 1.0 and 1.1) has been run on real hardware, beside Windows.
 

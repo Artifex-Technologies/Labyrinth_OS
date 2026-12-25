@@ -1,12 +1,15 @@
-//! What labyrinth-rescue and labyrinth-fwupd-secure-boot both know of sbctl's files, in one place.
+//! What the programs of this package know of sbctl, in one place: its keys, its list, and what is signed with them. How the
+//! keys are kept out of the snapshots is in sbctl/keys.rs.
 //!
 //! The installer (Yggdrasil's yggdrasil-install-system, when `secure_boot = yes`) makes sbctl's keys in `/var/lib/sbctl/keys`
 //! and records each file it signs in sbctl's list, `/var/lib/sbctl/files.json`. It refuses the older layout (keys in
-//! `/usr/share/secureboot/keys`, the list in `/usr/share/secureboot/files.db`), so neither program looks there: a system with
+//! `/usr/share/secureboot/keys`, the list in `/usr/share/secureboot/files.db`), so nothing here looks there: a system with
 //! that layout was not set up by it.
 
-use crate::boot::at;
+use crate::boot::{at, pe};
 use std::collections::BTreeMap;
+
+pub mod keys;
 
 /// sbctl's keys, which the installer makes when it sets Secure Boot up; the signing key is `db/db.key` in it
 pub const KEYS: &str = "/var/lib/sbctl/keys";
@@ -15,19 +18,42 @@ pub const FILES_JSON: &str = "/var/lib/sbctl/files.json";
 
 /// The certificate that belongs to the signing key of the system at ROOT, as a signature holds it (DER). None: it has no keys.
 pub fn certificate(root: &str) -> Option<Vec<u8>> {
-    let pem = std::fs::read_to_string(at(root, &format!("{KEYS}/db/db.pem"))).ok()?;
-    let text = pem.split_once("-----BEGIN CERTIFICATE-----")?.1.split_once("-----END CERTIFICATE-----")?.0;
-    crate::agent_rec::unb64(&text.split_whitespace().collect::<String>()).filter(|der| !der.is_empty())
+    certificate_in(&at(root, keys::DIR))
+}
+
+/// The same in sbctl's folder DIR.
+fn certificate_in(dir: &str) -> Option<Vec<u8>> {
+    pem(&std::fs::read_to_string(format!("{dir}/keys/db/db.pem")).ok()?, "CERTIFICATE")
+}
+
+/// Whether the program FILE is signed with the keys of the system at ROOT.
+pub fn signed(root: &str, file: &str) -> bool {
+    certificate(root).is_some_and(|c| pe::signed_with(file, &c))
+}
+
+/// What the PEM file with this TEXT has as its WHAT (`CERTIFICATE`), in DER. None: there is none, or it was cut short.
+fn pem(text: &str, what: &str) -> Option<Vec<u8>> {
+    let inside = text.split_once(&format!("-----BEGIN {what}-----"))?.1.split_once(&format!("-----END {what}-----"))?.0;
+    crate::agent_rec::unb64(&inside.split_whitespace().collect::<String>()).filter(|der| !der.is_empty())
 }
 
 /// The firmware's list of what it starts: four bytes of attributes, then certificates and hashes.
-const FIRMWARE_DB: &str = "/sys/firmware/efi/efivars/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f";
+pub const FIRMWARE_DB: &str = "/sys/firmware/efi/efivars/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f";
 
-/// Whether the firmware of the computer whose system is at ROOT takes what the keys there sign.
-pub fn enrolled(root: &str) -> bool {
-    let db = std::fs::read(at(root, FIRMWARE_DB)).unwrap_or_default();
-    certificate(root).is_some_and(|c| db.windows(c.len()).any(|w| w == c))
+/// Whether the firmware of the computer whose system is at ROOT takes what the keys there sign. None: that cannot be told, since its list
+/// is empty or cannot be read, or there is no certificate.
+pub fn enrolled(root: &str) -> Option<bool> {
+    takes(root, &at(root, keys::DIR))
 }
+
+/// The same of the keys in sbctl's folder DIR.
+pub fn takes(root: &str, dir: &str) -> Option<bool> {
+    let list = std::fs::read(at(root, FIRMWARE_DB)).ok().filter(|list| list.len() > 4)?;
+    certificate_in(dir).map(|c| list.windows(c.len()).any(|w| w == c))
+}
+
+/// Why nothing is signed again with keys that the firmware does not take: what it does take would go.
+pub const NOT_ENROLLED: &str = "Secure Boot is on, and the firmware does not have the present Secure Boot keys";
 
 /// Whether sbctl's list (the text of files.json) names FILE: as an entry's key, or as the `file` of one. A list that cannot be
 /// read names nothing.
@@ -66,17 +92,24 @@ pub mod tests {
         let t = TempDir::new();
         let root = t.p("");
         let cert: Vec<u8> = (0..=255).chain(0..99).collect();
-        assert_eq!((certificate(&root), enrolled(&root)), (None, false));
+        assert_eq!((certificate(&root), enrolled(&root)), (None, None));
         keys(&root, &cert);
-        assert_eq!((certificate(&root).as_ref(), enrolled(&root)), (Some(&cert), false), "no list of the firmware's");
+        assert_eq!((certificate(&root).as_ref(), enrolled(&root)), (Some(&cert), None), "no list of the firmware's");
         let db = t.p(&FIRMWARE_DB[1..]);
         std::fs::create_dir_all(db.rsplit_once('/').unwrap().0).unwrap();
         std::fs::write(&db, [&[7, 0, 0, 0][..], b"another one's", &cert, b"and more"].concat()).unwrap();
-        assert!(enrolled(&root));
+        assert_eq!(enrolled(&root), Some(true));
         std::fs::write(&db, [&[7, 0, 0, 0][..], b"another one's", &cert[1..]].concat()).unwrap();
-        assert!(!enrolled(&root));
-        std::fs::write(at(&root, &format!("{KEYS}/db/db.pem")), "").unwrap();
-        assert_eq!((certificate(&root), enrolled(&root)), (None, false), "a file without a certificate");
+        assert_eq!(enrolled(&root), Some(false));
+        for empty in [&[7, 0, 0, 0][..], &[]] {
+            std::fs::write(&db, empty).unwrap();
+            assert_eq!(enrolled(&root), None);
+        }
+        std::fs::write(&db, [&[7, 0, 0, 0][..], b"another one's"].concat()).unwrap();
+        for without in ["", "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"] {
+            std::fs::write(at(&root, &format!("{KEYS}/db/db.pem")), without).unwrap();
+            assert_eq!((certificate(&root), enrolled(&root)), (None, None), "a file without a certificate");
+        }
     }
 
     #[test]

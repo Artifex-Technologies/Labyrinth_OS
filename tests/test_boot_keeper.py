@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
 path unit on /.snapshots and its service, the program's link in snapper's plugin folder that starts the service too (LAB-169),
-the comparison of /boot at each start (LAB-143), the hibernation guard, the generator, the pacman hook that writes a kernel's
-preset before mkinitcpio's own hook, the one that removes the image of a kernel that is gone, the one that holds every package
-transaction while a rollback waits for the restart, the package's scriptlet, and the tmpfiles.d line of the image folder; and
+the comparison of /boot at each start and the look at systemd-boot's program before bootctl copies it (LAB-143), the hibernation
+guard, the generator, the pacman hook that writes a kernel's preset before mkinitcpio's own hook, the one that removes the image of
+a kernel that is gone, the one that signs systemd-boot and the memory tester, the one that holds every package transaction while a
+rollback waits for the restart, the package's scriptlet, and the tmpfiles.d line of the image folder; and
 the boot menu's two units (LAB-132, LAB-154), around loader.conf's hidden menu: the one in the start-up image
 that sets systemd-boot's one-shot timeout to 2 s early in every start (labyrinth-system-files ships it beside the mkinitcpio
 hook that puts it there, tests/test_boot_menu_hook.sh), and the one that removes it once a start reaches the login screen,
@@ -29,10 +30,14 @@ HOOK = "80-labyrinth-uki-preset.hook"
 HOLD = "00-labyrinth-rollback-hold.hook"
 # the image of a kernel that is gone goes (labyrinth-boot-keeper removed)
 REMOVED = "95-labyrinth-boot-removed.hook"
+# systemd-boot and the memory tester are signed (labyrinth-boot-keeper programs)
+PROGRAMS = "96-labyrinth-boot-programs.hook"
 RECIPE = ROOT / "packages" / "pkgbuilds" / "labyrinth-tools" / "PKGBUILD"
 SCRIPTLET = RECIPE.parent / "labyrinth-tools.install"
 KEEPER = ("labyrinth-boot-keeper.path", "labyrinth-boot-keeper.service")
 CHECK = "labyrinth-boot-check.service"
+# before systemd's unit copies systemd-boot to the EFI partition
+LOADER = "systemd-boot-update.service.d/10-labyrinth.conf"
 # snapper (0.13.2: SnapperDefines.h, PluginsImpl.cc) runs every program in this folder whose name starts with a digit, before
 # and after each change; the keeper's link there starts its service after a snapshot is made, changed or deleted
 PLUGINS = "/usr/lib/snapper/plugins"
@@ -118,6 +123,14 @@ class TheUnits(unittest.TestCase):
         self.assertIn("labyrinth-kernel-modules.service", order["After"])
         for writes in ("systemd-boot-random-seed.service", "systemd-boot-update.service"):
             self.assertIn(writes, order["After"])
+
+    def test_bootctl_copies_systemd_boot_only_when_the_keeper_says_yes(self):
+        self.assertEqual(unit(LOADER), ["[Service]", "ExecCondition=/usr/bin/labyrinth-boot-keeper loader"])
+        stock = Path("/usr/lib/systemd/system") / LOADER.partition(".d/")[0]
+        if stock.exists():
+            text = lines(stock.read_text(encoding="utf-8"))
+            self.assertEqual([l for l in text if l.startswith("Exec")], ["ExecStart=bootctl --variables=no --graceful update"])
+            self.assertIn("Type=oneshot", text)
 
     def test_the_guard_runs_in_an_older_version_before_the_local_file_systems(self):
         guard = unit(GUARD)
@@ -244,6 +257,19 @@ class TheHook(unittest.TestCase):
         self.assertNotIn("AbortOnFail", hook)
         self.assertLess("90-mkinitcpio-install.hook", REMOVED)
 
+    def test_systemd_boot_and_the_memory_tester_are_signed_before_sbctl_s_hook_signs_what_it_finds(self):
+        hook = (TOOLS / "hooks" / PROGRAMS).read_text(encoding="utf-8")
+        for line in ("Type = Path", "Operation = Install", "Operation = Upgrade", "Target = usr/lib/systemd/boot/efi/systemd-bootx64.efi",
+                     "Target = boot/memtest86+/memtest86x64.efi", "When = PostTransaction",
+                     "Exec = /usr/bin/labyrinth-boot-keeper programs"):
+            self.assertIn("\n" + line + "\n", hook, line)
+        self.assertNotIn("AbortOnFail", hook)
+        self.assertLess(PROGRAMS, "zz-sbctl.hook")
+        # the files that the program looks at
+        for path, source in (("usr/lib/systemd/boot/efi/systemd-bootx64.efi", "boot.rs"),
+                             ("boot/memtest86+/memtest86x64.efi", "bootfinish.rs")):
+            self.assertIn(f'"/{path}"', (TOOLS / "src" / source).read_text(encoding="utf-8"))
+
     def test_no_package_transaction_runs_while_a_rollback_waits_for_the_restart(self):
         """Every transaction, before snap-pac's snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
         hook = (TOOLS / "hooks" / HOLD).read_text(encoding="utf-8")
@@ -273,7 +299,7 @@ class ThePackage(unittest.TestCase):
         units = re.search(r"^\s*for u in (labyrinth-appnet\.service .*?); do\s*\n\s*install -Dm644 \"\$_src/units/system/\$u\"",
                           self.recipe, re.M | re.S)
         self.assertTrue(units, "the system units' loop")
-        for name in (*KEEPER, CHECK, GUARD, MENU):
+        for name in (*KEEPER, CHECK, LOADER, GUARD, MENU):
             self.assertIn(name, units.group(1).replace("\\\n", " ").split())
         self.assertNotIn(EARLY, units.group(1), "labyrinth-system-files ships it, beside the hook")
         self.assertFalse((UNITS / EARLY).exists(), "one copy only")
@@ -282,7 +308,7 @@ class ThePackage(unittest.TestCase):
         self.assertNotIn(".wants/labyrinth-boot-keeper.service", self.recipe, "the path unit starts the service")
         self.assertNotIn(f".wants/{MENU}", self.recipe, "an install enables it, not the package")
         self.assertNotIn(f".wants/{EARLY}", self.recipe, "only the start-up image wants it (the hook labyrinth-boot-menu)")
-        for hook in (HOOK, HOLD, REMOVED):
+        for hook in (HOOK, HOLD, REMOVED, PROGRAMS):
             self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
 
     def test_it_brings_all_that_a_main_image_needs(self):

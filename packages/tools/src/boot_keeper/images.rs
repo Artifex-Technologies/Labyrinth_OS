@@ -7,20 +7,19 @@
 //! after it with the new one. Anything that fails leaves the old one, and mkinitcpio ends with an error.
 //!
 //! What has to lie on /boot is written down on the root before that (boot/placed.rs), and all of the root is on the disk then: the new
-//! kernel's modules among it, which the package manager does not flush. `check` runs at each start. It compares /boot with that list and
-//! with the start-up images, and makes again what is not so: an image that another system or a damaged file system has changed comes
-//! back, and an update that was cut short right before the exchange is finished, when its start-up image is whole on the disk. It never
-//! runs mkinitcpio. After a cut any earlier the old image stays, a line says why, and the old kernel starts with the modules kept for
-//! it (kernel_modules.rs) until `labyrinth-package-hold repair` has made both images.
+//! kernel's modules among it, which the package manager does not flush. `check` runs at each start. It compares /boot with that list,
+//! with the start-up images and with the Secure Boot keys, and makes again what is not so: an image that another system or a damaged
+//! file system has changed comes back, and an update that was cut short right before the exchange is finished, when its start-up image
+//! is whole on the disk. It never runs mkinitcpio. After a cut any earlier the old image stays, a line says why, and the old kernel
+//! starts with the modules kept for it (kernel_modules.rs) until `labyrinth-package-hold repair` has made both images.
 //!
 //! `removed` runs after a transaction with a kernel in it. mkinitcpio's hook does not know the main images any more, so the one of a
 //! kernel that is gone goes here, or at the next start.
 
 use super::*;
 use crate::boot::placed::{self, Placed};
-use crate::rollback::PENDING;
 use crate::unfinished::Unfinished;
-use crate::{kernel_modules, sbctl, update_end};
+use crate::{kernel_modules, update_end};
 use std::cell::RefCell;
 
 /// mkinitcpio's options for a unified image that it makes itself.
@@ -107,6 +106,9 @@ impl Keeper<'_> {
                 boot::CMDLINE_D
             ));
         }
+        if let (None, Some(why)) = (self.sign, keys::trouble(&self.root)) {
+            self.tell(format!("WARNING: {path} is not signed: {why}"));
+        }
         0
     }
 
@@ -138,7 +140,7 @@ impl Keeper<'_> {
                 return 0;
             }
         };
-        let signed_only = || boot::secure_boot(&self.root) || sbctl::enrolled(&self.root);
+        let signed_only = || boot::secure_boot(&self.root) || sbctl::enrolled(&self.root) == Some(true);
         if boot::pe::signed_file(&self.p(file)) || !signed_only() {
             return 0;
         }
@@ -249,7 +251,7 @@ impl Keeper<'_> {
     }
 
     /// Why the main image of kernel BASE on /boot is not as it should be. None: it is the one that was put there last, of the start-up
-    /// image that is there now, and signed when there are keys.
+    /// image and signed with the keys that are there now.
     fn not_so(&self, id: &str, base: &str) -> Option<&'static str> {
         let path = boot::main_uki(id, base);
         let from = placed::start_up_image(&self.root, base);
@@ -260,8 +262,7 @@ impl Keeper<'_> {
         if !placed::is_there(&self.root, &path) {
             return Some("it was not the one that this system made last");
         }
-        let signed = || boot::pe::signed_file(&self.p(&path));
-        (self.sign.is_some() && !signed()).then_some("it was not signed")
+        (!self.signed(&self.p(&path))).then_some("it was not signed with the present Secure Boot keys")
     }
 
     /// Whether the menu starts kernel BASE VERSION: with its main image, or with one that somebody's own preset names, which is whole, has

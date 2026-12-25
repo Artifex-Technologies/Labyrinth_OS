@@ -421,7 +421,9 @@ fn at_work() -> bool {
 
 /// Said at the end: what the update left unfinished (update_end.rs), and that it replaced the running kernel (kernel_modules.rs).
 fn restart_wanted() -> R<()> {
-    for (title, body) in about_a_restart(update_end::PROBLEM, sh::exists(kernel_modules::REPLACED)) {
+    // (a test has a sign of its own: this computer may be waiting for its restart)
+    let sign = py::env_get("LABYRINTH_FIRST_COMPONENTS_REPLACED", kernel_modules::REPLACED);
+    for (title, body) in about_a_restart(update_end::PROBLEM, sh::exists(&sign)) {
         notify(&title, &body)?;
     }
     Ok(())

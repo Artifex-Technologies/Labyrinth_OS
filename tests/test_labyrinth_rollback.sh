@@ -325,8 +325,8 @@ pass "an undo that can only take an older system says so"
 # ---- on systemd-boot. The boot files are on a vfat /boot outside the subvolumes: a rollback and its undo make the ones of the
 # system that starts next from its own files (a unified kernel image from its stub, kernel, start-up image, os-release and command
 # line, and its kernel copy where its preset has that on /boot, as the snapshots' has), and nothing of the replaced ones stays.
-# Both refuse a system that could not start. A rollback to a system with Secure Boot keys whose images cannot be signed (it has no
-# sbctl here) changes nothing. The systems' /etc/fstab names the vfat image's own loop device, so nothing else is ever mounted as
+# Both refuse a system that could not start. When the present system has Secure Boot keys, the next one gets a copy of them and signs
+# its images with it; one that cannot sign (it has no sbctl here) changes nothing. The systems' /etc/fstab names the vfat image's own loop device, so nothing else is ever mounted as
 # their /boot. The vfat image is written before it is attached and read back after each run, both as the user (mtools); the images
 # have no keeper, whose run the tool then says it could not make.
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
@@ -390,7 +390,8 @@ for n in 1 2 3; do
   mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as snap-pac takes them
   info "$n" "2026-12-1$n 10:00:00" "pacman -Syu" >"$R2/@/.snapshots/$n/info.xml"
 done
-mkdir -p "$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys"   # Secure Boot keys, and no sbctl to sign with
+mkdir -p "$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys/db"   # Secure Boot keys of its own, from before they were in no snapshot
+echo old >"$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys/db/db.key"
 truncate -s 200 "$R2/@/.snapshots/3/snapshot/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"   # without its end
 truncate -s 300M "$W/sd.img"
 mkfs.btrfs -q -L RBSDTEST --rootdir "$R2" -u rw:@ -u rw:@/.snapshots -u ro:@/.snapshots/1/snapshot \
@@ -421,10 +422,16 @@ listed() { # the list of the system that starts next has the image of each of th
 before=$(bstate)
 out=$(T2 1 --dry-run)
 files="boot files take the place of those on /boot now: made from its own kernels"
-grep -qF "4. its $files (linux-cachyos 6.18.1-1-cachyos) and not signed, since it has no Secure Boot keys" <<<"$out" ||
+grep -qF "4. its $files (linux-cachyos 6.18.1-1-cachyos) and not signed, since there are no Secure Boot keys" <<<"$out" ||
   fail "systemd-boot: dry run: $out"
 out=$(T2 2 --dry-run)
-grep -qF "and signed with its Secure Boot keys" <<<"$out" || fail "systemd-boot: dry run of snapshot 2: $out"
+grep -qF "and not signed, since there are no Secure Boot keys" <<<"$out" ||
+  fail "systemd-boot: dry run of snapshot 2, whose keys are not the present ones: $out"
+# the present system gets keys, in a subvolume of their own as an install has them
+look2 bash -c 'k="$1/@/var/lib/sbctl"; $0 mkdir -p "${k%/*}" && $0 btrfs -q subvolume create "$k" && $0 mkdir -p "$k/keys/db" &&
+  $0 tee "$k/keys/db/db.key" <<<key >/dev/null' "$SUDO"
+out=$(T2 2 --dry-run)
+grep -qF "and signed with the Secure Boot keys" <<<"$out" || fail "systemd-boot: dry run with keys: $out"
 [[ $(bstate) == "$before" ]] || fail "systemd-boot: a dry run changed /boot"
 pass "systemd-boot: the dry run names the kernels and whether their images are signed"
 
@@ -441,7 +448,9 @@ grep -qF "nothing was changed" "$W/err" || fail "systemd-boot: a failed signing:
 look2 bash -c '[[ $(cat "$0/@/etc/marker") == current && $(stat -c %i "$0/@/.snapshots") == 256 ]] &&
   ! compgen -G "$0/@broken-*" >/dev/null && [[ ! -e $0/@labyrinth-rollback-next ]]' ||
   fail "systemd-boot: a failed signing changed the systems, or left its copy of the snapshot"
-pass "systemd-boot: when its images cannot be signed, nothing changes: the system, its subvolumes and /boot are as they were"
+look2 bash -c 'k="$1/@/var/lib/sbctl"; [[ $($0 cat "$k/keys/db/db.key") == key ]] && $0 btrfs -q subvolume delete "$k"' "$SUDO" ||
+  fail "systemd-boot: a failed signing took the present system's keys"
+pass "systemd-boot: when its images cannot be signed, nothing changes: the system, its subvolumes, its keys and /boot are as they were"
 
 T2 1 --yes >"$W/out" 2>"$W/err" || fail "systemd-boot: rollback to 1: $(cat "$W/err")"
 grep -qF "labyrinth-boot-keeper sync did not do its work" "$W/err" || fail "systemd-boot: the keeper's run is not said: $(cat "$W/err")"
@@ -618,7 +627,7 @@ mkfs.fat -F 32 -i 1ABE1BED "$W/pcboot.img" >/dev/null
 R3=$W/root3 program=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 sd_system "$R3/@" linux-cachyos=6.19.0-1-cachyos
 echo "UUID=1ABE-1BED /boot vfat umask=0077 0 2" >"$R3/@/etc/fstab"
-mkdir -p "$R3/@/.snapshots" "$R3/@${program%/*}" && echo "systemd-boot" >"$R3/@$program"
+mkdir -p "$R3/@/.snapshots" "$R3/@${program%/*}" && cp "$program" "$R3/@$program"   # (one that is not whole is not installed)
 for f in modules.dep modules.dep.bin modules.alias.bin modules.softdep modules.devname; do
   echo listed >"$R3/@/usr/lib/modules/6.19.0-1-cachyos/$f"
 done
@@ -689,4 +698,13 @@ udisksctl unmount --no-user-interaction -b "${PLOOP}p1" >/dev/null || fail "resc
 [[ $rc == 0 && $(<"$W/calls") != *"fsck.fat -a"* ]] || fail "rescue: /boot is mounted elsewhere ($rc): $out $(<"$W/calls")"
 closed || fail "rescue: something is still mounted"
 pass "labyrinth-rescue: a /boot that is mounted elsewhere is not repaired while it is in use"
+
+before=$(bget EFI/systemd/systemd-bootx64.efi | sha256sum)
+mkdir "$W/pcsystem" && $SUDO mount -o subvol=@ "${PLOOP}p2" "$W/pcsystem" && $SUDO truncate -s 20000 "$W/pcsystem$program" &&
+  $SUDO umount "$W/pcsystem" || fail "rescue: could not cut systemd-boot's program short"
+rescue 'yes\n|yes\n|no\n|no\n|no\n'
+[[ $(<"$W/calls") != *"inside: bootctl"* && $(bget EFI/systemd/systemd-bootx64.efi | sha256sum) == "$before" &&
+  $out == *"$program is damaged"* && $out != *"The boot loader is written again"* ]] || fail "rescue: a damaged program ($rc): $out $(<"$W/calls")"
+closed || fail "rescue: something is still mounted"
+pass "labyrinth-rescue: a systemd-boot that is cut short in the system does not replace the one on /boot"
 echo "all passed"

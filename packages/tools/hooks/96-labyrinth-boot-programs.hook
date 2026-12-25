@@ -1,0 +1,15 @@
+# systemd-boot and the memory tester are signed once a package has brought them, where there are Secure Boot keys
+# (labyrinth-boot-keeper programs, src/boot_keeper/programs.rs): both from the root, and only when they are whole. Before sbctl's own
+# hook (zz-sbctl.hook), which signs whatever its list names. If the memory tester on /boot is in it, that one is signed already then.
+# On a system that starts through GRUB, or without keys, it changes nothing.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/systemd/boot/efi/systemd-bootx64.efi
+Target = boot/memtest86+/memtest86x64.efi
+
+[Action]
+Description = Checking systemd-boot and the memory tester...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-boot-keeper programs

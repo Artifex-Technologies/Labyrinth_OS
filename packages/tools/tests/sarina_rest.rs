@@ -2,7 +2,8 @@
 mod common;
 use common::*;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 const REST: &str = env!("CARGO_BIN_EXE_labyrinth-sarina-rest");
 
@@ -31,7 +32,8 @@ impl Fixture {
         std::fs::read_to_string(self.d.p("calls")).unwrap_or_default().lines().map(String::from).collect()
     }
 
-    /// A voice service that answers the first client: what it was told.
+    /// A voice service that answers the first client: what it was told. The client is stopped for a moment while it waits (as when the
+    /// computer sleeps), which ends a read that has a time limit.
     fn voiced(&self) -> std::sync::mpsc::Receiver<String> {
         let l = UnixListener::bind(self.d.p("labyrinth-sarina/voiced.sock")).unwrap();
         let (tell, told) = std::sync::mpsc::channel();
@@ -39,11 +41,28 @@ impl Fixture {
             let (mut s, _) = l.accept().unwrap();
             let mut line = String::new();
             BufReader::new(s.try_clone().unwrap()).read_line(&mut line).unwrap();
-            s.write_all(b"{\"ok\": true}\n").unwrap();
+            let client = peer(&s);
+            for signal in [libc::SIGSTOP, libc::SIGCONT] {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                // SAFETY: a signal to the program that this test started
+                assert_eq!(unsafe { libc::kill(client, signal) }, 0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            s.write_all(b"{\"ok\": true}\n").expect("the program waits for the answer");
             tell.send(line).unwrap();
         });
         told
     }
+}
+
+/// The process at the other end of S.
+fn peer(s: &UnixStream) -> libc::pid_t {
+    let mut c = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut n = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the kernel writes at most `n` bytes, the size of `c`, into it
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut c).cast(), &raw mut n) };
+    assert!(r == 0 && c.pid > 1 && c.pid != std::process::id() as libc::pid_t, "{r} {}", c.pid);
+    c.pid
 }
 
 const TWO: &str = r#"{"models":[{"name":"qwen3:8b","model":"qwen3:8b","size":7,"size_vram":7},{"name":"other:latest","model":"other:latest","size":9,"size_vram":3},{"name":"nomic-embed-text:latest","model":"nomic-embed-text:latest","size":3,"size_vram":0}]}"#;

@@ -20,9 +20,10 @@ A rollback or an undo refuses while the system is hibernated: changing its files
 comes back. Start the computer once and shut it down first, or discard the image; what was open and not saved is then lost.
 
 On a system that starts through systemd-boot, the system that starts next gets its own boot files, made from its own kernels
-and signed when it has Secure Boot keys, before it becomes the system. They take the places of the ones on /boot, which go: an
-undo makes those of the system that it puts back again. When a system lacks something that it cannot start without, a whole
-kernel and start-up image or the room on /boot for them, this says what, and nothing is changed: take another snapshot then. When
-the present system is the one that lacks something, no undo could put it back, and this says so before it asks. A second kernel
-that is not whole gets no entry in the start menu. A /boot that is not mounted is checked and repaired first, as at each start.
-Until the restart both systems share /boot: package installs and updates wait for it (pacman refuses them and says why).
+and signed when there are Secure Boot keys (the present ones, which it gets too), before it becomes the system. They take the
+places of the ones on /boot, which go: an undo makes those of the system that it puts back again. When a system lacks
+something that it cannot start without, a whole kernel and start-up image or the room on /boot for them, this says what, and
+nothing is changed: take another snapshot then. When the present system is the one that lacks something, no undo could put it
+back, and this says so before it asks. A second kernel that is not whole gets no entry in the start menu. A /boot that is not
+mounted is checked and repaired first, as at each start. Until the restart both systems share /boot: package installs and
+updates wait for it (pacman refuses them and says why).
