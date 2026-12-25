@@ -65,6 +65,12 @@ version's is made of the kernel and the start-up image that its snapshot holds. 
 found on `/boot`, does not run any more. (mkinitcpio itself reads one thing there: a processor's microcode, when no package has put
 it on the root. The processor checks its maker's signature on that.)
 
+What is signed once starts on this computer for as long as the key is in its firmware, also when it was deleted long ago and
+somebody puts it back. So the keeper signs only images of installed kernels and of the older versions that are kept, each with
+the system's own command line (`/etc/kernel/cmdline` and `/etc/cmdline.d`, an older version's with its snapshot's options), and
+other words in a kernel's preset change nothing. An image for a test or for finding a fault, with a debug shell for one, must
+never be signed with these keys, not even for one start: switch Secure Boot off for it.
+
 Two more programs can start from there:
 
 - **systemd-boot.** Its package puts the program on the root, the signed copy lies beside it, and at the next start

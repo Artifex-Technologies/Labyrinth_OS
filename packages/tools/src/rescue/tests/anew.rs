@@ -68,6 +68,8 @@ fn what_is_not_in_the_copy_is_said_and_asked() {
     // a file that gives an error, and a folder: each is asked about once more
     for (at, bad, says) in [
         ("EFI/Microsoft/Boot/BCD", vec!["Boot/BCD"], "    EFI/Microsoft/Boot/BCD"),
+        // (the file check gives a short name in capitals, as it is on the disk)
+        ("EFI/MICROSOFT/BOOT/BCD", vec!["Boot/BCD"], "    EFI/Microsoft/Boot/BCD"),
         ("EFI/Microsoft", vec![], "The folder EFI/Microsoft is damaged. Files in it may be missing here, and nobody can say which."),
         ("", vec![], "The folder at the top is damaged."),
         ("vmlinuz", vec![], "352 KiB on the partition belong to no file that can be found"),
@@ -79,12 +81,12 @@ fn what_is_not_in_the_copy_is_said_and_asked() {
             let code = go(&mut f, &[]);
             assert_eq!(code, if answer == "^C" { 130 } else { 0 }, "{at}");
             assert!(f.said(says) && f.said("Go on without it?"), "{at}: {:#?}", f.out);
-            assert!(!f.said("The folder EFI/Microsoft/Boot/BCD is damaged."), "that is a file");
+            assert!(!f.said("Boot/BCD is damaged.") && !f.said("BOOT/BCD is damaged."), "that is a file");
             assert!(f.said("Nothing on the partition is changed yet.") && f.said("how to try that first"));
             assert_eq!(f.world.tree(TOP).len(), 0, "{at}, {answer}");
             let mut left = wanted();
             if answer == "yes" && !bad.is_empty() {
-                left.remove(at);
+                left.remove(says.trim());
                 assert!(f.said("Not back, since they could not be read:"));
             }
             assert_eq!((f.world.tree(BOOT), f.world.fault.get()), (left, answer != "yes"), "{at}, {answer}");
