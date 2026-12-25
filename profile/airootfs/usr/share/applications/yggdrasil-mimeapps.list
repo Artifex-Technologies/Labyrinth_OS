@@ -3,6 +3,8 @@
 # New defaults go here and not into /etc: the installer writes the chosen browser into the list there, so an update leaves that
 # file alone on every computer with another browser than Vivaldi.
 [Default Applications]
+# Folders in Minos: other programs offer to open them too, and without a line here the first one by name would
+inode/directory=minos.desktop
 # Music and other sound in the player (yggdrasil-player), as videos
 audio/mpeg=yggdrasil-player.desktop
 audio/flac=yggdrasil-player.desktop
