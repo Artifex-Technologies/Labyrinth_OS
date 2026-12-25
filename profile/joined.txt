@@ -44,3 +44,4 @@
 2026-12-20 nftables
 2026-12-20 limbo-git
 2026-12-23 swtpm
+2026-12-24 yggdrasil-wallpapers

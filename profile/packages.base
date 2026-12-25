@@ -110,8 +110,9 @@ ufw
 apparmor
 # terminal: Ghostty (GPU, tabs in the title bar, F12 drop-down)
 ghostty
-# the Yggdrasil look: colours, GTK theme, icons
+# the Yggdrasil look: colours, GTK theme, icons, wallpapers
 yggdrasil-theme
+yggdrasil-wallpapers
 liki-icon-theme
 # the key Labyrinth's own packages are signed with (its [labyrinth] repository, see etc/pacman.conf)
 labyrinth-keyring
