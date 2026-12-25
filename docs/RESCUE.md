@@ -94,6 +94,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    way: `labyrinth-rollback discard-hibernation` discards the image, and `--swap-unchecked` goes on when the swap cannot be
    checked. On the running system, whose file system is in use already, a swap that cannot be checked is only said.
 
+   **Then for a repair of `/boot` that was cut short**, at the top of the btrfs, read-only. When there is one, the rescue
+   [goes on with it](#a-boot-that-the-file-check-cannot-repair) or stops: no other step runs before the files are back.
+
    **Then the snapshots, read-only**: `labyrinth-rollback --device DEV list` shows the snapshots (number, date, kind, description).
    When it cannot read them (not Labyrinth's layout, no snapshots), the session offers no rollback.
 4. **Repair the boot loader.** The rescue mounts the system (`@`) at `/run/labyrinth-rescue/root`, with its boot partitions
@@ -105,7 +108,8 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). Before "Run them?" the rescue lists the steps, with
    what it found decided; which kernel's copy has to be written it finds out when it comes to that. Each of these partitions
    gets the file check of a start before it is mounted (`fsck.fat -a`), which repairs what a power cut left there. It runs again
-   while it finds something, three times at most, and the rescue says so when it does not end well.
+   while it finds something, three times at most. When damage is left that it cannot repair, the rescue offers to
+   [make the file system new](#a-boot-that-the-file-check-cannot-repair), and without a yes it does not repair the boot loader.
 
    **On systemd-boot**, as the installer left it:
 
@@ -347,6 +351,46 @@ remove any package before the restart: nothing holds pacman back here, and it wo
 all of this in the shell inside the installed system (step 6), whose `/boot` is the right one, and without `run0`. Once the system
 has started, `run0 mkinitcpio -P` makes the start-up images that it lacks.
 
+## A /boot that the file check cannot repair
+
+`fsck.fat` gives up on some damage of a FAT file system: it says `Internal error: next_cluster on bad cluster`, for one, and
+changes nothing, at every start again. The computer may start all the same, but nothing can be written to `/boot` any more, so
+no update gives it a new kernel. The rescue then offers to make the file system new, in step 4, for `/boot` and for the EFI
+partition at `/efi` or `/boot/efi`:
+
+1. It copies all files of the partition to the system's own disk, into the folder `labyrinth-boot-copy` at the top of the btrfs
+   (outside `@`, so that no rollback takes it along; on an encrypted system it is encrypted), and reads the copy again.
+2. It says what could not be read, and asks once more when there is something like that. Until then nothing on the partition has
+   changed, and a no or Ctrl+C deletes the copy.
+3. `mkfs.fat`, with the same ID, name, sizes and number of tables. The partition stays as it is, and so `/etc/fstab` and the
+   firmware's boot entries still fit.
+4. It writes the files back with their dates and reads each one again. The folder `EFI` gets its name last, when everything else
+   is on the disk: so nothing starts from a partition that is only half filled.
+5. The file check looks at the new file system. Then the copy is deleted, and the repair of the boot loader goes on.
+
+From step 3 on Ctrl+C waits until the files are back. When the power goes, start the stick again: before its first question the
+rescue finds the copy and goes on from it. Until then please delete neither that folder nor the partition's files. It cannot
+help with a disk that loses what it has confirmed as written; such a disk may lose the copy as well.
+
+**Other systems' files** on the partition, Windows' for one, are copied and put back like all others. What is not kept: the
+date a file was made, its hidden, system and read-only marks, and its short name of the `NAME~1` kind.
+
+**Files that cannot be read** are named, and they are gone afterwards. The repair makes what Labyrinth OS itself starts with
+again; it cannot make another system's files. When a **folder** is damaged, nobody can say which files were in it: the rescue
+says that, and how much of the partition no file names any more. When that folder is Windows', answer no and first try
+Windows' own check: from Windows, or from the command prompt of its installation medium, `mountvol S: /S` and `chkdsk S: /F`.
+I have not tried that on a partition like this. Windows' installation medium can also make its boot files again.
+
+The rescue does not make a file system new
+
+- when the partition is in use, as it is on the installed system while `/boot` is mounted there. Start the stick for this;
+- when it cannot be mounted: then its files cannot be kept. In the live system `run0 fsck.fat -b PARTITION` shows whether the
+  copy of its first sector is still there;
+- when it is FAT12 or FAT16, has no PARTUUID, or has a name that `mkfs.fat` does not take;
+- when the system's disk has less room than the files need and 256 MiB more.
+
+It says which one it is, and nothing is changed.
+
 ## When the previous system could not be put back
 
 A rollback or an undo that fails puts the previous system back. Should that fail too (a damaged disk, say), it says which
@@ -398,6 +442,7 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
   alone and said so, and the stick is never a candidate.
 - Change anything before a yes, or close a partition it did not open.
 - Run a file check on anything but `/boot` and the EFI partition: another FAT partition of the system is mounted as it is.
+- Make a file system new without a yes of its own, or before the copy of its files was read again from the disk.
 - Delete a system: a rollback keeps the previous one, and the repair writes only the boot loader's own files, the start-up
   images and their entries, and what the images are made with: a kernel's preset, its copy and the lists of its modules.
 - Use the network.
@@ -482,6 +527,11 @@ runs it with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs imag
 included, and on systemd-boot with a FAT `/boot` image: at a terminal, with Ctrl+C at the question, two at once, and with that
 image as a power cut leaves it, or mounted elsewhere. `tests/test_boot_entries.sh` checks the Rescue entries, their unit and
 that the program is built and installed. What only a built ISO in a VM shows is in [RELEASE_CHECKS.md](RELEASE_CHECKS.md).
+
+A `/boot` made new runs in the same tests on made-up disks that forget what was not flushed: the power goes at every step, and at
+every step of the runs after that, and at the end all files are back. With a flush left out the test fails. `tests/boot_fat.rs`
+(root only) does it on real FAT file systems with damage that `fsck.fat` gives up on, and `scripts/vm/damage-fat.py` makes such
+damage for a VM.
 
 `hibernation.rs`'s tests look for the image on made-up swap files and partitions: found in each, with pages of 4 to 64 KiB, a
 true reason for each swap that cannot be read, and a discard that changes the signature's ten bytes and no other. `rescue.rs`'s

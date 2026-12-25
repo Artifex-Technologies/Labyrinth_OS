@@ -14,6 +14,7 @@
 //! menu's settings are one file on the EFI partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again
 //! (`loader_conf`); a word for the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
+pub mod anew;
 pub mod fat;
 pub mod initramfs;
 pub mod pe;

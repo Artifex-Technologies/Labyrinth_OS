@@ -1,10 +1,12 @@
 //! boot::fat on a real FAT file system, in a throwaway image: the places that the kernel tells of the names in a folder and of the
 //! content of a file are those on the disk, and the names that go through `Sound` are each in one sector there. The disk is read
-//! sector by sector, not through the kernel. The stand-in in src/boot/fat.rs goes by what is looked at here. It needs root (a loop
+//! sector by sector, not through the kernel. And a file system that the file check gives up on is made anew with all its files
+//! (boot::anew). The stand-in in src/boot/fat.rs goes by what is looked at here. It needs root (a loop
 //! device and a mount) and does nothing without: `cargo test --test boot_fat --no-run`, then the program that this names, as root.
 mod common;
 use common::TempDir;
-use labyrinth_tools::boot::fat::{sound, Disk, Real};
+use labyrinth_tools::boot::anew::{self, Here, Which};
+use labyrinth_tools::boot::fat::{self, sound, Disk, Real};
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::FileExt;
@@ -225,5 +227,101 @@ fn what_goes_through_sound_has_its_name_in_one_sector() {
         }
         assert_eq!((torn.get(), hidden.get()), (0, 120), "{kind:?}");
         assert!(labyrinth_tools::boot::fat::sound(&Real, &boot.dir.p(""), "/boot").is_ok());
+    }
+}
+
+type Content = (Vec<u8>, std::time::SystemTime);
+
+/// The files under DIR with content and date, and its folders.
+fn tree(dir: &str) -> Vec<(String, Option<Content>)> {
+    let (mut all, mut next) = (vec![], vec![String::new()]);
+    while let Some(folder) = next.pop() {
+        for e in fs::read_dir(format!("{dir}{folder}")).unwrap().map(Result::unwrap) {
+            let name = format!("{folder}/{}", e.file_name().into_string().unwrap());
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                next.push(name.clone());
+            }
+            let file = m.is_file().then(|| (fs::read(e.path()).unwrap_or_default(), m.modified().unwrap()));
+            all.push((name, file));
+        }
+    }
+    all.sort();
+    all
+}
+
+/// Damage that the file check gives up on: a mark for "bad" at the end of a file's chain, where everything can still be read; in the middle of
+/// one, where the kernel gives an error; and in a folder's, which the kernel takes for its end.
+#[test]
+fn a_file_system_that_the_file_check_gives_up_on_is_made_anew() {
+    for kind in KINDS {
+        for (damaged, middle, unread, missing) in [
+            ("vmlinuz-linux-cachyos", false, &[][..], &[][..]),
+            ("EFI/Microsoft/Boot/bootmgfw.efi", true, &["EFI/Microsoft/Boot/bootmgfw.efi"], &["/EFI/Microsoft/Boot/bootmgfw.efi"]),
+            ("EFI/many", true, &[], &["/EFI/many/a name that is long enough for some entries 59"]),
+        ] {
+            let Some(boot) = Boot::new(kind) else { return };
+            for folder in ["/EFI/Microsoft/Boot", "/EFI/many", "/EFI/systemd", "/loader/entries", "/empty"] {
+                fs::create_dir_all(boot.p(folder)).unwrap();
+            }
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            for n in 0..60 {
+                fs::write(boot.p(&format!("/EFI/many/a name that is long enough for some entries {n}")), n.to_string()).unwrap();
+            }
+            for (n, file) in
+                ["EFI/Microsoft/Boot/bootmgfw.efi", "EFI/systemd/systemd-bootx64.efi", "vmlinuz-linux-cachyos", "loader/loader.conf"]
+                    .iter()
+                    .enumerate()
+            {
+                let path = boot.p(&format!("/{file}"));
+                fs::write(&path, (0..90_000 >> (4 * n)).map(|b| ((b * (n + 7)) >> 3) as u8).collect::<Vec<u8>>()).unwrap();
+                fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+            }
+            let before = tree(&boot.p(""));
+            let (folder, name) = damaged.rsplit_once('/').unwrap_or(("", damaged));
+            let mut chain = vec![boot.on_disk(folder).iter().find(|n| n.name == name).unwrap().cluster];
+            let entry = |cluster: usize| boot.number(14, 2) * 512 + 4 * cluster;
+            while let next @ 2..0x0fff_fff7 = boot.number(entry(chain[chain.len() - 1]), 4) & 0x0fff_ffff {
+                chain.push(next);
+            }
+            run(&["umount", &boot.p("")]);
+            let first = boot.read(0, 512);
+            // (in a folder the mark stands behind its first cluster)
+            let at = if !middle { chain[chain.len() - 1] } else { chain[if name == "many" { 0 } else { chain.len() / 2 }] };
+            let device = fs::File::options().write(true).open(&boot.device).unwrap();
+            for table in 0..boot.number(16, 1) {
+                device.write_all_at(&0x0fff_fff7u32.to_le_bytes(), (entry(at) + table * boot.number(36, 4) * 512) as u64).unwrap();
+            }
+            device.sync_all().unwrap();
+            drop(device);
+            let status = |argv: &[&str]| Command::new(argv[0]).args(&argv[1..]).output().unwrap().status.code().unwrap();
+            assert!(!fat::repair(&boot.device, &mut |argv| status(argv)), "{kind:?}, {damaged}: the file check repairs it");
+            let (code, said) = fat::check(&boot.device, "-n");
+            let why = fat::judge(&boot.device, code, &said).unwrap_err();
+            assert_eq!((code, why.contains("bad cluster")), (1, true), "{why}");
+            assert_eq!(anew::gave_up_at(&fat::check(&boot.device, "-nl").1), Some(damaged));
+
+            let (w, top) = (Here { find: |device| vec![device.into()] }, boot.dir.p("top"));
+            fs::create_dir(&top).unwrap();
+            let label = if kind[1] == "1" { "BOOT" } else { "" };
+            let which = Which { when: "now", dir: "/boot", partuuid: &boot.device, label };
+            let copied = anew::copy_off(&w, &top, &boot.p(""), &which).unwrap();
+            assert_eq!(copied.kept.unread, unread, "{kind:?}");
+            // what a folder has lost is found by the clusters that nobody names, and those behind the mark in a file are counted there
+            assert_eq!(copied.hidden.unwrap() > 0, name == "many", "{kind:?}, {damaged}: {:?}", copied.hidden);
+            anew::commit(&w, &top, &copied.kept).unwrap();
+            assert_eq!(anew::unfinished(&w, &top), Ok(Some(copied.kept.clone())));
+            assert_eq!(anew::is_back(&w, &boot.p(""), &copied.kept), Ok(false));
+            anew::renew(&w, &top, &boot.p(""), &copied.kept, true).unwrap();
+            assert!(fs::read_dir(&top).unwrap().next().is_none());
+            assert_eq!(boot.read(0, 512), first, "{kind:?}: the first sector is another one");
+
+            run(&["mount", "-t", "vfat", &boot.device, &boot.p("")]);
+            let after = tree(&boot.p(""));
+            let gone: Vec<&str> = before.iter().filter(|f| !after.contains(f)).map(|f| f.0.as_str()).collect();
+            assert!(missing.iter().all(|m| gone.contains(m)) && (name == "many" || gone.len() == missing.len()), "{damaged}: {gone:?}");
+            assert!(after.iter().all(|f| before.contains(f)), "{damaged}");
+            assert!(sound(&Real, &boot.dir.p(""), "/boot").is_ok());
+        }
     }
 }
