@@ -237,8 +237,8 @@ fn tell_voiced(op: &'static str) -> Option<std::thread::JoinHandle<()>> {
                 let _ = s.set_read_timeout(t);
                 let _ = s.set_write_timeout(t);
                 if s.write_all(format!("{{\"op\":\"{op}\"}}\n").as_bytes()).is_ok() {
-                    let mut b = [0u8; 200];
-                    let _ = s.read(&mut b);
+                    // (a read with a time limit can end early, with nothing; the service would then write to nobody)
+                    while s.read(&mut [0u8; 200]).is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) {}
                 }
             }
         })
