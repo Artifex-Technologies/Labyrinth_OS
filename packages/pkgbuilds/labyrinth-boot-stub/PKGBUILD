@@ -4,7 +4,8 @@
 # image starts with the kernel, start-up image and command line inside it. systemd's own stub takes more, and no signature
 # covers it: a start-up image a menu entry names (`linux <image>` with `initrd <file>`, since systemd 261), credentials and
 # extension images beside the image or under loader/ on the EFI partition, and under Secure Boot still the SMBIOS word for
-# the command line; and it takes add-ons that any key in the firmware's db signed, Microsoft's too. Whoever can write the
+# the command line; and it takes add-ons that any key in the firmware's db signed, Microsoft's too, since systemd 263 also those
+# that a menu entry names (`extra <add-on>`) and, for an image whose profile says so, those that nobody signed. Whoever can write the
 # unencrypted boot partition could so run their own program behind our signature, before the disk is unlocked
 # (docs/HARDENING.md, "The start").
 # labyrinth-boot-keeper makes every unified kernel image with it, the system's own and the older versions'
@@ -15,7 +16,7 @@
 # without fuzz, so a stub.c that changed around it stops the build; check() compares the result with the installed systemd's.
 
 pkgname=labyrinth-boot-stub
-pkgver=262.3
+pkgver=263
 pkgrel=1
 pkgdesc="systemd's EFI stub for unified kernel images, taking no start-up image, credentials or add-ons from outside the signed image"
 arch=('x86_64')
@@ -26,15 +27,20 @@ makedepends=('meson' 'gperf' 'python-jinja' 'python-pyelftools' 'libcap' 'util-l
 # !strip and !lto: an EFI program with its own compiler and linker options
 options=('!strip' '!lto' '!debug')
 _follows=systemd
-# the release tag's tarball (the v262.3 tag is signed by an upstream maintainer; GitHub showed it verified on 2026-12-22)
+# the release tag's tarball (the v263 tag is signed by an upstream maintainer; GitHub showed it verified on 2026-12-25)
 source=("systemd-$pkgver.tar.gz::https://github.com/systemd/systemd/archive/refs/tags/v$pkgver.tar.gz"
         'only-the-signed-image.patch')
-sha256sums=('38de09c2c225ba7c668ba766d5c5453445a9589db4ceb01a38ff8aa9fe7818b2'
-            'cb92b4fb08d636ef8abaac0d914a148f0dd1709bf3e9fe9a31d18db2b1546c81')
+sha256sums=('0749f85aab882f95d0125077682276e4b3553af9e818ac10a8e16844f46c6851'
+            '87850d156c9c1243bda4210218ae1f91b0817aee5edf89cb6300afb04f8fc999')
 
 prepare() {
   cd "systemd-$pkgver"
   patch -Np1 --fuzz=0 -i "$srcdir/only-the-signed-image.patch"
+  # what the stub can do, as it tells the running system. A new systemd names a new way in here (263: ENTRY_ADDONS, TOFU_ADDONS), and
+  # the patch can still fit: then the build stops, until somebody has read what the new one is
+  local known='CMDLINE_SMBIOS MULTI_PROFILE_UKI RANDOM_SEED REPORT_BOOT_PARTITION REPORT_STUB_PARTITION REPORT_URL SMBIOS_MEASURED THREE_PCRS'
+  local now=$(grep -oP 'EFI_STUB_FEATURE_\K\w+' src/boot/stub.c | sort -u | xargs)
+  [[ $now == "$known" ]] || { echo "the stub's features are not the ones known here: $now" >&2; return 1; }
 }
 
 build() {
@@ -53,7 +59,8 @@ build() {
 
 # The names of the places the patch cuts off are in systemd's stub and not in this one (UTF-16, as EFI programs hold them).
 # That they are in systemd's shows that the search finds them. The menu entry's start-up image and the SMBIOS word leave no such
-# name behind: those two, and that all of them work this way, are what scripts/vm/boot-stub.sh shows.
+# name behind, and what trusts unsigned add-ons is in this one too (tofu.c), without anything that calls it: those, and that all
+# of them work this way, are what scripts/vm/boot-stub.sh shows.
 check() {
   python - build/src/boot/linuxx64.efi.stub /usr/lib/systemd/boot/efi/linuxx64.efi.stub "$pkgver-$pkgrel-labyrinth" <<'END'
 import sys
