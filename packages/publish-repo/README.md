@@ -69,13 +69,16 @@ The timer runs the installed copy, not the checkout: a change here reaches the d
 again.
 
 When it stops (a program failed, a file it needs is missing or not what it should be) it says why in one line on standard
-error and exits with 1; a failed program's own error output is in that line.
+error and exits with 1; a failed program's own error output is in that line. A notification says it too, one for each publish that
+left something out or stopped, and it stays until it is closed. What GitHub answers with 5xx, or the network lets down, is asked
+again three times first; an old file GitHub does not remove is left for the next publish.
 
 ## Testing
 
 `cargo test`: the builds on made-up recipes with a stand-in makepkg (only what changed is built, a failure does not stop the
 others, a network failure is built once more, the store's recipes, sources taken from the publish's own copies), the causes
-read from makepkg's logs (failed tests, compile and link errors, missing dependencies), the pins, the notifications, package
+read from makepkg's logs (failed tests, compile and link errors, missing dependencies), the uploads with a stand-in gh, the pins,
+the notifications, package
 names and versions, what is held back for a missing dependency, the options and refusals, and the lock that refuses a second publish. CI runs it with
 `cargo fmt --check`, clippy and `cargo audit`.
 
