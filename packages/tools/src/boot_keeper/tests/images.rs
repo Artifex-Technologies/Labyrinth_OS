@@ -380,6 +380,81 @@ fn a_start_signs_the_main_images_with_the_present_keys() {
     assert_eq!((k.check(), k.said), (0, vec![]));
 }
 
+/// What the file /disk of the system says of its encrypted disk: a letter for its secret, or why no image may be signed.
+fn on_a_disk(root: &str, line: &str) -> Result<Option<Own>, String> {
+    assert!(line.contains("root="), "{line}");
+    match fs::read_to_string(at(root, "/disk")).unwrap() {
+        s if s.len() == 1 => Ok(Some(crate::own_disk::tests::own(&s))),
+        why => Err(why),
+    }
+}
+
+/// The start-up image in the main image PATH, and whether what tells the disk with the secret LETTER from others is behind it.
+fn knows(root: &str, path: &str, letter: &str) -> bool {
+    let there = boot::pe::section(&at(root, path), ".initrd").unwrap();
+    let image = crate::own_disk::split(&there);
+    assert!(image.starts_with(b"070701") && boot::initramfs::whole(&there));
+    there[image.len()..] == crate::own_disk::tests::own(letter).joined(image.len() as u64)
+}
+
+#[test]
+fn a_signed_image_knows_its_own_disk() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    let on_disk = |letter: &str| {
+        put(&root, "/disk", letter.as_bytes());
+        Keeper { own: on_a_disk, ..keeper(&root, Some(&sign), &plenty, &none) }
+    };
+    updated(&root);
+    let mut k = on_disk("a");
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 0, "{:?}", k.said);
+    assert!(is_whole(&root) && knows(&root, MAIN, "a") && !knows(&root, LTS, "a"));
+    // a start makes the other one anew, and after that there is nothing to do
+    let mut k = on_disk("a");
+    assert_eq!((k.check(), k.said.len()), (0, 1));
+    assert!(is_whole(&root) && knows(&root, LTS, "a"));
+    let mut k = on_disk("a");
+    assert_eq!((k.check(), k.said), (0, vec![]));
+    // the disk has another secret: the images follow it
+    let mut k = on_disk("b");
+    assert_eq!((k.check(), k.said.len()), (0, 2));
+    assert!(is_whole(&root) && knows(&root, MAIN, "b") && knows(&root, LTS, "b"));
+    assert!([MAIN, LTS].iter().all(|path| boot::pe::signed_with(&at(&root, path), OURS)));
+    // (what comes after an update knows the image all the same)
+    let from = &placed::read(&root)[MAIN];
+    assert_eq!(Some(from.start_up_image()), placed::start_up_image(&root, "linux-cachyos").as_deref());
+    // it is not asked for where nothing is signed
+    fs::remove_file(at(&root, "/disk")).unwrap();
+    let mut k = Keeper { own: on_a_disk, ..keeper(&root, None, &plenty, &none) };
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 0);
+    assert!(crate::own_disk::split(&boot::pe::section(&at(&root, MAIN), ".initrd").unwrap()) == boot::test_image("linux-cachyos", NEW));
+}
+
+#[test]
+fn nothing_is_signed_for_a_disk_that_cannot_be_told_from_others() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    // (signed when nobody asked for its disk)
+    assert_eq!(keeper(&root, Some(&sign), &plenty, &none).check(), 0);
+    let before = read(&root, MAIN);
+    let why = "the command line has resume=UUID=1";
+    put(&root, "/disk", why.as_bytes());
+    let mut k = Keeper { own: on_a_disk, ..keeper(&root, Some(&sign), &plenty, &none) };
+    assert!(k.check() == 1 && k.said.iter().any(|l| l == &format!("{MAIN} stays as it was: {why}")), "{:?}", k.said);
+    updated(&root);
+    let mut k = Keeper { own: on_a_disk, ..keeper(&root, Some(&sign), &plenty, &none) };
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 1);
+    assert_eq!(k.said[2], format!("ERROR: {MAIN} stays as it was: {why}"));
+    assert_eq!(read(&root, MAIN), before);
+    let mut k = Keeper { own: on_a_disk, ..keeper(&root, Some(&sign), &plenty, &none) };
+    assert_eq!(k.check(), 1);
+    assert!(k.said.iter().any(|l| l.ends_with(why)) && read(&root, MAIN) == before, "{:?}", k.said);
+}
+
 #[test]
 fn an_image_that_nothing_can_sign_any_more_comes_with_a_warning() {
     let t = TempDir::new();
@@ -1614,4 +1689,27 @@ fn a_start_takes_pacman_s_lock_only_when_there_is_something_to_write() {
         put(&root, &format!("/etc/mkinitcpio.d/{base}.preset"), boot::preset_alone("labyrinth", base).as_bytes());
     }
     assert!(!start(&root));
+}
+
+/// One that starts without systemd never runs the unit that is joined to it, nor does an older version's.
+#[test]
+fn an_image_that_cannot_check_its_disk_is_not_signed() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    updated(&root);
+    put(&root, "/disk", b"a");
+    let before = read(&root, MAIN);
+    let busybox = boot::initramfs::tests::cpio(&[("init", b"#!/usr/bin/ash\n"), ("usr/bin/cryptsetup", b"program")]);
+    put(&root, &boot::image("linux-cachyos"), &busybox);
+    let mut k = Keeper { own: on_a_disk, ..keeper(&root, Some(&sign), &plenty, &none) };
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 1);
+    assert!(k.said.iter().any(|l| l.contains("stays as it was: its start-up image is not started by systemd")), "{:?}", k.said);
+    assert_eq!(read(&root, MAIN), before);
+    // on a disk that is not encrypted, or without keys, it is as good as any
+    let mut k = keeper(&root, Some(&sign), &plenty, &none);
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 0, "{:?}", k.said);
+    let mut k = Keeper { own: on_a_disk, ..keeper(&root, None, &plenty, &none) };
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 0, "{:?}", k.said);
 }

@@ -112,6 +112,7 @@ use crate::boot::fat::{self, Disk, Sound};
 use crate::boot::{self, at, fstab_fields, placed, Loader, Preset};
 use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
+use crate::own_disk::{self, Own};
 use crate::package_hold;
 use crate::rollback::{local_time, xml, PENDING};
 use crate::sbctl::{self, keys};
@@ -333,6 +334,8 @@ pub struct Keeper<'a> {
     pub root: String,
     /// Some when sbctl's keys are there: then every UKI is signed with it, or not written
     pub sign: Option<boot::Signer<'a>>,
+    /// What a signed image gets that tells the system's own disk from others
+    pub own: own_disk::Find,
     /// The top-level subvolumes' names, None when they cannot be read
     pub subvolumes: &'a dyn Fn() -> Option<Vec<String>>,
     /// The bytes free on the file system of a path
@@ -401,7 +404,13 @@ impl Keeper<'_> {
 
     /// The UKI of W: its snapshot's files behind this system's own stub.
     fn uki(&self, w: &Want) -> Result<boot::Uki, String> {
-        boot::Uki::with_stub(&self.p(boot::STUB), &w.root, &w.base, &w.line)
+        boot::Uki::with_stub(&self.p(boot::STUB), &w.root, &w.base, &w.line, self.own_disk(&w.line)?.as_ref())
+    }
+
+    /// What an image with the command line LINE gets for the disk that the system is on, when it is signed: what is not signed can be
+    /// changed by whoever changes the disk. Err: no image may be signed.
+    fn own_disk(&self, line: &str) -> Result<Option<Own>, String> {
+        self.sign.map_or(Ok(None), |_| (self.own)(&self.root, line))
     }
 
     /// Whether the UKI of W on /boot is the one its snapshot gives now: not one of a deleted snapshot whose number snapper gave
@@ -1227,6 +1236,7 @@ fn with_keeper(work: Work) -> i32 {
     work(&mut Keeper {
         root: String::new(),
         sign: if keys { Some(&sign) } else { None },
+        own: own_disk::find,
         subvolumes: &subvolumes,
         free: &boot::free_bytes,
         disk: &fat::Real,

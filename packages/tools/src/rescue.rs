@@ -2146,9 +2146,17 @@ mod tests {
 
     #[test]
     fn a_shell_inside_with_the_systems_file_systems() {
-        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no", "no", "yes", "no"]);
-        f.ctrl_c_at = Some("arch-chroot /run/labyrinth-rescue/root".into()); // the shell's own Ctrl+C
+        let asked = || {
+            let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no", "no", "yes", "no"]);
+            f.ctrl_c_at = Some("arch-chroot /run/labyrinth-rescue/root".into()); // the shell's own Ctrl+C
+            f
+        };
+        let mut f = asked();
         assert_eq!(go(&mut f, &[]), 0, "a Ctrl+C in the shell does not stop the rescue");
+        // (an encrypted install since LAB-186 names the opened disk)
+        let mut named = asked();
+        named.files[0].1 = FSTAB.replace("UUID=b7f3-btrfs", "/dev/mapper/labyrinth-root");
+        assert_eq!((go(&mut named, &[]), named.acts()), (0, f.acts()));
         let m = |dir: &str, sub: &str| {
             format!(
                 "run: mount -t btrfs -o compress=zstd:1,noatime,subvol=/{sub} /dev/mapper/labyrinth-root /run/labyrinth-rescue/root{dir}"

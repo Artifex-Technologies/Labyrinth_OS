@@ -273,6 +273,19 @@ These need root, a built ISO, a VM or real hardware:
      that the keys are gone, and Yggdrasil's Settings call Secure Boot not set up. With Secure Boot on `sudo mkinitcpio -P` says
      that it cannot sign, and the images from before stay and start. With Secure Boot off it makes them without a signature.
      `sudo mv /root/keys /var/lib/sbctl/` and a restart: the keys are back, and all is signed again.
+  9. The computer's own disk ([HARDENING.md](HARDENING.md#the-computers-own-disk)), encrypted, Secure Boot on. After each start
+     `journalctl -b -u labyrinth-own-disk` says that the disk is this computer's own. The rest is for copies of the VM's disk
+     only, changed from the stick with the encrypted disk opened (`cryptsetup open /dev/vda2 own`):
+     - The secret taken away: `dd if=/dev/zero of=/dev/mapper/own bs=4096 seek=128 count=1`. The start says that this is not the
+       computer's disk and switches off after a minute, whatever key is pressed. With Secure Boot off the same disk starts,
+       `labyrinth-boot-check` makes a new secret and the images again, and with Secure Boot on it starts once more.
+     - Another encrypted disk in its place, with the same UUIDs (`cryptsetup luksFormat --uuid`, `mkfs.btrfs -U`), the same
+       password and a system of its own on it: the same text, and nothing of it starts.
+     - Hibernated before the secret was taken away: the memory is not taken up. With the secret back (`dd` it into a file first)
+       the session is there again.
+     - `/usr/lib/labyrinth/own-disk` cut short (`truncate -s 1M`), then `labyrinth-boot-keeper check`: it says that the program is
+       not whole, and the images stay as they are. Replaced with `/usr/bin/false`, and the same again: the computer switches off
+       at once. `pacman -S labyrinth-tools` from the rescue's shell puts it right.
 
 The encrypted-disk install with GRUB (Labyrinth OS 1.0 and 1.1) has been run on real hardware, beside Windows.
 

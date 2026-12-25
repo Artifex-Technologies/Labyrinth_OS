@@ -1,0 +1,17 @@
+# Labyrinth OS: is this the computer's own disk? In signed start-up images for an encrypted disk only (own_disk.rs).
+[Unit]
+Description=Labyrinth: whether this is the computer's own disk
+DefaultDependencies=no
+Requires=@DEVICE@
+After=@DEVICE@ cryptsetup.target
+Before=systemd-hibernate-resume.service systemd-fsck-root.service sysroot.mount initrd-root-device.target
+# whatever goes wrong with it, the start does not go on
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@CHECK@
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=5min

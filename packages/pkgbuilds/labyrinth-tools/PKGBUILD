@@ -65,11 +65,16 @@ _version "$startdir" "$_src" "$_joined" "$_first" "$startdir/../../../profile/ai
 build() {
   cd "$_src"
   cargo build --release --locked --target-dir "$srcdir/target"
+  # the check in signed start-up images (src/own_disk.rs), without any library: an older version's image has older ones
+  RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static" cargo build --release --locked --target-dir "$srcdir/static" \
+    --target "$CARCH-unknown-linux-gnu" --bin labyrinth-own-disk
 }
 
 check() {
   cd "$_src"
   cargo test --release --locked --target-dir "$srcdir/target"
+  # (a library that it asks for would stop the start)
+  [[ $(readelf -dW "$srcdir/static/$CARCH-unknown-linux-gnu/release/labyrinth-own-disk") != *NEEDED* ]]
 }
 
 package() {
@@ -86,6 +91,7 @@ package() {
            labyrinth-boot-keeper labyrinth-kernel-modules labyrinth-package-hold labyrinth-hibernated labyrinth-etc-refresh; do
     install -Dm755 "$srcdir/target/release/$b" "$pkgdir/usr/bin/$b"
   done
+  install -Dm755 "$srcdir/static/$CARCH-unknown-linux-gnu/release/labyrinth-own-disk" "$pkgdir/usr/lib/labyrinth/own-disk"
   # the user units, and a drop-in that keeps OpenRazer's daemon (labyrinth-install-bootfinish enables it for every account) out
   # of system accounts such as the login screen's
   for u in labyrinth-scan.service labyrinth-scan.timer labyrinth-scan-watch.service labyrinth-scan-full.service labyrinth-scan-full.timer \

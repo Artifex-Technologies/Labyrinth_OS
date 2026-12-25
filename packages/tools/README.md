@@ -55,6 +55,9 @@ whole old file or the whole new one ([HARDENING.md](../../docs/HARDENING.md#a-po
 `src/sbctl/keys.rs` keeps the Secure Boot keys in a btrfs subvolume of their own, so that no snapshot has them, and gives them to the
 system that a rollback makes ([HARDENING.md](../../docs/HARDENING.md#the-secure-boot-keys)).
 
+`src/own_disk.rs` is what tells an encrypted system's own disk from others: the secret on it, what a signed image gets, and
+the program `labyrinth-own-disk` that compares the two in the start-up image. That program is built without any library.
+
 `src/hibernation.rs` is what the rescue, the rollback, the keeper's guard and `labyrinth-hibernated` share: whether a hibernated
 system's image waits in its swap, looked for before anything has the system mounted read-write, and the image discarded on purpose.
 

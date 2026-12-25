@@ -3,7 +3,7 @@
 //! old one when room is short, so one that was cut short has the right name and a new date: only its end tells.
 
 use super::{at, fstab_fields};
-use crate::sh;
+use crate::{own_disk, sh};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -19,6 +19,8 @@ const UNPACK: [(&[u8], &[&str]); 7] = [
     (b"\x89LZO", &["lzop", "-dcq"]),
     (b"\x5d\0\0", &["xz", "-dcq", "--format=lzma"]),
 ];
+/// What is told of each entry: its name, its size, and where it leads when it is a link.
+type See<'a> = &'a mut dyn FnMut(&[u8], u64, &[u8]);
 /// The name of the entry that ends an archive.
 const END: &[u8] = b"TRAILER!!!";
 /// A longer name is no name (Linux's PATH_MAX).
@@ -27,11 +29,20 @@ const LONGEST: u64 = 4096;
 /// The files in the image DATA by their paths from /, each with its size. None when it is not whole, or when nobody here can unpack
 /// it.
 fn files(data: &[u8]) -> Option<HashMap<String, u64>> {
-    let mut files = HashMap::new();
-    let mut see = |name: &[u8], size| {
-        files.insert(String::from_utf8_lossy(name).trim_start_matches("./").to_string(), size);
+    files_and_init(data).map(|(files, _)| files)
+}
+
+/// `files`, and where /init leads when it is a link ("" when it is a program itself).
+fn files_and_init(data: &[u8]) -> Option<(HashMap<String, u64>, String)> {
+    let (mut files, mut init) = (HashMap::new(), String::new());
+    let mut see = |name: &[u8], size, link: &[u8]| {
+        let name = String::from_utf8_lossy(name).trim_start_matches("./").to_string();
+        if name == "init" {
+            init = String::from_utf8_lossy(link).into_owned();
+        }
+        files.insert(name, size);
     };
-    let mut rest = data;
+    let mut rest = own_disk::split(data);
     loop {
         // (an archive is filled up with zeros)
         rest = &rest[rest.iter().take_while(|b| **b == 0).count()..];
@@ -45,7 +56,21 @@ fn files(data: &[u8]) -> Option<HashMap<String, u64>> {
             break;
         }
     }
-    files.contains_key("init").then_some(files)
+    files.contains_key("init").then_some((files, init))
+}
+
+/// Whether the image DATA starts with systemd, which alone runs the units in it: Err for one with a program of its own at /init
+/// (mkinitcpio's `base` and `udev` without `systemd`). What `Own::joined` puts behind that one would never run.
+pub fn runs_units(data: &[u8]) -> Result<(), String> {
+    let (files, init) = files_and_init(data).ok_or("is not whole, or cannot be unpacked here")?;
+    let systemd = "usr/lib/systemd/systemd";
+    if init.trim_start_matches('/') == systemd && files.contains_key(systemd) {
+        Ok(())
+    } else {
+        Err("is not started by systemd, so it cannot tell the computer's own disk from others: it needs mkinitcpio's hooks systemd and \
+             sd-encrypt in the place of udev and encrypt"
+            .into())
+    }
 }
 
 /// Whether the image DATA is there up to its end. (Also not when nobody here can unpack it.)
@@ -131,7 +156,7 @@ pub fn module(path: &str) -> Option<String> {
 }
 
 /// The compressed archive DATA, each name in it with its size to SEE. None when it is not whole.
-fn packed(data: &[u8], see: &mut dyn FnMut(&[u8], u64)) -> Option<()> {
+fn packed(data: &[u8], see: See) -> Option<()> {
     // (the kernel knows CRC32 only of the check sums that xz has)
     if data.starts_with(b"\xfd7zXZ") && data.get(7).is_none_or(|check| *check > 1) {
         return None;
@@ -163,13 +188,13 @@ fn unpack(data: &[u8], read: &mut dyn FnMut(&mut dyn Read) -> Option<()>) -> Opt
 }
 
 /// One cpio archive read from FROM up to its end, each name in it with its size to SEE. None when it has no end.
-fn archive(from: &mut dyn Read, see: &mut dyn FnMut(&[u8], u64)) -> Option<()> {
+fn archive(from: &mut dyn Read, see: See) -> Option<()> {
     loop {
         // "070701", then 13 numbers of 8 hex digits each; behind it the name and the file, each filled up to 4 bytes
         let mut head = [0; 110];
         from.read_exact(&mut head).ok()?;
         let number = |n: usize| u64::from_str_radix(std::str::from_utf8(&head[6 + 8 * n..14 + 8 * n]).ok()?, 16).ok();
-        let (size, length) = (number(6)?, number(11)?);
+        let (mode, size, length) = (number(1)?, number(6)?, number(11)?);
         if !head.starts_with(b"07070") || !(1..=LONGEST).contains(&length) {
             return None;
         }
@@ -177,11 +202,13 @@ fn archive(from: &mut dyn Read, see: &mut dyn FnMut(&[u8], u64)) -> Option<()> {
         from.read_exact(&mut name).ok()?;
         name.pop();
         skip(from, (110 + length).next_multiple_of(4) - 110 - length)?;
-        skip(from, size.next_multiple_of(4))?;
+        let mut link = vec![0; if mode & 0o170000 == 0o120000 && size <= LONGEST { size as usize } else { 0 }];
+        from.read_exact(&mut link).ok()?;
+        skip(from, size.next_multiple_of(4) - link.len() as u64)?;
         if name == END {
             return Some(());
         }
-        see(&name, size);
+        see(&name, size, &link);
     }
 }
 
@@ -195,12 +222,18 @@ pub mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    /// A cpio archive with these FILES, as bsdtar writes it: name and content.
+    /// What /init leads to in an image with systemd.
+    pub const SYSTEMD: &[u8] = b"usr/lib/systemd/systemd";
+
+    /// A cpio archive with these FILES, as bsdtar writes it: name and content. One with the content `SYSTEMD` is a link there.
     pub fn cpio(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = vec![];
         for (name, data) in files.iter().chain([&("TRAILER!!!", &b""[..])]) {
             let mut numbers = [0; 13];
             (numbers[6], numbers[11]) = (data.len(), name.len() + 1);
+            if *data == SYSTEMD {
+                numbers[1] = 0o120777;
+            }
             out.extend(b"070701");
             out.extend(numbers.iter().flat_map(|n| format!("{n:08X}").into_bytes()));
             out.extend(name.bytes());
@@ -275,6 +308,24 @@ pub mod tests {
         for odd in [&b""[..], b"an image", &[0; 4096], b"070701zz", &noise(5000)] {
             assert!(!whole(odd));
         }
+    }
+
+    #[test]
+    fn units_run_only_in_an_image_that_systemd_starts() {
+        let program = ("usr/lib/systemd/systemd", &b"program"[..]);
+        assert_eq!(runs_units(&cpio(&[("init", SYSTEMD), program])), Ok(()));
+        let packed = pack(&["zstd", "-qc"], &cpio(&[("init", SYSTEMD), program])).unwrap();
+        assert_eq!(runs_units(&packed), Ok(()));
+        // busybox' own, one with systemd beside it, a link that leads nowhere, and what a later archive puts in its place
+        for image in [
+            cpio(&[("init", b"#!/usr/bin/ash"), ("usr/bin/cryptsetup", b"program")]),
+            cpio(&[("init", b"#!/usr/bin/ash"), program]),
+            cpio(&[("init", SYSTEMD)]),
+            [cpio(&[("init", SYSTEMD), program]), cpio(&[("init", b"#!/usr/bin/ash")])].concat(),
+        ] {
+            assert!(runs_units(&image).unwrap_err().starts_with("is not started by systemd"));
+        }
+        assert!(runs_units(b"cut").unwrap_err().starts_with("is not whole"));
     }
 
     #[test]

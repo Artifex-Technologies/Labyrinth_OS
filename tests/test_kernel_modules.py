@@ -259,11 +259,12 @@ class ThePackage(unittest.TestCase):
         package = re.search(r"^package\(\) \{\n.*?^\}\n", RECIPE, re.M | re.S)
         with tempfile.TemporaryDirectory() as tmp:
             src, pkg = Path(tmp) / "src", Path(tmp) / "pkg"
-            (src / "target" / "release").mkdir(parents=True)
-            for b in bins:
-                (src / "target" / "release" / b).write_text(b, encoding="utf-8")
+            for built in (src / "target" / "release", src / "static" / "x86_64-unknown-linux-gnu" / "release"):
+                built.mkdir(parents=True)
+                for b in bins:
+                    (built / b).write_text(b, encoding="utf-8")
             subprocess.run(["bash", "-ec", package.group(0) + "package\n"], check=True, timeout=60,
-                           env=dict(os.environ, srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS),
+                           env=dict(os.environ, CARCH="x86_64", srcdir=str(src), pkgdir=str(pkg), _src=str(TOOLS),
                                     _joined=str(ROOT / "profile" / "joined.txt"),
                                     _first=str(ROOT / "profile" / "packages-1.0.0.txt")))
             self.assertEqual((pkg / "usr/bin" / PROGRAM).read_text(encoding="utf-8"), PROGRAM)

@@ -88,7 +88,17 @@ fn keeper<'a>(
 ) -> Keeper<'a> {
     // (it lives as long as the test's process: a keeper only borrows it)
     let disk = Box::leak(Box::new(Fat::new()));
-    Keeper { root: root.to_string(), sign, subvolumes, free, disk, settle: Duration::ZERO, game: &|| false, said: vec![] }
+    Keeper {
+        root: root.to_string(),
+        sign,
+        own: |_, _| Ok(None),
+        subvolumes,
+        free,
+        disk,
+        settle: Duration::ZERO,
+        game: &|| false,
+        said: vec![],
+    }
 }
 
 const OURS: &[u8] = b"the certificate of this system";
@@ -805,6 +815,33 @@ fn an_older_version_starts_with_this_system_s_stub() {
     let image = fs::read(&file).unwrap();
     assert!(image[0x30] == stub[0x30] && boot::pe::signed(&image), "{:?}", k.said);
     assert_eq!(entries(&root), made);
+}
+
+/// An older version is on the same disk as the system, and its own start-up image can be from before there was a secret.
+#[test]
+fn an_older_version_knows_this_system_s_disk() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    let image = |own: own_disk::Find| {
+        let mut k = Keeper { own, ..keeper(&root, Some(&sign), &plenty, &none) };
+        k.sync();
+        (boot::pe::section(&at(&root, "/boot/snapshots/3-linux-cachyos.efi"), ".initrd").ok(), k.said)
+    };
+    let behind = |letter: &str, image: Vec<u8>| {
+        let own = own_disk::split(&image).len();
+        image[own..] == own_disk::tests::own(letter).joined(own as u64)
+    };
+    let (made, said) = image(|_, _| Err("no btrfs".into()));
+    assert!(made.is_none() && said.iter().any(|l| l == "snapshot 3 (linux-cachyos): no entry: no btrfs"), "{said:?}");
+    let for_a: own_disk::Find = |root, line| {
+        assert!(root.ends_with("/root") && line.contains(".snapshots/3/snapshot") && line.contains("noresume"), "{root} {line}");
+        Ok(Some(own_disk::tests::own("a")))
+    };
+    assert!(behind("a", image(for_a).0.unwrap()));
+    assert_eq!(image(for_a).1, Vec::<String>::new(), "it stays as it is");
+    assert!(behind("b", image(|_, _| Ok(Some(own_disk::tests::own("b")))).0.unwrap()));
 }
 
 /// One from before Secure Boot was set up is made again with the keys. While nothing here can sign so that the firmware takes it, it stays,

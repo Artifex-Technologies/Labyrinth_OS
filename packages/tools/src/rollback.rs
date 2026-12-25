@@ -61,6 +61,7 @@ use crate::boot::fat::{self, Disk};
 use crate::boot::{self, at, Loader};
 use crate::first_components;
 use crate::hibernation::{self, Found, Looked};
+use crate::own_disk;
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, End, PROBLEM};
@@ -144,6 +145,8 @@ trait Ops {
     fn secure_boot(&self) -> bool;
     /// Whether its firmware is known not to take what the keys in the folder DIR sign (`sbctl::takes`).
     fn refuses(&self, dir: &str) -> bool;
+    /// What tells the disk of the systems from others in a signed image. MAKE: something may be written for that.
+    fn own_disk(&self, make: bool) -> own_disk::Find;
     /// What the subvolumes with the Secure Boot keys are made and deleted with (`keys::Real`).
     fn keys(&self) -> &dyn keys::Btrfs;
     /// The system at SYS (the new @) mounted for a chroot, with its boot partition: Ok(its root), Err why not.
@@ -753,7 +756,8 @@ fn proc_cmdline() -> String {
 /// What Secure Boot asks of the images that are made now: the next system gets the keys of the present one, or of one that was set aside.
 fn secure(st: &St) -> Secure {
     let keys = keys::find(&st.top);
-    Secure { on: st.ops.secure_boot(), keys: keys.is_some(), others: keys.is_some_and(|dir| st.ops.refuses(&dir)) }
+    let others = keys.as_ref().is_some_and(|dir| st.ops.refuses(dir));
+    Secure { on: st.ops.secure_boot(), keys: keys.is_some(), others, own: st.ops.own_disk(!st.dry) }
 }
 
 /// What WHAT, the system at ROOT, gets on /boot to start through systemd-boot, when it has all that this is made of
@@ -880,6 +884,14 @@ impl Ops for Real {
 
     fn refuses(&self, dir: &str) -> bool {
         sbctl::takes("", dir) == Some(false)
+    }
+
+    fn own_disk(&self, make: bool) -> own_disk::Find {
+        if make {
+            own_disk::find
+        } else {
+            own_disk::look
+        }
     }
 
     fn keys(&self) -> &dyn keys::Btrfs {
@@ -2331,6 +2343,10 @@ mod tests {
         fn refuses(&self, dir: &str) -> bool {
             assert!(keys::there(dir), "{dir}");
             self.refuses
+        }
+
+        fn own_disk(&self, _: bool) -> own_disk::Find {
+            |_, _| Ok(None)
         }
 
         fn keys(&self) -> &dyn Btrfs {
@@ -3921,7 +3937,7 @@ mod tests {
         let t = crate::testutil::TempDir::new();
         let root = t.p("snap");
         let line = "quiet root=UUID=1 rootflags=subvol=@ rw";
-        let secure = |on: bool, keys: bool| Secure { on, keys, others: false };
+        let secure = |on: bool, keys: bool| Secure { on, keys, others: false, own: |_, _| Ok(None) };
         let refused = |line: &str, on: bool| boot_check(line, &root, "snapshot 7", ". Others", secure(on, false)).unwrap_err();
         assert_eq!(
             refused(line, false),

@@ -94,9 +94,8 @@ tester), and somebody can have added one on purpose, so nothing here takes an en
 each, with the command that does.
 
 That closes the way through the stub, not every way past the start. What the system in the start-up image could still take
-from outside is kept out by [the kernel command line](#the-kernel-command-line), but for one thing: it opens a disk, and
-takes up a hibernated memory on it, without knowing whether it is this install's own ([Known
-limitations](#known-limitations)). The stub itself still adds a `console=` word when the firmware has a serial or VirtIO
+from outside is kept out by [the kernel command line](#the-kernel-command-line), and another disk by [the next
+section](#the-computers-own-disk). The stub itself still adds a `console=` word when the firmware has a serial or VirtIO
 console, from a fixed list.
 
 A test install from before this package has to be installed again, with new keys: an update gives its images this stub as well,
@@ -105,6 +104,43 @@ but one that was signed before, with systemd's, stays startable while its key is
 A system with systemd-boot that goes back from this version of `labyrinth-tools` to an older one needs `labyrinth-boot-keeper
 leave` first. Its presets have `labyrinth-boot-keeper` make the image on `/boot`, an older one does not know how to, and
 `mkinitcpio` would end with an error each time.
+
+### The computer's own disk
+
+The start-up image finds the encrypted disk by its UUID, which anybody can give to another disk. Put in the place of mine, that one
+would be opened by a password or a key of its own, and somebody else's system would start behind my signature, or a hibernated
+memory of theirs would be taken up. systemd can compare the key of the opened disk with a noted one, but it leaves that out for a
+disk whose head says that its key has no length.
+
+So the encrypted disk has a secret in it: 32 random bytes, in a place that btrfs leaves alone (the block at 512 KiB of the opened
+disk). Every image that is signed for an encrypted system has the secret's SHA-256 inside, and a small program that compares
+the two, after the disk is opened and before a hibernated memory is taken up from it or its root is mounted: both of them
+require `labyrinth-own-disk.service` in the image. The program also asks the kernel whether one single key covers the whole of
+the disk, since a disk's head is not encrypted and could name a second area beside mine. When something of that is not so, a
+text says it, and the computer switches off after a minute, without a shell. It switches off at once when the program cannot
+run. The next good start writes the refused one into the journal.
+
+- `labyrinth-boot-keeper` puts it into the images, behind the start-up image, whatever that one is made of. So an older version
+  that is from before all this has it too. A rollback and the rescue sign with the same code. An image that cannot have it is not
+  signed: the old one stays, and the update says why.
+- The secret is made by the first program that signs an image, once. A password that is changed or added, a rollback and a snapshot
+  do not touch it, and a copy of the whole disk takes it along. A whole one is never replaced. When it is lost
+  (`btrfs replace` onto another disk leaves it behind), the computer starts only with Secure Boot off, and the keeper makes a
+  new one then and all images with it ([RESCUE.md](RESCUE.md#the-computer-says-that-this-is-not-its-disk)).
+- While a disk is being encrypted anew (`cryptsetup reencrypt`) it has two keys, and is refused until that is finished.
+- It needs btrfs right on the encrypted disk, as every install has it that does not choose something else for `/`. There is no
+  place for the secret on ext4 or XFS. The file system has to be on that disk alone: after `btrfs device add` no new image is
+  signed, since the kernel would read the system from whichever of its disks says that it is the newest. Images that were signed
+  before go on starting it, and say nothing about the added disk.
+- It needs systemd in the start-up image (mkinitcpio's hooks `systemd` and `sd-encrypt`, as every install has them): one that
+  starts with busybox (`udev`, `encrypt`) runs no units, and is not signed for an encrypted disk.
+- The image's command line has to have `noresume`, or `resume=` with the same disk as `root=`. Without either, systemd would take
+  the place of the hibernated memory from a variable of the firmware's, which anybody can write.
+- With Secure Boot off it only writes a line into the journal: nothing is protected then, and whoever has changed the disk
+  needs a way in. Without Secure Boot keys the images do not have it at all.
+
+What it proves is that the disk is mine, not that nobody has changed it. Without the password nobody can write something of their
+choice into an encrypted disk, but they can damage it, or put an earlier state of it back.
 
 ## The Secure Boot keys
 
@@ -285,13 +321,14 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   installation the keeper makes no folder, unless somebody has deleted `/boot/snapshots`, and `/boot/loader/entries` gets
   longer only with many entries that are not its own. Such a cut can also leave files with made-up names, `FSCK0000.003` for
   one. In `/boot/loader/entries` nothing takes them away; they do no harm.
-- The start knows the system's disk by its UUID. Another encrypted disk with the same UUID in its place opens under the same
-  name, without asking when it brings a key for this computer's TPM, and is then taken for the system's, a hibernated memory on
-  it included. On an unencrypted install any drive with the file system's UUID can take the system's place, for `resume=` too.
+- Without Secure Boot the start knows the system's disk by its UUID only. Another encrypted disk with the same UUID in its
+  place opens under the same name, without asking when it brings a key for this computer's TPM, and is then taken for the
+  system's, a hibernated memory on it included ([with Secure Boot it is refused](#the-computers-own-disk)). On an unencrypted
+  install any drive with the file system's UUID can take the system's place, for `resume=` too.
 - Secure Boot is not set up for now, and has to stay off ([INSTALLER.md](INSTALLER.md#secure-boot)): whoever can write to
   the boot partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install
   that sets it up, it checks the program files the firmware starts (systemd-boot, the unified kernel images with the
-  start-up image and command line inside them, memtest), not what the system reads after that: whether the disk that opens
-  is this install's own, a hibernated memory on it, and the system's files. On an unencrypted disk, anyone who holds the
+  start-up image and command line inside them, memtest), and an encrypted disk has to be [the computer's
+  own](#the-computers-own-disk). What the system reads after that is not checked. On an unencrypted disk, anyone who holds the
   disk can change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down
   under it, and module signing is not enforced.

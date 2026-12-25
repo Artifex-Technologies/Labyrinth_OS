@@ -207,6 +207,11 @@ path = "src/bin/labyrinth-hibernated.rs"
 name = "labyrinth-kernel-modules"
 path = "src/bin/labyrinth-kernel-modules.rs"
 
+# in signed start-up images for an encrypted disk (src/own_disk.rs): built a second time without any library, as own-disk
+[[bin]]
+name = "labyrinth-own-disk"
+path = "src/bin/labyrinth-own-disk.rs"
+
 [dependencies]
 libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }

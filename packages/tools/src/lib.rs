@@ -79,6 +79,7 @@ pub mod kernel_modules;
 pub mod launch;
 pub mod lookalike;
 pub mod os_release;
+pub mod own_disk;
 pub mod package_hold;
 pub mod playall;
 pub mod py;

@@ -248,6 +248,9 @@ firmware's Secure Boot option is on.
   sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls nothing when one is unsigned.
 - **No snapshot has the keys.** `/var/lib/sbctl` is a subvolume of its own, which `labyrinth-install-cleanup` makes before the keys
   are made, and a rollback takes the present ones along ([HARDENING.md](HARDENING.md#the-secure-boot-keys)).
+- **Only its own disk.** On an encrypted install every signed image knows the disk that the system is on, and starts no other one
+  ([HARDENING.md](HARDENING.md#the-computers-own-disk)). That needs btrfs for `/`: with ext4 or XFS on an encrypted disk
+  Secure Boot is not set up, and the install's log says why.
 - **Kernel and modules.** linux-cachyos does not lock the kernel down under Secure Boot, and module signing is not enforced, so
   modules load as before. The prebuilt `-nvidia-open` modules are signed by the kernel build's own key; modules built by DKMS
   load as before. Settings' GPU unlock refuses to arm under Secure Boot: its module is signed only with DKMS's key, which
