@@ -102,6 +102,7 @@ package() {
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
            labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-check.service labyrinth-boot-guard.service labyrinth-boot-menu.service \
+           labyrinth-boot-menu-hide.service \
            labyrinth-hibernate-rng.service labyrinth-kernel-modules.service labyrinth-kernel-modules-restore.service \
            labyrinth-rollback-finish.service \
            labyrinth-first-install.service linux-modules-cleanup.service.d/10-labyrinth.conf \
@@ -127,11 +128,13 @@ package() {
   ln -s ../labyrinth-kernel-modules-restore.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-kernel-modules-restore.service"
   # the swap file and the snapshots that a rollback left in the system it set aside: back before the swap is turned on
   ln -s ../labyrinth-rollback-finish.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-rollback-finish.service"
-  # before each way to hibernate, the TPM out of the kernel's random number sources; wanted and never required, so that its
-  # failure stops no hibernation
+  # before each way to hibernate, the TPM out of the kernel's random number sources and the older versions out of the boot menu;
+  # wanted and never required, so that no failure of theirs stops a hibernation
   for t in systemd-hibernate systemd-hybrid-sleep systemd-suspend-then-hibernate; do
     install -dm755 "$pkgdir/usr/lib/systemd/system/$t.service.wants"
-    ln -s ../labyrinth-hibernate-rng.service "$pkgdir/usr/lib/systemd/system/$t.service.wants/labyrinth-hibernate-rng.service"
+    for u in labyrinth-hibernate-rng.service labyrinth-boot-menu-hide.service; do
+      ln -s "../$u" "$pkgdir/usr/lib/systemd/system/$t.service.wants/$u"
+    done
   done
   # snapper runs the programs in its plugin folder after every snapshot it makes, changes or deletes: under this name the
   # keeper only starts its service, without waiting (deleting the newest snapshot changes nothing the path unit sees)

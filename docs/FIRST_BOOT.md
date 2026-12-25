@@ -151,9 +151,8 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   `root=`) and `resume_offset=`. Where the install made no swap file it has `noresume`, and the power menu has no Hibernate
   ([INSTALLER.md](INSTALLER.md#hibernation-later) sets it up later), except on an unencrypted system with a swap partition
   picked in the installer: `resume=UUID=` names that partition. Choose Hibernate in the power menu: the machine powers off, and
-  on the next start it comes back to the same windows. Shut the system down normally before you try an older version. One that
-  you start while the system is hibernated says so on the screen and restarts the computer into the hibernated system after ten
-  seconds; when it says that it cannot check this, do what it says ([RESCUE.md](RESCUE.md#known-limitations) has the limits).
+  on the next start it comes back to the same windows. While it is hibernated the boot menu shows no older version, and they are
+  back afterwards: to try one, start the system and shut it down normally first ([RESCUE.md](RESCUE.md#a-hibernated-system)).
 - Vivaldi (or the default you chose) opens web links, Minos previews files, sound and the network work, and wireless keyboards do
   not drop keys.
 

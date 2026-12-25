@@ -25,6 +25,20 @@ changes in it is gone at the next start. To keep it, start normally and run `run
 there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
 is read-only.
 
+## A hibernated system
+
+While the system is hibernated, the boot menu shows no older version. They are not deleted. An older version works on the same
+home folders as the system, and when the hibernated system comes back after that, it damages your files. So the older versions
+leave the menu before the computer switches off, and are back as soon as the system is (`labyrinth-boot-menu-hide.service`).
+To start one, start the system first and shut it down normally.
+
+Systems that start through GRUB hide nothing and check nothing: never start a snapshot there while the system is hibernated.
+
+When the hibernated system does not come back and does not start normally either, start the stick: the rescue finds the memory
+image and discards it after a yes ([step 3](#the-steps)). What was open and not saved is lost then. The older versions are in
+the menu again after the next normal start, and also after a boot loader repair or a rollback from the stick (step 4 and
+step 5).
+
 ## When an update was cut short
 
 pacman was killed in the middle of an update, or a kernel's start-up image could not be made, and the computer still runs:
@@ -480,19 +494,20 @@ ready.
   that this line names with `subvol=`. When it names none, or its disk in other words than the line for `/` does, the rescue says
   that it cannot be checked, unless an image is in the file of that name in the system's own subvolume. A swap file that a rollback
   left in another system is looked at there.
-- On systemd-boot, an older version started from the menu while the system is hibernated says so for ten seconds and restarts
-  the computer into the hibernated system, but not before a little was written to its disk: the start-up image has mounted the
-  file system by then, read-only and still with btrfs' log replayed, and only after that does `labyrinth-boot-keeper guard`
-  look for the image, without writing anything itself. It goes by systemd's note in the firmware first, which names the place
-  whatever `/etc/fstab` says, and restarts the computer also when that place cannot be read. When the disk with that place is
-  gone for good and a `resume=` on the system's kernel line names it, the system itself waits for it without end: start the
-  USB stick once, which clears the note, and an older version starts again. There may be no note: a start of the stick in
-  between clears it, and firmware without room for it does not take it. The guard then looks in the swap areas that the
-  system's `/etc/fstab` names. When one of them cannot be read (an encrypted swap that is not open, a disk that is not there),
-  the older version goes on, twenty seconds after the screen said so and what to do; when the image is in an area that
-  `/etc/fstab` does not name, it goes on without a word. A default for the menu that was written into `loader.conf` by hand and
-  names an older version starts that one again after each restart, until you choose the system itself in the menu. To be safe,
-  start the hibernated system and shut it down before you try an older version.
+- On systemd-boot, an older version that starts although the system is hibernated ([above](#a-hibernated-system)) says so for
+  ten seconds and restarts the computer into the hibernated system, but not before a little was written to its disk: the
+  start-up image has mounted the file system by then, read-only and still with btrfs' log replayed, and only after that does
+  `labyrinth-boot-keeper guard` look for the image, without writing anything itself. It goes by systemd's note in the firmware
+  first, which names the place whatever `/etc/fstab` says, and restarts the computer also when that place cannot be read. When
+  the disk with that place is gone for good and a `resume=` on the system's kernel line names it, the system itself waits for
+  it without end: start the USB stick once, which clears the note, and an older version starts again; when the menu shows
+  none, the stick's boot loader repair (step 4) puts them back. There may be no note: a start of the stick in between clears
+  it, and firmware without room for it does not take it. The guard then looks in the swap areas that the system's `/etc/fstab`
+  names. When one of them cannot be read (an encrypted swap that is not open, a disk that is not there), the older version
+  goes on, twenty seconds after the screen said so and what to do; when the image is in an area that `/etc/fstab` does not
+  name, it goes on without a word. A default for the menu that was written into `loader.conf` by hand and names an older
+  version starts that one again after each restart, until you choose the system itself in the menu. To be safe, start the
+  hibernated system and shut it down before you try an older version.
 - It looks for btrfs: a system installed by hand on ext4 or XFS has no snapshots, and the rescue does not find it by itself
   (`--device` neither, as it is not btrfs).
 - The repair never enrolls keys or turns Secure Boot on; the keys the installer enrolled stay in the firmware.

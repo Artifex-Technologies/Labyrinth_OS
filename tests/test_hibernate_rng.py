@@ -98,12 +98,14 @@ class TheUnit(unittest.TestCase):
                                     _joined=str(ROOT / "profile" / "joined.txt"),
                                     _first=str(ROOT / "profile" / "packages-1.0.0.txt")))
             units = pkg / "usr" / "lib" / "systemd" / "system"
-            self.assertEqual((units / NAME).read_bytes(), UNIT.read_bytes())
-            links = {p.parent.name: p for p in units.glob(f"*/{NAME}")}
-            self.assertEqual(set(links), {s + ".wants" for s in SLEEP}, "wanted, required by none")
-            for link in links.values():
-                self.assertTrue(link.is_symlink() and not os.path.isabs(os.readlink(link)), link)
-                self.assertEqual(link.resolve(), (units / NAME).resolve())
+            # beside it the other unit that comes before a hibernation (tests/test_boot_keeper.py)
+            for name in (NAME, "labyrinth-boot-menu-hide.service"):
+                self.assertEqual((units / name).read_bytes(), UNIT.with_name(name).read_bytes())
+                links = {p.parent.name: p for p in units.glob(f"*/{name}")}
+                self.assertEqual(set(links), {s + ".wants" for s in SLEEP}, "wanted, required by none")
+                for link in links.values():
+                    self.assertTrue(link.is_symlink() and not os.path.isabs(os.readlink(link)), link)
+                    self.assertEqual(link.resolve(), (units / name).resolve())
 
 
 if __name__ == "__main__":

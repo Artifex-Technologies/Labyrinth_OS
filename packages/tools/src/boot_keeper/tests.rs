@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+mod hidden;
 mod images;
 mod programs;
 
@@ -564,7 +565,8 @@ fn what_the_file_check_saved_goes_once_the_system_s_images_are_whole() {
         put(&root, program, &whole);
     }
     // it may be another system's
-    for other in ["/boot/EFI/Microsoft/Boot/bootmgfw.efi", "/boot/EFI/Linux/arch-linux.efi", "/boot/loader/entries/Arch.CONF"] {
+    let hibernated = "/boot/loader/entries/snapshot-4-linux.conf.hibernated";
+    for other in ["/boot/EFI/Microsoft/Boot/bootmgfw.efi", "/boot/EFI/Linux/arch-linux.efi", "/boot/loader/entries/Arch.CONF", hibernated] {
         put(&root, other, &whole);
         assert_eq!(run(), (true, vec![]), "{other}");
         fs::remove_file(at(&root, other)).unwrap();
@@ -1476,12 +1478,6 @@ fn delete_keeping_the_folder(root: &str, n: u64) {
     let dir = at(root, &format!("/.snapshots/{n}"));
     fs::remove_dir_all(format!("{dir}/snapshot")).unwrap();
     fs::remove_file(format!("{dir}/info.xml")).unwrap();
-}
-
-fn names(dir: &str) -> Vec<String> {
-    let mut out: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    out.sort();
-    out
 }
 
 #[test]

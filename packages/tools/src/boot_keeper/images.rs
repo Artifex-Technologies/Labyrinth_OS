@@ -330,7 +330,9 @@ impl Keeper<'_> {
         bad.extend(placed::read(&self.root).keys().filter(not_read).filter(|path| !placed::is_there(&self.root, path)).cloned());
         // (without it the look reads them itself)
         let _ = placed::checked(&self.root, &bad);
-        code
+        // the system was hibernated and not taken up again: its older versions are out of the menu still (hidden.rs)
+        let out = !self.own(&id, true).is_empty();
+        code.max(i32::from(out && !self.sync()))
     }
 
     /// The main images that this program made for kernels that are not installed any more. An update that was cut short can have taken the

@@ -142,18 +142,21 @@ These need root, a built ISO, a VM or real hardware:
      kernel, and `undo` brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and
      the restart, `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. After
      each of them `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
-  6. Hibernate, hold the space bar and start an older version: it says on the screen that the system is hibernated, and after
-     ten seconds the computer restarts into the hibernated system. The same with the boot screen on (Settings > Appearance) and
-     an older version from after the switch: install a package first, so that its `pre` snapshot has the boot screen.
+  6. Hibernate and hold the space bar: the menu lists no older version. Start the system: it comes back, and `bootctl list` has
+     the older versions again. Hibernate once more, and switch the VM off hard while the memory is read back: the start after
+     that is a normal one, and a minute later `bootctl list` has them. Then one that starts all the same: `sudo systemctl mask
+     --runtime labyrinth-boot-menu-hide.service`, hibernate, and start an older version: it says on the screen that the system
+     is hibernated, and after ten seconds the computer restarts into it. The same with the boot screen on (Settings >
+     Appearance) and an older version from after the switch: install a package first, so that its `pre` snapshot has the boot
+     screen.
      `cat /proc/cmdline` has `systemd.import_credentials=no`, `systemd.imds=no`, `systemd.gpt_auto=no` and, encrypted,
      `resume=/dev/mapper/labyrinth-root`; an older version has the first three words and `noresume`. Then on an install with too
      little space for the swap file: `noresume` in the place of `resume=`, no Hibernate in the power menu, and a swap partition
      added to the system's disk, which its fstab does not name, is not in `swapon --show` at the next start (on an install with
      the swap file this shows nothing: systemd looks for no other swap when fstab names one). With one of Labyrinth's services
      switched off and three times the memory free there, `run0 labyrinth-install-bootfinish hibernation` and a restart: it
-     hibernates and comes back, and the service is still off. Hibernate it and start an older version from before the command:
-     it restarts into the hibernated system too. On an unencrypted install on ext4 with a swap partition picked in the installer,
-     `resume=UUID=` names the partition, and the system hibernates into it and comes back.
+     hibernates and comes back, and the service is still off. On an unencrypted install on ext4 with a swap partition picked
+     in the installer, `resume=UUID=` names the partition, and the system hibernates into it and comes back.
   7. Beside a made-up Windows (a GPT disk with a 100 MB EFI partition holding `EFI/Microsoft/Boot/bootmgfw.efi` and an
      `EFI/BOOT/BOOTX64.EFI`, and an NTFS partition), encrypted and not: a 1 GiB boot partition at `/boot`, the EFI partition at
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a

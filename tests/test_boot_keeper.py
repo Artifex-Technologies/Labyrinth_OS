@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
 path unit on /.snapshots and its service, the program's link in snapper's plugin folder that starts the service too (LAB-169),
-the comparison of /boot at each start and the look at systemd-boot's program before bootctl copies it (LAB-143), the hibernation
-guard, the generator, the pacman hook that writes a kernel's preset before mkinitcpio's own hook, the one that removes the image of
+the comparison of /boot at each start and the look at systemd-boot's program before bootctl copies it (LAB-143), the unit that
+takes the older versions out of the menu before a hibernation (LAB-185), the hibernation guard, the generator, the pacman hook that writes a kernel's preset before mkinitcpio's own hook, the one that removes the image of
 a kernel that is gone, the one that signs systemd-boot and the memory tester, the one that holds every package transaction while a
 rollback waits for the restart, the package's scriptlet, and the tmpfiles.d line of the image folder; and
 the boot menu's two units (LAB-132, LAB-154), around loader.conf's hidden menu: the one in the start-up image
@@ -44,6 +44,10 @@ PLUGINS = "/usr/lib/snapper/plugins"
 PLUGIN = PLUGINS + "/50-labyrinth-boot-keeper"
 GUARD = "labyrinth-boot-guard.service"
 MENU = "labyrinth-boot-menu.service"
+# no older version in the menu while the system is hibernated
+HIDE = "labyrinth-boot-menu-hide.service"
+# systemd's services that write the memory to a disk
+SLEEP = ("systemd-hibernate.service", "systemd-hybrid-sleep.service", "systemd-suspend-then-hibernate.service")
 # the boot menu's early half, in the start-up image (the hook labyrinth-boot-menu adds it). labyrinth-system-files ships it,
 # beside the hook, in a folder of mkinitcpio's (SHIPPED), so that a new version of it builds the images again
 EARLY = "labyrinth-boot-menu-initrd.service"
@@ -145,6 +149,27 @@ class TheUnits(unittest.TestCase):
                                           "systemd-hibernate-clear.service"])
         self.assertFalse([l for l in guard if l.startswith(("After=", "Requires=", "BindsTo="))], "it waits for nothing")
 
+    def test_no_older_version_is_in_the_menu_while_the_system_is_hibernated(self):
+        """The unit starts before each of systemd's services that write the memory to a disk, and stops once none of them runs,
+        whether the system came back or could not hibernate. It can stop none of them, nor hold one up for long."""
+        hide = unit(HIDE)
+        for line in ("StopWhenUnneeded=yes", "Type=oneshot", "RemainAfterExit=yes", "ConditionPathIsMountPoint=/boot",
+                     "ExecStart=/usr/bin/labyrinth-boot-keeper hide", "ExecStopPost=/usr/bin/labyrinth-boot-keeper show",
+                     "ConditionPathExists=/etc/kernel/cmdline"):
+            self.assertIn(line, hide)
+        before = " ".join(l.partition("=")[2] for l in hide if l.startswith("Before=")).split()
+        self.assertEqual(sorted(before), sorted(SLEEP))
+        # it starts nothing else (RequiresMountsFor= would wait for the disk of a /boot that is gone), and its failure does nothing
+        for key in ("Requires", "RequiresMountsFor", "WantsMountsFor", "Wants", "BindsTo", "After", "RequiredBy", "FailureAction",
+                    "OnFailure"):
+            self.assertFalse([l for l in hide if l.startswith(key + "=")], key)
+        # /boot would be read-only for it, or fsck.fat would find no device
+        for key in ("ProtectSystem", "PrivateDevices", "DevicePolicy", "ReadOnlyPaths", "InaccessiblePaths", "DynamicUser", "User"):
+            self.assertFalse([l for l in hide if l.startswith(key + "=")], key)
+        limits = {k: int(v) for k, _, v in (l.partition("=") for l in hide if l.startswith("Timeout"))}
+        self.assertEqual(set(limits), {"TimeoutStartSec", "TimeoutStopSec"})
+        self.assertLessEqual(sum(limits.values()), 45, "what a hibernation waits for it")
+
     def test_a_start_that_reaches_the_login_screen_hides_the_menu_for_the_next_one(self):
         """loader.conf hides the menu; the start-up image set the one-shot timeout early in this start (EARLY), and this
         removes it once the start reaches the login screen, so the next start hides the menu. LAB-132's unit set the one-shot
@@ -210,7 +235,7 @@ class TheUnits(unittest.TestCase):
         """Each unit's kernel command line conditions, evaluated by systemd with a snapshot entry's line and the system's own
         as the kernel's (SYSTEMD_PROC_CMDLINE). The path condition is left out: it is this computer's /etc."""
         for line, keeper, guard in ((SNAPSHOT_LINE, False, True), (SYSTEM_LINE, True, False)):
-            for name, want in ((KEEPER[0], keeper), (KEEPER[1], keeper), (GUARD, guard), (MENU, keeper)):
+            for name, want in ((KEEPER[0], keeper), (KEEPER[1], keeper), (GUARD, guard), (MENU, keeper), (HIDE, keeper)):
                 conditions = [l for l in unit(name) if l.startswith("ConditionKernelCommandLine=")]
                 self.assertTrue(conditions, name)
                 r = subprocess.run(["systemd-analyze", "condition", *conditions], env=dict(os.environ, SYSTEMD_PROC_CMDLINE=line),
@@ -227,7 +252,7 @@ class TheUnits(unittest.TestCase):
                            r"manager.*not|Transport|Failed to connect|is not executable|Command .* (is not|not found)|"
                            r"Failed to prepare|Failed to lookup|Failed to initialize")
         with tempfile.TemporaryDirectory() as runtime:
-            for name in (*KEEPER, CHECK, GUARD, MENU, EARLY):
+            for name in (*KEEPER, CHECK, GUARD, MENU, HIDE, EARLY):
                 r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(unit_file(name))], capture_output=True, text=True,
                                    timeout=60, env=dict(os.environ, XDG_RUNTIME_DIR=runtime))
                 said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not noise.search(l)]
@@ -299,7 +324,7 @@ class ThePackage(unittest.TestCase):
         units = re.search(r"^\s*for u in (labyrinth-appnet\.service .*?); do\s*\n\s*install -Dm644 \"\$_src/units/system/\$u\"",
                           self.recipe, re.M | re.S)
         self.assertTrue(units, "the system units' loop")
-        for name in (*KEEPER, CHECK, LOADER, GUARD, MENU):
+        for name in (*KEEPER, CHECK, LOADER, GUARD, MENU, HIDE):
             self.assertIn(name, units.group(1).replace("\\\n", " ").split())
         self.assertNotIn(EARLY, units.group(1), "labyrinth-system-files ships it, beside the hook")
         self.assertFalse((UNITS / EARLY).exists(), "one copy only")
