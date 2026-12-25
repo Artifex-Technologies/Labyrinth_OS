@@ -69,7 +69,9 @@ use std::io::Write;
 use std::rc::Rc;
 
 mod boot_files;
+mod left;
 use boot_files::Secure;
+pub use left::{is_other, lacks, FINISH};
 
 pub const DOC: &str = include_str!("doc/labyrinth-rollback.txt");
 const LOG: &str = "/var/log/labyrinth-rollback.log";
@@ -86,6 +88,8 @@ struct St {
     yes: bool,
     /// --swap-unchecked: go on although it cannot be checked whether the system is hibernated
     unchecked: bool,
+    /// --at-start: what `finish` does without a question (`left::at_start`)
+    at_start: bool,
     cmd: String,
     arg: String,
     top: String,
@@ -243,7 +247,8 @@ pub fn unmount(how: &str, dir: &str) {
     let _ = fs::remove_dir(dir);
 }
 
-fn run(st: &mut St, args: &[String]) -> Res<()> {
+/// The command and the options in ARGS, into ST.
+fn words(st: &mut St, args: &[String]) -> Res<()> {
     let mut i = 1;
     while i < args.len() {
         let a = args[i].as_str();
@@ -259,13 +264,15 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
             "--dry-run" => st.dry = true,
             "--yes" | "-y" => st.yes = true,
             "--swap-unchecked" => st.unchecked = true,
+            "--at-start" => st.at_start = true,
             "-h" | "--help" => return usage(0),
-            "list" | "status" | "undo" | "last-update" | "discard-hibernation" => {
+            "list" | "status" | "undo" | "last-update" | "finish" | "discard-hibernation" => {
                 if !st.cmd.is_empty() {
                     return usage(2);
                 }
                 st.cmd = a.to_string();
             }
+            _ if st.cmd == "finish" && st.arg.is_empty() && is_other(a) => st.arg = a.to_string(),
             _ => {
                 if !st.cmd.is_empty() || !sh::digits(a) {
                     return usage(2);
@@ -276,9 +283,14 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
         }
         i += 1;
     }
-    if st.cmd.is_empty() {
+    if st.cmd.is_empty() || st.at_start && (st.cmd != "finish" || !st.arg.is_empty() || st.dry) {
         return usage(2);
     }
+    Ok(())
+}
+
+fn run(st: &mut St, args: &[String]) -> Res<()> {
+    words(st, args)?;
     if sh::euid() != 0 {
         return die(&sh::needs_root());
     }
@@ -287,6 +299,8 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
         "status" => status(st),
         "rollback" => rollback(st),
         "discard-hibernation" => discard_hibernation(st),
+        "finish" if st.at_start => left::at_start(st),
+        "finish" => left::finish(st),
         "last-update" => {
             st.arg = before_last_update(st)?;
             rollback(st)
@@ -309,15 +323,23 @@ fn has_layout(dev: &str) -> bool {
     ok
 }
 
-/// --device, else the btrfs that holds /home (also when booted into a snapshot, where / is an overlay), else /, else the one
+/// The device of the btrfs that is mounted at MP; None when none is.
+fn btrfs_at(mp: &str) -> Option<String> {
+    let of = |what: &str| sh::output(&["findmnt", "-no", what, mp]);
+    let source = of("SOURCE");
+    (of("FSTYPE") == "btrfs" && !source.is_empty()).then(|| source.split('[').next().unwrap_or("").to_string())
+}
+
+/// That of the running system.
+fn root_device() -> Option<String> {
+    btrfs_at("/")
+}
+
+/// --device, else the btrfs that is /, else the one that holds /home (when booted into a snapshot, where / is an overlay), else the one
 /// btrfs partition on this computer that has @/.snapshots (the USB stick case).
 fn find_device() -> Res<String> {
-    for mp in ["/home", "/"] {
-        let src = sh::output(&["findmnt", "-no", "SOURCE", mp]);
-        let fs = sh::output(&["findmnt", "-no", "FSTYPE", mp]);
-        if fs == "btrfs" && !src.is_empty() {
-            return Ok(src.split('[').next().unwrap_or("").to_string());
-        }
+    if let Some(device) = root_device().or_else(|| btrfs_at("/home")) {
+        return Ok(device);
     }
     let (_, out) = sh::capture(&["lsblk", "-rpno", "NAME,FSTYPE"], Io::Inherit);
     let mut found = vec![];
@@ -389,6 +411,11 @@ fn open_top(st: &mut St, how: &str) -> Res<()> {
         awake(st)?;
         how
     };
+    mount_with(st, how)
+}
+
+/// The partition's top level mounted at a new folder in /run with the options HOW.
+fn mount_with(st: &mut St, how: &str) -> Res<()> {
     st.top = match sh::mkdtemp("/run/labyrinth-rollback.XXXXXX") {
         Ok(t) => t,
         Err(e) => return die(&format!("could not make a folder in /run: {e}")),
@@ -624,68 +651,36 @@ fn move_nested(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), St
     ops.rename(&src, &dst).map_err(|e| format!("could not move {src} to {dst}: {e}"))
 }
 
-/// The swap subvolume from `from` (the system set aside as `kept` on `dev`) into `to`. The kernel renames a subvolume whose
+/// Whether the systems at A and B have a swap subvolume each: both keep theirs then, on the way there and on the way back.
+fn each_has_one(ops: &dyn Ops, a: &str, b: &str) -> bool {
+    [a, b].iter().all(|system| ops.is_subvol(&format!("{system}/{SWAP}")))
+}
+
+/// The nested subvolume NAME back from FROM into TO, when the switch between them failed.
+fn give_back(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), String> {
+    if name == SWAP && each_has_one(ops, from, to) {
+        return Ok(());
+    }
+    move_nested(ops, from, to, name)
+}
+
+/// The swap subvolume from `from` (the system set aside as `kept`) into `to`. The kernel renames a subvolume whose
 /// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on and
 /// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
 /// the file was made anew after the snapshot (docs/RESCUE.md). The
 /// swap file is not needed to start, so when it cannot move the command goes on: it says where the file stays and how to move it.
-fn carry_swap(ops: &mut dyn Ops, from: &str, to: &str, kept: &str, dev: &str) {
-    if let Err(e) = move_nested(ops, from, to, SWAP) {
-        let e = plain(from.trim_end_matches(kept).trim_end_matches('/'), &e);
+/// A system that has one of its own keeps that: hibernation was set up again in it.
+fn carry_swap(st: &mut St, from: &str, to: &str, kept: &str) {
+    if each_has_one(&*st.ops, from, to) {
+        let why = format!("the system has a swap file of its own. The one in {kept} stays there, and goes when {kept} is deleted");
+        warn(&why);
+        st.ops.note(&why);
+    } else if let Err(e) = move_nested(&*st.ops, from, to, SWAP) {
+        let e = plain(&st.top, &e);
         warn(&e);
-        let _ = write!(std::io::stderr(), "{}", swap_left(kept, dev));
-        ops.note(&format!("the swap subvolume stays in {kept}: {e}"));
+        let _ = write!(std::io::stderr(), "{}", left::stays(SWAP, kept, to, &left::command(st)));
+        st.ops.note(&format!("the swap subvolume stays in {kept}: {e}"));
     }
-}
-
-/// Where the swap file stays when its subvolume is in `kept` (on `dev`) and not in @, and how to move it by hand.
-fn swap_left(kept: &str, dev: &str) -> String {
-    format!(
-        "The swap file stays in {kept}/{SWAP}/swapfile.\n\
-         The system starts without it and cannot hibernate until it is moved into @, and deleting {kept} would delete it too.\n\
-         {}\
-         Move it; never copy it. A copy lies elsewhere on the disk, so the resume offset on the kernel line would not fit it.\n\
-         Once it is moved, the next start turns it on.\n",
-        move_by_hand(SWAP, kept, dev)
-    )
-}
-
-/// The same for the snapshot collection, which a run that failed could not put back into @ (`put_back`).
-fn collection_left(kept: &str, dev: &str) -> String {
-    format!(
-        "The snapshot collection stays in {kept}/.snapshots.\n\
-         The system has no snapshots until it is moved into @, and deleting {kept} would delete them all too.\n\
-         {}",
-        move_by_hand(".snapshots", kept, dev)
-    )
-}
-
-/// How to move the nested subvolume NAME from KEPT (on DEV) into @ by hand. The steps are commands alone on their lines, so
-/// they can be pasted as shown. `mv -T` renames onto @/NAME itself: it replaces an empty folder and fails on one that is not
-/// empty, where a plain `mv` would move the subvolume into that folder.
-fn move_by_hand(name: &str, kept: &str, dev: &str) -> String {
-    format!(
-        "To move it:\n\
-         \x20 mount -o subvolid=5 {dev} /mnt\n\
-         \x20 rmdir /mnt/@/{name}\n\
-         \x20 mv -T /mnt/{kept}/{name} /mnt/@/{name}\n\
-         \x20 umount /mnt\n\
-         rmdir removes the empty folder a snapshot holds in place of /{name}; when there is none, it says so, and that is fine.\n\
-         When rmdir or mv says the folder is not empty, /mnt/@/{name} holds something else and nothing moves: look at it first.\n"
-    )
-}
-
-/// The snapshot collection and the swap file when @ does not have them and one of the subvolumes PLACES (at the top) does:
-/// where they stay and how to move them, else nothing.
-fn left_behind(st: &St, places: &[&str]) -> String {
-    let nested = |sys: &str, name: &str| st.ops.is_subvol(&format!("{}/{sys}/{name}", st.top));
-    let mut out = String::new();
-    for (name, left) in [(".snapshots", collection_left as fn(&str, &str) -> String), (SWAP, swap_left)] {
-        if !nested("@", name) {
-            out.extend(places.iter().filter(|p| nested(p, name)).map(|p| left(p, &st.device)));
-        }
-    }
-    out
 }
 
 /// When the system set aside as `kept` can be deleted, as the end of a rollback says it. `swap`: the swap file stayed in it,
@@ -1087,7 +1082,7 @@ fn switch(st: &mut St, next: &str, aside: &str, now: &Now, discard: &dyn Fn()) -
         discard();
         return put_back(st, aside, now, &e, false);
     }
-    carry_swap(&mut *st.ops, &set, &cur, aside, &dev);
+    carry_swap(st, &set, &cur, aside);
     if let Err(e) = st.ops.flush(&top) {
         discard();
         return put_back(st, aside, now, &format!("the change could not be written to {dev}: {e}"), false);
@@ -1105,7 +1100,7 @@ fn switch(st: &mut St, next: &str, aside: &str, now: &Now, discard: &dyn Fn()) -
 /// switch when it is WRITTEN, and none of it before (`switch` begins with a flush).
 fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -> Res<T> {
     unmount_root(st);
-    let (top, dev) = (st.top.clone(), st.device.clone());
+    let (top, dev, finish) = (st.top.clone(), st.device.clone(), left::command(st));
     let path = |name: &str| format!("{top}/{name}");
     let own = match now {
         Now::Copy => NEXT,
@@ -1119,7 +1114,7 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
         "after a restart the system should be as it was before"
     };
     let unwritten = |e: std::io::Error| format!("this could not be written to {dev}, which may be failing: {e}");
-    let nested = [".snapshots", SWAP].map(|name| (name, move_nested(ops, &cur, &path(before), name)));
+    let nested = [".snapshots", SWAP].map(|name| give_back(ops, &cur, &path(before), name));
     // (an undo's system gets its name before the exchange, as `switch` gave it away after that)
     let named = matches!(now, Now::Was(_)) && before != own && ops.rename(&path(before), &path(own)).is_ok();
     let mut other = if named { own } else { before };
@@ -1139,7 +1134,7 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
             path(other)
         );
         for name in [".snapshots", SWAP] {
-            if let Err(e) = if ended { Ok(()) } else { move_nested(ops, &path(other), &cur, name) } {
+            if let Err(e) = if ended { Ok(()) } else { give_back(ops, &path(other), &cur, name) } {
                 why += &format!("; {e}, so it stays in {other}");
             }
         }
@@ -1161,8 +1156,8 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
             Err(_) => {}
         }
     }
-    for (name, e) in nested.iter().filter_map(|(name, moved)| Some((name, moved.as_ref().err()?))) {
-        left.push(format!("{e}, so it stays in {other}: at the top of {dev} (subvolid=5), move {other}/{name} to @/{name}"));
+    for e in nested.iter().filter_map(|moved| moved.as_ref().err()) {
+        left.push(format!("{e}, so it stays in {other}; '{finish}' moves it into the system"));
     }
     // A copy that still holds a nested subvolume is not deleted (btrfs would refuse), nor what is still the previous system on the disk.
     let copy = path(other);
@@ -1599,20 +1594,26 @@ pub fn last_pre(dir: &str) -> Option<(String, Before)> {
 /// The partition is unmounted again: the rollback mounts it the way it needs.
 fn before_last_update(st: &mut St) -> Res<String> {
     mount_top(st, "ro")?;
-    let found = last_pre(&format!("{}/@/.snapshots", st.top));
-    unmount_top(st);
-    let Some((n, before)) = found else {
-        return die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list)", st.device));
+    let Some((n, before)) = last_pre(&format!("{}/@/.snapshots", st.top)) else {
+        return die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
     };
+    unmount_top(st);
     say(&before.words(&n));
     Ok(n)
 }
 
 fn list(st: &mut St) -> Res<()> {
     mount_top(st, "ro")?;
+    listed(st)
+}
+
+/// `list` once the partition is mounted.
+fn listed(st: &St) -> Res<()> {
     let dir = format!("{}/@/.snapshots", st.top);
-    if !sh::is_dir(&dir) {
-        return die(&format!("no snapshots on {}", st.device));
+    // (a copy of a snapshot has an empty folder there)
+    let elsewhere = left::elsewhere(st);
+    if !sh::is_dir(&dir) || !elsewhere.is_empty() {
+        return die(&format!("no snapshots on {}{elsewhere}", st.device));
     }
     let line = |number: &str, date: &str, kind: &str, what: &str| {
         say(&format!("{} {} {} {what}", sh::pad(number, 6), sh::pad(date, 17), sh::pad(kind, 8)));
@@ -1662,8 +1663,8 @@ fn status(st: &mut St) -> Res<()> {
     for line in copies(&st.top, &kept) {
         say(&line);
     }
-    // what could not move into @ stays in a kept system, or in the copy of a rollback that failed, until it is moved by hand
-    let _ = write!(std::io::stdout(), "{}{}", other_kernels(st, ""), left_behind(st, &[&kept[..], &[NEXT]].concat()));
+    // what could not move into @ stays in a kept system, or in the copy of a rollback that failed
+    let _ = write!(std::io::stdout(), "{}{}", other_kernels(st, ""), left::behind(st));
     Ok(())
 }
 
@@ -1674,7 +1675,7 @@ fn rollback(st: &mut St) -> Res<()> {
     let info = format!("{top}/@/.snapshots/{n}/info.xml");
     let snap = format!("{top}/@/.snapshots/{n}/snapshot");
     if !st.ops.is_subvol(&snap) {
-        return die(&format!("snapshot {n} does not exist on {} (see: labyrinth-rollback list)", st.device));
+        return die(&format!("snapshot {n} does not exist on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
     }
     let desc = xml(&info, "description");
     let date = when(&info);
@@ -1746,7 +1747,8 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
     if wait && well {
         done.push(RESTART_FIRST.into());
     }
-    done.push(deletable(kept, st.ops.is_subvol(&format!("{top}/{kept}/{SWAP}")), st.one_way.is_none()));
+    let [stays, own] = [kept, "@"].map(|system| st.ops.is_subvol(&format!("{top}/{system}/{SWAP}")));
+    done.push(deletable(kept, stays && !own, st.one_way.is_none()));
     Ok(done)
 }
 
@@ -1799,7 +1801,8 @@ fn undo(st: &mut St) -> Res<()> {
     } else {
         None
     };
-    let swap = st.ops.is_subvol(&format!("{top}/@/{SWAP}"));
+    // (`carry_swap`)
+    let swap = st.ops.is_subvol(&format!("{top}/@/{SWAP}")) && !st.ops.is_subvol(&format!("{last}/{SWAP}"));
     if let Some(l) = an_older_one(&top, &last) {
         say(&l);
     }
@@ -1868,6 +1871,8 @@ fn put_last(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod left;
 
     #[test]
     fn what_is_signed_is_made_where_the_chroot_sees_it() {
@@ -2049,26 +2054,6 @@ mod tests {
         let has = ". The boot files it had are still in /boot/rollback/@broken-X (see the recovery guide)";
         assert_eq!(kept_files(&running, "@broken-X", true), has);
         assert_eq!(kept_files(&running, "@broken-X", false), may, "that /boot is not its own");
-    }
-
-    #[test]
-    fn a_swap_file_left_behind_is_said_with_the_way_to_move_it() {
-        let m = swap_left("@broken-2026-12-16-101500", "/dev/mapper/labyrinth-root");
-        assert!(m.starts_with("The swap file stays in @broken-2026-12-16-101500/swap/swapfile.\n"), "{m}");
-        assert!(m.contains("deleting @broken-2026-12-16-101500 would delete it too"), "{m}");
-        // the steps are the indented lines, each a command alone, so they paste as shown; mv -T never moves into a folder
-        let steps: Vec<&str> = m.lines().filter(|l| l.starts_with("  ")).collect();
-        assert_eq!(
-            steps,
-            [
-                "  mount -o subvolid=5 /dev/mapper/labyrinth-root /mnt",
-                "  rmdir /mnt/@/swap",
-                "  mv -T /mnt/@broken-2026-12-16-101500/swap /mnt/@/swap",
-                "  umount /mnt",
-            ]
-        );
-        assert!(m.contains("never copy it"), "{m}");
-        assert!(m.ends_with('\n'));
     }
 
     #[test]
@@ -2277,9 +2262,10 @@ mod tests {
             let keyed = keys::whole(&at(&format!("{}/@", self.top), keys::DIR));
             let had = self.keyed.replace(keyed);
             assert!(keyed || !had, "{all:?}: @ has no keys any more");
-            // The system that was there first is @, or an undo finds it. (Not when a second step failed on the way back.)
+            // The system that was there first is @, or an undo finds it. (Not when a second step failed on the way back, nor when somebody
+            // set it aside by hand.)
             let failed = self.fails.iter().filter(|(begin, n)| self.seen.count(begin) >= *n).count();
-            let found = earlier(&self.top).is_some_and(|last| which(sh::base(&last)) == "previous");
+            let found = earlier(&self.top).is_some_and(|last| which(sh::base(&last)) == "previous") || which("@set-aside") == "previous";
             assert!(which("@") == "previous" || found || failed > 1, "{all:?}");
             Ok(())
         }
@@ -3596,6 +3582,50 @@ mod tests {
         }
     }
 
+    /// Version 1.1.0 leaves the swap file in the system that it sets aside; hibernation set up again makes another one.
+    #[test]
+    fn an_undo_to_a_system_with_a_swap_file_of_its_own_leaves_the_other_one() {
+        for (sd, both) in [(true, true), (false, true), (true, false)] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, seen) = rolled_back(&t, false, Fake::default());
+            let top = st.top.clone();
+            let _ = fs::remove_dir(format!("{top}/{KEPT}/{SWAP}"));
+            nested(&format!("{top}/{KEPT}"), SWAP, "its-own");
+            if !both {
+                fs::remove_dir_all(format!("{top}/@/{SWAP}")).unwrap();
+            }
+            assert!(put_last(&mut st, KEPT, ASIDE, sd).is_ok(), "{sd}");
+            assert!(sh::exists(&format!("{top}/@/{SWAP}/its-own")), "{sd}");
+            assert_eq!(sh::exists(&format!("{top}/{ASIDE}/{SWAP}/swapfile")), both, "{sd}");
+            assert_eq!(super::left::behind(&st), "", "{sd}: @ has one");
+            let of_its_own = format!("note the system has a swap file of its own. The one in {ASIDE} stays there, ");
+            assert_eq!((seen.count(&of_its_own), seen.count("note the swap subvolume stays in ")), (usize::from(both), 0), "{sd}");
+        }
+    }
+
+    /// The same undo when its end fails: each system has its own still, and nothing is said of a file that has to be moved.
+    #[test]
+    fn an_undo_between_two_systems_with_a_swap_file_each_that_fails_leaves_both_where_they_are() {
+        for (sd, steps, place) in
+            [(true, &[("flush", 2)][..], "@"), (false, &[("flush", 2)], "@"), (false, &[("flush", 2), ("exchange ", 2)], KEPT)]
+        {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, seen) = rolled_back(&t, false, failing(steps));
+            let top = st.top.clone();
+            let _ = fs::remove_dir(format!("{top}/{KEPT}/{SWAP}"));
+            nested(&format!("{top}/{KEPT}"), SWAP, "its-own");
+            assert_eq!(put_last(&mut st, KEPT, ASIDE, sd), Err(1), "{steps:?}");
+            let last = seen.log.borrow().last().unwrap().clone();
+            assert!(!last.contains(SWAP) && !last.contains("finish"), "{steps:?}: {last}");
+            assert!(place != "@" || last.contains("the system was put back as it was"), "{steps:?}: {last}");
+            let other = if place == "@" { KEPT } else { "@" };
+            assert!(
+                sh::exists(&format!("{top}/{place}/{SWAP}/swapfile")) && sh::exists(&format!("{top}/{other}/{SWAP}/its-own")),
+                "{steps:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_nested_subvolume_that_cannot_go_back_does_not_keep_the_previous_system_away() {
         for name in [".snapshots", SWAP] {
@@ -3608,16 +3638,16 @@ mod tests {
             assert_eq!(contents(&t.p("boot")), boot);
             assert!(Path::new(&format!("{top}/{NEXT}/{name}/{SUBVOLUME}")).is_file());
             let last = seen.log.borrow().last().unwrap().clone();
-            assert!(last.contains(&format!("move {NEXT}/{name} to @/{name}")) && !last.contains("could not be deleted"), "{last}");
+            let moves = format!(", so it stays in {NEXT}; 'run0 labyrinth-rollback finish' moves it into the system");
+            assert!(last.contains(&moves) && !last.contains("could not be deleted"), "{last}");
             // `status` says it again
-            let left = left_behind(&st, &[NEXT]);
+            let left = super::left::behind(&st);
             assert!(left.contains(&format!(" stays in {NEXT}/{name}")), "{left}");
             assert!(left.contains(&format!("deleting {NEXT} would delete ")), "{left}");
-            assert!(left.contains(&format!("\n  mv -T /mnt/{NEXT}/{name} /mnt/@/{name}\n")), "{left}");
             assert_eq!(left.matches("To move it:").count(), 1, "only what @ does not have: {left}");
-            // moved by hand, nothing is left to say
+            // moved, nothing is left to say
             sh::rename_new(&format!("{top}/{NEXT}/{name}"), &format!("{top}/@/{name}")).unwrap();
-            assert_eq!(left_behind(&st, &[NEXT]), "");
+            assert_eq!(super::left::behind(&st), "");
         }
     }
 

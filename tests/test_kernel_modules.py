@@ -2,7 +2,8 @@
 """labyrinth-kernel-modules' packaged files (LAB-79; the program is packages/tools/src/kernel_modules.rs, its tests are Rust): the
 four pacman hooks that keep the modules of the kernels that run or start the computer until they are not needed any more, and their
 places among the other packages' hooks, which pacman runs in the order of their names; the unit that removes what was kept, and the
-one that gives it back at a start first, after an update that was cut short; the package that switches all of them on; and the sign
+one that gives it back at a start first, after an update that was cut short; the package that switches all of them on, and with them
+the unit that moves back what a rollback left in another system (LAB-210, packages/tools/src/rollback/left.rs); and the sign
 in /run that the desktop goes by (docs/CONTRACTS.md). Where a hook of another package is installed on this computer, what the order
 counts on is checked in its file too; the units are checked with systemd-analyze when it is there.
 Run: python tests/test_kernel_modules.py"""
@@ -20,6 +21,7 @@ TOOLS = ROOT / "packages" / "tools"
 PROGRAM = "labyrinth-kernel-modules"
 UNIT = PROGRAM + ".service"
 EARLY = PROGRAM + "-restore.service"
+FINISH = "labyrinth-rollback-finish.service"
 ARCH_S = "linux-modules-cleanup.service"
 SOURCE = (TOOLS / "src" / "kernel_modules.rs").read_text(encoding="utf-8")
 RECIPE = (ROOT / "packages" / "pkgbuilds" / "labyrinth-tools" / "PKGBUILD").read_text(encoding="utf-8")
@@ -132,9 +134,9 @@ class TheUnit(unittest.TestCase):
                 os.rmdir(f"{tmp}/{name}")
 
     @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
-    def test_systemd_reads_both_without_a_complaint(self):
+    def test_systemd_reads_them_without_a_complaint(self):
         with tempfile.TemporaryDirectory() as runtime:
-            for unit in (UNIT, EARLY):
+            for unit in (UNIT, EARLY, FINISH):
                 r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(unit_file(unit))],
                                    capture_output=True, text=True, timeout=60, env=dict(os.environ, XDG_RUNTIME_DIR=runtime))
                 said = [l for l in (r.stdout + r.stderr).splitlines() if unit in l and "is not executable" not in l]
@@ -212,6 +214,42 @@ class TheEarlyUnit(unittest.TestCase):
             self.assertFalse(hold(on), "the kernel after the update")
 
 
+class WhatARollbackLeft(unittest.TestCase):
+    """The swap file and the snapshots back from a system that a rollback set aside, before the swap is turned on."""
+    unit = lines(unit_file(FINISH).read_text(encoding="utf-8"))
+
+    def test_it_comes_before_the_swap_and_holds_no_start_up(self):
+        for line in ("Type=oneshot", "ExecStart=/usr/bin/labyrinth-rollback finish --at-start", "WantedBy=sysinit.target",
+                     # it is wanted by a target that is asked for again and again: one look a start, and one line in the journal
+                     "RemainAfterExit=yes", "TimeoutStartSec=45",
+                     # without this it would wait for sysinit.target, which waits for it
+                     "DefaultDependencies=no", "Conflicts=shutdown.target",
+                     "After=systemd-remount-fs.service"):
+            self.assertIn(line, self.unit)
+        before = {u for l in self.unit if l.startswith("Before=") for u in l[len("Before="):].split()}
+        # (snapper and everything else comes after sysinit.target)
+        self.assertEqual({"swap-swapfile.swap", "swap.target", "sysinit.target", "shutdown.target"}, before)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze is not installed")
+    def test_it_runs_only_when_one_of_the_two_may_be_missing(self):
+        """The conditions as systemd evaluates them, on made-up folders."""
+        with tempfile.TemporaryDirectory() as tmp:
+            on = [re.sub(r"(=\|?!?)/(swap/swapfile|\.snapshots)?$", rf"\g<1>{tmp}/\2", l) for l in self.unit if l.startswith("Condition")]
+            self.assertEqual(sum(tmp in l for l in on), 3, on)
+            swap, snapshots = Path(tmp, "swap"), Path(tmp, ".snapshots")
+            self.assertTrue(hold(on), "neither")
+            self.assertFalse(hold(on, OLDER_VERSION), "its folders are empty, and not for that")
+            swap.mkdir()
+            snapshots.mkdir()
+            self.assertTrue(hold(on), "the empty folders of a copy")
+            (swap / "swapfile").touch()
+            self.assertTrue(hold(on), "no snapshots")
+            (snapshots / "1").mkdir()
+            self.assertFalse(hold(on), "both are there")
+            (swap / "swapfile").unlink()
+            self.assertTrue(hold(on), "no swap file")
+
+
 class ThePackage(unittest.TestCase):
     def test_it_brings_the_program_the_hooks_and_the_units_switched_on(self):
         """The recipe's package() run into a folder, with stand-ins for the built programs: a link in the package switches a
@@ -232,7 +270,7 @@ class ThePackage(unittest.TestCase):
             for name in HOOKS:
                 self.assertEqual((pkg / "usr/share/libalpm/hooks" / name).read_bytes(), (TOOLS / "hooks" / name).read_bytes())
             units = pkg / "usr/lib/systemd/system"
-            for unit, target in ((UNIT, "multi-user.target"), (EARLY, "sysinit.target")):
+            for unit, target in ((UNIT, "multi-user.target"), (EARLY, "sysinit.target"), (FINISH, "sysinit.target")):
                 self.assertEqual((units / unit).read_bytes(), unit_file(unit).read_bytes())
                 link = units / f"{target}.wants" / unit
                 self.assertTrue(link.is_symlink())

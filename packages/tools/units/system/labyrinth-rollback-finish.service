@@ -1,0 +1,25 @@
+[Unit]
+Description=Labyrinth: the snapshots and the swap file back from a system that a rollback set aside
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# only when the swap file or the snapshots may be missing (labyrinth-rollback, src/rollback/left.rs, looks at the rest); never in an
+# older version started from the boot menu
+ConditionPathExists=|!/swap/swapfile
+ConditionDirectoryNotEmpty=|!/.snapshots
+ConditionPathIsReadWrite=/
+ConditionKernelCommandLine=!systemd.volatile=overlay
+# before the swap file that fstab names is turned on, and before snapper (after sysinit.target like every ordinary service)
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=swap-swapfile.swap swap.target sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+# once a start, and so is what it says
+RemainAfterExit=yes
+ExecStart=/usr/bin/labyrinth-rollback finish --at-start
+# Two renames. The start goes on without them when the disk needs longer than this.
+TimeoutStartSec=45
+
+[Install]
+WantedBy=sysinit.target

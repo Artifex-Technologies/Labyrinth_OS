@@ -2,7 +2,7 @@
 # of new files and its quarantine, the per-app network rules with the ask service and its notifications, the app launcher, the
 # optional-software installer and the first-login installs, the self-check, ipconfig, Steam Play for all, the engineering
 # agent's gate and session recorder (the programs sudo lets the agent's account run as root; docs/AGENT_ACCOUNT.md), the
-# rollback and the rescue, the installer's two steps, the agent's, the ecosystem's and the hardware set-up, the gaming check,
+# rollback (with a system unit that moves back what one left in the system it set aside) and the rescue, the installer's two steps, the agent's, the ecosystem's and the hardware set-up, the gaming check,
 # Sarina's launcher, settings, helpers and voice programs, REA, Claude Code's installer, the live installer's launcher, the
 # notification activation, labyrinth-os-release (the system version in /etc/os-release, run by the scriptlet) and
 # labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook), labyrinth-fwupd-secure-boot (fwupd's
@@ -103,6 +103,7 @@ package() {
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
            labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-check.service labyrinth-boot-guard.service labyrinth-boot-menu.service \
            labyrinth-hibernate-rng.service labyrinth-kernel-modules.service labyrinth-kernel-modules-restore.service \
+           labyrinth-rollback-finish.service \
            labyrinth-first-install.service linux-modules-cleanup.service.d/10-labyrinth.conf \
            systemd-boot-update.service.d/10-labyrinth.conf \
            labyrinth-package-hold@.service labyrinth-update-look.service; do
@@ -124,6 +125,8 @@ package() {
   ln -s ../labyrinth-boot-guard.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-boot-guard.service"
   # after an update that was cut short the old kernel can start once more: it has its modules before anything asks for a driver
   ln -s ../labyrinth-kernel-modules-restore.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-kernel-modules-restore.service"
+  # the swap file and the snapshots that a rollback left in the system it set aside: back before the swap is turned on
+  ln -s ../labyrinth-rollback-finish.service "$pkgdir/usr/lib/systemd/system/sysinit.target.wants/labyrinth-rollback-finish.service"
   # before each way to hibernate, the TPM out of the kernel's random number sources; wanted and never required, so that its
   # failure stops no hibernation
   for t in systemd-hibernate systemd-hybrid-sleep systemd-suspend-then-hibernate; do
