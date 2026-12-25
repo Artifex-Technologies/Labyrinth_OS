@@ -110,13 +110,14 @@ with it. The dependency is declared in the recipe's `package()`, so building lab
 installed under `/usr/lib/initcpio`, which mkinitcpio's pacman hook watches, so an update of it builds the images again.
 
 - systemd's release tarball at the tag, its SHA-256 pinned, and `only-the-signed-image.patch`. The patch is applied without fuzz:
-  when the code around it changed, the build stops instead of guessing.
+  when the code around it changed, the build stops instead of guessing. It stops as well when systemd's stub names a feature
+  that the recipe does not know, since a new way in can stand beside the lines that the patch changes.
 - Its `check()` looks for the names of the places the patch cuts off, which must be in the installed systemd's stub and not in
   this one. The menu entry's start-up image and the SMBIOS word have no such name: only `scripts/vm/boot-stub.sh` shows those two.
 - It follows Arch's systemd, not systemd's newest release: the recipe's `_follows=systemd` makes `labyrinth-publish-repo pins`
-  compare `pkgver` with Arch's package. A new one: `pkgver`, the checksum, `pkgrel` back to 1, then
-  `scripts/vm/boot-stub.sh` with the built stub (about 15 seconds, no root). It also starts systemd's own stub and fails when that
-  one no longer takes what the patch leaves out, so a change upstream is noticed.
+  compare `pkgver` with Arch's package. A new one: what changed in `src/boot/stub.c`, `pkgver`, the checksum, `pkgrel` back to 1,
+  then `scripts/vm/boot-stub.sh` with the built stub (about 15 seconds, no root). It also starts systemd's own stub and fails
+  when that one no longer takes what the patch leaves out, so a change upstream is noticed.
 - The computer that publishes needs `meson`, `gperf` and `python-pyelftools`, which nothing else here uses. A clean build takes
   under a minute; the package is 87 KB.
 

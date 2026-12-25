@@ -81,8 +81,8 @@ class Recipes(unittest.TestCase):
     def test_an_upstream_release_is_pinned(self):
         for name in sorted(UPSTREAM):
             t = (ROOT / "packages" / "pkgbuilds" / name / "PKGBUILD").read_text()
-            # a font's own version has two parts (Version 2.001)
-            self.assertRegex(t, r"(?m)^pkgver=\d+\.\d+(\.\d+)?$", name)
+            # a font's own version has two parts (Version 2.001), a new systemd's one (263)
+            self.assertRegex(t, r"(?m)^pkgver=\d+(\.\d+){0,2}$", name)
             self.assertRegex(t, r"(?m)^pkgrel=[1-9]\d*$", name)
             sources = re.search(r"(?ms)^source=\((.*?)\)$", t).group(1)
             sums = re.search(r"(?ms)^sha256sums=\((.*?)\)$", t)

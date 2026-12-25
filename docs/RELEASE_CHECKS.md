@@ -193,8 +193,8 @@ These need root, a built ISO, a VM or real hardware:
      After `run0 labyrinth-package-hold repair` and a restart neither says anything any more.
 
 - **The images' stub**, after a new `labyrinth-boot-stub`: `scripts/vm/boot-stub.sh STUB` with the built stub says
-  `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
-  word from outside the signed image, this one none of them).
+  `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, three kinds of
+  add-on and an SMBIOS word from outside the signed image, this one none of them).
 
 - **Hibernation on a computer with a TPM** ([HARDWARE.md](HARDWARE.md#hibernation-on-a-computer-with-a-tpm)), on one whose
   `/sys/class/misc/hw_random/rng_current` names it (`tpm-rng-0`), or in a VM whose software TPM keeps its state from one start
@@ -291,17 +291,22 @@ switched off before it, and showed with no countdown while the space bar was hel
 Secure Boot was set up beside Windows, encrypted and not; and after `labyrinth-rollback` and after its undo `pacman -Sy` ran
 with no hand step.
 
+On the test image of 2026-12-25 (1.1.0), again in QEMU/OVMF, it was run beside a real Windows 11 without BitLocker, encrypted:
+none of the files Windows has on the EFI partition changed, Secure Boot was on from the second start, and Windows started from
+systemd-boot's menu with it on, also after the rescue had made the EFI partition's file system anew. On an encrypted disk with
+Secure Boot on: the default LTS kernel went to an older version and back with pacman, systemd was installed again over a
+damaged boot program, and every image was built and signed; an older version started (with a newer `labyrinth-tools` than the
+image's); the rescue repaired the boot partition, a whole disk's and one beside Windows, and with the power cut at seven
+points of that repair the next run had every file as before; and after a rollback from the stick, and after its undo, the
+system started and `pacman -Sy` ran with no hand step. On the unencrypted install with Secure Boot on: a changed image and an
+entry naming a bare kernel did not start, an older version did, and boot files cut short were made again at the next start.
+With an unsigned systemd-boot on the boot partition the keys stayed out of the firmware, and the log said why.
+
 ## Known limitations
 
-- The systemd-boot install has not run on real hardware, beside a real Windows (with BitLocker or without), or with a
-  firmware that has keys of its own to enroll (OVMF has none: the enrollment's first try, with `--firmware-builtin`, always
-  failed there, and only the second, without it, enrolled).
-- A rollback from the stick (the rescue runs the same rollback with the disk named) has not been followed by `pacman -Sy` in
-  a VM since a rollback leaves pacman's lock out of the new system: on the second image only `labyrinth-rollback` on the
-  running system and its undo were.
-- On an encrypted disk only the install and its first starts have run in a VM: the kernel updates, the older versions, the
-  rollbacks and the rescue (which has to open the disk) ran on the unencrypted install, and the rescue's repair only on a
-  whole-disk install, not beside Windows. The default kernels' own images have not been rebuilt by a version change in a VM.
-- A real systemd update (sbctl's hook signing the new `.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI
-  partition at the next start) has not run, only the update unit with a newer copy signed by hand; nor has a firmware
-  (capsule) update through fwupd: OVMF has no capsule device.
+- The systemd-boot install has not run on real hardware, beside a Windows with BitLocker, or with a firmware that has keys of
+  its own to enroll (OVMF has none: the enrollment's first try, with `--firmware-builtin`, always failed there, and only the
+  second, without it, enrolled).
+- An update to a newer systemd (sbctl's hook signing the new `.efi.signed` copy, `systemd-boot-update.service` putting it on
+  the EFI partition at the next start) has not run, only the same version installed again and the update unit with a newer
+  copy signed by hand; nor has a firmware (capsule) update through fwupd: OVMF has no capsule device.

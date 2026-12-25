@@ -1,6 +1,6 @@
 --- a/src/boot/stub.c
 +++ b/src/boot/stub.c
-@@ -106,14 +106,9 @@
+@@ -108,20 +108,13 @@
  static void export_stub_variables(EFI_LOADED_IMAGE_PROTOCOL *loaded_image, unsigned profile) {
          static const uint64_t stub_features =
                  EFI_STUB_FEATURE_REPORT_BOOT_PARTITION |    /* We set LoaderDevicePartUUID */
@@ -15,7 +15,13 @@
                  EFI_STUB_FEATURE_MULTI_PROFILE_UKI |        /* We grok the "@1" profile command line argument */
                  EFI_STUB_FEATURE_REPORT_STUB_PARTITION |    /* We set StubDevicePartUUID + StubImageIdentifier */
                  EFI_STUB_FEATURE_REPORT_URL |               /* We set StubDeviceURL + LoaderDeviceURL */
-@@ -765,8 +760,9 @@
+                 EFI_STUB_FEATURE_SMBIOS_MEASURED |          /* We measure SMBIOS data into PCR 1 */
+-                EFI_STUB_FEATURE_ENTRY_ADDONS |             /* We pick up addons passed by the boot loader */
+-                EFI_STUB_FEATURE_TOFU_ADDONS |              /* We can trust unsigned addons on first use */
+                 0;
+ 
+         assert(loaded_image);
+@@ -1005,8 +998,9 @@
          assert(parameters_measured);
  
          /* SMBIOS OEM Strings data is controlled by the host admin and not covered by the VM attestation, so
@@ -27,17 +33,25 @@
                  return;
  
          const char *extra = smbios_find_oem_string("io.systemd.stub.kernel-cmdline-extra=", /* after= */ NULL);
-@@ -1241,7 +1237,8 @@
+@@ -1603,13 +1597,10 @@
          CLEANUP_ARRAY(dt_addons, n_dt_addons, named_addon_free_array);
          CLEANUP_ARRAY(initrd_addons, n_initrd_addons, named_addon_free_array);
          CLEANUP_ARRAY(ucode_addons, n_ucode_addons, named_addon_free_array);
--        load_all_addons(image, loaded_image, uname, &cmdline_addons, &dt_addons, &n_dt_addons, &initrd_addons, &n_initrd_addons, &ucode_addons, &n_ucode_addons);
-+        /* Labyrinth: never. Any key in db would do for an addon, Microsoft's too. */
+-        /* Check whether the booted profile allows trusting unsigned addons on first use, and prepare for it */
+-        _cleanup_(tofu_context_done) TofuContext tofu = {};
+-        tofu_setup(&tofu, loaded_image, sections + UNIFIED_SECTION_PROFILE);
+-
+-        enroll_all_addons(loaded_image, uname, &tofu);
+-        load_all_addons(image, loaded_image, &tofu, &parameters_measured, uname, &cmdline_addons, &dt_addons, &n_dt_addons, &initrd_addons, &n_initrd_addons, &ucode_addons, &n_ucode_addons);
+-        tofu_finish(&tofu);
++        /* Labyrinth: never, neither from the image's partition nor from the boot loader. Any key in db would do for an
++         * addon, Microsoft's too, and none at all for one that is trusted on first use. */
++        (void) enroll_all_addons;
 +        (void) load_all_addons;
  
          /* If we have any extra command line to add via PE addons, load them now and append, and measure the
           * additions together, after the embedded options, but before the smbios ones, so that the order is
-@@ -1264,8 +1261,10 @@
+@@ -1632,8 +1623,10 @@
          install_addon_devicetrees(&dt_state, dt_addons, n_dt_addons, &parameters_measured);
  
          /* Generate & find all initrds */

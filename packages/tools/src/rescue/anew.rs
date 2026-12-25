@@ -150,8 +150,9 @@ impl Session<'_> {
     /// Whether to go on although something is not in the copy.
     fn agreed(&mut self, copied: &Copied, damage: &Damage, others: &[String]) -> Res<bool> {
         let kept = &copied.kept;
-        // (it names a file or a folder; what is neither in the copy nor among the unread files cannot be told, and counts as a folder)
-        let is_file = |at: &String| kept.files.iter().any(|f| f.name == *at) || kept.unread.contains(at);
+        // (it names a file or a folder, a short name in capitals; what is neither in the copy nor among the unread files cannot be told,
+        // and counts as a folder)
+        let is_file = |at: &String| kept.files.iter().map(|f| &f.name).chain(&kept.unread).any(|f| f.eq_ignore_ascii_case(at));
         let folder = damage.at.as_ref().filter(|at| !is_file(at));
         let hidden = copied.hidden.map(|clusters| clusters * kept.fat.sector * kept.fat.cluster).filter(|bytes| *bytes > 0);
         if kept.unread.is_empty() && folder.is_none() && hidden.is_none() {

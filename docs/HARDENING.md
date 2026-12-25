@@ -48,8 +48,9 @@ memory, and `/boot` and `/efi` mounted read-only (`labyrinth-boot-generator`), s
 signature of each unified kernel image, and so of the kernel, the start-up image and the command line inside it. systemd's stub,
 the small program at the start of such an image, then also takes things from outside the image that no signature covers: a
 start-up image that a menu entry names, credentials and extension images from the boot partition, a command line word from the
-board's SMBIOS strings, and add-ons signed with any key the firmware trusts, Microsoft's too. With them someone could run a
-program of their own behind my signature, before the disk is unlocked.
+board's SMBIOS strings, and add-ons signed with any key the firmware trusts, Microsoft's too, or with none at all when the image
+allows that (its "trust on first use", since systemd 263; none of mine does). With them someone could run a program of their own
+behind my signature, before the disk is unlocked.
 
 So the images here are built with a stub of my own, `labyrinth-boot-stub`: systemd's, with a small patch that leaves all of
 that out (the SMBIOS word only while Secure Boot is on; with Secure Boot off nothing is checked anyway). `bootctl status`
@@ -63,6 +64,12 @@ built, signed and looked at in a folder on the root or in memory, and the signed
 version's is made of the kernel and the start-up image that its snapshot holds. mkinitcpio's own sbctl hook, which signed what it
 found on `/boot`, does not run any more. (mkinitcpio itself reads one thing there: a processor's microcode, when no package has put
 it on the root. The processor checks its maker's signature on that.)
+
+What is signed once starts on this computer for as long as the key is in its firmware, also when it was deleted long ago and
+somebody puts it back. So the keeper signs only images of installed kernels and of the older versions that are kept, each with
+the system's own command line (`/etc/kernel/cmdline` and `/etc/cmdline.d`, an older version's with its snapshot's options), and
+other words in a kernel's preset change nothing. An image for a test or for finding a fault, with a debug shell for one, must
+never be signed with these keys, not even for one start: switch Secure Boot off for it.
 
 Two more programs can start from there:
 

@@ -274,6 +274,10 @@ The image carries `sbctl` and no keys of its own: every install makes its own. `
 - Secure Boot is not set up, and has to stay off ([above](#secure-boot)).
 - systemd-boot lists Windows only when Windows' boot manager is on its EFI partition. A Windows on another disk starts from
   the firmware's own boot menu (F12 on Dell, F11 or F8 on many others).
+- When the firmware has lost Windows' own boot entry (after a reset of its settings, for one), Windows makes it again the next
+  time it runs and puts itself first: from then on the computer starts Windows. Choose `Labyrinth` in the firmware's boot menu
+  once, and put it first again in its settings or with `efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -o
+  0003,0000` sets their order). While its entry is there, Windows leaves the order as it is.
 - The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([HARDWARE.md](HARDWARE.md)), so
   for now it cannot be used, and the Optional software page does not offer it.
 - After an install from the stick's "run from memory" entry the boot menu has no memory tester: that medium is not mounted,
