@@ -1166,10 +1166,16 @@ fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
     assert_eq!(session(&root, "quiet systemd.volatile=overlay systemd.volatile=no"), Session::Main, "the last word decides");
     // an older version on systemd-boot
     assert_eq!(session(&root, OLDER), Session::Older);
-    assert_eq!(
-        generator_drop_ins(&root, OLDER),
-        [("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro"))]
-    );
+    let older = generator_drop_ins(&root, OLDER);
+    assert_eq!(older[0], ("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro")));
+    // systemd's two services that cannot work there: one is left out, the other's failure on the overlay is none
+    let lines = |unit: &str| -> Vec<&str> {
+        let text = older.iter().find(|(file, _)| *file == format!("{unit}.d/50-labyrinth-older-version.conf")).unwrap().1.as_str();
+        text.lines().filter(|l| !l.starts_with('#')).collect()
+    };
+    assert_eq!(lines("systemd-boot-random-seed.service"), ["[Unit]", "ConditionKernelCommandLine=!systemd.volatile"]);
+    assert_eq!(lines("systemd-remount-fs.service"), ["[Service]", "SuccessExitStatus=1"]);
+    assert_eq!(older.len(), 3);
     assert_eq!(generator_main(&["labyrinth-boot-generator".to_string()]), 2, "not started by systemd: no output folder");
 }
 
