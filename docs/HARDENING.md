@@ -48,8 +48,9 @@ memory, and `/boot` and `/efi` mounted read-only (`labyrinth-boot-generator`), s
 signature of each unified kernel image, and so of the kernel, the start-up image and the command line inside it. systemd's stub,
 the small program at the start of such an image, then also takes things from outside the image that no signature covers: a
 start-up image that a menu entry names, credentials and extension images from the boot partition, a command line word from the
-board's SMBIOS strings, and add-ons signed with any key the firmware trusts, Microsoft's too. With them someone could run a
-program of their own behind my signature, before the disk is unlocked.
+board's SMBIOS strings, and add-ons signed with any key the firmware trusts, Microsoft's too, or with none at all when the image
+allows that (its "trust on first use", since systemd 263; none of mine does). With them someone could run a program of their own
+behind my signature, before the disk is unlocked.
 
 So the images here are built with a stub of my own, `labyrinth-boot-stub`: systemd's, with a small patch that leaves all of
 that out (the SMBIOS word only while Secure Boot is on; with Secure Boot off nothing is checked anyway). `bootctl status`

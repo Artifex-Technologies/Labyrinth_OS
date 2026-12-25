@@ -193,8 +193,8 @@ These need root, a built ISO, a VM or real hardware:
      After `run0 labyrinth-package-hold repair` and a restart neither says anything any more.
 
 - **The images' stub**, after a new `labyrinth-boot-stub`: `scripts/vm/boot-stub.sh STUB` with the built stub says
-  `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, an add-on and an SMBIOS
-  word from outside the signed image, this one none of them).
+  `all as expected` (Secure Boot on: systemd's stub takes a start-up image, credentials, extension images, three kinds of
+  add-on and an SMBIOS word from outside the signed image, this one none of them).
 
 - **Hibernation on a computer with a TPM** ([HARDWARE.md](HARDWARE.md#hibernation-on-a-computer-with-a-tpm)), on one whose
   `/sys/class/misc/hw_random/rng_current` names it (`tpm-rng-0`), or in a VM whose software TPM keeps its state from one start
