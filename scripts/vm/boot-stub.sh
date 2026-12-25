@@ -5,13 +5,15 @@
 #                                 usr/lib/initcpio/labyrinth/linuxx64.efi.stub)
 # These lie beside the signed image or in the VM's SMBIOS, as someone with the unencrypted boot partition or the board could put
 # them: a start-up image that the menu entry names, credentials and system and configuration extension images, each for every
-# image and for this one, an add-on signed with a key in the firmware's db, and an SMBIOS word for the command line. Checked,
-# five starts of a few seconds each:
+# image and for this one, an add-on signed with a key in the firmware's db, an add-on that nobody signed (the image's profile lets
+# systemd's stub trust it on first use, as no image of ours does), and an SMBIOS word for the command line. A menu entry of the
+# newer kind (`uki`, not `linux`) names a signed add-on and a credential instead. Checked, seven starts of a few seconds each:
 #   1. the throwaway key is enrolled    2. systemd's stub, with all of them: takes them all
-#   3. ours, nothing beside it: starts  4. ours, with all of them: takes none
-#   5. ours, Secure Boot off: takes the SMBIOS word, and the menu entry's command line in place of its own, as every stub does then
-# Start 2 is there to notice a change: a systemd whose own stub no longer takes one of them makes this script fail, and the patch
-# may then be needed no more. Headless, as a normal user (/dev/kvm), no network, no TPM; everything is in a temporary folder.
+#   3. systemd's, with the newer entry: takes the entry's add-on and credential
+#   4. ours, nothing beside it: starts  5. ours, with all of them: takes none  6. ours, with the newer entry: takes none
+#   7. ours, Secure Boot off: takes the SMBIOS word, and the menu entry's command line in place of its own, as every stub does then
+# Starts 2 and 3 are there to notice a change: a systemd whose own stub no longer takes one of them makes this script fail, and
+# the patch may then be needed no more. Headless, as a normal user (/dev/kvm), no network, no TPM; everything is in a temporary folder.
 # Needs qemu, edk2-ovmf, mtools, dosfstools, binutils, openssl, cpio, rust, systemd. KERNEL: the kernel (default: the newest here).
 set -euo pipefail
 ((EUID != 0)) || { echo "run it as a normal user" >&2; exit 1; }
@@ -37,6 +39,7 @@ echo "a credential" >outside.cred
 for e in sysext confext; do echo "an extension image" >outside.$e.raw; done
 printf 'console=ttyS0 quiet panic=-1 stub.own' >cmdline
 printf 'ID=stub-check\nVERSION_ID=1\n' >osrel
+printf 'ID=main\nTOFU=stub-check\n' >profile
 # add STUB OUT .SECTION=FILE...: the sections after the stub's own, at its section alignment
 add() {
   local stub=$1 out=$2 align next=0 size vma sec args=()
@@ -54,10 +57,12 @@ add() {
 }
 for u in systemd ours; do
   [[ $u == ours ]] && s=$STUB || s=$SD/linuxx64.efi.stub
-  add "$s" "$u.efi" .osrel=osrel .cmdline=cmdline .initrd=initrd .linux="$KERNEL"
+  add "$s" "$u.efi" .osrel=osrel .cmdline=cmdline .initrd=initrd .linux="$KERNEL" .profile=profile
 done
-printf 'stub.addon' >addon.cmdline
-add "$SD/addonx64.efi.stub" outside.addon.efi .cmdline=addon.cmdline
+for a in addon entry-addon unsigned-addon; do
+  printf 'stub.%s' "$a" >"$a.cmdline"
+  add "$SD/addonx64.efi.stub" "$a.addon.efi" .cmdline="$a.cmdline"
+done
 sign "$SD/systemd-bootx64.efi" loader.efi
 # the files the loader enrolls the key from; a plain folder stands in for the EFI partition, and for the boot partition, so that
 # bootctl does not look at this computer's own /boot
@@ -66,10 +71,9 @@ SYSTEMD_RELAX_ESP_CHECKS=1 SYSTEMD_XBOOTLDR_PATH="$W/esp" bootctl install --esp-
   --private-key=key --certificate=crt >bootctl.log 2>&1 || { cat bootctl.log >&2; exit 1; }
 
 # ---- the starts
-# start NAME IMAGE VARS outside|alone [QEMU ARGS]: what the start-up image said goes to NAME.said
+# start NAME IMAGE VARS outside|newer|alone: what the start-up image said goes to NAME.said
 start() {
-  local name=$1 image=$2 vars=$3 with=$4 img=$1.img
-  shift 4
+  local name=$1 image=$2 vars=$3 with=$4 img=$1.img more=()
   truncate -s 128M "$img" && mkfs.fat -F32 "$img" >/dev/null
   mmd -i "$img" ::EFI ::EFI/BOOT ::check ::check/u.efi.extra.d ::loader ::loader/{entries,credentials,extensions,addons}
   mcopy -i "$img" loader.efi ::EFI/BOOT/BOOTX64.EFI
@@ -84,24 +88,29 @@ start() {
     mcopy -i "$img" outside.cred ::check/u.efi.extra.d/
     mcopy -i "$img" outside.{sysext,confext}.raw ::loader/extensions/
     mcopy -i "$img" outside.{sysext,confext}.raw ::check/u.efi.extra.d/
-    mcopy -i "$img" outside.addon.efi ::loader/addons/
-    set -- "$@" -smbios type=11,value=io.systemd.stub.kernel-cmdline-extra=stub.smbios
+    mcopy -i "$img" addon.addon.efi ::loader/addons/
+    mcopy -i "$img" unsigned-addon.addon.efi.unsigned ::check/u.efi.extra.d/unsigned.addon.efi
+    more=(-smbios type=11,value=io.systemd.stub.kernel-cmdline-extra=stub.smbios)
+  elif [[ $with == newer ]]; then
+    printf 'title t\nuki /check/u.efi\nextra /check/entry-addon.addon.efi\nextra /check/outside.cred\n' >e
+    mcopy -i "$img" entry-addon.addon.efi outside.cred ::check/
   fi
   mcopy -i "$img" e ::loader/entries/t.conf
   timeout 60 qemu-system-x86_64 -name boot-stub -machine q35,smm=on -enable-kvm -cpu host -smp 2 -m 1G -display none -nodefaults \
     -no-reboot -monitor none -nic none -serial "file:$name.serial" -global driver=cfi.pflash01,property=secure,value=on \
     -drive "if=pflash,unit=0,format=raw,readonly=on,file=$FW/OVMF_CODE.secboot.4m.fd" -drive "if=pflash,unit=1,format=raw,file=$vars" \
-    -drive "if=virtio,format=raw,file=$img" "$@" || echo "($name: QEMU ended with $?)"
+    -drive "if=virtio,format=raw,file=$img" "${more[@]}" || echo "($name: QEMU ended with $?)"
   tr -d '\r' <"$name.serial" | sed -n 's/^.*RESULT //p' >"$name.said"
 }
 bad=0
-# expect NAME SECURE-BOOT OWN-LINE INITRD GLOBAL IMAGE EXTENSIONS ADDON SMBIOS
+# expect NAME SECURE-BOOT OWN-LINE INITRD GLOBAL IMAGE EXTENSIONS ADDON UNSIGNED-ADDON ENTRY-ADDON SMBIOS
 expect() {
   local name=$1 what want got
   shift
   echo "== $name"
   [[ $(tail -n1 "$name.said") == end ]] || { echo "  FAIL it did not reach its start-up image:"; tail -n5 "$name.serial"; bad=1; return 0; }
-  for what in secure-boot own-command-line menu-entry-initrd global-credential image-credential extensions addon smbios-word; do
+  for what in secure-boot own-command-line menu-entry-initrd global-credential image-credential extensions addon unsigned-addon \
+    entry-addon smbios-word; do
     want=$1
     shift
     got=$(awk -v w="$what" '$1 == w {print $2}' "$name.said")
@@ -111,12 +120,16 @@ expect() {
 cp "$FW/OVMF_VARS.4m.fd" off.fd && cp off.fd on.fd
 start enroll ours.efi on.fd alone   # the loader enrolls the key and restarts, which ends the VM (-no-reboot)
 start systemd-all systemd.efi on.fd outside
+start systemd-newer-entry systemd.efi on.fd newer
 start ours-alone ours.efi on.fd alone
 start ours-all ours.efi on.fd outside
+start ours-newer-entry ours.efi on.fd newer
 start ours-all-secure-boot-off ours.efi off.fd outside
-expect systemd-all yes yes yes yes yes yes yes yes
-expect ours-alone yes yes no no no no no no
-expect ours-all yes yes no no no no no no
-expect ours-all-secure-boot-off no no no no no no no yes
+expect systemd-all yes yes yes yes yes yes yes yes no yes
+expect systemd-newer-entry yes yes no no yes no no no yes no
+expect ours-alone yes yes no no no no no no no no
+expect ours-all yes yes no no no no no no no no
+expect ours-newer-entry yes yes no no no no no no no no
+expect ours-all-secure-boot-off no no no no no no no no no yes
 if ((bad)); then echo "NOT as expected"; exit 1; fi
 echo "all as expected"

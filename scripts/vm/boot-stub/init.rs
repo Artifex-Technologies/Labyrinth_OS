@@ -33,7 +33,9 @@ fn main() {
     say("menu-entry-initrd", Path::new("/from-the-menu-entry").exists());
     say("global-credential", Path::new("/.extra/global_credentials/outside.cred").exists());
     say("image-credential", Path::new("/.extra/credentials/outside.cred").exists());
-    say("addon", line.split_whitespace().any(|w| w == "stub.addon"));
+    for addon in ["addon", "entry-addon", "unsigned-addon"] {
+        say(addon, line.split_whitespace().any(|w| w.strip_prefix("stub.") == Some(addon)));
+    }
     say("smbios-word", line.split_whitespace().any(|w| w == "stub.smbios"));
     said += "RESULT end\n";
     let _ = fs::write("/dev/ttyS0", said);
