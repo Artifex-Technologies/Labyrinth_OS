@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# labyrinth-disk-link: the UUID of the file system on this system's encrypted disk, for 66-labyrinth-disk-link.rules, and both
+# of them in the start-up image. The rule keeps /dev/disk/by-uuid/UUID from every other disk with the same UUID (a copy on a USB
+# stick); it is needed in the image too, where udev sees the stick before the disk is opened.
+#
+# The UUID is the name of an empty folder in /var/lib/labyrinth/own-uuid, written each time an image is made. It is read from
+# the opened disk itself that / is on, never from /etc/fstab or a link, which could be the stick's by then. When / is on
+# something else (no encryption, or a build in a container) the folders stay as they are; without one the image gets nothing. A
+# btrfs over several disks gets no folder: all of them have that UUID, and udev may give the link to any.
+# Appended to every image's hooks by /etc/mkinitcpio.conf.d/labyrinth-disk-link.conf.
+
+build() {
+    local own=/var/lib/labyrinth/own-uuid disk dm uuid='' there disks
+    disk=$(findmnt -nvo SOURCE /) && disk=$(readlink -e -- "$disk") &&
+        { read -r dm <"/sys/class/block/${disk##*/}/dm/uuid"; } 2>/dev/null || dm=''
+    if [[ $dm == CRYPT-LUKS?-*-labyrinth-root ]]; then
+        uuid=$(blkid -p -s UUID -o value -- "$disk")
+        # (a name for a folder, and one that udev writes as it is)
+        if [[ $uuid =~ ^[0-9A-Za-z-]+$ ]]; then
+            mkdir -p -- "$own/$uuid" || warning 'labyrinth-disk-link: %s cannot be made' "$own/$uuid"
+        else
+            uuid=''
+            warning 'labyrinth-disk-link: no UUID can be read from %s, so it stays as it was' "$disk"
+        fi
+    fi
+    for there in "$own"/*; do
+        [[ -d $there ]] || continue
+        disks=("/sys/fs/btrfs/${there##*/}/devices"/*)
+        if [[ ${#disks[@]} -gt 1 || ( $uuid && $there != "$own/$uuid" ) ]]; then
+            rmdir -- "$there"
+        else
+            add_dir "$there"
+        fi
+    done
+    [[ ! -d $BUILDROOT$own ]] || add_file /usr/lib/udev/rules.d/66-labyrinth-disk-link.rules
+}
+
+help() {
+    cat <<HELPEOF
+Keeps /dev/disk/by-uuid's link of the encrypted system disk's file system from any other disk that has the same UUID, such as a
+copy of it on a USB stick.
+HELPEOF
+}

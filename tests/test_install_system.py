@@ -676,6 +676,7 @@ BOOT_MENU = "labyrinth-boot-menu.conf"
 BOOT_FAT = "labyrinth-boot-fat.conf"
 # LAB-174: the hook that keeps the boot screen's text from logging fc-match errors, in every image (tests/test_plymouth_font_hook.sh)
 PLYMOUTH_FONT = "labyrinth-plymouth-font.conf"
+DISK_LINK = "labyrinth-disk-link.conf"
 
 
 class SystemdBoot(unittest.TestCase):
@@ -826,6 +827,25 @@ printf '%s\n' "$status" "${list[@]}"
                               ('MODULES="xfs nfs"\n', ["xfs", "nfs", "vfat"]), ('MODULES="btrfs"\n', ["btrfs", "vfat"])):
             self.assertEqual(self.resolve({BOOT_FAT: sd_boot[BOOT_FAT]}, main, "MODULES"), (0, modules))
         self.assertEqual(self.resolve({BOOT_FAT: grub[BOOT_FAT]}, "MODULES=(btrfs)\n", "MODULES"), (0, ["btrfs"]))
+
+    def test_every_image_gets_the_disk_link_hook_once_and_keeps_its_hooks(self):
+        """LAB-228: with GRUB and with systemd-boot, encrypted or not (the hook adds nothing without an encrypted disk,
+        tests/test_disk_link_hook.sh)."""
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        for path in ("/etc/mkinitcpio.conf.d/" + DISK_LINK, "/usr/lib/initcpio/install/labyrinth-disk-link",
+                     "/usr/lib/udev/rules.d/66-labyrinth-disk-link.rules"):
+            self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
+        for encrypted in (True, False):
+            with self.subTest(encrypted=encrypted):
+                drop_ins = self.image_drop_ins()
+                self.assertIn(DISK_LINK, drop_ins)
+                if encrypted:
+                    drop_ins["labyrinth-encrypt.conf"] = ENCRYPT_DROP_IN
+                without = {n: t for n, t in drop_ins.items() if n != DISK_LINK}
+                status, hooks = self.resolve(drop_ins)
+                self.assertEqual((status, hooks.count("labyrinth-disk-link")), (0, 1))
+                self.assertEqual([h for h in hooks if h != "labyrinth-disk-link"], self.resolve(without)[1], "the others stay")
 
     def test_every_image_gets_the_plymouth_font_hook_after_plymouth_and_keeps_its_hooks(self):
         """LAB-174: appended to every image's list, once, so that it runs after plymouth's wherever that is; nothing else

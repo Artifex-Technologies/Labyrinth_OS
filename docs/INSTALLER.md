@@ -190,6 +190,19 @@ is so when the kernel that starts is not the one whose modules are on the disk, 
 (A drop-in of a person's own that is read after it and sets `MODULES` anew leaves `vfat` out again.)
 `tests/test_install_system.py`.
 
+A seventh, `/etc/mkinitcpio.conf.d/labyrinth-disk-link.conf`, appends the hook **`labyrinth-disk-link`** to every image's
+list. It is for an encrypted system, with GRUB and with systemd-boot. When a USB stick holds a copy of the system's disk, both
+file systems have the same UUID, but `/dev/disk/by-uuid` has only one link for them, and a stick with a RAID gets it every
+time. The installer used to write that UUID into `/etc/fstab`, so such a system started with `/home` and the logs of the
+stick. Now `/usr/lib/udev/rules.d/66-labyrinth-disk-link.rules` takes the link from every disk but the opened
+`labyrinth-root`, and nobody's `/etc/fstab` has to change. The hook puts the rule in the image and tells it the UUID: the name
+of an empty folder in `/var/lib/labyrinth/own-uuid`, read from the opened disk itself each time an image is made; when it
+cannot be read, mkinitcpio's output says so. A btrfs that you have extended over several disks is left alone, since all of
+them have its UUID. After a change of the UUID (`btrfstune -u`) the rule does nothing until `sudo mkinitcpio -P`, or the next
+kernel update, has made the images again. If you plug in a copy of your own disk on purpose, you find it by its other names,
+such as `/dev/sdb2` or those in `/dev/disk/by-id`, and not in `/dev/disk/by-uuid`. `tests/test_disk_link_hook.sh` (the hook,
+the drop-in and the rule) and `tests/test_install_system.py`.
+
 ## How it is tested
 
 - `tests/test_install_system.py`: Labyrinth's installer settings, lists and image files; with
