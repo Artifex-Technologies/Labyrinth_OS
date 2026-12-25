@@ -17,7 +17,7 @@ STORE = ROOT / "profile" / "airootfs" / "usr" / "share" / "labyrinth" / "pkgbuil
 DATED = {"labyrinth-keyring", "yggdrasil-spell-packs"}
 # someone else's release built from its pinned source: the upstream version, pkgrel counts our rebuilds of it (the fonts:
 # Settings > Appearance > Font, docs/PACKAGE_REPO.md)
-UPSTREAM = {"yara-x", "labyrinth-boot-stub", "labyrinth-sudo-rs", "labyrinth-coreutils-rs", "labyrinth-findutils-rs", "labyrinth-diffutils-rs", "ttf-atkinson-hyperlegible-next",
+UPSTREAM = {"yara-x", "disktree", "labyrinth-boot-stub", "labyrinth-sudo-rs", "labyrinth-coreutils-rs", "labyrinth-findutils-rs", "labyrinth-diffutils-rs", "ttf-atkinson-hyperlegible-next",
             "ttf-atkinson-hyperlegible-mono", "ttf-lexend", "otf-opendyslexic", "otf-opendyslexic-mono"}
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")

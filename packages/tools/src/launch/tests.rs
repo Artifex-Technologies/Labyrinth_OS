@@ -108,3 +108,39 @@ fn desktop_entries_first_value_wins_and_localised_names_are_skipped() {
         .unwrap();
     assert_eq!(parse_desktop(&p).unwrap(), vec![("Name".to_string(), "One".to_string()), ("Exec".to_string(), "a=b".to_string())]);
 }
+
+#[test]
+fn an_app_in_folders_below_is_found_by_its_id() {
+    let _g = env_lock();
+    let d = TempDir::new();
+    std::env::set_var("XDG_DATA_HOME", d.p("d"));
+    std::env::set_var("XDG_DATA_DIRS", d.p("share"));
+    let put = |at: &str| {
+        let p = d.p(at);
+        std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap()).unwrap();
+        std::fs::write(&p, "[Desktop Entry]\nType=Application\nName=N\nExec=n\n").unwrap();
+        p
+    };
+    let notes = put("d/applications/wine/Programs/Notes.desktop");
+    let dashes = put("d/applications/wine/Programs/My-Games/Red-Blue.desktop");
+    let plain = put("share/applications/a-b.desktop");
+    let one = put("share/applications/one/two.desktop");
+    let hidden_way = put("share/x.desktop");
+    let find = |id: &str| find_desktop(id);
+    assert_eq!(find("wine-Programs-Notes"), Some(notes.clone()));
+    assert_eq!(find("wine-Programs-Notes.desktop"), Some(notes));
+    assert_eq!(find("wine-Programs-My-Games-Red-Blue"), Some(dashes));
+    assert_eq!(find("a-b"), Some(plain));
+    assert_eq!(find("one-two"), Some(one));
+    for id in ["wine-Programs", "wine-Programs-", "wine", "-", "", "two", "..-x"] {
+        assert_eq!(find(id), None, "{id:?} ({hidden_way})");
+    }
+}
+
+#[test]
+fn what_wine_writes_is_the_command_it_means() {
+    let line = r#"env WINEPREFIX="/home/me/.wine" wine C:\\\\ProgramData\\\\Start\\ Menu\\\\Notes.lnk"#;
+    let want = ["env", "WINEPREFIX=/home/me/.wine", "wine", r"C:\ProgramData\Start Menu\Notes.lnk"];
+    assert_eq!(expand_exec(line, &[], "", "", ""), s(&want));
+    assert_eq!(expand_exec(r"/opt/one\ app/run a\sb", &[], "", "", ""), s(&["/opt/one app/run", "a", "b"]));
+}

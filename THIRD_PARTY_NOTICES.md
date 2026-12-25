@@ -12,6 +12,8 @@ builds on from others is listed here.
   where possible. Add attribution for any copied configuration.
 - **YARA-X** (BSD-3-Clause, VirusTotal): built unmodified from its release source into the `yara-x` package
   (`packages/pkgbuilds/yara-x`); the package installs its licence at `/usr/share/licenses/yara-x/LICENSE`.
+- **disktree** (MIT, Tobi Lütke): built unmodified from its release source into the `disktree` package
+  (`packages/pkgbuilds/disktree`); the package installs its licence at `/usr/share/licenses/disktree/LICENSE`.
 - **systemd** (LGPL-2.1-or-later, the systemd authors): its EFI stub, built from its release source with my patch into the
   `labyrinth-boot-stub` package and part of every unified kernel image an install builds. The recipe names the source and holds
   the patch (`packages/pkgbuilds/labyrinth-boot-stub`); the package installs the licence at

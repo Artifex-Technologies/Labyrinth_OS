@@ -21,7 +21,7 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
 ```
 
 - Pinned upstream releases (`src/pins.rs`): every recipe whose source is a GitHub tag archive or release download
-  (labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x, otf-opendyslexic)
+  (labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x, disktree, otf-opendyslexic)
   is compared with that project's newest release (no draft or pre-release; only pre-releases: the newest of them), asked
   of GitHub's API through curl (`GITHUB_TOKEN` on curl's standard input when set). A recipe with a line `_follows=PACKAGE`
   (labyrinth-boot-stub: systemd) is compared with that package's version in Arch's core repository instead, as pacman last
@@ -46,7 +46,7 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
   publish.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.
 - The ISO's build (`build`) leaves out what is not on the ISO unless named (`LABYRINTH_SKIP`, default
-  `daedalus-cad-git icarus-git yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
+  `daedalus-cad-git icarus-git disktree yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
   database (`LABYRINTH_UNSIGNED=1` without the key).
 
 ## Installing and running it

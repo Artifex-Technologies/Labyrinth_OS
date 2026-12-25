@@ -92,36 +92,44 @@ class SystemFiles(unittest.TestCase):
         # the types Settings > Default apps asks for under Music
         for kind in ("audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"):
             self.assertEqual(ours[kind], "yggdrasil-player.desktop")
+        self.assertEqual(ours["inode/directory"], "minos.desktop")
         etc = defaults(AIROOTFS / "etc" / "xdg" / "mimeapps.list")
         self.assertEqual(sorted(ours.keys() & etc.keys()), [], "the list in /etc would hide it")
         # what each names is in every install: a program of the base list
         base = (ROOT / "profile" / "packages.base").read_text(encoding="utf-8").split()
-        self.assertEqual([p for p in sorted(set(ours.values())) if p.removesuffix(".desktop") not in base], [])
+        package = {"minos": "yggdrasil-minos"}
+        programs = {p.removesuffix(".desktop") for p in ours.values()}
+        self.assertEqual([p for p in sorted(programs) if package.get(p, p) not in base], [])
 
     @unittest.skipUnless(shutil.which("gio"), "needs gio (glib2)")
-    def test_a_sound_opens_in_the_player_until_somebody_chooses_another(self):
+    def test_a_sound_and_a_folder_open_in_ours_until_somebody_chooses_another(self):
+        for kind, ours in (("audio/mpeg", "yggdrasil-player"), ("inode/directory", "minos")):
+            with self.subTest(kind):
+                self.opens_in(kind, ours)
+
+    def opens_in(self, kind, ours):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             apps = d / "share" / "applications"
             apps.mkdir(parents=True)
             (d / "config").mkdir()
-            for app in ("yggdrasil-player", "another"):
-                entry = f"[Desktop Entry]\nType=Application\nName={app}\nExec=cat %f\nMimeType=audio/mpeg;\n"
+            for app in (ours, "another"):
+                entry = f"[Desktop Entry]\nType=Application\nName={app}\nExec=cat %f\nMimeType={kind};\n"
                 (apps / f"{app}.desktop").write_text(entry)
             # what update-desktop-database writes: the programs that say they open it
-            (apps / "mimeinfo.cache").write_text("[MIME Cache]\naudio/mpeg=another.desktop;yggdrasil-player.desktop;\n")
+            (apps / "mimeinfo.cache").write_text(f"[MIME Cache]\n{kind}=another.desktop;{ours}.desktop;\n")
             shutil.copy(AIROOTFS / "usr" / "share" / "applications" / "yggdrasil-mimeapps.list", apps)
             env = {"PATH": os.environ["PATH"], "HOME": str(d), "XDG_CONFIG_HOME": str(d / "config"), "XDG_DATA_HOME": str(d / "data"),
                    "XDG_CONFIG_DIRS": str(AIROOTFS / "etc" / "xdg"), "XDG_DATA_DIRS": str(d / "share"), "LC_ALL": "C",
                    "XDG_CURRENT_DESKTOP": "Yggdrasil-Compositor:Yggdrasil"}
             def opens():
-                said = subprocess.run(["gio", "mime", "audio/mpeg"], env=env, capture_output=True, text=True).stdout
+                said = subprocess.run(["gio", "mime", kind], env=env, capture_output=True, text=True).stdout
                 return said.splitlines()[0].rsplit(" ", 1)[-1]
-            self.assertEqual(opens(), "yggdrasil-player.desktop")
-            (d / "config" / "mimeapps.list").write_text("[Default Applications]\naudio/mpeg=another.desktop\n")
+            self.assertEqual(opens(), f"{ours}.desktop")
+            (d / "config" / "mimeapps.list").write_text(f"[Default Applications]\n{kind}=another.desktop\n")
             self.assertEqual(opens(), "another.desktop")
             (d / "config" / "mimeapps.list").unlink()
-            (apps / "yggdrasil-player.desktop").unlink()
+            (apps / f"{ours}.desktop").unlink()
             self.assertEqual(opens(), "another.desktop", "a program that is not there")
 
     def test_every_rule_still_matches_a_file(self):

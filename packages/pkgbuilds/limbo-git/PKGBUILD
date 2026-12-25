@@ -74,37 +74,7 @@ check() {
 
 package() {
   cd "$srcdir/limbo"
-  install -Dm755 rust/target/release/limbo-rs "$pkgdir/usr/bin/limbo"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 docs/QUARANTINE.md "$pkgdir/usr/share/doc/$pkgname/QUARANTINE.md"
-  install -Dm644 docs/EVENTS.md "$pkgdir/usr/share/doc/$pkgname/EVENTS.md"
-  install -Dm644 docs/HOST-FIREWALL.md "$pkgdir/usr/share/doc/$pkgname/HOST-FIREWALL.md"
-  install -Dm644 docs/SINKHOLE.md "$pkgdir/usr/share/doc/$pkgname/SINKHOLE.md"
-  install -Dm644 packaging/arch/limbo.service "$pkgdir/usr/lib/systemd/system/limbo.service"
-  install -Dm644 packaging/arch/limbo.sysusers "$pkgdir/usr/lib/sysusers.d/limbo.conf"
-  install -Dm644 examples/validation-profile.json "$pkgdir/usr/share/doc/$pkgname/examples/validation-profile.json"
-  install -Dm644 examples/analysis-linux.json "$pkgdir/usr/share/doc/$pkgname/examples/analysis-linux.json"
-  install -Dm644 examples/wine-profile.json "$pkgdir/usr/share/doc/$pkgname/examples/wine-profile.json"
-  install -Dm644 examples/malware-analysis.json "$pkgdir/usr/share/doc/$pkgname/examples/malware-analysis.json"
-  install -Dm644 examples/app-vetting.json "$pkgdir/usr/share/doc/$pkgname/examples/app-vetting.json"
-  # the weekly full re-check of base images proven by a full hash (limbo image verify); held during games by game time
-  install -Dm644 packaging/arch/limbo-image-verify.service "$pkgdir/usr/lib/systemd/system/limbo-image-verify.service"
-  install -Dm644 packaging/arch/limbo-image-verify.timer "$pkgdir/usr/lib/systemd/system/limbo-image-verify.timer"
-  install -Dm644 packaging/arch/limbo-image-verify-gametime.conf \
-    "$pkgdir/usr/lib/systemd/system/limbo-image-verify.service.d/gametime.conf"
-  install -dm755 "$pkgdir/usr/lib/systemd/system/timers.target.wants"
-  ln -s ../limbo-image-verify.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/limbo-image-verify.timer"
-  # Limbo's wine: programs that run `wine` from PATH land in Limbo's sandbox. Not on PATH by itself; it is linked from
-  # a folder before /usr/bin (sudo ln -s /usr/lib/limbo/bin/wine /usr/local/bin/wine). It is limbo itself, which
-  # started as wine runs `limbo wine --shim` (Limbo 2afb05e); Wine's other command names are links to it, and run the
-  # matching program inside the sandbox.
-  install -dm755 "$pkgdir/usr/lib/limbo/bin"
-  ln -s /usr/bin/limbo "$pkgdir/usr/lib/limbo/bin/wine"
-  for name in wineboot winecfg wineconsole winedbg winefile winemine winepath msiexec notepad regedit regsvr32; do
-    ln -s wine "$pkgdir/usr/lib/limbo/bin/$name"
-  done
-  # validation profiles define what a run may do, so the directory is root-only writable
-  install -dm755 "$pkgdir/etc/limbo/validation"
-  install -dm700 "$pkgdir/etc/limbo/keys"
+  # the list of files is Limbo's own, the same for its recipe and for this one
+  . packaging/arch/files.sh
+  limbo_files
 }

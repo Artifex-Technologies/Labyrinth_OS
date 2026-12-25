@@ -57,7 +57,7 @@ pub fn program_of(exec: &str, flatpak: &str) -> String {
     if !py::strip(flatpak).is_empty() {
         return format!("Flatpak app {}", py::strip(flatpak));
     }
-    let words = py::shlex_split(exec).unwrap_or_default();
+    let words = py::shlex_split(&crate::launch::unescaped(exec)).unwrap_or_default();
     let mut rest = words.iter().map(String::as_str);
     let mut first = rest.next();
     if first.is_some_and(|w| py::basename(w) == "env") {
