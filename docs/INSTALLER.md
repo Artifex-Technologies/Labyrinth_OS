@@ -29,10 +29,11 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 
 **`labyrinth-install-cleanup`** removes what only the live medium needs (its passwordless account, autologin, sudo and polkit
 rules; the units, helper and packages of the boot entry with speech; archiso's start-up image hooks; the AppArmor profiles
-compiled for the stick's kernel), seeds `/etc/skel`, puts the kernels back in `/boot` with a preset for each that makes its
-unified kernel image (`/boot/EFI/Linux/labyrinth-<kernel>.efi`, its start-up image kept in `/var/lib/labyrinth/boot` inside the
-system's subvolume, so every snapshot holds its own), and runs `labyrinth-hardware-setup`, which keeps only the drivers this
-computer needs ([ARCHITECTURE.md](ARCHITECTURE.md#2-graphics)). The installer then builds the start-up images once.
+compiled for the stick's kernel), seeds `/etc/skel`, gives each kernel its preset, and runs `labyrinth-hardware-setup`, which
+keeps only the drivers this computer needs ([ARCHITECTURE.md](ARCHITECTURE.md#2-graphics)). By the preset mkinitcpio makes the
+start-up image in `/var/lib/labyrinth/boot`, where the kernel's copy lies too: inside the system's subvolume, so every snapshot
+holds its own. `labyrinth-boot-keeper`, which mkinitcpio runs after that (`/etc/initcpio/post/sbctl`), makes the unified kernel
+image `/boot/EFI/Linux/labyrinth-<kernel>.efi` of it. The installer then has all of them built once.
 
 **`labyrinth-install-bootfinish`** checks that the system can start (systemd-boot and its `loader.conf` on the EFI partition,
 a unified kernel image for every kernel), then enables the services, sets the firewall (incoming blocked, outgoing allowed)
@@ -53,12 +54,12 @@ fail; every other step may fail with a warning only.
 | | |
 | --- | --- |
 | Firmware | UEFI only |
-| Partitions | On a whole disk: a 2 GiB EFI partition (FAT) at `/boot`, which holds systemd-boot and every start-up image, and the rest for the system. Beside Windows: Windows' EFI partition kept as it is, at `/efi`, with systemd-boot's program added beside Windows' own, a new 1 GiB boot partition (XBOOTLDR, FAT) at `/boot` for the start-up images, and the system after it. Both are outside the encryption, mounted with `umask=0077` |
+| Partitions | On a whole disk: a 2 GiB EFI partition (FAT) at `/boot`, which holds systemd-boot and every unified kernel image, and the rest for the system. Beside Windows: Windows' EFI partition kept as it is, at `/efi`, with systemd-boot's program added beside Windows' own, a new 1 GiB boot partition (XBOOTLDR, FAT) at `/boot` for the unified kernel images, and the system after it. Both are outside the encryption, mounted with `umask=0077` |
 | File system | Btrfs, `compress=zstd:1,noatime`, subvolumes `@`, `@home`, `@cache` (`/var/cache`) and `@log` (`/var/log`), so a snapshot of the system leaves caches and logs out |
 | Encryption | LUKS2 on the system partition, on by default. The start-up image opens it (`sd-encrypt`, from `/etc/crypttab`) with the password, typed once at its prompt in the keyboard layout chosen in the installer; that password's key slot (Argon2id) is the disk's only one, and there is no key file ([Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "The encrypted disk's key slots") |
 | Swap | zram (`min(ram / 2, 16 GiB)`, zstd), plus a swap file the size of the memory on its own `/swap` subvolume for hibernation, with `resume=` (the system's own disk, `/dev/mapper/labyrinth-root` when it is encrypted) and `resume_offset=` on the kernel's command line; a third of the free space at most, else there is none, and `noresume` is on the line ([below](#hibernation-later)). A swap partition is used only when the installer was given it, never because one is on the disk. Without the swap file an unencrypted system hibernates into that partition (`resume=` names it); an encrypted one does not, since its memory would lie there unencrypted |
 | Boot loader | systemd-boot, with one unified kernel image per kernel, `/boot/EFI/Linux/labyrinth-<kernel>.efi`: the kernel, its start-up image and its command line in one EFI program, signed when Secure Boot is set up. `loader.conf` (on the EFI partition) hides the menu (`timeout menu-hidden`), starts `labyrinth-linux-cachyos.efi` by default and has no editor (`editor no`). Hold the space bar while the computer starts to see the menu; after a start that did not reach the login screen it shows for 2 seconds ([below](#the-start-up-image)). It lists both kernels, the older versions, memtest86+, and Windows when its boot manager is on the same EFI partition |
-| Kernel command line | `/etc/kernel/cmdline`, the installer's (`kernel_options`, the root, `rw`), and the drop-ins in `/etc/cmdline.d` (Labyrinth's own: `labyrinth-usb.conf`, `labyrinth-resume.conf`; Yggdrasil's: `yggdrasil-bootscreen.conf`, which holds `splash plymouth.ignore-serial-consoles` for the animation and the picture (so a firmware serial console, which systemd-stub adds to the line, does not switch Plymouth to its text view) and `splash` for the messages, and is written when the boot screen is switched on in Settings > Appearance > Boot screen); mkinitcpio puts them together into each image |
+| Kernel command line | `/etc/kernel/cmdline`, the installer's (`kernel_options`, the root, `rw`), and the drop-ins in `/etc/cmdline.d` (Labyrinth's own: `labyrinth-usb.conf`, `labyrinth-resume.conf`; Yggdrasil's: `yggdrasil-bootscreen.conf`, which holds `splash plymouth.ignore-serial-consoles` for the animation and the picture (so a firmware serial console, which systemd-stub adds to the line, does not switch Plymouth to its text view) and `splash` for the messages, and is written when the boot screen is switched on in Settings > Appearance > Boot screen); `labyrinth-boot-keeper` puts them together into each image |
 | Snapshots | snapper on `@`: hourly, and before and after every update (snap-pac, snapper's pacman hook). The two newest from before an update are the boot menu's older versions (the fresh-install snapshot fills in until there are two), each with its own kernel and start-up image (`labyrinth-boot-keeper`); one starts with the system as the snapshot holds it, read-only, and what it changes there is gone at the next start ([RESCUE.md](RESCUE.md)). `labyrinth-rollback last-update` makes the one before the last update the system |
 | Kernels | `linux-cachyos` (the default) and `linux-cachyos-lts`, each with its preset and unified kernel image |
 | Root account | locked; the account made in the installer is in `wheel` and uses sudo |
@@ -224,7 +225,7 @@ INSTALLER.md, "Secure Boot"): its own keys made with sbctl, Microsoft's kept in 
 starts signed with those keys: systemd-boot's program on the EFI partition (and the firmware's fallback copy,
 `EFI/BOOT/BOOTX64.EFI`, on an EFI partition the install formatted), the system's own signed copy of it
 (`/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`, which bootctl copies at systemd's updates), every unified kernel
-image and memtest. A `/boot/vmlinuz-*` is never signed: a signed bare kernel would start with any start-up image and command
+image and memtest. A bare kernel is never signed, and none lies on `/boot`: it would start with any start-up image and command
 line. The keys are enrolled at the new system's first start, and Secure Boot checks from the start after that, once the
 firmware's Secure Boot option is on.
 
@@ -242,12 +243,13 @@ firmware's Secure Boot option is on.
   under one signature, so a changed byte in any of them does not start. Under Secure Boot the image's stub
   (`labyrinth-boot-stub`) ignores options a menu entry passes, and the menu has no editor to pass them; it never takes a
   start-up image, credentials or add-ons from outside the image ([HARDENING.md](HARDENING.md#the-start)).
-- **Updates keep it signed.** mkinitcpio's sbctl hook signs every image it builds once the keys exist; sbctl's own pacman hook
-  signs the files in its list (systemd-boot's program among them) when a package has changed one, and at every kernel update
-  ([HARDENING.md](HARDENING.md#the-start) says what is still wrong with that), and `systemd-boot-update.service` puts the
-  signed copy on the EFI partition at the next start. The keeper signs the older
-  versions' images with `sbctl sign -o` and never writes one unsigned. The first start's enrollment checks every file in
-  sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls nothing when one is unsigned.
+- **Updates keep it signed.** The keeper signs every image that it makes, the system's own and the older versions', with
+  `sbctl sign -o` once the keys exist. While Secure Boot is on it puts no unsigned one on `/boot`: without the keys the old one
+  stays, and the update says so. sbctl's own pacman hook signs the files in its list (systemd-boot's program among them) when a
+  package has changed one, and at every kernel update ([HARDENING.md](HARDENING.md#the-start) says what is still wrong with
+  that), and `systemd-boot-update.service` puts the signed copy on the EFI partition at the next start. The first start's
+  enrollment checks every file in sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls
+  nothing when one is unsigned.
 - **Kernel and modules.** linux-cachyos does not lock the kernel down under Secure Boot, and module signing is not enforced, so
   modules load as before. The prebuilt `-nvidia-open` modules are signed by the kernel build's own key; modules built by DKMS
   load as before. Settings' GPU unlock refuses to arm under Secure Boot: its module is signed only with DKMS's key, which

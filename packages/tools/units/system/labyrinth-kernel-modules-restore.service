@@ -1,0 +1,28 @@
+[Unit]
+Description=Labyrinth: give the running kernel its modules back after an update that was cut short
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# only when an update that was cut short has put some aside, or the running kernel has those that were kept of it
+# (labyrinth-kernel-modules, src/kernel_modules.rs); never in an older version started from the boot menu
+ConditionPathExists=|/usr/lib/modules/.labyrinth-kept
+ConditionPathExists=|/usr/lib/modules/%v/labyrinth-kept
+ConditionPathIsReadWrite=/usr/lib/modules
+ConditionKernelCommandLine=!systemd.volatile=overlay
+# before anything asks for a driver: graphics, network, the firewall, a disk with another file system
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=kmod-static-nodes.service systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service
+Before=modprobe@configfs.service modprobe@dm_mod.service modprobe@efi_pstore.service modprobe@fuse.service modprobe@loop.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/labyrinth-kernel-modules start
+# zram's generator has asked for its module before any unit; without the device the start waits 90 s for the swap on it
+ExecStartPost=-/usr/bin/modprobe -abq zram
+# It only moves and links files. The start goes on when a slow disk needs longer than this, and labyrinth-kernel-modules.service
+# tries again. It has to end well before the 90 s that systemd waits for the device of /boot, which shows only after it.
+TimeoutStartSec=45
+
+[Install]
+WantedBy=sysinit.target

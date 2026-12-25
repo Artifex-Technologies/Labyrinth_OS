@@ -1,7 +1,5 @@
-# The desktop told that a restart is wanted when the running kernel is not installed any more (labyrinth-kernel-modules sign,
-# src/kernel_modules.rs): /run/labyrinth-kernel-replaced, a contract with Yggdrasil (docs/CONTRACTS.md). Named to run after
-# the new kernel's start-up images are built (90-mkinitcpio-install.hook) and signed (zz-sbctl.hook): a restart before that would
-# find them missing. Only zzzz-labyrinth-package-hold.hook comes later, which looks whether they are there.
+# The desktop told that a restart is wanted (/run/labyrinth-kernel-replaced), and what was kept of a kernel that starts nothing any more
+# removed. Why, and why in this place among the hooks: packages/tools/src/kernel_modules.rs.
 [Trigger]
 Type = Path
 Operation = Install

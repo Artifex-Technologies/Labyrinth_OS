@@ -201,7 +201,8 @@ name = "labyrinth-hibernated"
 path = "src/bin/labyrinth-hibernated.rs"
 
 # the running kernel's modules kept until the restart (src/kernel_modules.rs): run as root by four pacman hooks
-# (hooks/*-labyrinth-kernel-modules-*.hook) and at a start by labyrinth-kernel-modules.service
+# (hooks/*-labyrinth-kernel-modules-*.hook) and at a start by labyrinth-kernel-modules.service and, after an update that was cut
+# short, labyrinth-kernel-modules-restore.service
 [[bin]]
 name = "labyrinth-kernel-modules"
 path = "src/bin/labyrinth-kernel-modules.rs"

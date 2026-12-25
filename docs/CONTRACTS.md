@@ -182,16 +182,19 @@ tell the other side.
   transaction that was cut short, the next one with a kernel in it writes it. One case is missed: with Arch's
   kernel-modules-hook installed, a kernel that another package replaces in the same transaction still counts as installed.
   Until the restart the running kernel's modules stay usable: `/usr/lib/modules/<version>/labyrinth-kept` holds them, with
-  modprobe's index in the version's folder; that goes at the next start with another kernel. It has no `pkgbase` and no
-  `vmlinuz`, so it is no installed kernel: whoever lists those goes by these two files, never by a folder's name, and of two
+  modprobe's index in the version's folder. On a system that starts through systemd-boot the same is kept of a kernel that an
+  image in `/boot/EFI/Linux` has, whether it runs or not, until another image is in that place. What is kept goes at the end of
+  a transaction, or at the next start, once that kernel neither runs nor is in such an image. Such a folder has no `pkgbase` and
+  no `vmlinuz`, so it is no installed kernel: whoever lists those goes by these two files, never by a folder's name, and of two
   versions of one package takes the one whose `vmlinuz` is in pacman's file lists (Arch's kernel-modules-hook, where it is
   installed, puts the old folder back whole).
 - **Who uses it:** the notice "Restart to finish the update" that Yggdrasil will show (not built yet).
 - **Where:** `packages/tools/src/kernel_modules.rs` (`REPLACED`); on a system, from `labyrinth-tools`:
   `/usr/bin/labyrinth-kernel-modules`, `/usr/share/libalpm/hooks/15-labyrinth-kernel-modules-save.hook`,
   `15-labyrinth-kernel-modules-restore.hook`, `65-labyrinth-kernel-modules-index.hook` and
-  `zzz-labyrinth-kernel-modules-sign.hook` (which writes the file), and `labyrinth-kernel-modules.service` (in
-  `multi-user.target.wants`); `tests/test_kernel_modules.py`.
+  `zzz-labyrinth-kernel-modules-sign.hook` (which writes the file), `labyrinth-kernel-modules.service` (in
+  `multi-user.target.wants`) and `labyrinth-kernel-modules-restore.service` (in `sysinit.target.wants`: the modules given back
+  first thing at a start with the old kernel, after an update that was cut short); `tests/test_kernel_modules.py`.
 
 ## The boot menu's older versions on systemd-boot (`labyrinth-boot-keeper`)
 
@@ -203,7 +206,8 @@ tell the other side.
   kernel image is `/boot/snapshots/N-<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
   command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
   `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
-  the `resume` words; nothing of the keeper's is under `/boot/EFI/Linux`. Entries whose `sort-key`
+  the `resume` words. When `/boot` has less room than the next update or a rollback needs, the older one of the two snapshots
+  leaves the menu, but not while packages change or a game runs, and never the newer one. Entries whose `sort-key`
   starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
   one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
   in `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay`, `uki` or `extra`
@@ -214,32 +218,81 @@ tell the other side.
   changed on a `/boot` that `fsck.fat -n` finds damaged
   ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). A session
   started from such an entry has `systemd.volatile` on its kernel command line; there `/boot` and `/efi` are mounted
-  read-only and the keeper changes nothing. `labyrinth-boot-keeper preset` (a pacman hook, before mkinitcpio's) writes
-  `/etc/mkinitcpio.d/<pkgbase>.preset` for a kernel that has none: `default_uki="/boot/EFI/Linux/<id>-<pkgbase>.efi"`,
-  `default_image="/var/lib/labyrinth/boot/initramfs-<pkgbase>.img"` (a folder only root reads), `ALL_kver="/boot/vmlinuz-<pkgbase>"`
-  and `default_options="--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub"` (labyrinth-boot-stub's stub, which
-  labyrinth-tools depends on; the keeper's own images start with it too). A kernel whose preset mkinitcpio's remove hook saved as `<pkgbase>.preset.pacsave`
-  before the transaction (its version changed, or it was removed and is installed again) gets that file back as its preset
-  instead, so the preset a kernel had stays and no `.pacsave` is left. On a system that starts through GRUB the keeper writes
-  nothing. What a preset names counts, and not where a file usually is: the kernel's copy is where `default_kver`, else
-  `ALL_kver` has it, and the unified image where `default_uki` has it. One with the `default_image` above and without a
-  `default_uki` has its unified image at `/boot/EFI/Linux/<id>-<pkgbase>.efi` all the same, and another program than mkinitcpio
-  makes that: no version writes such a preset yet, but the check at an update's end, the rollback, the rescue and the
-  self-check know it, so that a stick can repair a system that is newer than itself.
+  read-only and the keeper changes nothing. On a system that starts through GRUB it does nothing.
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
-  by their `sort-key` and the files their `uki` lines name, and checks the presets. The rescue on the USB stick, of whatever
-  version, runs the installed system's own `labyrinth-boot-keeper preset` and `labyrinth-boot-keeper sync`.
+  by their `sort-key` and the files their `uki` lines name. The rescue on the USB stick, of whatever version, runs the installed
+  system's own `labyrinth-boot-keeper sync`.
 - **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot.rs`; on a system, from `labyrinth-tools`:
   `/usr/bin/labyrinth-boot-keeper`, `labyrinth-boot-keeper.service` (`sync`) started by
   `/usr/lib/snapper/plugins/50-labyrinth-boot-keeper` (a link to the program: snapper runs it after every snapshot it makes,
   changes or deletes, and under that name it only starts the service, without waiting, and exits 0) and by
   `/usr/lib/systemd/system/labyrinth-boot-keeper.path` (`PathChanged=/.snapshots`, in `paths.target.wants`),
   `labyrinth-boot-guard.service` (`guard`, in `sysinit.target.wants`, only with `systemd.volatile=overlay`),
-  `/usr/lib/systemd/system-generators/labyrinth-boot-generator`,
-  `/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook` (`preset`) and
+  `/usr/lib/systemd/system-generators/labyrinth-boot-generator` and
   `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction); their sources in
   `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its
   docs/CONTRACTS.md, "systemd-boot installs".
+
+## The images a system starts with on systemd-boot (`labyrinth-boot-keeper`)
+
+- **What:** on a system that starts through systemd-boot each installed kernel has three files. Two are on the root, in
+  `/var/lib/labyrinth/boot`, a folder only root reads: the kernel's copy `vmlinuz-<pkgbase>`, which mkinitcpio reads the
+  version from, and the start-up image `initramfs-<pkgbase>.img`, which mkinitcpio makes. The third is the unified kernel image
+  `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`), which the computer starts with. The keeper makes it of the
+  start-up image, the kernel in its package, os-release and the merged command line, with labyrinth-boot-stub's stub, and signs
+  it when the system has sbctl's keys. It is in its place when `mkinitcpio -p` ends, and until then the old one is
+  ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)).
+  - **The preset.** `labyrinth-boot-keeper preset` writes `/etc/mkinitcpio.d/<pkgbase>.preset` for each kernel that has none:
+    `ALL_kver="/var/lib/labyrinth/boot/vmlinuz-<pkgbase>"`, `PRESETS=('default')` and
+    `default_image="/var/lib/labyrinth/boot/initramfs-<pkgbase>.img"`. When mkinitcpio's remove hook has saved a kernel's preset
+    as `<pkgbase>.preset.pacsave` (its version changed, or it was removed and is installed again), that comes back in its place
+    first, and no `.pacsave` is left. A preset that an earlier version wrote, letter for letter, is written anew; one that
+    somebody has changed stays as it is. mkinitcpio's options for a unified image (`--cmdline`, `--splash`, `--osrelease` and the
+    like) do nothing in a preset without a `default_uki`: the keeper names them in one warning, and mkinitcpio ends well.
+  - **mkinitcpio runs the keeper** after each image that it has made, through `/etc/initcpio/post/sbctl`, a script of two lines
+    that `preset` writes too. It has the name of sbctl's own program in `/usr/lib/initcpio/post`, which mkinitcpio does not run
+    then: that one would sign what lies on `/boot`. When the image cannot be made (no room, no signing key while Secure Boot is
+    on, a start-up image that lacks what a start needs, a rollback that waits for the restart), the old one stays, the reason
+    is on standard error, and mkinitcpio ends with an error. Another program in `/etc/initcpio/post` or
+    `/usr/lib/initcpio/post` gets the kernel and the start-up image of such a preset, and no unified image, as mkinitcpio made
+    none.
+  - **What a preset names counts**, and not where a file usually is: the kernel's copy is where `default_kver`, else `ALL_kver`
+    has it, and the unified image where `default_uki` has it. The keeper makes the one of a preset with the `default_image`
+    above and without a `default_uki`, also when somebody has changed something else in it. An image that mkinitcpio makes by a
+    `default_uki` of somebody's own is not signed by anything here: while Secure Boot is on, or the firmware has the system's
+    keys, mkinitcpio ends with an error then, and that says how to sign it by hand. Only when mkinitcpio runs
+    somebody else's program after this one (in `/etc/initcpio/post` or `/usr/lib/initcpio/post`) is that a warning, and it goes
+    on: that program may be the one that signs the image, and mkinitcpio runs none after an error. Nor is the kernel signed
+    that a menu entry of somebody's own starts, unless it was saved in sbctl's list (`sbctl sign -s PATH`), by which sbctl's
+    own pacman hook goes at a kernel update: nothing is said of such a kernel. A unified image in that list is still named,
+    since many other updates make it anew and that hook does not run then. Presets with a `default_uki` are also what earlier
+    versions wrote, what `preset` writes where somebody has another program at `/etc/initcpio/post/sbctl`, and what
+    `labyrinth-boot-keeper leave` writes before `labyrinth-tools` is removed.
+  - **At each start** `labyrinth-boot-keeper check` compares each of these images with what was put there last, and makes it again
+    when it is another one, is gone, lacks the signature that it needs, or is not made of the present start-up image. It does not
+    run mkinitcpio: when the start-up image itself is missing or not whole, the image on `/boot` stays as it is. What was put
+    there is in `/var/lib/labyrinth/boot/images.list`, for each image its SHA-256, the size and date of its start-up image,
+    and its path. Only the keeper and the rollback write that file, and a snapshot has its own inside. An image that is made
+    by hand, or with another program, is replaced at the next start: words for the command line go into a drop-in (below), and
+    `mkinitcpio -P` puts them into the images.
+  - **A kernel that is removed** loses its image after that transaction, once the image of another one is as it should be, or at
+    a later start when that transaction was cut short.
+  - Files with a hidden name, `.<file>.<8 hex digits>`, in `/boot/EFI/Linux` are what a run that was cut short has left, and the
+    next run takes them away.
+
+  In an older version from the boot menu none of this changes anything, and on a system that starts through GRUB nothing is
+  written at all.
+- **Who uses it:** Yggdrasil's installer, which checks the presets before the first build and the images after it, and lets
+  nothing else write to `/boot` meanwhile. The look at an update's end and at each start, the rollback, the rescue and the
+  self-check go by what the presets name. The rescue on the USB stick, of whatever version, runs the installed system's own
+  `labyrinth-boot-keeper preset`, and then its `mkinitcpio -P`.
+- **Where:** `packages/tools/src/boot_keeper.rs`, `packages/tools/src/boot_keeper/images.rs`, `packages/tools/src/boot.rs`,
+  `packages/tools/src/boot/placed.rs`; on a system, from `labyrinth-tools`: `/usr/bin/labyrinth-boot-keeper`,
+  `labyrinth-boot-check.service` (`check`, in `multi-user.target.wants`, before `labyrinth-update-look.service`, which goes by
+  what the check has left in `/run/labyrinth-boot-checked` and takes that away),
+  `/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook` (`preset`, before mkinitcpio's own hook, and the package's scriptlet
+  runs it too) and `/usr/share/libalpm/hooks/95-labyrinth-boot-removed.hook` (`removed`, after it). `tests/test_boot_keeper.py`,
+  `tests/test_install_cleanup.sh`. Yggdrasil's side: its docs/CONTRACTS.md, "systemd-boot installs".
 
 ## The hold while packages change (`labyrinth-package-hold`)
 
@@ -292,15 +345,19 @@ tell the other side.
   so), and with a rollback that ended well: the restart is right then, and none is written until it comes (an undo brings it
   back). A restart empties `/run` and repairs nothing. So what is still to be installed again is in
   `/var/lib/labyrinth/update.json` as well, which only labyrinth-tools' programs read, and each start looks once more. The
-  calm note is not written again then. A snapshot has that file inside, so after a rollback to one from between the cut
-  update and its repair the note comes too. Inside the system from the USB stick only `labyrinth-package-hold repair` takes a
-  name off it, and pacman alone does not. The note is there when
+  calm note (`may_restart`) comes some seconds after a start as well, in two cases: this computer still starts with the old
+  kernel's image, since the new one could not get to its place (below; at each start for as long as it is so), or an update
+  was cut short before its first change, and a start-up file of one of its kernels is missing (once). What else is only spare
+  is not said again at a start. A snapshot has that file inside, so after a rollback to one from between the cut update and
+  its repair the note comes too. Inside the system from the USB stick only
+  `labyrinth-package-hold repair` takes a name off it, and pacman alone does not. The note is there when
   - an installed kernel misses something it starts with: its modules' list, which `depmod` makes (`modules.dep` with every
     module of the package, and `modules.devname`, the last file it writes); the partition for `/boot`, when `/etc/fstab` names
     one and it is not mounted (the update wrote into the folder below, and the repair mounts it first); and by its mkinitcpio
-    preset the copy that the version is read from, usually in `/boot`, which has to be the kernel itself, signed or not; its
+    preset the copy that the version is read from, on GRUB in `/boot`, which has to be the kernel itself, signed or not; its
     start-up image, not older than both the package and that copy, and finished; its unified image, whole, with that kernel
-    in it, and signed when Secure Boot is on and sbctl's keys are there.
+    in it, and signed when Secure Boot is on and sbctl's keys are there. Where the keeper makes that image, it has to be the one
+    that the keeper has put there, made of the start-up image that is there now.
     What mkinitcpio said in pacman's log tells whether an image was finished; one that pacman was killed in is opened, and
     is finished when its last archive has its end. An image that lacks what a start needs is no finished one either: by the
     log it got no modules, `depmod` had something to say about those in it (a full `/tmp` is enough), or mkinitcpio met an error
@@ -326,6 +383,12 @@ tell the other side.
   and on GRUB a unified image. When only that is unfinished, the note has the calm words, and only after the transaction that
   tried to make it or that had its kernel; the next one takes the note away, and so does a repair that could not make it
   either. A fallback image that `/boot` has no room for would keep it there for ever otherwise.
+
+  The words are calm as well when an update could not get the new unified image to its place and the old one is still what the
+  next start takes: the keeper has put it there, its kernel's modules are where that start looks for them, with an NVIDIA driver
+  among them only when that is of the version of the installed libraries, and with Secure Boot on it is signed with the
+  present key. The text says then that the computer goes on starting with the old kernel, and that is said at each start for
+  as long as it is so. When one of these cannot be told, the note is the serious one.
 
   The lock of a pacman that was killed (`/var/lib/pacman/db.lck`) is taken away before the hold goes, so a missing lock does
   not say that pacman ended by itself: of one that was killed in its last hooks, after `transaction completed` in its log,
@@ -477,8 +540,9 @@ tell the other side.
     never sets `HOOKS` anew, so `systemd` and `sd-encrypt` stay, as Yggdrasil's contract asks of the OS's drop-ins.
   - **A rollback's boot files.** `labyrinth-rollback` (and its `undo`) makes, for each kernel of the system that starts next,
     `/boot/EFI/Linux/<id>-<pkgbase>.efi`, or the file in that folder that its preset names, built from that system's own files and
-    signed inside it with `sbctl sign -o` when it has sbctl's keys, and, where that is the copy that its preset names,
-    `/boot/vmlinuz-<pkgbase>` from its `/usr/lib/modules/<version>/vmlinuz`. Before anything changes it looks whether that
+    signed inside it with `sbctl sign -o` when it has sbctl's keys, and writes down in that system's list (above) what it has put
+    there for its keeper. Where the copy that its preset names is `/boot/vmlinuz-<pkgbase>`, as with an earlier version's
+    preset, it makes that too, from its `/usr/lib/modules/<version>/vmlinuz`. Before anything changes it looks whether that
     system has all of it: a kernel, for the one that starts by itself a whole program and a whole start-up image that has what
     a start needs, as the update's note has it, a command line with `rootflags=subvol=`, a stub, its keys where Secure Boot is
     on, and room on `/boot` for the new files beside the old ones. When something is missing it says what, and nothing is

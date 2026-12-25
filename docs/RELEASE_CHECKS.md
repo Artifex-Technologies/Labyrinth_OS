@@ -101,7 +101,9 @@ These need root, a built ISO, a VM or real hardware:
   1. The layout: a 2 GiB EFI partition at `/boot`, `/etc/kernel/cmdline`, and one unified kernel image per kernel in
      `/boot/EFI/Linux`, whose command line (its `.cmdline` section) is `/etc/kernel/cmdline` with the drop-ins of
      `/etc/cmdline.d`, with no `archiso` word. `efibootmgr` lists one entry for `\EFI\systemd\systemd-bootx64.efi`, on this
-     EFI partition. `pacman -Q grub grub-btrfs os-prober` finds none of them, and there is no `/etc/default/grub`.
+     EFI partition. `pacman -Q grub grub-btrfs os-prober` finds none of them, and there is no `/etc/default/grub`. No bare
+     kernel lies on `/boot` (`sudo find /boot -maxdepth 1 -name 'vmlinuz-*'` prints nothing), and `/var/lib/labyrinth/boot`
+     holds one for each kernel, its start-up image and `images.list`, which names both unified images.
   2. The first start shows the menu for 2 seconds, counting down; `bootctl list` marks `labyrinth-linux-cachyos.efi` as the
      default, lists the older versions after both kernels, and memtest86+. On the desktop,
      `ls /sys/firmware/efi/efivars | grep LoaderConfigTimeout` lists nothing. The next start goes straight to the system, and
@@ -125,12 +127,14 @@ These need root, a built ISO, a VM or real hardware:
      newest pre/post pair removes its entries and its images (`/boot/snapshots/<n>-*.efi`) with no other step. An older version
      starts with its own kernel and modules, its root read-only under an overlay. Between the kernel update and the restart a
      driver that was not loaded still loads (`sudo modprobe ntfs3`) and `/run/labyrinth-kernel-replaced` holds the running
-     kernel's version; after the restart neither that file nor the old version's folder in `/usr/lib/modules` is there.
+     kernel's version; after the restart neither that file nor the old version's folder in `/usr/lib/modules` is there. The
+     same with two kernel updates and no restart between them. After an update of `linux-cachyos` while the LTS kernel runs there
+     is no such file, since the running kernel is still installed, and the next start has the new kernel with its modules.
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
-     and again after `labyrinth-rollback undo`, `/boot/vmlinuz-<kernel>` is each time the running system's kernel, and `undo`
-     brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and the restart,
-     `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. After each of them
-     `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
+     and again after `labyrinth-rollback undo`, `/var/lib/labyrinth/boot/vmlinuz-<kernel>` is each time the running system's
+     kernel, and `undo` brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and
+     the restart, `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. After
+     each of them `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
   6. Hibernate, hold the space bar and start an older version: it says on the screen that the system is hibernated, and after
      ten seconds the computer restarts into the hibernated system. The same with the boot screen on (Settings > Appearance) and
      an older version from after the switch: install a package first, so that its `pre` snapshot has the boot screen.
@@ -147,6 +151,15 @@ These need root, a built ISO, a VM or real hardware:
      `EFI/BOOT/BOOTX64.EFI`, and an NTFS partition), encrypted and not: a 1 GiB boot partition at `/boot`, the EFI partition at
      `/efi`, every file there that was Windows' unchanged (SHA-256), also after `systemctl start systemd-boot-update` with a
      newer program, and `bootctl list` shows Windows' boot manager. Real Windows with BitLocker is a check on hardware.
+  8. The system's own images: change a byte in the one of the second kernel
+     (`printf x | sudo dd of=/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi bs=1 seek=9000000 conv=notrunc`) and restart.
+     `journalctl -b -u labyrinth-boot-check` says that it was made again, and after another restart it says nothing. Then switch
+     the VM off hard in a kernel update: while pacman unpacks, while mkinitcpio builds, and while it builds in the second of two
+     updates with no restart between them. Each time the next start reaches the desktop with the kernel from before (`uname -r`)
+     and its modules (`sudo modprobe ntfs3`), without a wait of 90 seconds and without a failed unit (`systemctl --failed`). The
+     note says "An update was cut short", and where the new kernel was unpacked already (while mkinitcpio builds) the journal of
+     `labyrinth-boot-check` says which image stays as it was and why.
+     Once its command, `run0 labyrinth-package-hold repair`, is done, the start after it has the new kernel.
 
 - **An update that must not be cut**, in a VM, after an install with a part ticked that the stick does not carry and a stick
   older than the repositories, so that the first sign-in updates the whole system:
@@ -200,20 +213,22 @@ These need root, a built ISO, a VM or real hardware:
   3. `scripts/vm/run-iso.sh disk` for every start of the installed system. At the first start
      `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sudo sbctl verify`
      shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
-     signed, and each `/boot/vmlinuz-*` unsigned. From the start after it Secure Boot is on (OVMF turns it on once a platform
-     key exists; `bootctl status` says so, and names the stub with `-labyrinth` at the end), and systemd-boot, the image and the desktop start. A main image with one byte
-     changed does not start, and neither does a hand-written entry that names `/boot/vmlinuz-linux-cachyos`; an older version
-     still starts. With a boot partition (the systemd-boot check's item 7: the EFI partition at `/efi`, the boot partition at
-     `/boot`) the check, here and in steps 4 and 5, is `sudo env ESP_PATH=/boot sbctl verify`, and its first line must read
-     `Verifying file database and EFI images in /boot...`: sudo drops a variable set in front of it, and
-     `ESP_PATH=/boot sudo sbctl verify` then walks `/efi` without a warning (sbctl exits 0 when files are unsigned, too). sbctl
-     0.18's `verify` checks the files in its own list (`/var/lib/sbctl/files.json`) and every program on the EFI partition it
-     is given (`ESP_PATH`) or finds, and the images, signed without `-s`, are not in that list: there a plain `sbctl verify`
-     shows the list and `/efi` (Windows' programs unsigned: sbctl checks against its own keys only) and no image, and naming
-     the images does not help, since its sandbox (Landlock) reads only that EFI partition and the list's files ("permission
-     denied. Can't read file"). `ESP_PATH=/boot sbctl verify` shows the list (systemd-boot's program on `/efi`, its signed
-     copy in `/usr/lib/systemd/boot/efi` and memtest) and every program on `/boot`: every image signed, each
-     `/boot/vmlinuz-*` unsigned. On either layout memtest's 32-bit `memtest86ia32.efi`, which no entry starts, shows unsigned.
+     signed, and `sudo find /boot -maxdepth 1 -name 'vmlinuz-*'` prints nothing. From the start after it Secure Boot is on
+     (OVMF turns it on once a platform key exists; `bootctl status` says so, and names the stub with `-labyrinth` at the end),
+     and systemd-boot, the image and the desktop start. A main image with one byte changed does not start, and neither does a
+     hand-written entry that names a kernel copied to `/boot` by hand; an older version still starts, and in the next start of
+     the other kernel `labyrinth-boot-check` makes the changed image again, signed. With a boot partition (the systemd-boot
+     check's item 7: the EFI partition at `/efi`, the boot partition at `/boot`) the check, here and in steps 4 and 5, is
+     `sudo env ESP_PATH=/boot sbctl verify`, and its first line must read `Verifying file database and EFI images in
+     /boot...`: sudo drops a variable set in front of it, and `ESP_PATH=/boot sudo sbctl verify` then walks `/efi` without a
+     warning (sbctl exits 0 when files are unsigned, too). sbctl 0.18's `verify` checks the files in its own list
+     (`/var/lib/sbctl/files.json`) and every program on the EFI partition it is given (`ESP_PATH`) or finds, and the images,
+     signed without `-s`, are not in that list: there a plain `sbctl verify` shows the list and `/efi` (Windows' programs
+     unsigned: sbctl checks against its own keys only) and no image, and naming the images does not help, since its sandbox
+     (Landlock) reads only that EFI partition and the list's files ("permission denied. Can't read file"). `ESP_PATH=/boot
+     sbctl verify` shows the list (systemd-boot's program on `/efi`, its signed copy in `/usr/lib/systemd/boot/efi` and
+     memtest) and every program on `/boot`: every image signed. On either layout memtest's 32-bit `memtest86ia32.efi`, which
+     no entry starts, shows unsigned.
   4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
      scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
      setup, then Device Manager > Secure Boot Configuration), delete `EFI/systemd` and a unified kernel image and repair them

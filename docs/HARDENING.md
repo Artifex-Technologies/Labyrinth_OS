@@ -58,11 +58,13 @@ names it under `Current Stub` (`...-labyrinth`). It is built from the systemd re
 updated, the images are built again in the same update, and the older versions' images the next time the keeper runs.
 
 A signature should be for what was made a moment ago from files on the root, never for a file that was read from `/boot`, where
-somebody may have changed it. The images of the older versions, and those that a rollback makes, are built, signed and looked at in a
-folder on the root or in memory, and the signed file is then copied to `/boot`. The rest is not there yet: mkinitcpio builds the
-system's own images on `/boot` and its sbctl hook signs them there. sbctl's own pacman hook, at every kernel update, and a repair
-with the rescue stick have sbctl sign the other files in its list (systemd-boot, the memory tester) where they lie, whoever has put
-them there.
+somebody may have changed it. So every unified kernel image, the system's own, an older version's or one that a rollback makes, is
+built, signed and looked at in a folder on the root or in memory, and the signed file is then copied to `/boot`. An older
+version's is made of the kernel and the start-up image that its snapshot holds. mkinitcpio's own sbctl hook, which signed what it
+found on `/boot`, does not run any more. (mkinitcpio itself reads one thing there: a processor's microcode, when no package has put
+it on the root. The processor checks its maker's signature on that.) The rest is not there yet: sbctl's own pacman hook, at every
+kernel update, and a repair with the rescue stick have sbctl sign the other files in its list (systemd-boot, the memory tester)
+where they lie, whoever has put them there.
 
 That closes the way through the stub, not every way past the start. What the system in the start-up image could still take
 from outside is kept out by [the kernel command line](#the-kernel-command-line), but for one thing: it opens a disk, and
@@ -70,9 +72,12 @@ takes up a hibernated memory on it, without knowing whether it is this install's
 limitations](#known-limitations)). The stub itself still adds a `console=` word when the firmware has a serial or VirtIO
 console, from a fixed list.
 
-A test install from before this package keeps building its images with systemd's stub, because its presets do not name this
-one: it has to be installed again, with new keys, since an image signed before stays startable while its key is in the
-firmware.
+A test install from before this package has to be installed again, with new keys: an update gives its images this stub as well,
+but one that was signed before, with systemd's, stays startable while its key is in the firmware.
+
+A system with systemd-boot that goes back from this version of `labyrinth-tools` to an older one needs `labyrinth-boot-keeper
+leave` first. Its presets have `labyrinth-boot-keeper` make the image on `/boot`, an older one does not know how to, and
+`mkinitcpio` would end with an error each time.
 
 ## A power cut while /boot is written to
 
@@ -94,7 +99,7 @@ looked at what was left:
   before is then taken for names. The file check at the next start goes by them, and so it can cut a file off that is whole, even
   one that the system starts with.
 
-So `labyrinth-boot-keeper` writes the older versions in the boot menu like this, and `labyrinth-rollback` and
+So `labyrinth-boot-keeper` writes the system's own images and those of the older versions like this, and `labyrinth-rollback` and
 `labyrinth-rescue` their files on `/boot` (`packages/tools/src/boot/fat.rs`):
 
 1. The file check has to find the file system sound (`fsck.fat -n`, which changes nothing). While another program writes, it finds
@@ -112,8 +117,9 @@ So `labyrinth-boot-keeper` writes the older versions in the boot menu like this,
 5. The old file is deleted, but no file whose content another name leads to as well. The image of a kernel that only the system
    set aside has goes too. The start menu finds it by its name, so that is off the disk before its content is: a power cut
    leaves it whole or not there, and never cut short.
-6. All images are in one folder, `/boot/snapshots`, which the first run makes: that is at the end of the installation, when a
-   power cut costs nothing but another try. A new folder stands behind everything else that is in `/boot`, because the file check
+6. The system's own images are in `/boot/EFI/Linux`, which is there before the first start. Those of the older versions are all in
+   one folder, `/boot/snapshots`, which the first run makes: that is at the end of the installation, when a power cut costs
+   nothing but another try. A new folder stands behind everything else that is in `/boot`, because the file check
    leaves a content that two names lead to with the first of them. About 30 of the keeper's names fit into a folder before it gets
    longer, more than it ever has there. A folder is deleted only when the system is gone whose boot files an earlier version
    of the rollback has kept in it. Its name is off the disk then before its place is free, or the file check would need up to
@@ -121,6 +127,17 @@ So `labyrinth-boot-keeper` writes the older versions in the boot menu like this,
 7. A rollback has several files to replace. It makes all of them first, then exchanges one after the other, and deletes the old
    ones when the last one is in its place. The two systems change places by an exchange as well, so there is a whole one called
    `@` at every moment.
+
+The system's own images need one thing more. A new kernel starts with its modules, which are on the root, and pacman does not wait
+until they are on the disk. So all of the root is written out before the two names are exchanged, and with it a list of what
+lies on `/boot` then (`/var/lib/labyrinth/boot/images.list`: each image's SHA-256, and which start-up image it is made of). At
+each start `labyrinth-boot-check.service` compares `/boot` with that list and with the start-up images. What is not so it
+makes again from the root: when the power went right before the exchange, when a file check has cut an image off, or when
+another system on the computer has changed one. For that it needs the new start-up image whole on the disk, and it does not run
+mkinitcpio. An update that was cut short earlier than that leaves the old image as it is, and the computer goes on starting
+with the old kernel, which has kept its modules. Once the new kernel is there the journal says why the image stays (`journalctl
+-b -u labyrinth-boot-check`), and the note on the desktop has the command that finishes the update, `labyrinth-package-hold
+repair`.
 
 The next run takes away what one that was cut short has left: hidden files, `FILL0000.TMP` and its like, and the pieces of files
 that the check at a start saves as `/boot/FSCK0000.REC` and so on, each of which can be as large as an image. The pieces go only
@@ -181,8 +198,8 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   word (one installed before the installer put it there), it says AppArmor is off, and `run0 labyrinth-selfcheck
   --fix-apparmor` adds it and says to restart. On systemd-boot the word goes into a file of its own,
   `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's alone), `mkinitcpio -P` builds the
-  images again with it (signed by mkinitcpio's sbctl hook when the Secure Boot keys are there), and it checks that each image
-  carries the system's whole line. On GRUB (a system installed before systemd-boot) it goes at the end of
+  images again with it (signed when the Secure Boot keys are there), and it checks that each image carries the system's whole
+  line. On GRUB (a system installed before systemd-boot) it goes at the end of
   `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. It changes nothing
   when the line already names another `lsm=` list or `apparmor=0`.
 - **Starting once without it:** on systemd-boot the menu has no editor (above), so a single start cannot leave the word out;
@@ -206,22 +223,19 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
 - While Secure Boot is off, the words on [the kernel command line](#the-kernel-command-line) do not hold against somebody who can
   set the board's SMBIOS strings (in its firmware, or as a virtual machine's host): the stub adds such a string to the line
   then, and the last word of a kind counts. Only `noresume` cannot be taken back.
-- A power cut can still leave a system that does not start by itself, because these do not write to `/boot`
-  [as above](#a-power-cut-while-boot-is-written-to):
-  - mkinitcpio writes the system's own images straight over the old ones. The older versions in the boot menu start all the same.
-  - systemd replaces systemd-boot by a rename, at the first start after an update of it. A cut there can take the menu away, with
-    the older versions in it.
-
-  The rescue on the USB stick repairs both ([RESCUE.md](RESCUE.md)).
+- A power cut can still leave a system that does not start by itself: systemd replaces systemd-boot by a rename, at the first start
+  after an update of it, and not [as above](#a-power-cut-while-boot-is-written-to). A cut there can take the menu away, with the
+  older versions in it. The rescue on the USB stick repairs that ([RESCUE.md](RESCUE.md)).
 - A rollback and its undo exchange two systems on one partition and their boot files on another. No disk does both at once, so a
   power cut in the second or so between them leaves the one system with the kernel of the other. Its modules are not those of that
-  kernel then, and many devices do not work, or it does not start. The rescue makes the boot files of the system that starts again; after a
+  kernel then, and many devices do not work, or it does not start. When that start gets as far as the comparison of `/boot`,
+  it makes the system's own images again, and the next start is a normal one. When it does not, the rescue makes them; after a
   rollback, `labyrinth-rollback undo` can put the other system back instead.
 - A power cut in the few milliseconds in which a folder on `/boot` is made or gets longer can cost a file that is whole: an older
-  version's image, or one that the system starts with, which the rescue makes again. After the installation the keeper makes
-  no folder, unless somebody has deleted `/boot/snapshots`, and `/boot/loader/entries` gets longer only with many entries that
-  are not its own. Such a cut can also leave files with made-up names, `FSCK0000.003` for one. In `/boot/loader/entries` nothing
-  takes them away; they do no harm.
+  version's image, or one that the system starts with. The next start makes such a one again, or the rescue. After the
+  installation the keeper makes no folder, unless somebody has deleted `/boot/snapshots`, and `/boot/loader/entries` gets
+  longer only with many entries that are not its own. Such a cut can also leave files with made-up names, `FSCK0000.003` for
+  one. In `/boot/loader/entries` nothing takes them away; they do no harm.
 - The start knows the system's disk by its UUID. Another encrypted disk with the same UUID in its place opens under the same
   name, without asking when it brings a key for this computer's TPM, and is then taken for the system's, a hibernated memory on
   it included. On an unencrypted install any drive with the file system's UUID can take the system's place, for `resume=` too.

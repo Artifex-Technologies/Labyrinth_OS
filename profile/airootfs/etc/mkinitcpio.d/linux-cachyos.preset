@@ -1,5 +1,5 @@
 # archiso builds ONE initramfs for the live medium, from the default CachyOS kernel.
-# The install replaces it with a preset for every kernel that makes its unified kernel image (labyrinth-install-cleanup).
+# The install replaces it with Labyrinth's own preset for every kernel (labyrinth-install-cleanup).
 PRESETS=('archiso')
 
 ALL_kver='/boot/vmlinuz-linux-cachyos'

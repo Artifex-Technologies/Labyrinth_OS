@@ -1,18 +1,23 @@
-labyrinth-kernel-modules: an update that replaces the running kernel leaves its modules usable until the restart.
+labyrinth-kernel-modules: an update that replaces a kernel leaves its modules usable as long as the computer runs it or can
+start with it.
 
   labyrinth-kernel-modules save      before a package transaction (a pacman hook, which gives it the folders it touches): the
-                                     running kernel's modules put aside as hard links, which take no space
-  labyrinth-kernel-modules restore   after it: when the running kernel was updated, downgraded or removed, its modules go to
+                                     running kernel's modules put aside as hard links, which take no space, and (with
+                                     systemd-boot) those of a kernel that an image on /boot has
+  labyrinth-kernel-modules restore   after it: when such a kernel was updated, downgraded or removed, its modules go to
                                      /usr/lib/modules/<version>/labyrinth-kept with an index for modprobe, so a driver that is
                                      not loaded yet still loads; when it is still installed, what was put aside goes
   labyrinth-kernel-modules index     that index again, once kmod's own pacman hook has cleared the folder
-  labyrinth-kernel-modules sign      after the new kernel's start-up images are made: /run/labyrinth-kernel-replaced
-                                     written, by which the desktop asks for a restart, or removed when none is wanted
-  labyrinth-kernel-modules clean     at the next start, once another kernel runs: what was kept goes
-                                     (labyrinth-kernel-modules.service)
+  labyrinth-kernel-modules sign      after the new kernel's start-up images are made: what is kept of a kernel that no image on
+                                     /boot has any more goes, unless it runs; and /run/labyrinth-kernel-replaced written, by
+                                     which the desktop asks for a restart, or removed when none is wanted
+  labyrinth-kernel-modules start     first at a start after a transaction that was cut short: when the kernel lacks modules, it
+                                     gets those that were put aside (labyrinth-kernel-modules-restore.service)
+  labyrinth-kernel-modules clean     later at each start, once another kernel runs and no image on /boot has the old one any
+                                     more: what was kept goes (labyrinth-kernel-modules.service)
 
 Only the modules are kept, never the kernel itself, so the old version does not count as installed. With less than 1 GiB free
 none are kept: the update may need the room of the old ones. A transaction is never stopped: what could not be done is said in
-one line. After a transaction that was cut short while it removed the running kernel, the next start puts the modules back, or
-restore run by hand; when only DKMS's are gone, `dkms autoinstall` builds them again. In a chroot, on the live medium and in an
-older version started from the boot menu they do nothing. Run as root.
+one line. When a transaction is cut short while it replaces the kernel that the computer starts with, that kernel has its
+modules again before anything asks for one, also when only DKMS's are gone. In a chroot, on the live medium and in an older
+version started from the boot menu they do nothing. Run as root.

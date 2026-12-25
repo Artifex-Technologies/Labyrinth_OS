@@ -82,9 +82,8 @@ inetutils
 dosfstools
 zram-generator
 mkinitcpio
-# objcopy, with which mkinitcpio puts the kernel, its start-up image and its command line into one unified kernel image for
-# systemd-boot whenever the images are built after the install (a kernel or driver update; the presets pin mkinitcpio's own
-# builder, not ukify)
+# objcopy, with which mkinitcpio makes a unified kernel image itself: where a preset of somebody's own names one, and on a system
+# from which labyrinth-tools was removed (labyrinth-boot-keeper makes the others, and needs no objcopy)
 binutils
 # live medium: archiso's initramfs hooks (labyrinth-install-cleanup removes them from the installed system) and the UEFI
 # memory tester, which installed systems keep: the installer copies its .efi files from the medium's /boot (mkarchiso empties

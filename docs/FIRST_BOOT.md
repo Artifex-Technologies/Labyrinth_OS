@@ -91,10 +91,10 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
    - **Summary:** every choice on one page; **Install** finishes the work.
 3. **Installing** shows each step. When it says it is done, press **Restart now** and remove the stick.
 
-What it does: a 2 GiB EFI partition for the boot loader and the start-up images, and the rest for the system (beside Windows a
+What it does: a 2 GiB EFI partition for the boot loader and the kernels' images, and the rest for the system (beside Windows a
 1 GB boot partition and the system, with the boot loader added to Windows' EFI partition; or the partitions you chose), LUKS2 if
 encryption is on, btrfs with `@`, `@home`, `@cache` and `@log`, the system copied from the stick, your account (an
-administrator with sudo; root stays locked), systemd-boot with a start-up image for each kernel, snapper, zram and a swap file
+administrator with sudo; root stays locked), systemd-boot with an image for each kernel, snapper, zram and a swap file
 for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-installed-system) and
 [Yggdrasil's INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md).
 

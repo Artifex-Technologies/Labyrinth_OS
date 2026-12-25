@@ -25,21 +25,21 @@ fn help_and_a_wrong_call() {
 }
 
 #[test]
-fn its_hooks_and_its_unit_name_commands_it_has() {
+fn its_hooks_and_its_units_name_commands_it_has() {
     // SAFETY: geteuid has no preconditions
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("skipped: as root they would act on this computer");
         return;
     }
     let mut named = vec![];
-    let units = "units/system/labyrinth-kernel-modules.service".into();
+    let units = ["", "-restore"].map(|which| format!("units/system/labyrinth-kernel-modules{which}.service").into());
     let hooks = std::fs::read_dir("hooks").unwrap().map(|e| e.unwrap().path());
-    for file in hooks.filter(|p| p.to_string_lossy().contains("-labyrinth-kernel-modules-")).chain([units]) {
+    for file in hooks.filter(|p| p.to_string_lossy().contains("-labyrinth-kernel-modules-")).chain(units) {
         let text = std::fs::read_to_string(&file).unwrap();
         named.extend(text.lines().filter_map(|l| Some(l.split_once("/usr/bin/labyrinth-kernel-modules ")?.1.to_string())));
     }
     named.sort();
-    assert_eq!(named, ["clean", "index", "restore", "save", "sign"]);
+    assert_eq!(named, ["clean", "index", "restore", "save", "sign", "start"]);
     for command in named {
         let o = Command::new(BIN).arg(&command).env_clear().output().unwrap();
         let said = String::from_utf8(o.stderr).unwrap();
@@ -198,7 +198,7 @@ fn as_root_an_update_and_the_next_start() {
         assert_eq!(s.run("sign", seen), quiet);
         assert_eq!(sign(), None);
     }
-    let said = format!("labyrinth-kernel-modules: the running kernel ({}) is not installed any more: restart the computer\n", s.version);
+    let said = format!("labyrinth-kernel-modules: the running kernel ({}) is not installed any more\n", s.version);
     assert_eq!(s.run("sign", Seen::Running), (Some(0), said, String::new()));
     assert_eq!(sign(), Some((format!("{}\n", s.version), 0o644)));
     // the unit at a start, with the old kernel still there: it needs them
@@ -220,5 +220,6 @@ fn as_root_a_failure_never_stops_the_transaction() {
     std::fs::remove_file(s.dir.join("modules").join(&s.version).join("modules.dep")).unwrap();
     let (code, out, err) = s.run("save", Seen::Running);
     assert_eq!((code, out.as_str(), err.lines().count()), (Some(0), "", 1), "{err}");
-    assert!(err.starts_with("labyrinth-kernel-modules: warning: the running kernel's modules could not be put aside ("), "{err}");
+    let begins = format!("labyrinth-kernel-modules: warning: the modules of the kernel {} could not be put aside (", s.version);
+    assert!(err.starts_with(&begins), "{err}");
 }

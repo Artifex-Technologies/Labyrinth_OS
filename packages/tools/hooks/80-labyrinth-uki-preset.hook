@@ -1,9 +1,10 @@
-# A unified kernel image preset for a kernel installed on a system that starts through systemd-boot (labyrinth-boot-keeper
-# preset, src/boot_keeper.rs): written before mkinitcpio's own hook (90-mkinitcpio-install.hook, which this name sorts before),
-# which otherwise writes mkinitcpio's stock preset, without a unified kernel image. A kernel that has a preset keeps it; one
-# that differs from mkinitcpio's stock preset (every Labyrinth one does) keeps it also across a version change or a removal and
-# new install: mkinitcpio's remove hook (60-mkinitcpio-remove.hook) saves it as <kernel>.preset.pacsave before the transaction,
-# and the keeper puts it back, as mkinitcpio's own hook would. On a system that starts through GRUB it does nothing.
+# A preset for a kernel installed on a system that starts through systemd-boot (labyrinth-boot-keeper preset,
+# src/boot_keeper.rs), whose start-up image labyrinth-boot-keeper makes the unified kernel image of: written before
+# mkinitcpio's own hook (90-mkinitcpio-install.hook, which this name sorts before), which otherwise writes mkinitcpio's stock
+# preset, with the start-up image on /boot and no unified one. A kernel that has a preset keeps it; one that differs from
+# mkinitcpio's stock preset (every Labyrinth one does) keeps it also across a version change or a removal and new install:
+# mkinitcpio's remove hook (60-mkinitcpio-remove.hook) saves it as <kernel>.preset.pacsave before the transaction, and the
+# keeper puts it back, as mkinitcpio's own hook would. On a system that starts through GRUB it does nothing.
 [Trigger]
 Type = Path
 Operation = Install
@@ -11,6 +12,6 @@ Operation = Upgrade
 Target = usr/lib/modules/*/vmlinuz
 
 [Action]
-Description = Writing unified kernel image presets...
+Description = Checking the kernels' start-up presets...
 When = PostTransaction
 Exec = /usr/bin/labyrinth-boot-keeper preset

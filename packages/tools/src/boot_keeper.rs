@@ -1,5 +1,6 @@
-//! labyrinth-boot-keeper: the boot menu's older versions on a system that starts through systemd-boot (src/boot.rs), and what
-//! keeps such a version from changing the system it is older than. Its help is src/doc/labyrinth-boot-keeper.txt.
+//! labyrinth-boot-keeper: the unified kernel images on a system that starts through systemd-boot (src/boot.rs), its own and those of
+//! the boot menu's older versions, and what keeps such a version from changing the system it is older than. Its help is
+//! src/doc/labyrinth-boot-keeper.txt. The system's own images (`image`, `check` and `removed`) are in src/boot_keeper/images.rs.
 //!
 //! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every
 //! package transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds;
@@ -24,8 +25,9 @@
 //! UNIQUE_NUMBERS (on in snapper's default configuration, which the install uses) it keeps the folder of the
 //! highest-numbered snapshot it deletes, emptied, until it makes the next one, so a number never comes back; it does when
 //! that setting is off or such a folder was removed by hand. Files under /boot/snapshots that no entry names (by any of its
-//! file lines) go too. A file is built only when /boot keeps room afterwards for one more of the system's own UKIs and a fifth
-//! (`boot::reserve`), so that the next kernel update still fits.
+//! file lines) go too. A file is built only when /boot keeps room afterwards for all of the system's own UKIs once more
+//! (`boot::reserve`), so that the next kernel update and a rollback still fit. When there is less later on, the older one of the two
+//! snapshots leaves the menu (`room`).
 //! A folder /boot/rollback/<name> (rollbacks of an earlier version kept the files they replaced there) goes
 //! once the subvolume of that name is gone, before that room is reckoned; when it is too little, the keeper says how much
 //! such folders still hold.
@@ -42,11 +44,14 @@
 //! collection out of the running system into the one that starts next and runs the keeper in that one, and the path unit
 //! starts the running system's keeper too.
 //!
-//! `preset` writes the UKI preset (boot::uki_preset) for each installed kernel that has none: a pacman hook runs it after a
-//! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset (no UKI). A
-//! kernel whose preset mkinitcpio's remove hook saved as <kernel>.preset.pacsave before the transaction (its version changed,
-//! or it was removed and is installed again) gets that one back instead, as mkinitcpio's own hook would give it: that hook
-//! finds a preset once this one ran and would leave the .pacsave behind.
+//! `preset` writes the preset (boot::uki_preset) for each installed kernel that has none: a pacman hook runs it after a
+//! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset, whose start-up
+//! image no main image is made of. With it come the kernel's copy on the root and the script by which mkinitcpio gives each
+//! start-up image to `image`. A kernel whose preset mkinitcpio's remove hook saved as <kernel>.preset.pacsave before the
+//! transaction (its version changed, or it was removed and is installed again) gets that one back first, as mkinitcpio's own
+//! hook would give it: that hook finds a preset once this one ran and would leave the .pacsave behind. A preset that an earlier
+//! version wrote becomes the present one; the package's scriptlet runs this for that reason too. One that somebody changed stays.
+//! `leave` runs before the package goes: the presets become ones with which mkinitcpio makes both images itself.
 //!
 //! `guard` runs (from labyrinth-boot-guard.service) at the start of a session from a snapshot entry, before the local file
 //! systems are mounted: the session mounts /home, /var/log and /var/cache read-write, on the same file system as the system
@@ -83,23 +88,27 @@
 //! systemd-boot only.
 //!
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
-//! snapshot entry (systemd.volatile on the kernel command line) `sync` and `preset` change nothing; labyrinth-boot-generator
-//! (`generator_main`) mounts /boot and /efi read-only there. `sync` exits 1 when it could not begin its work, on a damaged /boot
-//! for one, so that the rescue and a rollback can say that the older versions are missing (its unit takes that for a normal end);
-//! when only one version could not be made, it says why and exits 0. `guard` exits 0 also when it could not do its work; only when a
+//! snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work; labyrinth-boot-generator
+//! (`generator_main`) mounts /boot and /efi read-only there, so `image` exits 1. It does so whenever it could not make the image that
+//! it is asked for, and mkinitcpio ends with an error then. `check` and `removed` exit 1 when an image is not as it should be
+//! afterwards. `sync` exits 1 when it could not begin its work, on a damaged /boot for one, so that the rescue and a rollback can say
+//! that the older versions are missing (the units take that for a normal end); when only one version could not be made, it says why
+//! and exits 0. `guard` exits 0 also when it could not do its work; only when a
 //! hibernated system could not be started again does it never return, so that the older version does not go on. `preset` exits 1
 //! when a preset could not be put back or written, which pacman shows.
 
+mod images;
+
 use crate::boot::fat::{self, Disk, Sound};
-use crate::boot::{self, at, fstab_fields, Loader};
+use crate::boot::{self, at, fstab_fields, placed, Loader, Preset};
 use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
+use crate::package_hold;
 use crate::rollback::{local_time, xml};
 use crate::sh::{self, Io};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -304,6 +313,8 @@ pub struct Keeper<'a> {
     pub disk: &'a dyn Disk,
     /// How long to wait for a snapshot snapper is still making
     pub settle: Duration,
+    /// Whether a game runs: background work waits then
+    pub game: &'a dyn Fn() -> bool,
     /// What it said, in order
     pub said: Vec<String>,
 }
@@ -450,12 +461,71 @@ impl Keeper<'_> {
         }
         self.rollback_folders(sound, &images);
         // (nor has it a name still that comes back now in another place: a cut would leave both)
-        if let Err(e) = sound.settle() {
+        let kernels = boot::kernels(&self.root);
+        let kernels: Vec<&str> = kernels.iter().map(|(base, _)| base.as_str()).collect();
+        if let Err(e) = placed::sweep(sound, &self.root, id, &kernels, &[]) {
             return self.say(format!("/boot cannot be written to: {e}"));
         }
+        self.room(sound, id, &want, &mut have);
         // what is missing, the newest snapshot first
         for w in want.iter().filter(|w| !have.contains(&(w.n, w.base.clone()))) {
             self.add(sound, id, w);
+        }
+    }
+
+    /// The next update and a rollback need room for the system's own images beside those that are there (`boot::reserve`), and the newest
+    /// of the snapshots of WANT for its images that are still missing. While there is less, the older one leaves the menu, one kernel after
+    /// the other, and then HAVE. Never the newest one, which is the way back from the last update, or the newest that has an entry where
+    /// that one gets none; nor while an update runs, which that entry may be for, or a game.
+    fn room(&mut self, sound: &Sound, id: &str, want: &[Want], have: &mut HashSet<(u64, String)>) {
+        let boot_dir = self.p(boot::BOOT);
+        let (newest, there) = (want.first().map(|w| w.n), |w: &&Want| have.contains(&(w.n, w.base.clone())));
+        let size = |w: &Want| self.uki(w).ok()?.size().ok();
+        let image = |w: &Want| self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
+        let mut new: Vec<(&Want, u64)> =
+            want.iter().filter(|w| Some(w.n) == newest && !there(w)).filter_map(|w| Some((w, size(w)?))).collect();
+        let needed = |new: &[(&Want, u64)]| {
+            let sizes = new.iter().map(|(_, size)| *size);
+            sizes.clone().map(|size| size + boot::MORE).sum::<u64>() + boot::reserve(&self.root, id, sizes.max().unwrap_or_default())
+        };
+        let mut need = needed(&new);
+        if let Some(free) = (self.free)(&boot_dir).filter(|free| *free < need) {
+            // (one that does not start gets no entry, and needs no room; nor does one that has too little when all that can go is gone)
+            let signs = !new.is_empty() && self.cannot_sign().is_ok() && self.signs();
+            new.retain(|(w, _)| signs && self.uki(w).and_then(|uki| uki.starts(&w.root)).is_ok());
+            let older = want.iter().filter(|w| Some(w.n) != newest && there(w));
+            let most = free + older.filter_map(|w| Some(fs::metadata(image(w)).ok()?.len())).sum::<u64>();
+            if new.iter().all(|(_, size)| most < size + boot::MORE + boot::reserve(&self.root, id, *size)) {
+                new.clear();
+            }
+            need = needed(&new);
+        }
+        let stays = new.first().map(|(w, _)| *w).or_else(|| want.iter().find(there)).map(|w| w.n);
+        let what = if new.is_empty() { "" } else { "the newest version, " };
+        for w in want.iter().rev().filter(|w| Some(w.n) != stays) {
+            let free = (self.free)(&boot_dir);
+            if !have.contains(&(w.n, w.base.clone())) || free.is_none_or(|free| free >= need) {
+                continue;
+            }
+            if sh::exists(&self.p(package_hold::STATE)) || (self.game)() {
+                return;
+            }
+            let (entry, name) = (self.p(&format!("{ENTRIES}/{}", entry_name(w.n, &w.base))), entry_name(w.n, &w.base));
+            let image = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
+            // (the entry first, and on the disk: none may ever name an image that is gone)
+            let took = gone(sound.remove(&entry, &[])).and_then(|()| sound.settle()).and_then(|()| sound.retire(&[image]));
+            match took {
+                Ok(()) => {
+                    let why = boot::no_room(&self.root, free, need);
+                    self.say(format!("removed the entry {name}: {why}, for {what}the next update or a rollback"));
+                }
+                Err(e) => return self.say(format!("{entry} could not be removed: {e}")),
+            }
+            have.remove(&(w.n, w.base.clone()));
+        }
+        let free = (self.free)(&boot_dir);
+        if new.is_empty() && free.is_some_and(|free| free < need) {
+            self.say(format!("the next update or a rollback may find too little room: {}", boot::no_room(&self.root, free, need)));
         }
     }
 
@@ -492,10 +562,30 @@ impl Keeper<'_> {
         }
     }
 
+    /// Why no image can be made that this computer starts: the firmware wants a signature, and nothing here gives one.
+    fn cannot_sign(&self) -> Result<(), String> {
+        match self.sign.is_none() && boot::secure_boot(&self.root) {
+            true => Err("Secure Boot is on, and there are no keys to sign it with".into()),
+            false => Ok(()),
+        }
+    }
+
+    /// Whether an image can be signed, tried on the stub: for one that cannot be made nothing else may go.
+    fn signs(&self) -> bool {
+        let Some(sign) = self.sign else { return true };
+        let work = self.p(WORK);
+        let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
+        let _ = fs::remove_dir_all(&work);
+        let there = sh::mkdir_p_mode(&work, 0o700).and_then(|()| fs::copy(self.p(boot::STUB), &unsigned));
+        let done = there.is_ok() && sign(&unsigned, &signed).is_ok() && boot::pe::signed_file(&signed);
+        let _ = fs::remove_dir_all(&work);
+        done
+    }
+
     /// A wanted entry that is not there: its UKI built, signed when it must be, placed on the SOUND /boot; then the entry.
     fn add(&mut self, sound: &Sound, id: &str, w: &Want) {
         let what = format!("snapshot {} ({})", w.n, w.base);
-        let uki = match self.uki(w) {
+        let uki = match self.cannot_sign().and_then(|()| self.uki(w)) {
             Ok(u) => u,
             Err(e) => return self.say(format!("{what}: no entry: {e}")),
         };
@@ -504,14 +594,19 @@ impl Keeper<'_> {
             Err(e) => return self.say(format!("{what}: no entry: {e}")),
         };
         let boot_dir = self.p(boot::BOOT);
-        let need = size + boot::reserve(&self.root, id, size);
+        // (and for its entry: what is left is the next update's)
+        let need = size + boot::MORE + boot::reserve(&self.root, id, size);
         match (self.free)(&boot_dir) {
             Some(free) if free >= need => {}
             free => return self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need))),
         }
         let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
         let folder = |()| sound.folder(&self.p(FILES)).map_err(|e| format!("{FILES}: {e}"));
-        if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(|()| self.image(sound, &uki, &dest)) {
+        // (one that has to be signed is made and signed in WORK, so that no unsigned one is ever on /boot)
+        let work = self.p(WORK);
+        let sign = self.sign.map(|sign| (work.as_str(), sign));
+        let image = |()| sound.make(&dest, &|f| uki.finish(sign, f).map(drop));
+        if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(image) {
             return self.say(format!("{what}: no entry: {e}"));
         }
         let entries = self.p(ENTRIES);
@@ -529,6 +624,13 @@ impl Keeper<'_> {
                 self.say(format!("{what}: the entry could not be written ({e}); its image was removed"));
             }
         }
+    }
+
+    /// Whether the kernel VERSION is the one in the unified image UKI.
+    fn has_kernel(&self, uki: &str, version: &str) -> bool {
+        let there = boot::pe::section(&self.p(uki), ".linux");
+        let same = |kernel: Vec<u8>| there.is_ok_and(|there| boot::pe::same_or_signed(&kernel, &there));
+        fs::read(self.p(&boot::kernel(version))).is_ok_and(same)
     }
 
     /// What the file check of a start has saved in /boot's top folder goes, on a /boot whose entries are all this system's. But where
@@ -554,11 +656,7 @@ impl Keeper<'_> {
             let read = |b: Vec<u8>| boot::initramfs::whole(&b);
             boot::pe::section(image, ".initrd").is_ok_and(read) && (self.sign.is_none() || boot::pe::signed_file(image))
         };
-        let made = |(base, version): &(String, String)| {
-            let there = boot::pe::section(&self.p(&boot::main_uki(id, base)), ".linux");
-            let same = |kernel: Vec<u8>| there.is_ok_and(|there| boot::pe::same_or_signed(&kernel, &there));
-            fs::read(self.p(&boot::kernel(version))).is_ok_and(same)
-        };
+        let made = |(base, version): &(String, String)| self.has_kernel(&boot::main_uki(id, base), version);
         let kernels = boot::kernels(&self.root);
         let whole = programs.iter().chain(images).all(|p| boot::pe::whole(p)) && images.iter().all(starts);
         if !whole || kernels.is_empty() || !kernels.iter().all(made) {
@@ -571,17 +669,6 @@ impl Keeper<'_> {
                 Err(e) => self.say(format!("/boot/{name} could not be removed: {e}")),
             }
         }
-    }
-
-    /// UKI at DEST on the SOUND /boot. One that has to be signed is made and signed in WORK, so that no unsigned one is ever on /boot.
-    fn image(&self, sound: &Sound, uki: &boot::Uki, dest: &str) -> Result<(), String> {
-        let Some(sign) = self.sign else { return sound.make(dest, &|f| uki.write_to(f)) };
-        let work = self.p(WORK);
-        let copy = |from: &str, f: &mut fs::File| fs::File::open(from).and_then(|mut from| io::copy(&mut from, f)).map(drop);
-        let made = uki.signed(&work, sign);
-        let done = made.and_then(|signed| sound.make(dest, &|f| copy(&signed, f).map_err(|e| format!("{dest}: {e}"))));
-        let _ = fs::remove_dir_all(&work);
-        done
     }
 
     /// /boot/rollback/<name> goes once the subvolume <name> (a system a rollback kept aside) is gone, but for a file that has the
@@ -629,8 +716,7 @@ impl Keeper<'_> {
         let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
         // one keeper at a time (the service, which snapper's plugin and the path unit start, and the finishing step or a
         // rollback may start one each)
-        let lock = fs::File::open(self.p(boot::BOOT)).map_err(|e| format!("/boot: {e}"))?;
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        let _locked = boot::lock(&self.root, &mut || {}, &|| false)?;
         // a rollback (or its undo) moves the collection out of the running system into the one that starts next, and runs the
         // keeper in that one; the path unit then starts this one too, which must not take the entries for gone. A system
         // without snapper's configuration has none either.
@@ -658,47 +744,103 @@ impl Keeper<'_> {
 
 // ---- the preset of a new kernel
 
-/// `preset` on the system at ROOT started with CMDLINE, by root (AS_ROOT) or not: the kernels that have no preset each given
-/// back the one mkinitcpio saved as <kernel>.preset.pacsave, else the UKI preset, on systemd-boot and outside an older
-/// version only. The lines to say, and the exit code: 1 when it must run as root and does not, or a preset could not be put
+/// `preset` on the system at ROOT started with CMDLINE, by root (AS_ROOT) or not: every kernel gets its preset with all that this
+/// needs (`boot::uki_preset`), on systemd-boot and outside an older version only. One that mkinitcpio saved as <kernel>.preset.pacsave
+/// comes back first. A preset that these programs wrote earlier is written anew; one that somebody changed stays as it is, which is
+/// said when it was ASKED. The lines to say, and the exit code: 1 when it must run as root and does not, or a preset could not be put
 /// back or written.
-pub fn presets(root: &str, cmdline: &str, as_root: bool) -> (Vec<String>, i32) {
+pub fn presets(root: &str, cmdline: &str, as_root: bool, asked: bool) -> (Vec<String>, i32) {
     match session(root, cmdline) {
         Session::Grub => return (vec![], 0),
         Session::Older => return (vec!["this is an older version started from the boot menu: no preset is written".into()], 0),
         Session::Main if !as_root => return (vec![sh::needs_root()], 1),
         Session::Main => {}
     }
+    let id = match boot::os_id(root) {
+        Ok(id) => id,
+        Err(e) => return (vec![format!("the system's ID cannot be read: {e}")], 1),
+    };
     let mut said = vec![];
     let mut code = 0;
-    for (base, _) in boot::kernels(root) {
+    for (base, version) in boot::kernels(root) {
         let preset = at(root, &format!("{}/{base}.preset", boot::PRESETS));
-        if sh::exists(&preset) {
-            continue;
-        }
         // mkinitcpio's remove hook saved the kernel's own preset before the transaction (its version changed, or it was
         // removed and is installed again): back in place, as mkinitcpio's install hook would put it, which then finds a
         // preset and leaves the .pacsave
         let saved = format!("{preset}.pacsave");
-        if sh::exists(&saved) {
+        if !sh::exists(&preset) && sh::exists(&saved) {
             // the folder synced too, as boot::write_synced does, so that the rename is on the disk with the image built from it
             match fs::rename(&saved, &preset).and_then(|()| boot::sync_dir(&at(root, boot::PRESETS))) {
                 Ok(()) => said.push(format!("put back the preset mkinitcpio saved for {base} ({base}.preset.pacsave)")),
                 Err(e) => {
                     said.push(format!("the preset for {base} could not be put back from {base}.preset.pacsave: {e}"));
                     code = 1;
+                    continue;
                 }
             }
-            continue;
         }
-        match boot::uki_preset(root, &base) {
-            Ok(()) => said.push(format!("wrote the unified kernel image preset for {base}")),
+        let theirs = match fs::read(&preset) {
+            Ok(text) => Some(String::from_utf8_lossy(&text).into_owned()).filter(|text| !boot::is_our_preset(&id, &base, text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                said.push(format!("{base}.preset cannot be read, and stays: {e}"));
+                code = 1;
+                continue;
+            }
+        };
+        let written = match theirs.map(|text| Preset::read(&id, &base, &text)) {
+            None => boot::uki_preset(root, &base, &version),
+            // somebody's own, whose start-up image the keeper makes the main image of all the same
+            Some(preset) if preset.keeper => {
+                let copy = if preset.copy == Some(boot::kernel_copy(&base)) { boot::copy_kernel(root, &base, &version) } else { Ok(()) };
+                copy.and_then(|()| boot::post_hook(root)).map(|_| false)
+            }
+            Some(_) => {
+                said.extend(asked.then(|| format!("{base}.preset is not one of Labyrinth's and stays: its images are made as it says")));
+                Ok(false)
+            }
+        };
+        match written {
+            Ok(false) => {}
+            Ok(true) => said.push(format!("wrote the preset for {base}")),
             Err(e) => {
                 said.push(format!("the preset for {base} could not be written: {e}"));
                 code = 1;
             }
         }
     }
+    (said, code)
+}
+
+/// `leave` on the system at ROOT, by root (AS_ROOT) or not, before the package goes: mkinitcpio makes the unified images itself from then
+/// on (`boot::preset_alone`), and `boot::SCRIPT` goes. The lines to say, and the exit code: 1 when a preset makes none then.
+pub fn leave(root: &str, as_root: bool) -> (Vec<String>, i32) {
+    if Loader::of(root) == Loader::Grub {
+        return (vec![], 0);
+    }
+    if !as_root {
+        return (vec![sh::needs_root()], 1);
+    }
+    // What to say of the preset at PATH.
+    let alone = |path: &str| -> io::Result<Option<String>> {
+        let (id, text) = (boot::os_id(root)?, String::from_utf8_lossy(&fs::read(path)?).into_owned());
+        let base = sh::base(path).trim_end_matches(".pacsave").trim_end_matches(".preset");
+        if text == boot::preset_text(base) {
+            return boot::write_synced(path, boot::preset_alone(&id, base).as_bytes(), 0o644).map(|()| None);
+        }
+        // somebody has changed it
+        let line = format!("default_uki=\"{}\"", boot::main_uki(&id, base));
+        let words = format!("{path} makes no unified kernel image from now on. With this line in it mkinitcpio makes one: {line}");
+        Ok(Preset::read(&id, base, &text).keeper.then_some(words))
+    };
+    // (also those that mkinitcpio keeps for a kernel that is not there now)
+    let presets = sh::glob(&at(root, boot::PRESETS), |n| n.ends_with(".preset") || n.ends_with(".preset.pacsave"));
+    let cannot = |path: &str, e| format!("{path} could not be changed: {e}. It makes no unified kernel image from now on");
+    let mut said: Vec<String> = presets.iter().filter_map(|path| alone(path).unwrap_or_else(|e| Some(cannot(path, e)))).collect();
+    let script = at(root, boot::SCRIPT);
+    let gone = boot::is_our_script(&script).and_then(|ours| if ours == Some(true) { fs::remove_file(&script) } else { Ok(()) });
+    said.extend(gone.err().map(|e| format!("{script} could not be removed: {e}")));
+    let code = i32::from(!said.is_empty());
     (said, code)
 }
 
@@ -815,43 +957,24 @@ pub fn efi_string(raw: &[u8]) -> Option<String> {
 /// started last, which systemd-boot keeps only for `@saved` (LoaderEntryLastBooted, before every other default).
 const CHOSEN: [&str; 3] = ["LoaderEntryDefault", "LoaderEntryPreferred", "LoaderEntryLastBooted"];
 
-/// The entries that VAR, which reads one of systemd-boot's variables by its name, gives for `CHOSEN`, in small letters: systemd-boot
-/// compares their names without case.
-fn chosen(var: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
-    CHOSEN.into_iter().filter_map(|name| Some(efi_string(&var(name)?)?.to_ascii_lowercase())).collect()
-}
-
-/// The systemd-boot variable NAME from the firmware of the computer whose system is at ROOT.
-fn variable(root: &str, name: &str) -> Option<Vec<u8>> {
-    fs::read(at(root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok()
-}
-
-/// The entries of `CHOSEN` from the firmware of the computer whose system is at ROOT.
-fn chosen_at(root: &str) -> Vec<String> {
-    chosen(&|name| variable(root, name))
+/// The entry in systemd-boot's variable NAME, from the firmware of the computer whose system is at ROOT, in small letters: systemd-boot
+/// compares the names of entries without case.
+fn chosen(root: &str, name: &str) -> Option<String> {
+    let raw = fs::read(at(root, &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"))).ok()?;
+    Some(efi_string(&raw)?.to_ascii_lowercase())
 }
 
 /// What systemd-boot starts by itself on the computer whose system is at ROOT, where its loader.conf has the text CONF: names of entries
 /// or patterns, in small letters. It takes the first one that fits an entry which is there.
 pub fn starts_first(root: &str, conf: &str) -> Vec<String> {
-    let chosen = |name: &str| efi_string(&variable(root, name)?);
-    let order = [
-        chosen("LoaderEntryPreferred"),
-        boot::loader_value(conf, "preferred"),
-        chosen("LoaderEntryDefault"),
-        boot::loader_value(conf, "default"),
-    ];
-    let named =
-        order
-            .into_iter()
-            .flatten()
-            .filter_map(|e| if e.eq_ignore_ascii_case("@saved") { chosen("LoaderEntryLastBooted") } else { Some(e) });
-    named.map(|e| e.to_ascii_lowercase()).collect()
+    let value = |key: &str| boot::loader_value(conf, key).map(|e| e.to_ascii_lowercase());
+    let order = [chosen(root, "LoaderEntryPreferred"), value("preferred"), chosen(root, "LoaderEntryDefault"), value("default")];
+    order.into_iter().flatten().filter_map(|e| if e == "@saved" { chosen(root, "LoaderEntryLastBooted") } else { Some(e) }).collect()
 }
 
 /// Whether the next start could be something else than the system with this ID: an older version again, which the guard would
-/// restart for ever, or another system on the computer. One of the CHOSEN entries is not one of the system's own unified kernel images
-/// (ID-*.efi). Without any of them loader.conf's default starts.
+/// restart for ever, or another system on the computer. One of the CHOSEN entries, those of `CHOSEN`, is not one of the system's own
+/// unified kernel images (ID-*.efi). Without any of them loader.conf's default starts.
 pub fn starts_something_else(id: &str, chosen: &[String]) -> bool {
     let ours = |e: &String| e.strip_prefix(id).is_some_and(|rest| rest.starts_with('-') && rest.ends_with(".efi"));
     !chosen.iter().all(ours)
@@ -886,7 +1009,8 @@ impl Guard<'_> {
     /// for that start alone. False: it could be something else, and that did not work.
     fn system_next(&mut self) -> bool {
         let Ok(id) = boot::os_id(&self.root) else { return false };
-        !starts_something_else(&id, &chosen_at(&self.root)) || (self.run)(&["bootctl", "set-oneshot", &format!("{id}-*.efi")]) == 0
+        let chosen: Vec<String> = CHOSEN.into_iter().filter_map(|name| chosen(&self.root, name)).collect();
+        !starts_something_else(&id, &chosen) || (self.run)(&["bootctl", "set-oneshot", &format!("{id}-*.efi")]) == 0
     }
 
     pub fn guard(&mut self) {
@@ -987,7 +1111,14 @@ fn subvolumes() -> Option<Vec<String>> {
     (code == 0).then(|| top_subvolumes(&String::from_utf8_lossy(&out)))
 }
 
-fn sync() -> i32 {
+/// Whether a game runs, by Yggdrasil's gametime where that is installed. (No code of its own that could not be told: 0 is a game.)
+fn game() -> bool {
+    const GAMETIME: &str = "/usr/bin/yggdrasil-gametime";
+    sh::exists(GAMETIME) && sh::run(&[GAMETIME, "status"], Io::Null, Io::Null) == 0
+}
+
+/// WORK by the keeper of this system, which root alone may have do anything; its exit code.
+fn with_keeper(work: &dyn Fn(&mut Keeper) -> i32) -> i32 {
     if Loader::of("/") != Loader::SystemdBoot {
         return 0;
     }
@@ -997,20 +1128,41 @@ fn sync() -> i32 {
     }
     let sign = |input: &str, out: &str| boot::sign(input, out);
     let keys = sh::is_dir(crate::sbctl::KEYS);
-    let mut keeper = Keeper {
+    work(&mut Keeper {
         root: String::new(),
         sign: if keys { Some(&sign) } else { None },
         subvolumes: &subvolumes,
         free: &boot::free_bytes,
         disk: &fat::Real,
         settle: Duration::from_secs(10),
+        game: &game,
         said: vec![],
+    })
+}
+
+/// `image` with mkinitcpio's ARGS for its post hooks (the kernel, the start-up image, and the unified image when it made one) and what it
+/// has in the environment.
+fn image(args: &[String]) -> i32 {
+    if sh::euid() != 0 {
+        // one that somebody makes for himself: nobody else could write where the system's are
+        return 0;
+    }
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let made = images::Made {
+        image: args.get(1).cloned().unwrap_or_default(),
+        uki: args.get(2).cloned(),
+        kernel: var("KERNELDESTINATION"),
+        version: var("KERNELVERSION").unwrap_or_default(),
+        preset: var("MKINITCPIO_PROCESS_PRESET").is_some(),
     };
-    i32::from(!keeper.sync())
+    with_keeper(&|k| k.image(&made))
 }
 
 fn preset() -> i32 {
-    let (said, code) = presets("", &proc_cmdline(""), sh::euid() == 0);
+    print_all(presets("", &proc_cmdline(""), sh::euid() == 0, true))
+}
+
+fn print_all((said, code): (Vec<String>, i32)) -> i32 {
     for l in said {
         say(&l);
     }
@@ -1097,8 +1249,12 @@ pub fn main(args: &[String]) -> i32 {
         return plugin(&args[1..], &mut |argv| sh::run(argv, Io::Inherit, Io::Inherit));
     }
     match args.get(1..).unwrap_or_default() {
-        [c] if c == "sync" => sync(),
+        [c] if c == "sync" => with_keeper(&|k| i32::from(!k.sync())),
+        [c, made @ ..] if c == "image" && (2..=3).contains(&made.len()) => image(made),
+        [c] if c == "check" => with_keeper(&|k| k.check()),
+        [c] if c == "removed" => with_keeper(&|k| k.removed()),
         [c] if c == "preset" => preset(),
+        [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),
         [c] if c == "hold" => hold(),
         [h] if h == "-h" || h == "--help" => {

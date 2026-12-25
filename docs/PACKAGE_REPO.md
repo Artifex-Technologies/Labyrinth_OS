@@ -105,10 +105,9 @@ builds it here, my own recipe:
 ## Built from someone else's source: labyrinth-boot-stub
 
 systemd's EFI stub with a small patch, so that the stub of a signed unified kernel image takes no start-up image, credentials
-or add-ons from outside it ([HARDENING.md](HARDENING.md#the-start)). `labyrinth-tools` depends on it: mkinitcpio's presets
-and the keeper build every image with it. The dependency is declared in the recipe's `package()`, so building labyrinth-tools
-does not need it installed. It is installed under `/usr/lib/initcpio`, which mkinitcpio's pacman hook watches, so an update
-of it builds the images again.
+or add-ons from outside it ([HARDENING.md](HARDENING.md#the-start)). `labyrinth-tools` depends on it: the keeper makes every image
+with it. The dependency is declared in the recipe's `package()`, so building labyrinth-tools does not need it installed. It is
+installed under `/usr/lib/initcpio`, which mkinitcpio's pacman hook watches, so an update of it builds the images again.
 
 - systemd's release tarball at the tag, its SHA-256 pinned, and `only-the-signed-image.patch`. The patch is applied without fuzz:
   when the code around it changed, the build stops instead of guessing.

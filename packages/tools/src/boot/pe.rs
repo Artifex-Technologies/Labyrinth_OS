@@ -146,6 +146,20 @@ pub fn whole(path: &str) -> bool {
     headers(&head).is_ok_and(|all| all.iter().all(|h| there(h.4, h.3))) && certificates(&head).is_ok_and(|(at, size)| there(at, size))
 }
 
+/// Whether the signature of the PE program at PATH holds the certificate CERT (DER).
+pub fn signed_with(path: &str, cert: &[u8]) -> bool {
+    let read = || -> io::Result<Vec<u8>> {
+        let (mut f, mut head) = (fs::File::open(path)?, vec![]);
+        (&mut f).take(HEADERS_MAX).read_to_end(&mut head)?;
+        let (at, size) = certificates(&head).map_err(io::Error::other)?;
+        let mut table = vec![];
+        f.seek(SeekFrom::Start(at.into()))?;
+        f.take(size.into()).read_to_end(&mut table)?;
+        Ok(table)
+    };
+    signed_file(path) && !cert.is_empty() && read().is_ok_and(|table| table.windows(cert.len()).any(|w| w == cert))
+}
+
 /// Section NAME of the PE program at PATH as the firmware loads it: its virtual size, at most its raw size (a virtual size of
 /// 0 is the raw size).
 pub fn section(path: &str, name: &str) -> Result<Vec<u8>, String> {
@@ -397,11 +411,34 @@ pub mod tests {
 
     /// A PE file signed as sbsign signs one: a certificate table at its end, named by the fifth data directory.
     pub fn sign(b: &mut Vec<u8>) {
-        let at = b.len() as u32;
-        b.extend_from_slice(&[8, 0, 0, 0, 0, 2, 2, 0]);
+        sign_with(b, b"");
+    }
+
+    /// The same with the certificate CERT in it.
+    pub fn sign_with(b: &mut Vec<u8>, cert: &[u8]) {
+        let (at, size) = (b.len() as u32, 8 + cert.len() as u32);
+        b.extend_from_slice(&size.to_le_bytes());
+        b.extend_from_slice(&[0, 2, 2, 0]);
+        b.extend_from_slice(cert);
         let entry = 0x58 + 112 + 8 * SECURITY_DIRECTORY;
         put_u32(b, entry, at);
-        put_u32(b, entry + 4, 8);
+        put_u32(b, entry + 4, size);
+    }
+
+    #[test]
+    fn the_certificate_that_signed_it_is_in_the_signature() {
+        let t = crate::testutil::TempDir::new();
+        let file = t.p("a.efi");
+        let put = |b: &[u8]| fs::write(&file, b).unwrap();
+        let mut b = uki(&[(".linux", Source::Bytes(b"a kernel, my certificate".to_vec()))]);
+        put(&b);
+        assert!(!signed_with(&file, b"my certificate"), "not signed, though the words are in it");
+        sign_with(&mut b, b"  my certificate  ");
+        put(&b);
+        assert!(signed_with(&file, b"my certificate"));
+        assert!(!signed_with(&file, b"another certificate") && !signed_with(&file, b"") && !signed_with(&t.p("none"), b"my"));
+        put(&b[..b.len() - 4]);
+        assert!(!signed_with(&file, b"my certificate"), "cut short in it");
     }
 
     fn uki(extra: &[(&str, Source)]) -> Vec<u8> {

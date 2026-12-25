@@ -1,10 +1,14 @@
 use super::*;
 use crate::boot::fat::tests::Fat;
 use crate::boot::pe::tests::{section, sections};
+use crate::boot::MORE;
 use crate::hibernation::Place;
 use crate::testutil::{efi_variable, TempDir};
 use std::cell::RefCell;
+use std::os::fd::AsRawFd;
 use std::path::Path;
+
+mod images;
 
 fn put(root: &str, rel: &str, text: &[u8]) {
     let p = at(root, rel);
@@ -81,7 +85,7 @@ fn keeper<'a>(
 ) -> Keeper<'a> {
     // (it lives as long as the test's process: a keeper only borrows it)
     let disk = Box::leak(Box::new(Fat::new()));
-    Keeper { root: root.to_string(), sign, subvolumes, free, disk, settle: Duration::ZERO, said: vec![] }
+    Keeper { root: root.to_string(), sign, subvolumes, free, disk, settle: Duration::ZERO, game: &|| false, said: vec![] }
 }
 
 fn plenty(_: &str) -> Option<u64> {
@@ -389,7 +393,7 @@ fn nothing_is_changed_on_a_boot_partition_that_is_damaged_or_not_mounted() {
     unmounted.mounted = None;
     let why = "the file check of /boot finds a fault (Reclaimed 12 unused clusters (49152 bytes).); `labyrinth-boot-keeper --help` says \
                how that is repaired";
-    for (disk, why) in [(&damaged, why), (&unmounted, "/boot is not mounted")] {
+    for (disk, why) in [(&damaged, why), (&unmounted, "there is no EFI partition at /boot")] {
         let mut k = Keeper { disk, ..keeper(&root, None, &plenty, &|| Some(vec![])) };
         assert!(!k.sync(), "the program ends with 1");
         assert_eq!((k.said, tree(&root)), (vec![format!("nothing was changed: {why}")], before.clone()));
@@ -797,14 +801,14 @@ fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
         fs::write(o, b).map_err(|e| e.to_string())
     };
     for sign in [None, Some(&sign as boot::Signer)] {
-        // one byte short of the image and one more of the system's own, which may be a fifth larger
-        let short = move |_: &str| Some(size + 11_999);
+        // one byte short of the image with its entry, and one more of the system's own, which may be a fifth larger
+        let short = move |_: &str| Some(size + MORE + 11_999);
         let mut k = keeper(&root, sign, &short, &none);
         k.sync();
         assert_eq!(entries(&root), Vec::<String>::new());
         assert!(k.said.iter().all(|l| l.contains("MB are needed")), "{:?}", k.said);
         // exactly that
-        let tight = move |_: &str| Some(size + 12_000);
+        let tight = move |_: &str| Some(size + MORE + 12_000);
         keeper(&root, sign, &tight, &none).sync();
         assert!(Path::new(&at(&root, "/boot/snapshots/3-linux-cachyos.efi")).exists());
         fs::remove_dir_all(at(&root, "/boot/snapshots")).unwrap();
@@ -884,22 +888,145 @@ fn a_new_kernel_gets_the_uki_preset_and_its_image_folder() {
     put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", b"# the system's own\n");
     let presets_dir = || tree(&at(&root, boot::PRESETS));
     // GRUB, an older version and a user who is not root: nothing is written
-    assert_eq!(presets(&root, NORMAL, true), (vec![], 0), "GRUB");
+    assert_eq!(presets(&root, NORMAL, true, true), (vec![], 0), "GRUB");
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
-    let (said, code) = presets(&root, OLDER, true);
+    let (said, code) = presets(&root, OLDER, true, true);
     assert_eq!((said[0].contains("older version"), code), (true, 0), "{said:?}");
-    assert_eq!(presets(&root, NORMAL, false), (vec!["needs root: run it with run0".to_string()], 1));
+    assert_eq!(presets(&root, NORMAL, false, true), (vec!["needs root: run it with run0".to_string()], 1));
     assert_eq!(presets_dir(), ["linux-cachyos.preset"]);
     assert!(!Path::new(&at(&root, boot::IMAGES)).exists());
-    let (said, code) = presets(&root, NORMAL, true);
+    let (said, code) = presets(&root, NORMAL, true, true);
     assert_eq!(code, 0);
-    assert_eq!(said, ["wrote the unified kernel image preset for linux-cachyos-lts"]);
-    assert_eq!(fs::read_to_string(at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset")).unwrap(), "# the system's own\n", "kept");
-    let preset = fs::read_to_string(at(&root, "/etc/mkinitcpio.d/linux-cachyos-lts.preset")).unwrap();
-    assert!(preset.contains("default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi\"\n"));
+    let theirs = "linux-cachyos.preset is not one of Labyrinth's and stays: its images are made as it says";
+    assert_eq!(said, [theirs, "wrote the preset for linux-cachyos-lts"]);
+    let text = |path: &str| fs::read_to_string(at(&root, path)).unwrap();
+    assert_eq!(text("/etc/mkinitcpio.d/linux-cachyos.preset"), "# the system's own\n", "kept");
+    assert_eq!(text("/etc/mkinitcpio.d/linux-cachyos-lts.preset"), boot::preset_text("linux-cachyos-lts"));
+    // with what it needs: the kernel where mkinitcpio reads it, and the script that brings the image to the keeper
+    let kernel = |base| boot::test_words(&fs::read(at(&root, &boot::kernel_copy(base))).unwrap());
+    assert_eq!(kernel("linux-cachyos-lts"), "kernel 6.12.9-1-lts");
+    assert_eq!(boot::is_our_script(&at(&root, boot::SCRIPT)).unwrap(), Some(true));
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(fs::metadata(at(&root, boot::IMAGES)).unwrap().permissions().mode() & 0o7777, 0o700);
-    assert_eq!(presets(&root, NORMAL, true), (vec![], 0), "nothing left to write");
+    assert_eq!(presets(&root, NORMAL, true, true), (vec![theirs.to_string()], 0), "nothing left to write");
+}
+
+/// Every text that these programs ever wrote becomes the present one, one that mkinitcpio saved included.
+#[test]
+fn the_presets_of_an_earlier_version_become_the_present_ones() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    let kernels = [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")];
+    boot::test_system(&root, "labyrinth", &kernels);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    let preset = |base: &str| at(&root, &format!("/etc/mkinitcpio.d/{base}.preset"));
+    for earlier in [boot::test_earlier_preset, boot::preset_alone] {
+        fs::create_dir_all(at(&root, boot::PRESETS)).unwrap();
+        fs::write(preset("linux-cachyos"), earlier("labyrinth", "linux-cachyos")).unwrap();
+        let _ = fs::remove_file(preset("linux-cachyos-lts"));
+        fs::write(preset("linux-cachyos-lts") + ".pacsave", earlier("labyrinth", "linux-cachyos-lts")).unwrap();
+        let (said, code) = presets(&root, NORMAL, true, true);
+        let expected = [
+            "wrote the preset for linux-cachyos",
+            "put back the preset mkinitcpio saved for linux-cachyos-lts (linux-cachyos-lts.preset.pacsave)",
+            "wrote the preset for linux-cachyos-lts",
+        ];
+        assert_eq!((said.iter().map(String::as_str).collect::<Vec<_>>(), code), (expected.to_vec(), 0));
+        for (base, version) in kernels {
+            assert_eq!(fs::read_to_string(preset(base)).unwrap(), boot::preset_text(base));
+            assert_eq!(fs::read(at(&root, &boot::kernel_copy(base))).unwrap(), boot::test_kernel(version));
+        }
+        assert_eq!(presets(&root, NORMAL, true, true), (vec![], 0));
+    }
+    // before the package goes they become those with which mkinitcpio makes the images itself, and the script goes
+    let (cachyos, script) = (preset("linux-cachyos") + ".pacsave", at(&root, boot::SCRIPT));
+    fs::rename(preset("linux-cachyos"), &cachyos).unwrap();
+    let changed = boot::preset_text("linux-cachyos-lts") + "default_options=\"-S autodetect\"\n";
+    fs::write(preset("linux-cachyos-lts"), &changed).unwrap();
+    assert_eq!(leave(&root, false).1, 1);
+    // (nothing of this is GRUB's, whoever asks)
+    fs::rename(at(&root, "/etc/kernel/cmdline"), at(&root, "/etc/kernel/aside")).unwrap();
+    assert_eq!([leave(&root, false), leave(&root, true)], [(vec![], 0), (vec![], 0)]);
+    fs::rename(at(&root, "/etc/kernel/aside"), at(&root, "/etc/kernel/cmdline")).unwrap();
+    let line = "default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi\"";
+    let words = "makes no unified kernel image from now on. With this line in it mkinitcpio makes one";
+    let words = format!("{} {words}: {line}", preset("linux-cachyos-lts"));
+    assert_eq!(leave(&root, true), (vec![words], 1));
+    assert_eq!(fs::read_to_string(&cachyos).unwrap(), boot::preset_alone("labyrinth", "linux-cachyos"));
+    assert_eq!(fs::read_to_string(preset("linux-cachyos-lts")).unwrap(), changed, "a person's stays");
+    assert!(!sh::exists(&script));
+    // a script that is not ours stays, and a preset that makes its own needs nothing
+    fs::write(&script, "#!/bin/sh\nsomebody else's\n").unwrap();
+    fs::write(preset("linux-cachyos-lts"), format!("{changed}{line}\n")).unwrap();
+    assert_eq!(leave(&root, true), (vec![], 0));
+    assert!(sh::exists(&script));
+}
+
+/// `leave` does what it can, and says the rest.
+#[test]
+fn before_the_package_goes_one_preset_that_cannot_be_changed_keeps_no_other_one_back() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")]);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    assert_eq!(presets(&root, NORMAL, true, true).1, 0);
+    let (dir, script) = (at(&root, boot::PRESETS), at(&root, boot::SCRIPT));
+    fs::create_dir(format!("{dir}/linux-a.preset")).unwrap();
+    // (a comment in another encoding)
+    put(&root, "/etc/mkinitcpio.d/linux-b.preset", &[&b"# \xe4\n"[..], boot::preset_text("linux-b").as_bytes()].concat());
+    let cannot = "linux-a.preset could not be changed: Is a directory (os error 21). It makes no unified kernel image from now on";
+    let theirs = format!(
+        "{dir}/linux-b.preset makes no unified kernel image from now on. With this line in it mkinitcpio makes one: \
+         default_uki=\"/boot/EFI/Linux/labyrinth-linux-b.efi\""
+    );
+    let (mut said, code) = leave(&root, true);
+    said.sort();
+    assert_eq!((said, code), (vec![format!("{dir}/{cannot}"), theirs], 1));
+    for base in ["linux-cachyos", "linux-cachyos-lts"] {
+        assert_eq!(fs::read_to_string(format!("{dir}/{base}.preset")).unwrap(), boot::preset_alone("labyrinth", base));
+    }
+    assert!(!sh::exists(&script));
+    // the images are named after the system. The script goes all the same: nothing is behind it any more
+    assert_eq!(presets(&root, NORMAL, true, true).1, 0);
+    fs::remove_file(at(&root, "/etc/os-release")).unwrap();
+    let (said, code) = leave(&root, true);
+    assert_eq!((said.len(), code, sh::exists(&script)), (4, 1, false), "{said:?}");
+    assert!(said.iter().all(|l| l.contains("could not be changed: ")), "{said:?}");
+}
+
+/// A preset that is not text in this computer's encoding is somebody's own.
+#[test]
+fn a_preset_in_another_encoding_stays() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    let text = b"# f\xfcr mich\nPRESETS=('default')\ndefault_uki=/boot/EFI/Linux/mine.efi\n";
+    put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", text);
+    let stays = "linux-cachyos.preset is not one of Labyrinth's and stays: its images are made as it says";
+    assert_eq!(presets(&root, NORMAL, true, true), (vec![stays.to_string()], 0));
+    assert_eq!(fs::read(at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset")).unwrap(), text);
+}
+
+/// Somebody's own preset that names our start-up image and no unified one: the keeper makes the main image of it, so it gets the kernel's
+/// copy where it reads it, and the script.
+#[test]
+fn a_person_s_own_preset_gets_what_it_needs_too() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+    put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
+    let own = boot::preset_text("linux-cachyos") + "default_options=\"-S autodetect\"\n";
+    let (preset, copy, script) = ("/etc/mkinitcpio.d/linux-cachyos.preset", boot::kernel_copy("linux-cachyos"), at(&root, boot::SCRIPT));
+    for (text, needs) in [(own.clone(), true), (own.replace(&copy, "/somewhere/else"), false)] {
+        put(&root, preset, text.as_bytes());
+        for path in [&at(&root, &copy), &script] {
+            let _ = fs::remove_file(path);
+        }
+        assert_eq!(presets(&root, NORMAL, true, true), (vec![], 0));
+        assert_eq!(fs::read_to_string(at(&root, preset)).unwrap(), text);
+        assert_eq!((sh::exists(&at(&root, &copy)), sh::exists(&script)), (needs, true));
+    }
 }
 
 #[test]
@@ -909,7 +1036,7 @@ fn a_kernel_keeps_its_preset_across_a_version_change() {
     boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")]);
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     let preset = |base: &str| at(&root, &format!("/etc/mkinitcpio.d/{base}.preset"));
-    assert_eq!(presets(&root, NORMAL, true).1, 0);
+    assert_eq!(presets(&root, NORMAL, true, true).1, 0);
     let ours = fs::read_to_string(preset("linux-cachyos")).unwrap();
     let changed = fs::read_to_string(preset("linux-cachyos-lts")).unwrap() + "default_options=\"--no-ukify -S autodetect\"\n";
     // both kernels updated to a new version: mkinitcpio's remove hook saved each preset (it differs from mkinitcpio's stock
@@ -920,7 +1047,7 @@ fn a_kernel_keeps_its_preset_across_a_version_change() {
     let modules = at(&root, "/usr/lib/modules");
     fs::rename(format!("{modules}/6.18.1-2-cachyos"), format!("{modules}/6.18.2-1-cachyos")).unwrap();
     fs::rename(format!("{modules}/6.12.9-1-lts"), format!("{modules}/6.12.10-1-lts")).unwrap();
-    let (said, code) = presets(&root, NORMAL, true);
+    let (said, code) = presets(&root, NORMAL, true, true);
     assert_eq!(tree(&at(&root, boot::PRESETS)), ["linux-cachyos-lts.preset", "linux-cachyos.preset"], "no .pacsave stays");
     assert_eq!(code, 0);
     assert_eq!(
@@ -932,7 +1059,7 @@ fn a_kernel_keeps_its_preset_across_a_version_change() {
     );
     assert_eq!(fs::read_to_string(preset("linux-cachyos")).unwrap(), ours);
     assert_eq!(fs::read_to_string(preset("linux-cachyos-lts")).unwrap(), changed, "the person's preset is the one in use");
-    assert_eq!(presets(&root, NORMAL, true), (vec![], 0), "nothing left to do");
+    assert_eq!(presets(&root, NORMAL, true, true), (vec![], 0), "nothing left to do");
 }
 
 #[test]
@@ -943,11 +1070,11 @@ fn a_pacsave_beside_a_preset_in_use_is_left_alone() {
     let root = t.p("root");
     boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
-    assert_eq!(presets(&root, NORMAL, true).1, 0);
+    assert_eq!(presets(&root, NORMAL, true, true).1, 0);
     let preset = at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset");
     let ours = fs::read_to_string(&preset).unwrap();
     put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset.pacsave", b"# an older one\n");
-    assert_eq!(presets(&root, NORMAL, true), (vec![], 0));
+    assert_eq!(presets(&root, NORMAL, true, true), (vec![], 0));
     assert_eq!(fs::read_to_string(&preset).unwrap(), ours);
     assert_eq!(fs::read_to_string(format!("{preset}.pacsave")).unwrap(), "# an older one\n");
 }
@@ -963,13 +1090,25 @@ fn a_preset_that_cannot_be_put_back_or_written_is_said() {
     // a folder does not take the place of a link
     fs::create_dir_all(format!("{preset}.pacsave")).unwrap();
     std::os::unix::fs::symlink("/nowhere/at/all", &preset).unwrap();
-    let (said, code) = presets(&root, NORMAL, true);
+    let (said, code) = presets(&root, NORMAL, true, true);
     assert!(code == 1 && said[0].starts_with("the preset for linux-cachyos could not be put back"), "{code} {said:?}");
     fs::remove_dir(format!("{preset}.pacsave")).unwrap();
     fs::remove_file(&preset).unwrap();
-    fs::remove_file(at(&root, "/etc/os-release")).unwrap();
-    let (said, code) = presets(&root, NORMAL, true);
+    // one that cannot be read can be somebody's own
+    fs::create_dir_all(&preset).unwrap();
+    let stays = "linux-cachyos.preset cannot be read, and stays: Is a directory (os error 21)";
+    assert_eq!(presets(&root, NORMAL, true, true), (vec![stays.to_string()], 1));
+    fs::remove_dir(&preset).unwrap();
+    // nor a file that of a folder
+    let copy = at(&root, &boot::kernel_copy("linux-cachyos"));
+    fs::create_dir_all(&copy).unwrap();
+    let (said, code) = presets(&root, NORMAL, true, true);
     assert!(code == 1 && said[0].starts_with("the preset for linux-cachyos could not be written"), "{code} {said:?}");
+    fs::remove_dir(&copy).unwrap();
+    // the images are named after the system
+    fs::remove_file(at(&root, "/etc/os-release")).unwrap();
+    let (said, code) = presets(&root, NORMAL, true, true);
+    assert!(code == 1 && said[0].starts_with("the system's ID cannot be read"), "{code} {said:?}");
 }
 
 #[test]
@@ -1243,8 +1382,11 @@ fn the_device_of_the_root() {
 
 /// Whether a restart could start something else than the system itself, with the firmware holding VARS (name, value).
 fn else_with(vars: &[(&str, &str)]) -> bool {
-    let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| efi_variable(v));
-    starts_something_else("labyrinth", &chosen(&var))
+    let t = TempDir::new();
+    for (name, text) in vars {
+        put(&t.p(""), &format!("{LOADER_VARIABLES}/{name}-{LOADER_VENDOR}"), &efi_variable(text));
+    }
+    starts_something_else("labyrinth", &CHOSEN.into_iter().filter_map(|name| chosen(&t.p(""), name)).collect::<Vec<_>>())
 }
 
 #[test]

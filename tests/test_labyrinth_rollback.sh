@@ -7,6 +7,8 @@
 # /boot (written and read as the user with mtools). It needs systemd's stub, mtools, arch-chroot and python3, and is skipped without
 # them, and on a computer with Secure Boot on: that one takes signed images only.
 #
+# At the end labyrinth-rescue, the program beside it, repairs the boot loader of such a system on an image of a whole disk.
+#
 #   SUDO=sudo bash tests/test_labyrinth_rollback.sh [path/to/labyrinth-rollback]
 set -euo pipefail
 # labyrinth-tools' Rust program (cargo build --release in packages/tools first); the shell script it replaced was kept in
@@ -17,6 +19,7 @@ W=$(mktemp -d)
 LOOP=""
 LOOP2=""     # the systemd-boot part's btrfs image
 BLOOP=""     # and its /boot
+PLOOP=""     # the rescue's disk
 SWAPTOP=""   # the mounted top level while the image's swap file may be on
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok - $*"; }
@@ -24,7 +27,8 @@ done_() {
   if [[ -n $SWAPTOP ]]; then   # a check stopped while the swap file was on: off again, wherever it is now
     for f in "$SWAPTOP"/@*/swap/swapfile; do $SUDO swapoff "$f" 2>/dev/null || true; done
   fi
-  for d in "$LOOP" "$LOOP2" "$BLOOP"; do
+  [[ -z $PLOOP ]] || udisksctl unmount --no-user-interaction -b "${PLOOP}p1" >/dev/null 2>&1 || true
+  for d in "$LOOP" "$LOOP2" "$BLOOP" "$PLOOP"; do
     [[ -n $d ]] || continue
     udisksctl unmount --no-user-interaction -b "$d" >/dev/null 2>&1 || true
     udisksctl loop-delete --no-user-interaction -b "$d" >/dev/null 2>&1 || true
@@ -320,10 +324,11 @@ pass "an undo that can only take an older system says so"
 
 # ---- on systemd-boot. The boot files are on a vfat /boot outside the subvolumes: a rollback and its undo make the ones of the
 # system that starts next from its own files (a unified kernel image from its stub, kernel, start-up image, os-release and command
-# line, and its kernel copy), and nothing of the replaced ones stays. Both refuse a system that could not start. A rollback to a
-# system with Secure Boot keys whose images cannot be signed (it has no sbctl here) changes nothing. The systems' /etc/fstab names
-# the vfat image's own loop device, so nothing else is ever mounted as their /boot. The vfat image is written before it is attached
-# and read back after each run, both as the user (mtools); the images have no keeper, whose run the tool then says it could not make.
+# line, and its kernel copy where its preset has that on /boot, as the snapshots' has), and nothing of the replaced ones stays.
+# Both refuse a system that could not start. A rollback to a system with Secure Boot keys whose images cannot be signed (it has no
+# sbctl here) changes nothing. The systems' /etc/fstab names the vfat image's own loop device, so nothing else is ever mounted as
+# their /boot. The vfat image is written before it is attached and read back after each run, both as the user (mtools); the images
+# have no keeper, whose run the tool then says it could not make.
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 secure=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null) || true
 if [[ ! -f $STUB || ${secure// /} == 1 ]] || ! command -v mcopy >/dev/null || ! command -v arch-chroot >/dev/null ||
@@ -345,8 +350,6 @@ bstate() { local f; for f in $(bfiles); do bget "$f" >/dev/null && printf '%s %s
 bput EFI/Linux/labyrinth-linux-cachyos.efi "image of before"
 bput EFI/Linux/labyrinth-linux-cachyos-lts.efi "lts image of before"
 bput EFI/Linux/arch-linux.efi "another system's"
-bput vmlinuz-linux-cachyos "kernel 6.19.0-1-cachyos"
-bput vmlinuz-linux-cachyos-lts "kernel 6.12.9-1-lts"
 CONF="preferred labyrinth-linux-cachyos-lts.efi"   # (comes before what somebody chose in the menu of this computer)
 bput loader/loader.conf "$CONF"
 BLOOP=$(udisksctl loop-setup --no-user-interaction -f "$B" | grep -o '/dev/loop[0-9]*')
@@ -378,7 +381,11 @@ echo current >"$R2/@/etc/marker"
 for n in 1 2 3; do
   s=$R2/@/.snapshots/$n/snapshot
   sd_system "$s" "linux-cachyos=6.18.$n-1-cachyos"
-  mkdir -p "$s/.snapshots"
+  mkdir -p "$s/.snapshots" "$s/etc/mkinitcpio.d"
+  # from before labyrinth-boot-keeper made the images: mkinitcpio read the kernel's version from a copy on /boot
+  printf '%s\n' 'ALL_kver="/boot/vmlinuz-linux-cachyos"' "PRESETS=('default')" \
+    'default_image="/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"' \
+    'default_uki="/boot/EFI/Linux/labyrinth-linux-cachyos.efi"' >"$s/etc/mkinitcpio.d/linux-cachyos.preset"
   echo "snap$n" >"$s/etc/marker"
   mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as snap-pac takes them
   info "$n" "2026-12-1$n 10:00:00" "pacman -Syu" >"$R2/@/.snapshots/$n/info.xml"
@@ -399,6 +406,17 @@ look2() { # as look, on the systemd-boot image
   return $rc
 }
 kept() { look2 bash -c 'b=$(compgen -G "$1/$0*" | head -1); echo "${b##*/}"' "$1"; }   # the kept system named PREFIX*
+listed() { # the list of the system that starts next has the image of each of these kernels as it is on /boot, and no other one but
+  # those that had to go, which are gone ("- -", until the keeper has run)
+  local base list uki gone; list=$(look2 bash -c '$0 cat "$1/@/var/lib/labyrinth/boot/images.list"' "$SUDO"); LISTED=$list
+  gone=$(sed -n 's#^- - /boot/##p' <<<"$list")
+  for uki in $gone; do ! bget "$uki" >/dev/null || return 1; done
+  [[ $(grep -c '^[0-9a-f]' <<<"$list") == "$#" ]] || return 1
+  for base; do
+    uki=EFI/Linux/labyrinth-$base.efi
+    bget "$uki" >/dev/null && grep -qE "^$(sha256sum <"$W/got" | cut -d' ' -f1) [0-9:.]+ /boot/$uki$" <<<"$list" || return 1
+  done
+}
 
 before=$(bstate)
 out=$(T2 1 --dry-run)
@@ -445,6 +463,8 @@ EFI/Linux/labyrinth-linux-cachyos.efi
 loader/loader.conf
 vmlinuz-linux-cachyos"
 [[ $(bfiles) == "$want" ]] || fail "systemd-boot: /boot after the rollback: $(bfiles)"
+# (the snapshot's preset has mkinitcpio make the image, and nobody would write that down)
+listed || fail "systemd-boot: the list of the new system is not what lies on /boot: $LISTED"
 pass "systemd-boot: rollback: snapshot 1's own image and kernel copy, none for the kernel it lacks, and nothing else is left on /boot"
 pass "systemd-boot: rollback: pacman's lock from the snapshot is not in the new system; the snapshot keeps it"
 
@@ -479,19 +499,18 @@ look2 bash -c '[[ $(cat "$0/@/etc/marker") == current ]] && ! compgen -G "$0/@br
 want="EFI/Linux/arch-linux.efi
 EFI/Linux/labyrinth-linux-cachyos-lts.efi
 EFI/Linux/labyrinth-linux-cachyos.efi
-loader/loader.conf
-vmlinuz-linux-cachyos
-vmlinuz-linux-cachyos-lts"
+loader/loader.conf"
 [[ $(bfiles) == "$want" ]] || fail "systemd-boot: /boot after the undo: $(bfiles)"
 for kv in linux-cachyos=6.19.0-1-cachyos linux-cachyos-lts=6.12.9-1-lts; do
   base=${kv%%=*} ver=${kv#*=}
-  bget "EFI/Linux/labyrinth-$base.efi" >/dev/null && grep -qaF "kernel $ver" "$W/got" && grep -qaF "image of $base $ver" "$W/got" &&
-    [[ $(bkernel "vmlinuz-$base") == "kernel $ver" ]] || fail "systemd-boot: undo: the boot files of $base are not the system's own"
+  bget "EFI/Linux/labyrinth-$base.efi" >/dev/null && grep -qaF "kernel $ver" "$W/got" && grep -qaF "image of $base $ver" "$W/got" ||
+    fail "systemd-boot: undo: the image of $base is not the system's own"
 done
+listed linux-cachyos linux-cachyos-lts || fail "systemd-boot: undo: the list of the system is not what lies on /boot: $LISTED"
 [[ $(bget EFI/Linux/arch-linux.efi) == "another system's" && $(bget loader/loader.conf) == "$CONF" ]] ||
   fail "systemd-boot: what is not the system's has changed"
 fsck.fat -n "$B" >"$W/out" || fail "systemd-boot: the file check of /boot finds a fault: $(cat "$W/out")"
-pass "systemd-boot: undo makes the boot files of both kernels from the system's own, and /boot is without a fault"
+pass "systemd-boot: undo makes both kernels' images from the system's own, the kernel copy goes, and /boot is without a fault"
 
 # one at a time: the second one would delete the copy of the first
 before=$(bstate)
@@ -508,11 +527,12 @@ grep -qF "4. its $files" <<<"$out" && grep -qF "'labyrinth-rollback undo' cannot
   fail "systemd-boot: a system without a command line: $out"
 pass "systemd-boot: a system that has lost its command line gets the snapshot's boot files, and hears that there is no undo"
 
-# at a terminal, as a person runs it: KEYS are typed when it asks. What it says, and its exit code; 99 when it stands still
+# at a terminal, as a person runs it: KEYS are typed when it asks, with a | between those for one question and for the next. What it
+# says, and its exit code; 99 when it stands still
 at_terminal() {   # (as root from the start: sudo would ask for the password again at a new terminal)
   $SUDO python3 - "$@" <<'END'
 import os, pty, select, signal, sys, time
-keys, argv = sys.argv[1].encode().decode("unicode_escape").encode(), sys.argv[2:]
+keys, argv = sys.argv[1].encode().decode("unicode_escape").encode().split(b"|"), sys.argv[2:]
 pid, terminal = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
@@ -524,9 +544,8 @@ while time.monotonic() < end:
         said += os.read(terminal, 4096)
     except OSError:  # nobody has it open any more
         break
-    if keys and said.endswith(b"Type yes to go ahead: "):
-        os.write(terminal, keys)
-        keys = b""
+    if keys and said.endswith((b"Type yes to go ahead: ", b"Type yes or no: ", b"Checking: ")):
+        os.write(terminal, keys.pop(0))
 else:
     print(said.decode(errors="replace"), flush=True)
     os.kill(pid, signal.SIGKILL)
@@ -581,4 +600,93 @@ udisksctl unmount --no-user-interaction -b "$BLOOP" >/dev/null || fail "the vfat
 [[ $rc == 0 && $out != *"fsck.fat"* && $(bfiles) == "$want" ]] || fail "systemd-boot: an undo while /boot is mounted elsewhere ($rc): $out"
 fsck.fat -n "$B" >"$W/out" || fail "systemd-boot: the file check of /boot finds a fault: $(cat "$W/out")"
 pass "systemd-boot: a /boot that is mounted elsewhere is not repaired while it is in use"
+
+# ---- labyrinth-rescue: the boot loader of such a system repaired, its two partitions on one disk as in a computer. What runs inside
+# the system is a stand-in (arch-chroot), and so is efibootmgr: the firmware's list of this computer is neither read nor written.
+# fsck.fat is the real one behind a stand-in that writes down how it is called.
+RESCUE=${RESCUE:-$(dirname "$TOOL")/labyrinth-rescue}
+if [[ ! -x $RESCUE || ! -d /sys/firmware/efi ]] || ! command -v sfdisk >/dev/null; then
+  echo "skip - labyrinth-rescue: needs the program ($RESCUE), sfdisk, and a computer that started through UEFI"
+  echo "all passed"
+  exit 0
+fi
+PC=$W/pc.img
+truncate -s 400M "$PC" && truncate -s 300M "$W/pcroot.img" && truncate -s 64M "$W/pcboot.img"
+printf 'label: gpt\nstart=1MiB, size=64MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\nstart=65MiB, size=300MiB\n' |
+  sfdisk -q "$PC" || fail "rescue: no partitions"
+mkfs.fat -F 32 -i 1ABE1BED "$W/pcboot.img" >/dev/null
+R3=$W/root3 program=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+sd_system "$R3/@" linux-cachyos=6.19.0-1-cachyos
+echo "UUID=1ABE-1BED /boot vfat umask=0077 0 2" >"$R3/@/etc/fstab"
+mkdir -p "$R3/@/.snapshots" "$R3/@${program%/*}" && echo "systemd-boot" >"$R3/@$program"
+for f in modules.dep modules.dep.bin modules.alias.bin modules.softdep modules.devname; do
+  echo listed >"$R3/@/usr/lib/modules/6.19.0-1-cachyos/$f"
+done
+mkfs.btrfs -q --rootdir "$R3" -u rw:@ -u rw:@/.snapshots "$W/pcroot.img" >/dev/null
+dd if="$W/pcboot.img" of="$PC" bs=1M seek=1 conv=notrunc status=none
+dd if="$W/pcroot.img" of="$PC" bs=1M seek=65 conv=notrunc,sparse status=none
+B=$PC@@1M   # what bput, bfiles and bget read and write
+bput keep.txt "a file of somebody's"
+PLOOP=$(udisksctl loop-setup --no-user-interaction -f "$PC" | grep -o '/dev/loop[0-9]*')
+$SUDO udevadm settle
+[[ -b ${PLOOP}p1 && -b ${PLOOP}p2 ]] || fail "rescue: no loop device with partitions"
+for n in 1 2; do udisksctl unmount --no-user-interaction -b "${PLOOP}p$n" >/dev/null 2>&1 || true; done
+mkdir "$W/stick"
+cat >"$W/stick/fsck.fat" <<END
+#!/bin/sh
+echo "fsck.fat \$*" >>'$W/calls'
+if [ "\$1" = -a ] && [ -e '$W/slow' ]; then printf 'Checking: '; sleep 1; fi
+/usr/bin/fsck.fat "\$@"; rc=\$?
+echo "fsck.fat ended" >>'$W/calls'
+exit \$rc
+END
+cat >"$W/stick/arch-chroot" <<END
+#!/bin/sh
+root=\$1; shift
+echo "inside: \$*" >>'$W/calls'
+[ "\$1" != bootctl ] || install -D "\$root$program" "\$root/boot/EFI/systemd/systemd-bootx64.efi"
+END
+printf '#!/bin/sh\n' >"$W/stick/efibootmgr"
+chmod +x "$W/stick"/*
+dirty() { od -An -tu1 -j$((1048576 + 65)) -N1 "$PC" | tr -d ' '; }
+in_use_when_the_power_went() { printf '\1' | dd of="$PC" bs=1 seek=$((1048576 + 65)) conv=notrunc status=none; }
+rescue() { : >"$W/calls"; rc=0; out=$(at_terminal "$1" env PATH="$W/stick:$PATH" "$RESCUE" --device "${PLOOP}p2") || rc=$?; }
+closed() { [[ -z $(findmnt -rn -S "${PLOOP}p1" -o TARGET; findmnt -rn -S "${PLOOP}p2" -o TARGET) ]]; }
+
+in_use_when_the_power_went
+: >"$W/slow"
+rescue 'yes\n|\x03'
+rm "$W/slow"
+# (one that was cut short would be done over: each one that began ended)
+began=$(grep -cxF "fsck.fat -a ${PLOOP}p1" "$W/calls" || true)
+[[ $rc == 130 && $began -gt 0 && $(<"$W/calls") == *$'\n'"fsck.fat ended" && $(dirty) == 0 &&
+  $(grep -cxF "fsck.fat ended" "$W/calls") == "$(grep -cF "fsck.fat -" "$W/calls")" ]] ||
+  fail "rescue: Ctrl+C while /boot is repaired ($rc): $out $(<"$W/calls")"
+closed || fail "rescue: Ctrl+C left something mounted"
+pass "labyrinth-rescue: Ctrl+C does not cut the repair of /boot's file system short, and ends the rescue after it"
+
+in_use_when_the_power_went
+rescue 'yes\n|yes\n|no\n|no\n|no\n'
+[[ $rc == 0 && $(dirty) == 0 && $(head -n 1 "$W/calls") == "fsck.fat -a ${PLOOP}p1" ]] || fail "rescue: the repair ($rc): $out"
+for c in "bootctl install --esp-path=/boot" "efibootmgr -q -c -d $PLOOP -p 1" "labyrinth-boot-keeper preset" "mkinitcpio -P" \
+  "labyrinth-boot-keeper sync"; do
+  grep -qF "inside: $c" "$W/calls" || fail "rescue: $c was not run: $(<"$W/calls")"
+done
+[[ $(bget loader/loader.conf) == $'timeout menu-hidden\neditor no\ndefault labyrinth-linux-cachyos.efi' &&
+  $(bfiles) == $'EFI/systemd/systemd-bootx64.efi\nkeep.txt\nloader/loader.conf' ]] || fail "rescue: /boot: $(bfiles)"
+# (a file there is written only once this look has found no fault)
+grep -qxF "fsck.fat -n /dev/block/$(stat -c %Hr:%Lr "${PLOOP}p1")" "$W/calls" || fail "rescue: loader.conf was written without a look at the file system: $(<"$W/calls")"
+# (mkinitcpio is a stand-in here and made nothing. The system that this runs on is another one, and whole)
+[[ $out == *"the system still misses something"*"has no start-up image of an installed kernel"* && $out != *"is repaired"* ]] || fail "rescue: the end: $out"
+closed || fail "rescue: something is still mounted"
+dd if="$PC" of="$W/pcboot.img" bs=1M skip=1 count=64 status=none
+fsck.fat -n "$W/pcboot.img" >"$W/out" || fail "rescue: the file check of /boot finds a fault: $(<"$W/out")"
+pass "labyrinth-rescue: /boot is checked, systemd-boot and loader.conf are written, and what the system still misses is said"
+
+udisksctl mount --no-user-interaction -b "${PLOOP}p1" >/dev/null || fail "rescue: could not mount its /boot"
+rescue 'yes\n|no\n|no\n|no\n|no\n'
+udisksctl unmount --no-user-interaction -b "${PLOOP}p1" >/dev/null || fail "rescue: its /boot is still in use"
+[[ $rc == 0 && $(<"$W/calls") != *"fsck.fat -a"* ]] || fail "rescue: /boot is mounted elsewhere ($rc): $out $(<"$W/calls")"
+closed || fail "rescue: something is still mounted"
+pass "labyrinth-rescue: a /boot that is mounted elsewhere is not repaired while it is in use"
 echo "all passed"

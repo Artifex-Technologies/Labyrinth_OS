@@ -677,8 +677,9 @@ PLYMOUTH_FONT = "labyrinth-plymouth-font.conf"
 
 class SystemdBoot(unittest.TestCase):
     """LAB-132: the install starts the system through systemd-boot and unified kernel images (labyrinth-installer.conf's
-    boot_loader; TheIntegrationFile). What the image needs for it: objcopy for every image built after the install (binutils, in
-    the base list), none of GRUB's packages, and sd-volatile in every start-up image built with systemd, for the older versions the menu offers
+    boot_loader; TheIntegrationFile). What the image needs for it: objcopy for an image that mkinitcpio makes itself, by a preset of
+    somebody's own or once labyrinth-tools is gone (binutils, in the base list), none of GRUB's packages, and sd-volatile in every
+    start-up image built with systemd, for the older versions the menu offers
     (systemd.volatile=overlay on their command line), from a drop-in that labyrinth-system-files ships, so systems installed
     before it get it with an update; it keeps the systemd and sd-encrypt hooks an encrypted disk needs. LAB-154: likewise the
     boot menu's hook (labyrinth-boot-menu), in every image built with systemd on a system that starts through systemd-boot and

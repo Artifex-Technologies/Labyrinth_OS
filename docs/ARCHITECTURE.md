@@ -10,9 +10,13 @@
   of my own: CachyOS tracks and patches Linux. An update deletes the modules of the version it replaces while that kernel
   still runs, and from then on no driver could load that is not loaded yet: a USB stick with another file system, a phone, a
   printer or a VPN would wait for the restart. `labyrinth-kernel-modules` keeps them until then, as hard links that take no
-  room of their own, and removes them at the next start (its pacman hooks and unit: [packages/tools](../packages/tools/README.md)).
-  Arch's kernel-modules-hook, which copies the whole folder instead, can stay beside it, but is better removed: with it pacman
-  refuses to install the running version again before the restart, which is the way back from a bad update.
+  room of their own. With systemd-boot it also keeps those of a kernel that an image on `/boot` still has, since an update that
+  is cut short starts with that one again. Once nothing starts with that kernel any more they go (its pacman hooks and units:
+  [packages/tools](../packages/tools/README.md)).
+  Arch's kernel-modules-hook, which copies the whole folder instead, can stay beside it: what it puts back of a kernel that an
+  image on `/boot` still has is kept as well, and its cleanup at a start waits as long as something is. But it is better
+  removed. With it pacman refuses to install the running version again before the restart, which is the way back from a bad
+  update.
 - **Labyrinth's own packages** come from the signed `[labyrinth]` repository (`SigLevel = Required`): the desktop, Labyrinth's
   tools, the Artifex apps and a few fonts ([PACKAGE_REPO.md](PACKAGE_REPO.md)). A package of the same name in Arch's or
   CachyOS's repositories always wins, except `coreutils` and `sudo`, which `[labyrinth]` swaps for their packaged Rust
@@ -56,16 +60,19 @@ system partition is encrypted with LUKS2 by default. Swap is zram, plus a swap f
 hibernation.
 
 The boot loader is systemd-boot, with unified kernel images: each kernel, its start-up image and the kernel's command line in
-one EFI program, which mkinitcpio builds from Labyrinth's presets and which is signed when Secure Boot is set up. They live
-on `/boot`, outside the encryption: the EFI partition (2 GiB on a whole disk), or beside Windows a 1 GiB boot partition next
-to Windows' EFI partition. The start-up image opens the encrypted disk with the password, typed once at its prompt. I chose
-systemd-boot after trying it in virtual machines against GRUB and Limine: under Secure Boot the firmware checks each image's
-file, with the kernel, start-up image and command line inside it, where GRUB checked the kernel only, and it needs no TPM;
-the image's stub takes no start-up image, credentials or add-ons from outside it ([HARDENING.md](HARDENING.md#the-start));
-the menu has no editor; the start times were within a second of each other. The menu is hidden (hold the space bar while the
-computer starts), and shows for 2 seconds after a start that did not reach the login screen: early in every start the
-start-up image asks systemd-boot, once, for the menu at the next start, and a start that reaches the login screen takes that
-back ([INSTALLER.md](INSTALLER.md#the-start-up-image)).
+one EFI program. mkinitcpio builds the start-up image, on the system's own disk, and `labyrinth-boot-keeper` makes the unified
+image of it, signed when Secure Boot is set up. The images live on `/boot`, outside the encryption: the EFI partition (2 GiB on
+a whole disk), or beside Windows a 1 GiB boot partition next to Windows' EFI partition. That is a FAT file system, where a power
+cut can take a file that is just being written, so the old image stays until the new one is whole and on the disk. At each start
+the keeper compares what lies there with what it has put there, and makes again what is not so
+([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). The start-up image opens the encrypted disk with the
+password, typed once at its prompt. I chose systemd-boot after trying it in virtual machines against GRUB and Limine: under
+Secure Boot the firmware checks each image's file, with the kernel, start-up image and command line inside it, where GRUB
+checked the kernel only, and it needs no TPM; the image's stub takes no start-up image, credentials or add-ons from outside it
+([HARDENING.md](HARDENING.md#the-start)); the menu has no editor; the start times were within a second of each other. The menu
+is hidden (hold the space bar while the computer starts), and shows for 2 seconds after a start that did not reach the login
+screen: early in every start the start-up image asks systemd-boot, once, for the menu at the next start, and a start that
+reaches the login screen takes that back ([INSTALLER.md](INSTALLER.md#the-start-up-image)).
 
 With the kernels outside the snapshotted root, a snapshot needs its own kernel beside it: started with the newer kernel, its
 modules would not match. `labyrinth-boot-keeper` gives the two newest snapshots from before an update an entry each in the

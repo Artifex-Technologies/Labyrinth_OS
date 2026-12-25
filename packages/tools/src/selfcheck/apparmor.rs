@@ -12,8 +12,8 @@
 //! updates do not touch the kernel's command line. As root, `--fix-apparmor` puts [`APPARMOR_WORD`] on it and says to
 //! restart. On systemd-boot (a system with the installer's /etc/kernel/cmdline, `boot::Loader`) the word goes into a
 //! drop-in of its own, [`DROP_IN`] in /etc/cmdline.d (/etc/kernel/cmdline is the installer's alone), and `mkinitcpio -P`
-//! builds the unified kernel images again with it (mkinitcpio's sbctl hook signs them when the Secure Boot keys are there);
-//! each must then carry the system's whole line. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
+//! has the unified kernel images made again with it (labyrinth-boot-keeper makes them, and signs them when the Secure Boot
+//! keys are there); each must then carry the system's whole line. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
 //! /etc/default/grub (every other word and line as it was), and grub-mkconfig writes GRUB's menu. It refuses, and changes
 //! nothing, when the line is not one it can read for certain or already names another list of security modules.
 
@@ -283,13 +283,23 @@ fn fix_drop_in(root: &str, run: Run) -> Result<String, String> {
     let file = format!("{}/{DROP_IN}", boot::CMDLINE_D);
     let kept = if added { format!("; {file} has {APPARMOR_WORD} now") } else { String::new() };
     let code = run(&["mkinitcpio", "-P"]);
+    let carried = boot::ukis_carry_cmdline(root);
     if code != 0 {
-        return Err(format!(
-            "mkinitcpio -P failed (exit code {code}), so the start-up images may not carry the word{kept}: put right what it said, \
-             then run sudo mkinitcpio -P and restart"
-        ));
+        return Err(match carried {
+            // (An image of somebody's own preset that nothing signs is an error, and one that is made again is unsigned again. After any
+            // other error an image can have the word and lack something else.)
+            Ok(n) if n > 0 => format!(
+                "mkinitcpio -P ended with an error (exit code {code}), though each start-up image carries the word{kept}: put right what \
+                 it said and run sudo mkinitcpio -P again; an image that it only calls not signed is to be signed as it says instead. \
+                 Then restart"
+            ),
+            _ => format!(
+                "mkinitcpio -P failed (exit code {code}), so the start-up images may not carry the word{kept}: put right what it said, \
+                 then run sudo mkinitcpio -P and restart"
+            ),
+        });
     }
-    boot::ukis_carry_cmdline(root).map_err(|e| format!("after mkinitcpio -P, {e}{kept}"))?;
+    carried.map_err(|e| format!("after mkinitcpio -P, {e}{kept}"))?;
     Ok(if added {
         format!("added {APPARMOR_WORD} to the kernel's command line in {file} and built the start-up images again (mkinitcpio -P)")
     } else {
@@ -671,8 +681,8 @@ mod tests {
         boot::test_system(&r, "labyrinth", &KERNELS);
         std::fs::create_dir_all(d.p("etc/kernel")).unwrap();
         std::fs::write(d.p("etc/kernel/cmdline"), line).unwrap();
-        for (base, _) in KERNELS {
-            boot::uki_preset(&r, base).unwrap();
+        for (base, version) in KERNELS {
+            boot::uki_preset(&r, base, version).unwrap();
         }
         boot::test_build(&r);
         d
@@ -780,6 +790,31 @@ mod tests {
             )
         );
         assert!(sh::exists(&d.p("etc/cmdline.d/labyrinth-apparmor.conf")));
+        // the images are made, and one of somebody's own preset is not signed: it would not be after another run either
+        let made_all_the_same = |argv: &[&str]| {
+            boot::test_build(&r);
+            i32::from(argv == ["mkinitcpio", "-P"])
+        };
+        let err = fix(&r, &mut { made_all_the_same }).unwrap_err();
+        assert_eq!(
+            err,
+            "mkinitcpio -P ended with an error (exit code 1), though each start-up image carries the word: put right what it said \
+             and run sudo mkinitcpio -P again; an image that it only calls not signed is to be signed as it says instead. Then restart"
+        );
+        // there is no image that could carry it
+        for file in std::fs::read_dir(d.p("boot/EFI/Linux")).unwrap() {
+            std::fs::remove_file(file.unwrap().path()).unwrap();
+        }
+        let err = fix(&r, &mut |_: &[&str]| 1).unwrap_err();
+        assert!(err.starts_with("mkinitcpio -P failed (exit code 1), so the start-up images may not carry the word: "), "{err}");
+        // nor a preset that one would be made by
+        std::fs::remove_dir_all(d.p("etc/mkinitcpio.d")).unwrap();
+        assert_eq!(boot::ukis_carry_cmdline(&r), Ok(0));
+        assert_eq!(fix(&r, &mut |_: &[&str]| 1).unwrap_err(), err);
+        let d = sd_system(SD_LINE);
+        let r = root(&d);
+        std::fs::create_dir_all(d.p("etc/cmdline.d")).unwrap();
+        std::fs::write(d.p("etc/cmdline.d/labyrinth-apparmor.conf"), format!("{APPARMOR_WORD}\n")).unwrap();
         let err = fix(&r, &mut mkinitcpio(&r, 0, true, &mut ran)).unwrap_err();
         assert_eq!(
             err,

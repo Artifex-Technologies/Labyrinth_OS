@@ -7,7 +7,7 @@
 # the command line; and it takes add-ons that any key in the firmware's db signed, Microsoft's too. Whoever can write the
 # unencrypted boot partition could so run their own program behind our signature, before the disk is unlocked
 # (docs/HARDENING.md, "The start").
-# mkinitcpio's presets name it (`--uefistub`) and labyrinth-boot-keeper builds the older versions' images with it
+# labyrinth-boot-keeper makes every unified kernel image with it, the system's own and the older versions'
 # (packages/tools/src/boot.rs, STUB). scripts/vm/boot-stub.sh shows in a VM what it refuses and what systemd's takes.
 #
 # Built from the systemd release Arch ships (`_follows`: `labyrinth-publish-repo pins` compares pkgver with Arch's package, not

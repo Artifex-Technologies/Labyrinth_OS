@@ -29,16 +29,19 @@
 //!   failure keeps it from being written; loader.conf as the install leaves it (boot::loader_conf) when it is missing
 //!   or empty; `labyrinth-boot-keeper preset`, the preset of a kernel that has none; `depmod` for a kernel whose modules are
 //!   not listed (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the
-//!   version from it, from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, whose sbctl
-//!   hook signs each image it builds when the system has sbctl's keys; with those keys `sbctl sign-all`, for the rest of
-//!   sbctl's list; and `labyrinth-boot-keeper sync`, the older versions in the boot menu.
+//!   version from it, from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, after which
+//!   labyrinth-boot-keeper makes the images that the menu starts, signed when the system has sbctl's keys; with those keys
+//!   `sbctl sign-all`, for what is in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others; and
+//!   `labyrinth-boot-keeper sync`, the older versions in the boot menu.
 //! - GRUB (a system installed before systemd-boot): `grub-install --target=x86_64-efi --efi-directory=/boot/efi
 //!   --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
 //!   system, then `grub-mkconfig`. Nothing is signed: where the system has sbctl's keys (Secure Boot set up by hand), the
 //!   session says so.
 //!
 //! sign-all exits 1 when a file in sbctl's list is gone (a removed kernel): the rest still runs, and the session says the
-//! signing was not complete. A firmware entry or a keeper run that fails is said, and the rest runs too. At the end of either
+//! signing was not complete. mkinitcpio ends with an error also when somebody's own preset makes an image that nothing signs: what
+//! follows it runs all the same, since the boot loader's program is new by then and must be signed, and such an image is named at
+//! the end. A firmware entry or a keeper run that fails is said, and the rest runs too. At the end of either
 //! repair the system is looked at as after an update (`update_end::misses`): what it still misses is said, and not that it is
 //! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
@@ -71,6 +74,8 @@ const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.sign
 /// The file the firmware's boot entry starts (the installer's): the same path on every EFI partition, so only an entry that
 /// also names this EFI partition counts
 const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
+/// When sbctl itself ends with an error: it exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others.
+const GONE: &str = ": a file it names may be gone, and `sbctl remove-file FILE` in the shell step takes it out of the list";
 pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"];
 
 fn v(a: &[&str]) -> Vec<String> {
@@ -312,6 +317,10 @@ pub struct Kernel {
     pub uki: Option<String>,
     /// whether depmod has listed its modules (`listed`)
     pub listed: bool,
+    /// whether that image is one of somebody's own preset, and has no signature: nothing here signs it
+    pub unsigned: bool,
+    /// whether that image is there and cut short
+    pub cut: bool,
 }
 
 /// Whether depmod came to its end for the kernel VERSION of the system at ROOT: it writes modules.dep first and modules.devname last. (A
@@ -498,6 +507,8 @@ pub trait Sys {
     fn loader(&self, root: &str) -> Loader;
     /// the kernels installed in the system at ROOT (`boot::kernels`)
     fn kernels(&self, root: &str) -> Vec<Kernel>;
+    /// what sbctl's list in the system at ROOT names, and whether that file is there and cut short
+    fn signs(&self, root: &str) -> Vec<(String, bool)>;
     /// what the system at ROOT misses to start by itself, in words (`update_end::misses`)
     fn misses(&self, root: &str) -> Vec<String>;
     /// whether something has DEVICE to itself (`fat::in_use`)
@@ -1033,7 +1044,7 @@ impl Session<'_> {
             ));
         }
         if r.keys {
-            self.say("The system has sbctl's Secure Boot keys (/var/lib/sbctl/keys): mkinitcpio's sbctl hook signs each image it builds, sbctl signs the rest of its list again, and the keeper signs the older versions' images, all with the system's own keys.");
+            self.say("The system has sbctl's Secure Boot keys (/var/lib/sbctl/keys): labyrinth-boot-keeper signs each image that it makes, the system's own and the older versions', and sbctl signs what is in its list again, all with the system's own keys.");
         }
         if let Err(why) = entry {
             self.say(&format!("{why}."));
@@ -1041,18 +1052,22 @@ impl Session<'_> {
         if !self.yes("Run them?")? {
             return Ok(());
         }
-        let (mut unsigned, mut older, mut no_entry) = (false, false, false);
+        let (mut unsigned, mut older, mut no_entry, mut failed) = (false, false, false, None);
         for s in &steps {
             let Err(why) = self.step(s)? else { continue };
             match s.program() {
                 Some("sbctl") => {
-                    // sbctl exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others
-                    self.say(&format!("  sbctl could not sign every file in its list ({why}): a file it names may be gone (`sbctl remove-file FILE` in the shell step takes it out of the list); going on"));
+                    self.say(&format!("  sbctl could not sign every file in its list ({why}); going on"));
                     unsigned = true;
                 }
                 // (what a kernel misses without one is said at the end)
                 Some(_) if *s == keeper("preset") => {
                     self.say(&format!("  not every kernel's preset could be looked after ({why}); going on with those that are there"));
+                }
+                Some("mkinitcpio") => {
+                    let since = if r.keys { ", since what the system starts with has to be signed" } else { "" };
+                    self.say(&format!("  mkinitcpio ended with an error ({why}); going on{since}"));
+                    failed = Some(why);
                 }
                 Some(_) if *s == keeper("sync") => {
                     self.say(&format!("  the older versions' entries could not all be made ({why}); going on"));
@@ -1075,12 +1090,22 @@ impl Session<'_> {
             misses.push("the boot menu has no start-up image of an installed kernel".into());
         }
         let images = format!("the start-up images of {}", in_words(&menu.iter().map(|k| k.base.as_str()).collect::<Vec<_>>()));
-        let done = if unsigned {
+        let done = if let Some(why) = &failed {
+            format!("systemd-boot is on the EFI partition and {images} are in its menu, but mkinitcpio ended with an error ({why}): what it said stands above, and an image may be the one from before.")
+        } else if unsigned {
             format!("systemd-boot is on the EFI partition and {images} are built again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.")
+        } else if menu.iter().any(|k| k.cut) {
+            format!("systemd-boot is on the EFI partition and {images} are in its menu, but not each of them starts:")
         } else {
             format!("systemd-boot is repaired: its program is on the EFI partition, and {images} are built again and in its menu.")
         };
         self.ended(&misses, &done);
+        for file in menu.iter().filter(|k| k.cut).filter_map(|k| k.uki.as_ref()) {
+            self.say(&format!("{file} is cut short: it does not start, and it must not be signed. The shell step can run `mkinitcpio -P`, which makes it again."));
+        }
+        for file in menu.iter().filter(|k| r.keys && k.unsigned && !k.cut).filter_map(|k| k.uki.as_ref()) {
+            self.say(&format!("{file} is not signed, and nothing here signs it. With Secure Boot on it does not start. The shell step can run `sbctl sign {file}`."));
+        }
         if older {
             self.say(
                 "The boot menu's older versions are made again at the next snapshot, or by `labyrinth-boot-keeper sync` in the shell step.",
@@ -1099,6 +1124,7 @@ impl Session<'_> {
         }
         let at = |p: &str| format!("{ROOT}{p}");
         let done = match s {
+            Step::Run(c) if s.program() == Some("sbctl") => self.sign(c)?,
             Step::Run(c) => match self.exec(c)? {
                 0 => Ok(()),
                 code => Err(format!("exit code {code}")),
@@ -1112,6 +1138,23 @@ impl Session<'_> {
         };
         self.check()?;
         Ok(done)
+    }
+
+    /// ALL, sbctl's sign-all: it signs a file that is cut short as well, without a word. While one of its list is, the others are signed
+    /// one after the other.
+    fn sign(&mut self, all: &[String]) -> Res<Result<(), String>> {
+        let (cut, others): (Vec<_>, Vec<_>) = self.sys.signs(ROOT).into_iter().partition(|(_, cut)| *cut);
+        let mut code = 0;
+        if cut.is_empty() {
+            code = self.exec(all)?;
+        } else {
+            for (file, _) in &others {
+                code = code.max(self.exec(&inside(&["sbctl", "sign", file]))?);
+            }
+        }
+        let cut = cut.iter().map(|(file, _)| format!("{file} is cut short and stays as it is"));
+        let why: Vec<String> = cut.chain((code != 0).then(|| format!("exit code {code}{GONE}"))).collect();
+        Ok(if why.is_empty() { Ok(()) } else { Err(why.join(", ")) })
     }
 
     /// `Step::Kernels` in the system mounted at ROOT.
@@ -1397,9 +1440,18 @@ impl Sys for Real {
         let id = boot::os_id(root).unwrap_or_default();
         let kernel = |(base, version): (String, String)| {
             let preset = boot::Preset::of(root, &id, &base);
-            Kernel { copy: preset.copy, uki: preset.uki, listed: listed(root, &version), base, version }
+            let uki = preset.uki.as_ref().map(|uki| boot::at(root, uki)).filter(|uki| sh::exists(uki));
+            let unsigned = !preset.keeper && uki.as_ref().is_some_and(|uki| !boot::pe::signed_file(uki));
+            let cut = uki.is_some_and(|uki| !boot::pe::whole(&uki));
+            Kernel { copy: preset.copy, uki: preset.uki, listed: listed(root, &version), unsigned, cut, base, version }
         };
         boot::kernels(root).into_iter().map(kernel).collect()
+    }
+
+    fn signs(&self, root: &str) -> Vec<(String, bool)> {
+        let cut = |file: &str| sh::exists(file) && !boot::pe::whole(file);
+        let list = sbctl::files(&self.read_file(&boot::at(root, sbctl::FILES_JSON)));
+        list.into_iter().map(|file| (file.clone(), cut(&boot::at(root, &file)))).collect()
     }
 
     fn misses(&self, root: &str) -> Vec<String> {
@@ -1508,8 +1560,11 @@ mod tests {
         stop: bool,
         /// what efibootmgr lists
         efibootmgr: String,
-        /// the kernels installed in the system, and what it misses once it is repaired
+        /// the kernels installed in the system, what sbctl's list names, and what the system misses once it is repaired
         kernels: Vec<Kernel>,
+        signs: Vec<(String, bool)>,
+        /// mkinitcpio leaves half an image of the second kernel, whose preset is somebody's own
+        half: bool,
         misses: Vec<String>,
         /// the disk takes nothing more: depmod (kmod 34) says so, and ends as if all were well
         read_only: bool,
@@ -1573,6 +1628,11 @@ mod tests {
             let code = self.code(&l);
             if code == 0 && !self.read_only && l.contains(" depmod ") {
                 self.kernels.iter_mut().filter(|k| l.ends_with(&k.version)).for_each(|k| k.listed = true);
+            }
+            if self.half && l.ends_with(" mkinitcpio -P") {
+                let k = &mut self.kernels[1];
+                (k.unsigned, k.cut) = (true, true);
+                self.signs.iter_mut().filter(|(file, _)| Some(file) == k.uki.as_ref()).for_each(|(_, cut)| *cut = true);
             }
             code
         }
@@ -1664,6 +1724,10 @@ mod tests {
 
         fn kernels(&self, _: &str) -> Vec<Kernel> {
             self.kernels.clone()
+        }
+
+        fn signs(&self, _: &str) -> Vec<(String, bool)> {
+            self.signs.clone()
         }
 
         fn misses(&self, root: &str) -> Vec<String> {
@@ -2074,9 +2138,10 @@ mod tests {
         f.files[0].1 = fstab.to_string();
         f.files.push((format!("{ROOT}{}", boot::CMDLINE), "quiet root=UUID=b7f3-btrfs rootflags=subvol=@ rw\n".into()));
         for (base, version) in [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-cachyos-lts")] {
-            let (copy, uki) = (boot::kernel_copy(base), boot::main_uki("labyrinth", base));
+            let (copy, uki) = (boot::copy_on_boot(base), boot::main_uki("labyrinth", base));
             f.files.extend([&copy, &uki].map(|file| (format!("{ROOT}{file}"), String::new())));
-            f.kernels.push(Kernel { base: base.into(), version: version.into(), copy: Some(copy), uki: Some(uki), listed: true });
+            let (base, version) = (base.into(), version.into());
+            f.kernels.push(Kernel { base, version, copy: Some(copy), uki: Some(uki), listed: true, unsigned: false, cut: false });
         }
         let esp = boot::esp_in(fstab);
         f.files.push((format!("{ROOT}{esp}/loader/loader.conf"), boot::loader_conf("labyrinth")));
@@ -2125,7 +2190,7 @@ mod tests {
             "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
             "  doing: write /boot/loader/loader.conf as the install leaves it",
             "  doing: copy /usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz to /boot/vmlinuz-linux-cachyos-lts",
-            "the keeper signs the older versions' images, all with the system's own keys",
+            "sbctl signs what is in its list again, all with the system's own keys",
             "systemd-boot is repaired: its program is on the EFI partition, and the start-up images of linux-cachyos and linux-cachyos-lts are built again and in its menu.",
         ] {
             assert!(f.said(l), "{l} in {:#?}", f.out);
@@ -2240,16 +2305,46 @@ mod tests {
             copy: copy.map(String::from),
             uki: uki.map(String::from),
             listed,
+            unsigned: false,
+            cut: false,
         };
-        let main = Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi");
-        assert_eq!(Real.kernels(&root), [kernel(Some("/boot/vmlinuz-linux-cachyos"), main, false)]);
+        let image = "/boot/EFI/Linux/labyrinth-linux-cachyos.efi";
+        let main = Some(image);
+        assert_eq!(Real.kernels(&root), [kernel(Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos"), main, false)]);
+        // (the keeper makes that one and says itself what it could not sign)
+        let made = format!("{root}{image}");
+        Real.write(&made, &boot::pe::tests::stub()).unwrap();
+        assert_eq!(Real.kernels(&root), [kernel(Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos"), main, false)]);
+        // (one that a cut left half written starts nothing, whoever makes it)
+        let half = boot::pe::tests::stub();
+        Real.write(&made, &half[..half.len() / 2]).unwrap();
+        assert_eq!(Real.kernels(&root).iter().map(|k| (k.cut, k.unsigned)).collect::<Vec<_>>(), [(true, false)]);
+        fs::remove_file(&made).unwrap();
         // where the preset names it, and none where it names a version
         let preset = |text: &str| boot::write_synced(&at_presets(&root), text.as_bytes(), 0o644).unwrap();
         fs::create_dir_all(format!("{root}{}", boot::PRESETS)).unwrap();
-        preset(&boot::test_later_preset("linux-cachyos"));
-        assert_eq!(Real.kernels(&root), [kernel(Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos"), main, false)]);
+        preset(&boot::test_earlier_preset("labyrinth", "linux-cachyos"));
+        assert_eq!(Real.kernels(&root), [kernel(Some("/boot/vmlinuz-linux-cachyos"), main, false)]);
         preset("ALL_kver=6.18.10-1-cachyos\n");
         assert_eq!(Real.kernels(&root), [kernel(None, None, false)]);
+        // an image of somebody's own preset, before and after a person has signed it
+        let (mine, mut image) = ("/boot/EFI/Linux/mine.efi", boot::pe::tests::stub());
+        preset(&format!("ALL_kver=6.18.10-1-cachyos\ndefault_uki={mine}\n"));
+        Real.write(&format!("{root}{mine}"), &image).unwrap();
+        assert_eq!(Real.kernels(&root), [Kernel { unsigned: true, ..kernel(None, Some(mine), false) }]);
+        boot::pe::tests::sign(&mut image);
+        Real.write(&format!("{root}{mine}"), &image).unwrap();
+        assert_eq!(Real.kernels(&root), [kernel(None, Some(mine), false)]);
+        // one that mkinitcpio left half written, and what sbctl would sign
+        let list = r#"{"/boot/EFI/Linux/mine.efi":{"file":"/boot/EFI/Linux/mine.efi"},"/gone.efi":{"file":"/gone.efi"}}"#;
+        Real.write(&format!("{root}{}", sbctl::FILES_JSON), list.as_bytes()).unwrap();
+        assert_eq!(Real.signs(&root), [(mine.into(), false), ("/gone.efi".into(), false)]);
+        Real.write(&format!("{root}{mine}"), &image[..image.len() / 2]).unwrap();
+        assert!(Real.kernels(&root)[0].cut);
+        assert_eq!(Real.signs(&root), [(mine.into(), true), ("/gone.efi".into(), false)]);
+        fs::remove_file(format!("{root}{mine}")).unwrap();
+        assert_eq!(Real.kernels(&root), [kernel(None, Some(mine), false)], "one that is not there is neither unsigned nor cut short");
+        preset("ALL_kver=6.18.10-1-cachyos\n");
         // its modules are listed when depmod came to its end, and a file that a power cut left empty is none
         let list = |file: &str, text: &str| fs::write(format!("{root}/usr/lib/modules/6.18.10-1-cachyos/modules.{file}"), text).unwrap();
         for (file, text, done) in [("dep", "a.ko:\n", false), ("devname", "", false), ("devname", "# nodes\n", true), ("dep", "", false)] {
@@ -2461,8 +2556,9 @@ mod tests {
     }
 
     /// sign-all exits 1 (a file in sbctl's list is gone): the keeper still follows, and the session does not end with a plain
-    /// "repaired". The keeper's failure and the firmware entry's are notes too. A bootctl that did nothing, a failed copy or a
-    /// failed mkinitcpio stops what follows, but the firmware's entry was written before them.
+    /// "repaired". The keeper's failure and the firmware entry's are notes too. After a failed mkinitcpio the rest runs, and it is not a
+    /// plain "repaired" either. A bootctl that did nothing or a failed copy stops what follows, but the firmware's entry was written
+    /// before it.
     #[test]
     fn systemd_boot_s_failures() {
         let go_sd = |fail: Option<(&str, i32)>, edit: &dyn Fn(&mut Fake)| {
@@ -2478,7 +2574,7 @@ mod tests {
         let after = |f: &Fake, l: &str| f.acts().into_iter().skip_while(|a| *a != l).skip(1).map(str::to_string).collect::<Vec<_>>();
         let f = go_sd(Some((&SIGN[5..], 1)), &|_| {});
         assert_eq!(after(&f, SIGN), [KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-        assert!(f.said("sbctl could not sign every file in its list (exit code 1)") && f.said("sbctl remove-file FILE"));
+        assert!(f.said(&format!("sbctl could not sign every file in its list (exit code 1{GONE}); going on")));
         assert!(f.said("did not sign every file") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
 
         let f = go_sd(Some((&KEEPER[5..], 1)), &|_| {});
@@ -2499,10 +2595,56 @@ mod tests {
         ));
         assert!(!f.said("systemd-boot is repaired"));
 
-        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|_| {});
-        assert_eq!(after(&f, MKINITCPIO), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-        assert!(f.said("that failed (exit code 1), so what follows it was not run"));
-        assert!(f.acts().iter().position(|a| *a == ENTRY) < f.acts().iter().position(|a| *a == MKINITCPIO), "the entry is there");
+        // systemd-boot's program is new: it is signed all the same
+        let (mine, by_hand) = ("/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi", "is not signed, and nothing here signs it");
+        for (code, theirs) in [(1, false), (1, true), (0, true)] {
+            let f = go_sd(Some((&MKINITCPIO[5..], code)), &|f| f.kernels[1].unsigned = theirs);
+            assert_eq!(after(&f, MKINITCPIO), [SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
+            assert_eq!(f.said("  mkinitcpio ended with an error (exit code 1); going on"), code == 1);
+            assert_eq!(f.said("in its menu, but mkinitcpio ended with an error (exit code 1): what it said stands above"), code == 1);
+            assert_eq!(f.said("systemd-boot is repaired"), code == 0, "{:#?}", f.out);
+            // (with Secure Boot off an image of somebody's own preset starts as it is)
+            assert_eq!(f.said(&format!("{mine} {by_hand}")) && f.said(&format!("`sbctl sign {mine}`")), theirs);
+            assert!(!f.said(&format!("/boot/EFI/Linux/labyrinth-linux-cachyos.efi {by_hand}")));
+        }
+
+        // mkinitcpio left half an image of somebody's own preset, which sbctl's list names: the others are signed, and that one is named
+        let one = |file: &str| format!("run: arch-chroot /run/labyrinth-rescue/root sbctl sign {file}");
+        let (loader, cut) = ("/boot/EFI/systemd/systemd-bootx64.efi", " is cut short: it does not start, and it must not be signed");
+        for code in [0, 1] {
+            let f = go_sd(Some((&MKINITCPIO[5..], code)), &|f| {
+                f.half = true;
+                f.signs = [(mine, false), (loader, false), ("/boot/EFI/BOOT/BOOTX64.EFI", false)].map(|(f, cut)| (f.into(), cut)).into();
+            });
+            let signed = [one(loader), one("/boot/EFI/BOOT/BOOTX64.EFI")];
+            assert_eq!(after(&f, MKINITCPIO)[..3], [&signed[..], &[KEEPER.into()]].concat());
+            assert!(!f.acts().iter().any(|a| *a == SIGN || *a == one(mine)), "{:#?}", f.log);
+            assert!(
+                f.said(&format!("could not sign every file in its list ({mine} is cut short and stays as it is); going on")),
+                "{:#?}",
+                f.out
+            );
+            assert!(!f.said("sbctl remove-file"), "none of them is gone: {:#?}", f.out);
+            // (what mkinitcpio said weighs more than what is not signed)
+            assert_eq!(f.said("in its menu, but mkinitcpio ended with an error (exit code 1)"), code == 1, "{:#?}", f.out);
+            assert!(f.said(&format!("{mine}{cut}")) && !f.said(by_hand) && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
+        }
+        // (and when it is in nobody's list)
+        let f = go_sd(None, &|f| f.kernels[1].cut = true);
+        assert!(f.said("but not each of them starts:") && f.said(&format!("{mine}{cut}")) && !f.said("systemd-boot is repaired"));
+        // One of the list is gone: that is not to be cut short, and the ones after it are signed all the same.
+        let f = go_sd(Some((&one("/boot/gone.efi")[5..], 1)), &|f| {
+            f.signs = [(mine, true), ("/boot/gone.efi", false), (loader, false)].map(|(f, cut)| (f.into(), cut)).into();
+        });
+        assert_eq!(after(&f, MKINITCPIO)[..3], [one("/boot/gone.efi"), one(loader), KEEPER.into()]);
+        assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
+        assert!(!f.said("/boot/gone.efi is cut short"), "{:#?}", f.out);
+        // one of the others is not signed either; and one that is in nobody's list is named too
+        let f = go_sd(Some((&one(loader)[5..], 1)), &|f| f.signs = vec![(mine.into(), true), (loader.into(), false)]);
+        assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
+        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| (f.kernels[1].unsigned, f.kernels[1].cut) = (true, true));
+        assert_eq!(after(&f, MKINITCPIO)[..2], [SIGN, KEEPER]);
+        assert!(f.said(&format!("{mine}{cut}")) && !f.said(by_hand), "{:#?}", f.out);
 
         // a keeper that is not there (127) keeps nobody from the presets that are; what a kernel misses without one is said at the end
         let f = go_sd(Some((&PRESET[5..], 127)), &|_| {});
@@ -2521,6 +2663,13 @@ mod tests {
             f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
         });
         assert!(f.acts().contains(&MKINITCPIO) && !f.acts().contains(&SIGN));
+
+        // without the keys nothing is said of signing
+        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| {
+            f.dirs.clear();
+            f.kernels[1].unsigned = true;
+        });
+        assert!(f.said("  mkinitcpio ended with an error (exit code 1); going on") && !f.said("signed"), "{:#?}", f.out);
     }
 
     /// The boot partitions as the system's /etc/fstab names them: a boot partition must be there beside an EFI partition at

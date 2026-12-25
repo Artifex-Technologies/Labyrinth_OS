@@ -46,6 +46,18 @@ copy_profile() {
     | tar -C "$dest" --no-same-owner -xf -
 }
 
+# Whether the local packages in $1 have an installer that knows this system's start-up presets (tests/test_build_installer.sh runs this
+# function on its own). They name a start-up image and no unified one (LAB-143). An installer from before Yggdrasil's pull request 160
+# refuses them, and each install from the ISO would stop at its boot files.
+installer_fits() {
+  local have need=1.1.0-137
+  have=$(bsdtar -tf "$1/labyrinth.db" | sed -n 's|^yggdrasil-installer-\([0-9][^/]*\)/desc$|\1|p')
+  [[ -n $have ]] && (($(vercmp "$have" "$need") >= 0)) && return
+  echo "error: this ISO needs yggdrasil-installer $need or newer, and repo/x86_64 has ${have:-none}: update the Yggdrasil checkout," \
+    "then run labyrinth-publish-repo build again" >&2
+  return 1
+}
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work_dir="${LABYRINTH_WORK_DIR:-$repo_root/work}"
 out_dir="${LABYRINTH_OUT_DIR:-$repo_root/out}"
@@ -103,6 +115,7 @@ fi
 
 compgen -G "$repo_root/repo/x86_64/labyrinth.db*" >/dev/null \
   || { echo "error: no local repo at repo/x86_64; run labyrinth-publish-repo build as a regular user first (docs/PACKAGE_REPO.md)" >&2; exit 1; }
+installer_fits "$repo_root/repo/x86_64" || exit 1
 
 echo "==> Stale copies of the local packages in pacman's cache"
 # A build can make a package again under the same version (a -git recipe, or --force), so a file of the same name can sit in this host's

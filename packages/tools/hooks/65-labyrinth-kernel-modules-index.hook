@@ -1,6 +1,4 @@
-# The index of the running kernel's kept modules once more (labyrinth-kernel-modules index, src/kernel_modules.rs): kmod's hook
-# (60-depmod.hook, which this name sorts after) clears the index files out of the folder of a version whose kernel is gone. Before
-# DKMS's hook (70), mkinitcpio's (90) and snap-pac's second snapshot (zz).
+# The index of the kept modules once more. Why, and why in this place among the hooks: packages/tools/src/kernel_modules.rs.
 [Trigger]
 Type = Path
 Operation = Install
@@ -10,6 +8,6 @@ Target = usr/lib/modules/*/
 Target = !usr/lib/modules/*/?*
 
 [Action]
-Description = Indexing the running kernel's modules...
+Description = Indexing the old kernel's modules...
 When = PostTransaction
 Exec = /usr/bin/labyrinth-kernel-modules index

@@ -10,9 +10,10 @@
 //! none. Whenever the power goes, a place has its whole old file or its whole new one (boot/fat.rs).
 
 use crate::boot::fat::{Beside, Sound};
-use crate::boot::{self, at, Preset, Uki};
+use crate::boot::{self, at, placed, Loader, Preset, Uki};
 use crate::sh;
 use crate::update_end::{by_itself, plain};
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 
@@ -24,8 +25,8 @@ pub struct Plan {
     kernels: Vec<(String, String)>,
     /// Whether its images are signed: it has sbctl's keys.
     pub signed: bool,
-    /// The place of each image.
-    images: Vec<(String, Uki)>,
+    /// Each image, with its kernel and its place.
+    images: Vec<(String, String, Uki)>,
     /// Each kernel that gets none, and why.
     without: Vec<(String, String)>,
     /// Each kernel that has a copy on /boot, and the place of that.
@@ -64,9 +65,6 @@ fn stub_for(root: &str, running: &str) -> String {
 /// Where the menu finds the unified images.
 const UKIS: &str = "/boot/EFI/Linux";
 
-/// For the clusters that are not full, the signatures and the names.
-const MORE: u64 = 1 << 20;
-
 /// The place on /boot of the image that the menu starts kernel BASE with, on the system at ROOT, which has the ID: where its preset
 /// has it. Err: that is a place of which this program knows nothing.
 fn place(root: &str, id: &str, base: &str) -> Result<String, String> {
@@ -85,7 +83,7 @@ fn place(root: &str, id: &str, base: &str) -> Result<String, String> {
 
 /// The place on /boot of kernel BASE's copy, where the preset of the system at ROOT, which has the ID, reads the version from that.
 fn copy_of(root: &str, id: &str, base: &str) -> Option<String> {
-    Preset::of(root, id, base).copy.map(|c| plain(&c)).filter(|c| c.eq_ignore_ascii_case(&boot::kernel_copy(base)))
+    Preset::of(root, id, base).copy.map(|c| plain(&c)).filter(|c| c.eq_ignore_ascii_case(&boot::copy_on_boot(base)))
 }
 
 /// What the system at ROOT gets on /boot, so that it starts; Err: what it lacks for that. A second kernel that it could not start with
@@ -112,27 +110,24 @@ fn plan(root: &str, running: &str, secure: bool) -> Result<Plan, String> {
         return Err("Secure Boot is on, and it has no keys to sign its images with".into());
     }
     let first = by_itself(root, running, &kernels.iter().map(|k| k.0.as_str()).collect::<Vec<_>>());
-    let mut images: Vec<(String, Uki)> = vec![];
-    let (mut without, mut copies, mut need) = (vec![], vec![], MORE);
+    let mut images: Vec<(String, String, Uki)> = vec![];
+    let (mut without, mut copies, mut need) = (vec![], vec![], boot::MORE);
     // (a kernel that is there in two versions, and nothing tells which one is installed: none can be made, `Uki::with_stub` says so)
     for (base, version) in kernels.chunk_by(|a, b| a.0 == b.0).map(|same| &same[0]) {
         let kernel = at(root, &boot::kernel(version));
         let image = || {
             let uki = Uki::with_stub(&stub, root, base, &line)?;
-            if !boot::pe::whole(&kernel) {
-                return Err(format!("{kernel} is not whole"));
-            }
             uki.starts(root)?;
             let dest = at(root, &place(root, &id, base)?);
-            if images.iter().any(|(other, _)| other.eq_ignore_ascii_case(&dest)) {
-                return Err("its preset has the same unified image as another kernel's".into());
+            if images.iter().any(|(_, other, _)| other.eq_ignore_ascii_case(&dest)) {
+                return Err("its preset has the same unified image as another kernel's".to_string());
             }
             Ok((uki.size()?, dest, uki))
         };
         match image() {
             Ok((size, dest, uki)) => {
                 need += size;
-                images.push((dest, uki));
+                images.push((base.clone(), dest, uki));
             }
             Err(why) => {
                 let why = why.trim_start_matches(&format!("{base}: ")).replace(root, "");
@@ -150,7 +145,8 @@ fn plan(root: &str, running: &str, secure: bool) -> Result<Plan, String> {
     Ok(Plan { id, kernels, signed, images, without, copies, need })
 }
 
-/// The places on /boot of the boot files that the systems at OLD have.
+/// The places on /boot of the boot files that the systems at OLD have, and of the images in their lists: a system that is not there any
+/// more can have left those.
 fn places(old: &[String], id: &str) -> Vec<String> {
     let of = |old: &String| {
         let id = boot::os_id(old).unwrap_or_else(|_| id.into());
@@ -158,44 +154,30 @@ fn places(old: &[String], id: &str) -> Vec<String> {
             let image = place(old, &id, &base).unwrap_or_else(|_| boot::main_uki(&id, &base));
             [Some(image), copy_of(old, &id, &base)]
         });
-        files.flatten().collect::<Vec<_>>()
+        let listed = placed::read(old).into_keys().filter(|path| placed::kernel_of(&id, path).is_some());
+        files.flatten().chain(listed).collect::<Vec<_>>()
     };
     old.iter().flat_map(of).collect()
+}
+
+/// Whether none of the images in the menu of the system at RUNNING is of a kernel that the system at ROOT has, whose images belong there.
+/// What cannot be told is a no.
+pub fn of_another_system(running: &str, root: &str) -> bool {
+    let id = boot::os_id(root).unwrap_or_default();
+    let its = |(base, _): &(String, String)| place(root, &id, base).is_ok_and(|image| image.starts_with(UKIS));
+    let kernels: Vec<String> = boot::kernels(root).into_iter().filter(its).map(|(_, version)| version).collect();
+    let menu = Loader::of(running) == Loader::SystemdBoot && !kernels.is_empty();
+    menu && placed::versions(running).is_some_and(|there| !kernels.iter().any(|version| there.contains(version)))
 }
 
 /// The files on /boot, that of the system at ROOT, for kernels that those at OLD hold and that PLAN is not for.
 fn gone(root: &str, old: &[String], plan: &Plan) -> Vec<String> {
     // (FAT does not tell the case of letters apart: it would be the same file)
     let new =
-        |path: &String| plan.images.iter().map(|i| &i.0).chain(plan.copies.iter().map(|c| &c.1)).any(|new| new.eq_ignore_ascii_case(path));
+        |path: &String| plan.images.iter().map(|i| &i.1).chain(plan.copies.iter().map(|c| &c.1)).any(|new| new.eq_ignore_ascii_case(path));
     // (a kernel can be there in two versions)
     let files: std::collections::BTreeSet<String> = places(old, &plan.id).into_iter().map(|f| at(root, &f)).collect();
     files.into_iter().filter(|path| sh::exists(path) && !new(path)).collect()
-}
-
-/// What a run that was cut short left on the /boot of the system at ROOT goes: the hidden files of its boot files, those that PLAN and
-/// the systems at OLD have among them, and the ones that have no content yet.
-fn sweep(sound: &Sound, root: &str, old: &[String], plan: &Plan) -> io::Result<()> {
-    let theirs = places(old, &plan.id);
-    let ours = |file: &str| {
-        let uki = file.strip_prefix(&format!("{}-", plan.id)).and_then(|f| f.strip_suffix(".efi"));
-        let ours = uki.or_else(|| file.strip_prefix("vmlinuz-")).is_some_and(crate::install_cleanup::pkgbase_ok);
-        ours || plan.images.iter().map(|i| &i.0).chain(&theirs).any(|dest| sh::base(dest).eq_ignore_ascii_case(file))
-    };
-    for dir in [at(root, UKIS), at(root, boot::BOOT)] {
-        let mut left = sound.left(&dir);
-        for e in fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
-            let (name, path) = (e.file_name().to_string_lossy().into_owned(), e.path().to_string_lossy().into_owned());
-            if boot::staged_for(&name).map_or(ours(&name) && !sh::non_empty(&path), ours) {
-                left.push(path);
-            }
-        }
-        for path in left {
-            sound.remove(&path, &[])?;
-        }
-    }
-    // (a name that is made again now would be on the disk twice)
-    sound.settle()
 }
 
 /// The new boot files beside their places (`stage`).
@@ -221,7 +203,7 @@ pub fn stage<'a>(
     stop: &dyn Fn() -> bool,
 ) -> Result<Staged<'a>, String> {
     let written = |e: io::Error| format!("{} cannot be written to: {e}", boot::BOOT);
-    sweep(&sound, root, old, plan).map_err(written)?;
+    placed::sweep(&sound, root, &plan.id, &[], &places(old, &plan.id)).map_err(written)?;
     match free(&at(root, boot::BOOT)) {
         Some(free) if free >= plan.need => {}
         free => return Err(boot::no_room(root, free, plan.need)),
@@ -230,6 +212,10 @@ pub fn stage<'a>(
     let copy = |from: &str, to: &mut fs::File| -> Result<(), String> {
         fs::File::open(from).and_then(|mut f| io::copy(&mut f, to)).map(drop).map_err(|e| format!("{from}: {e}"))
     };
+    // that system's own list. The images that go after the switch are in it as well: when the power goes before that, its keeper has to
+    // know that they are its to take away (boot_keeper/images.rs)
+    let goes = staged.gone.iter().filter_map(|path| path.strip_prefix(root)).filter(|path| placed::kernel_of(&plan.id, path).is_some());
+    let mut list: placed::List = goes.map(|path| (path.to_string(), placed::Placed::unknown())).collect();
     let made = (|| {
         staged.sound.folder(&at(root, UKIS)).map_err(written)?;
         let mut make = |dest: &str, write: &dyn Fn(&mut fs::File) -> Result<(), String>| {
@@ -239,15 +225,22 @@ pub fn stage<'a>(
             staged.new.push(staged.sound.beside(dest, write)?);
             Ok(())
         };
-        for (dest, uki) in &plan.images {
-            make(dest, &|f| if plan.signed { copy(&uki.signed(sign.0, sign.1)?, f) } else { uki.write_to(f) })?;
+        for (base, dest, uki) in &plan.images {
+            let sum = RefCell::default();
+            make(dest, &|f| uki.finish(plan.signed.then_some(sign), f).map(|s| *sum.borrow_mut() = s))?;
+            // (one that somebody's own preset names is mkinitcpio's to make at the next update, and nobody would write that down)
+            if Preset::of(root, &plan.id, base).keeper {
+                let from = placed::start_up_image(root, base).unwrap_or_default();
+                list.insert(boot::main_uki(&plan.id, base), placed::Placed { sha256: sum.into_inner(), from });
+            }
         }
         for (kernel, dest) in &plan.copies {
             make(dest, &|f| copy(kernel, f))?;
         }
+        // (without it that system's keeper only makes the images once more at its first start)
+        let _ = placed::write(root, &list);
         staged.sound.settle().map_err(written)
     })();
-    let _ = fs::remove_dir_all(sign.0);
     if made.is_err() {
         staged.discard();
     }
@@ -337,10 +330,11 @@ mod tests {
     const MAIN: &str = "/boot/EFI/Linux/labyrinth-linux-cachyos.efi";
     const LTS: &str = "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi";
 
-    /// A system at T's folder NAME with KERNELS.
+    /// A system at T's folder NAME with KERNELS, whose copies are on /boot (`boot::test_earlier_preset`): so /boot gets more files.
     fn system(t: &TempDir, name: &str, kernels: &[(&str, &str)]) -> String {
         let root = t.p(name);
         boot::test_system(&root, "labyrinth", kernels);
+        boot::test_earlier_presets(&root, "labyrinth", kernels);
         put(&root, boot::CMDLINE, LINE.as_bytes());
         root
     }
@@ -473,6 +467,27 @@ mod tests {
         assert!(sh::exists(&at(&root, LTS)), "nobody's any more");
     }
 
+    /// The keeper of the system that starts next finds in its list what was made here for it, and what goes after the switch.
+    #[test]
+    fn the_images_that_the_keeper_makes_are_in_the_next_system_s_list() {
+        let t = TempDir::new();
+        let (root, old) = rolled(&t);
+        boot::test_system(&root, "labyrinth", &[("linux-mine", "7.1.1-1-mine")]);
+        put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", boot::preset_text("linux-cachyos").as_bytes());
+        // (mkinitcpio makes this one again at the next update, and nobody would write that down)
+        preset(&root, "linux-mine", "default_uki=/boot/EFI/Linux/mine.efi");
+        let disk = Fat::new();
+        let staged = made(&disk, &root, &old).unwrap();
+        // before anything is in its place: the power can go now
+        let list = placed::read(&root);
+        assert_eq!(list.keys().collect::<Vec<_>>(), [LTS, MAIN]);
+        assert!(!placed::is_there(&root, MAIN));
+        staged.commit().unwrap();
+        assert!(placed::is_there(&root, MAIN) && !sh::exists(&at(&root, LTS)));
+        assert_eq!(Some(&list[MAIN].from), placed::start_up_image(&root, "linux-cachyos").as_ref());
+        assert!(read(&root, "/boot/EFI/Linux/mine.efi").starts_with(b"MZ"));
+    }
+
     #[test]
     fn the_files_of_the_other_system_s_kernels_and_not_the_ones_just_made() {
         let t = TempDir::new();
@@ -495,13 +510,51 @@ mod tests {
         assert_eq!(goes(), lts);
         fs::remove_file(at(&old, "/etc/os-release")).unwrap();
         assert_eq!(goes(), lts);
+        // the system with that kernel was deleted meanwhile: the list of the one that a power cut left in its place still has the image
+        fs::remove_dir_all(at(&old, "/usr/lib/modules/6.12.9-1-lts")).unwrap();
+        assert_eq!(goes(), Vec::<String>::new());
+        placed::write(&old, &[LTS, "/boot/EFI/Linux/arch-linux.efi"].map(|path| (path.into(), placed::Placed::unknown())).into()).unwrap();
+        assert_eq!(goes(), [LTS]);
+    }
+
+    /// The status asks it: a kill or a power cut came between the systems and their boot files.
+    #[test]
+    fn a_menu_without_an_image_of_a_kernel_that_the_system_has() {
+        let t = TempDir::new();
+        let (root, old) = rolled(&t);
+        fs::remove_dir_all(at(&root, "/boot/EFI")).unwrap();
+        made(&Fat::new(), &root, &old).unwrap().commit().unwrap();
+        assert!(!of_another_system(&root, &root));
+        assert!(of_another_system(&root, &old), "6.18 is in the menu, and it has 6.19 and 6.12");
+        boot::test_system(&old, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
+        assert!(!of_another_system(&root, &old), "one that starts is enough");
+        fs::remove_dir_all(at(&old, "/usr/lib/modules/6.18.1-2-cachyos")).unwrap();
+        // what cannot be told is a no: an image somewhere else, a /boot that is not mounted, one that cannot be read, GRUB
+        let elsewhere = |base: &str| preset(&old, base, "default_uki=/efi/EFI/Linux/x.efi");
+        elsewhere("linux-cachyos");
+        assert!(of_another_system(&root, &old));
+        elsewhere("linux-cachyos-lts");
+        assert!(!of_another_system(&root, &old));
+        preset(&old, "linux-cachyos", "");
+        assert!(of_another_system(&root, &old));
+        put(&root, "/etc/fstab", b"UUID=1 /boot vfat umask=0077 0 2\n");
+        assert!(!of_another_system(&root, &old));
+        fs::remove_file(at(&root, "/etc/fstab")).unwrap();
+        let image = read(&root, MAIN);
+        put(&root, MAIN, &image[..200]);
+        assert!(!of_another_system(&root, &old));
+        put(&root, MAIN, &image);
+        fs::remove_file(at(&root, boot::CMDLINE)).unwrap();
+        assert!(!of_another_system(&root, &old));
     }
 
     #[test]
     fn a_second_kernel_that_could_not_start_has_no_entry_and_stops_nothing() {
         let t = TempDir::new();
         let (root, old) = rolled(&t);
-        boot::test_system(&root, "labyrinth", &[("linux-cachyos-lts", "6.12.10-1-lts")]);
+        let lts = [("linux-cachyos-lts", "6.12.10-1-lts")];
+        boot::test_system(&root, "labyrinth", &lts);
+        boot::test_earlier_presets(&root, "labyrinth", &lts);
         let image = boot::image("linux-cachyos-lts");
         let said = |running: &str| look(&root, running, false).map(|p| p.made()).unwrap_or_else(|e| e);
         let good = "made from its own kernels (linux-cachyos 6.18.1-2-cachyos, linux-cachyos-lts 6.12.10-1-lts) and not signed, \
@@ -583,11 +636,11 @@ mod tests {
         const COPY: &str = "/boot/Vmlinuz-Linux-CachyOS";
         let has = |copy: &str| format!("ALL_kver={copy}\ndefault_uki=/boot/EFI/Linux/labyrinth-linux-cachyos.efi\n");
         for (preset, copy) in [
-            (boot::preset_text("labyrinth", "linux-cachyos"), true),
+            (boot::test_earlier_preset("labyrinth", "linux-cachyos"), true),
             (has("/boot//./vmlinuz-linux-cachyos"), true),
             // (FAT does not tell the case of letters apart)
             (has(COPY), true),
-            (boot::test_later_preset("linux-cachyos"), false),
+            (boot::preset_text("linux-cachyos"), false),
             (has("6.18.1-2-cachyos"), false),
         ] {
             let t = TempDir::new();
@@ -599,7 +652,7 @@ mod tests {
             let uki = Uki::of(&root, "linux-cachyos", &boot::cmdline(&root).unwrap()).unwrap().size().unwrap();
             let kernel = read(&root, "/usr/lib/modules/6.18.1-2-cachyos/vmlinuz");
             let plan = look(&root, "/none", false).unwrap();
-            assert_eq!(plan.need, uki + MORE + if copy { kernel.len() as u64 } else { 0 }, "{preset}");
+            assert_eq!(plan.need, uki + boot::MORE + if copy { kernel.len() as u64 } else { 0 }, "{preset}");
             made(&Fat::new(), &root, &old).unwrap().commit().unwrap();
             // (the one that was there is the other system's)
             assert_eq!(names(&root).iter().any(|name| name.eq_ignore_ascii_case("vmlinuz-linux-cachyos")), copy, "{preset}");
@@ -636,7 +689,7 @@ mod tests {
         for (path, base, version) in [(MAIN, "linux-cachyos", "6.19.0-1-cachyos"), (LTS, "linux-cachyos-lts", "6.12.9-1-lts")] {
             let uki = Uki::of(&old, base, &boot::cmdline(&old).unwrap()).unwrap();
             assert_eq!((uki.matches(&at(&old, path)), boot::pe::signed_file(&at(&old, path))), (true, false), "{path}");
-            assert_eq!(read(&old, &boot::kernel_copy(base)), boot::test_kernel(version));
+            assert_eq!(read(&old, &boot::copy_on_boot(base)), boot::test_kernel(version));
         }
         assert_eq!(names(&old), files(true));
         assert_eq!([disk.torn.take(), disk.unseen.take(), disk.twice.take()].concat(), Vec::<String>::new());
@@ -736,11 +789,26 @@ mod tests {
         assert!(!sh::exists(&at(&root, "/boot/vmlinuz-linux-cachyos-lts")), "the others go");
     }
 
+    /// Its images have the name that it gave itself in its time.
+    #[test]
+    fn the_images_of_a_system_with_another_id_go_too() {
+        let t = TempDir::new();
+        let (root, old) = rolled(&t);
+        put(&old, "/etc/os-release", b"ID=elder\n");
+        fs::remove_dir_all(at(&old, "/etc/mkinitcpio.d")).unwrap(); // (that names the images in so many words)
+        let its = ["linux-cachyos", "linux-cachyos-lts"].map(|base| at(&root, &boot::main_uki("elder", base)));
+        its.iter().for_each(|image| fs::write(image, "uki").unwrap());
+        let gone = gone(&root, &[old], &look(&root, "/none", false).unwrap());
+        assert!(its.iter().all(|image| gone.contains(image)), "{gone:?}");
+        assert!(!gone.contains(&at(&root, LTS)), "not that system's: {gone:?}");
+    }
+
     #[test]
     fn what_an_earlier_run_cut_short_left_is_removed_first_and_takes_no_room() {
         let t = TempDir::new();
         let (root, old) = rolled(&t);
         preset(&root, "linux-cachyos", "default_uki=/boot/EFI/Linux/Mine.EFI");
+        preset(&old, "linux-cachyos", "default_uki=/boot/EFI/Linux/The-other-one-s.efi");
         // another system's and another program's stay, and what may be somebody's
         let theirs = [
             "/boot/EFI/Linux/.arch-linux.efi.0123abcd",
@@ -756,6 +824,7 @@ mod tests {
             "EFI/Linux/.labyrinth-linux-cachyos.efi.0123abcd",
             "EFI/Linux/.labyrinth-linux-zen.efi.89abcdef",
             "EFI/Linux/.mine.efi.01234567",
+            "EFI/Linux/.the-other-one-s.efi.76543210",
             ".vmlinuz-linux-cachyos.fedcba98",
         ] {
             put(&root, &format!("/boot/{f}"), &[0; 1_100_000]);

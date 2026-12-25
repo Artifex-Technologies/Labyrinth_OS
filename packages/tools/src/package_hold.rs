@@ -48,7 +48,7 @@
 //! the system around it (arch-chroot) systemctl does nothing, and what it says of that is not shown. The hold does not cover
 //! the update that installs this package: pacman reads its hooks before.
 
-use crate::boot::{self, at};
+use crate::boot::{self, at, placed};
 use crate::sh;
 use crate::unfinished::{self, Open, Unfinished};
 use crate::update_end::{self, End, Offer};
@@ -516,14 +516,31 @@ fn start() -> i32 {
         return 0;
     }
     first_components::let_go_of(crate::rollback::PACMAN_LOCK);
-    // (what a pacman changes that runs already is looked at when it ends)
-    if !sh::exists(crate::rollback::PACMAN_LOCK) {
-        let left = settle("");
-        // What is spare was said after the update that did not finish it.
-        let end = if left.is_empty() { End::Repaired } else { End::Cut };
-        update_end::look("", end, &left, Some(update_end::PROBLEM));
-    }
+    at_start("", update_end::PROBLEM, sh::exists(crate::rollback::PACMAN_LOCK));
     0
+}
+
+/// The look at the start of the system at ROOT, with the note at PATH, unless pacman is BUSY already: what that changes is looked at when
+/// it ends. `labyrinth-boot-keeper check` comes right before this and has read the images on /boot, which is not done twice.
+fn at_start(root: &str, path: &str, busy: bool) {
+    let checked = placed::take_checked(root);
+    if busy {
+        return;
+    }
+    let open = Unfinished::read(root).open;
+    let left = settle(root);
+    let (end, targets) = match open {
+        _ if !left.is_empty() => (End::Cut, left),
+        // None of its packages had changed, but mkinitcpio's hook before it can have taken a start-up image away.
+        Some(open) => (End::Unbegun, open.packages.into_iter().map(|p| p.0).collect()),
+        // What is spare was said after the update that did not finish it.
+        None => (End::Repaired, left),
+    };
+    let there = |uki: &str| match &checked {
+        Some(bad) => !bad.iter().any(|b| b == uki),
+        None => placed::is_there(root, uki),
+    };
+    update_end::look_with(root, end, &targets, Some(path), &there);
 }
 
 /// `end` by hand, or `repair`: what is wrong with this system, or its REPAIR. The exit code is 0 when it can be restarted.
@@ -753,6 +770,7 @@ pub fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use crate::testutil::{script, TempDir};
+    use crate::update_end::tests::{with_unified_images, written_down};
     use serde_json::Value;
     use std::sync::{mpsc, Mutex};
 
@@ -1189,6 +1207,96 @@ mod tests {
         }
     }
 
+    /// (A byte more at its end: only who reads all of it knows.)
+    #[test]
+    fn a_start_reads_no_image_that_the_check_has_read() {
+        let d = with_unified_images();
+        written_down(&d);
+        fs::create_dir_all(d.p("run")).unwrap();
+        let (root, note, uki) = (d.p(""), d.p("problem.json"), boot::main_uki("labyrinth", "linux-one"));
+        let is_told = |busy| {
+            at_start(&root, &note, busy);
+            sh::exists(&note)
+        };
+        let leave = |bad: &[String]| placed::checked(&root, bad).unwrap();
+        assert!(!is_told(false));
+        sh::append(&boot::at(&root, &uki), b"x").unwrap();
+        leave(&[]);
+        assert!(!is_told(false), "it goes by what the check has left");
+        assert!(is_told(false), "and by that only once");
+        fs::write(&note, "").unwrap();
+        leave(&[]);
+        assert!(!is_told(false));
+        // one that it could not make again; and another kernel's
+        leave(&[boot::main_uki("labyrinth", "linux-three")]);
+        assert!(!is_told(false));
+        leave(&[boot::main_uki("labyrinth", "linux-three"), uki.clone()]);
+        assert!(is_told(false));
+        // while pacman works there is no look, and none comes later that could go by this
+        fs::remove_file(&note).unwrap();
+        leave(&[uki]);
+        assert!(!is_told(true) && placed::take_checked(&root).is_none());
+        assert!(is_told(false));
+    }
+
+    /// mkinitcpio's hook deletes the start-up images of all kernels that an update has, before it changes the first package. That of the
+    /// second kernel is no reason against a restart, and nobody else would say why the next image of it cannot be made.
+    #[test]
+    fn a_start_up_image_that_went_before_the_first_change_is_told_once() {
+        let d = with_unified_images();
+        written_down(&d);
+        fs::create_dir_all(d.p("boot/loader")).unwrap();
+        fs::write(d.p("boot/loader/loader.conf"), "default labyrinth-linux-one.efi\n").unwrap();
+        let (root, note, image) = (d.p(""), d.p("problem.json"), boot::image("linux-two"));
+        fs::remove_file(boot::at(&root, &image)).unwrap();
+        at_start(&root, &note, false);
+        assert!(!sh::exists(&note), "no update was under way");
+        open(&root, &["linux-one", "linux-two"].map(String::from));
+        at_start(&root, &note, false);
+        let (title, text) = update_end::words(&note).unwrap();
+        assert_eq!(title, "Some start-up files are not finished");
+        assert!(text.contains(&image) && update_end::may_restart(&note), "{text}");
+        at_start(&root, &note, false);
+        assert!(!sh::exists(&note));
+        // one that has nothing to do with it, also where the update before that one could not make the file
+        open(&root, &["linux-one".into()]);
+        at_start(&root, &note, false);
+        assert!(!sh::exists(&note));
+        let said = [
+            "[ALPM] transaction started",
+            "[ALPM] running '90-mkinitcpio-install.hook'...",
+            "[ALPM-SCRIPTLET] ==> Building image from preset: /etc/mkinitcpio.d/linux-two.preset: 'default'",
+            &format!("[ALPM-SCRIPTLET] ==> Creating zstd-compressed initcpio image: '{image}'"),
+            "[ALPM-SCRIPTLET] ==> ERROR: Initcpio image generation FAILED: 'zstd' reported an error",
+            "[ALPM] running 'zz-sbctl.hook'...",
+        ];
+        let earlier = said.map(|l| format!("[2026-12-20T10:00:00-0700] {l}\n")).concat();
+        fs::create_dir_all(d.p("var/log")).unwrap();
+        fs::write(d.p("var/log/pacman.log"), &earlier).unwrap();
+        assert!(update_end::look(&root, End::Whole, &[], Some(&note)) && sh::exists(&note), "that one says so");
+        at_start(&root, &note, false);
+        assert!(!sh::exists(&note), "once");
+        open(&root, &["linux-one".into()]);
+        at_start(&root, &note, false);
+        assert!(!sh::exists(&note));
+    }
+
+    /// The power went while pacman was at work: the start says so, and what it had to do is not done by that.
+    #[test]
+    fn a_start_after_a_cut_says_that_the_update_was_cut_short() {
+        let d = with_unified_images();
+        written_down(&d);
+        let (root, note) = (d.p(""), d.p("problem.json"));
+        open(&root, &["bash".into()]);
+        fs::create_dir_all(d.p("var/log")).unwrap();
+        fs::write(d.p("var/log/pacman.log"), "[2026-12-20T10:00:00-0700] [ALPM] transaction started\n").unwrap();
+        for _ in 0..2 {
+            at_start(&root, &note, false);
+            assert_eq!(update_end::words(&note).unwrap().0, "An update was cut short");
+            assert_eq!(Unfinished::read(&root).left, ["bash".to_string()].into());
+        }
+    }
+
     #[test]
     fn a_look_that_takes_long_leaves_the_next_pacman_what_it_wrote() {
         let d = TempDir::new();
@@ -1220,7 +1328,7 @@ mod tests {
         // and labyrinth-tools has the disk write both at once: a power cut in the same update would leave them empty
         let install = repo("packages/pkgbuilds/labyrinth-tools/labyrinth-tools.install");
         let flushed = install.split_once("post_install() {\n").unwrap().1.trim_start();
-        assert!(flushed.starts_with("sync -d usr/bin/labyrinth-package-hold "), "{flushed}");
+        assert!(flushed.starts_with("sync -d usr/bin/labyrinth-{package-hold,kernel-modules} "), "{flushed}");
     }
 
     #[test]

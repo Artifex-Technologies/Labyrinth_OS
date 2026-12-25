@@ -84,12 +84,14 @@ out=$(LABYRINTH_ROOT=$r run 2>&1); rc=$?
 check "exit 0 with three kernels" "[ $rc -eq 0 ]"
 for k in linux-cachyos linux-cachyos-bore linux-cachyos-lts; do
   p=$r/etc/mkinitcpio.d/$k.preset
-  check "$k kernel copied to /boot"      "[ \"\$(cat $r/boot/vmlinuz-$k)\" = kernel-$k ]"
-  # its unified kernel image where systemd-boot's menu finds it, the start-up image inside the root subvolume, mkinitcpio's
-  # own builder with labyrinth-boot-stub's stub, and the kernel's copy in /boot as pacman's script keeps it
-  check "$k preset makes its unified kernel image" \
-    "grep -qx 'default_uki=\"/boot/EFI/Linux/labyrinth-$k.efi\"' $p && grep -qx 'default_image=\"/var/lib/labyrinth/boot/initramfs-$k.img\"' $p && grep -qx 'default_options=\"--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub\"' $p && grep -qx 'ALL_kver=\"/boot/vmlinuz-$k\"' $p && grep -qx \"PRESETS=('default')\" $p"
+  check "$k kernel copied to where its preset reads it" "[ \"\$(cat $r/var/lib/labyrinth/boot/vmlinuz-$k)\" = kernel-$k ]"
+  # both inside the root subvolume; its unified kernel image, which systemd-boot's menu finds, labyrinth-boot-keeper makes
+  check "$k preset makes its start-up image and nothing in /boot" \
+    "grep -qx 'default_image=\"/var/lib/labyrinth/boot/initramfs-$k.img\"' $p && grep -qx 'ALL_kver=\"/var/lib/labyrinth/boot/vmlinuz-$k\"' $p && grep -qx \"PRESETS=('default')\" $p && [ \"\$(grep -vc '^#\|^$' $p)\" = 3 ]"
 done
+s=$r/etc/initcpio/post/sbctl
+check "mkinitcpio gives each start-up image to labyrinth-boot-keeper, not to sbctl" "[ -x $s ] && [ ! -L $s ] && grep -qx 'exec /usr/bin/labyrinth-boot-keeper image \"\$@\"' $s"
+check "nothing is written to /boot" "[ -z \"\$(find $r/boot -type f 2>/dev/null)\" ]"
 # mkinitcpio refuses an image whose folder is missing: the folder is made first, root's alone (the owner is the one running
 # the clean-up, root on a real install)
 check "the start-up images' folder is made, 0700"  "[ -d $r/var/lib/labyrinth/boot ] && [ \"\$(stat -c '%u %a' $r/var/lib/labyrinth/boot)\" = \"\$(id -u) 700\" ]"
@@ -122,14 +124,14 @@ check "warns when LTS fallback missing" "grep -q 'no fallback kernel' <<<\"\$out
 rm -rf "$r"
 
 # Two versions of one kernel's package (Arch's kernel-modules-hook copies an updated kernel's folder back): the installed one
-# goes to /boot, though the other comes last by name.
+# is copied, though the other comes last by name.
 r=$(mkroot "linux-cachyos"); new=6.100-linux-cachyos
 mkdir -p "$r/usr/lib/modules/$new" "$r/var/lib/pacman/local/linux-cachyos-6.100"
 printf 'linux-cachyos\n' >"$r/usr/lib/modules/$new/pkgbase"
 printf 'kernel-installed' >"$r/usr/lib/modules/$new/vmlinuz"
 printf '%%FILES%%\nusr/lib/modules/%s/vmlinuz\n\n' "$new" >"$r/var/lib/pacman/local/linux-cachyos-6.100/files"
 LABYRINTH_ROOT=$r run >/dev/null 2>&1; rc=$?
-check "of two versions of a kernel the installed one goes to /boot" "[ $rc -eq 0 ] && [ \"\$(cat $r/boot/vmlinuz-linux-cachyos)\" = kernel-installed ]"
+check "of two versions of a kernel the installed one is copied" "[ $rc -eq 0 ] && [ \"\$(cat $r/var/lib/labyrinth/boot/vmlinuz-linux-cachyos)\" = kernel-installed ]"
 rm -rf "$r"
 
 # No kernel: must fail.
