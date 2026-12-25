@@ -87,9 +87,6 @@ A swap file that is there is taken as it is: when you made it anew by hand, for 
 again, since the new one lies elsewhere on the disk. A system that hibernates into the swap partition picked in the installer
 gets the swap file in its place; restart it before you hibernate it again.
 
-An older version from before this may not notice that the system is hibernated, and using it then could damage your files. So
-shut the system down, do not hibernate it, before you start one from the boot menu.
-
 It stops, and says why, where hibernation cannot work or something is in the way:
 
 - **There is a `/swap` without a swap file that can be used.** Delete it first: `sudo swapoff /swap/swapfile` (it may say that

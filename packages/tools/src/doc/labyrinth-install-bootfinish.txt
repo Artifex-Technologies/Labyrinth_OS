@@ -10,5 +10,4 @@ labyrinth-install-bootfinish: the installer's last step, inside the installed sy
 
 The second is for systems that start through systemd-boot. It takes a swap file that is there as it is and changes nothing on one
 that hibernates into it already; run it again when that file was made anew. A system that hibernates into the swap partition
-picked in the installer gets the swap file in its place, and must be restarted before it hibernates again. Until an older version
-from before it is gone from the boot menu, shut the system down, do not hibernate it, before you start one. Run as root.
+picked in the installer gets the swap file in its place, and must be restarted before it hibernates again. Run as root.

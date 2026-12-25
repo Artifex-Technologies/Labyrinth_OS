@@ -7,7 +7,8 @@ menu's older versions.
                                  until the new one is whole and on the disk
   labyrinth-boot-keeper check    compare these images with what was put there last, and make again what is not so; the
                                  same with the memory tester; and keep the keys for Secure Boot out of the snapshots, and
-                                 out of a system that a rollback has set aside (labyrinth-boot-check.service, at each start)
+                                 out of a system that a rollback has set aside (labyrinth-boot-check.service, at each start);
+                                 and sync, when hide's entries are still out of the menu
   labyrinth-boot-keeper removed  the images of kernels that are not installed any more go (a pacman hook)
   labyrinth-boot-keeper loader   whether the systemd-boot that the system has may be put on the EFI partition: exit code 0
                                  when it is whole and, with keys, signed with them. A copy that is not is signed again
@@ -17,6 +18,9 @@ menu's older versions.
                                  from before an update (the fresh-install snapshot fills in), but not for a kernel whose
                                  start-up image could not start; entries no longer wanted go, and the older one of the two
                                  when /boot has too little room for the next update
+  labyrinth-boot-keeper hide     before the system hibernates (labyrinth-boot-menu-hide.service): those entries out of the menu,
+                                 because an older version must not run meanwhile; their images stay
+  labyrinth-boot-keeper show     after it: the entries in the menu again, and the sync that was asked for meanwhile
   labyrinth-boot-keeper preset   mkinitcpio's preset for each installed kernel that has none, with all that it needs (a pacman
                                  hook, and the package's scriptlet); one that mkinitcpio saved as <kernel>.preset.pacsave (a
                                  version change, or the kernel removed and installed again) is put back first
@@ -59,4 +63,4 @@ as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its who
 system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
 
 On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
-menu, image, check, removed, loader, programs, sync and preset change nothing. Run as root.
+menu, image, check, removed, loader, programs, sync, hide, show and preset change nothing. Run as root.

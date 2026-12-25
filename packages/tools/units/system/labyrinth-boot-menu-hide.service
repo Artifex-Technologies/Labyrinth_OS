@@ -1,0 +1,29 @@
+[Unit]
+Description=Labyrinth: no older version in the boot menu while the system is hibernated
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# An older version mounts /home and the other folders outside the snapshots, and a hibernated system that comes back after that
+# damages its file system. So the older versions leave the menu before the memory is written, and are back once systemd-sleep has
+# ended: the system came back, or it could not hibernate, and nothing needs this unit any more. When the system was started
+# without taking the memory up again, labyrinth-boot-check.service has them brought back.
+# The package links this into the sleep services' .wants, not their .requires, and it has a time limit and starts nothing else
+# (so no RequiresMountsFor=, which would wait for a disk that is gone): whatever becomes of it, the computer hibernates.
+# Only on a system that starts through systemd-boot, and never in an older version
+ConditionPathExists=/etc/kernel/cmdline
+ConditionKernelCommandLine=!systemd.volatile=overlay
+ConditionPathIsMountPoint=/boot
+Before=systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/labyrinth-boot-keeper hide
+# after a start that failed or took too long too
+ExecStopPost=/usr/bin/labyrinth-boot-keeper show
+# it waits for a program that is writing an image to /boot just now
+TimeoutStartSec=30
+TimeoutStopSec=15
+# it renames files on /boot, nothing of the users'
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -46,6 +46,8 @@
 //! collection out of the running system into the one that starts next and runs the keeper in that one, and the path unit
 //! starts the running system's keeper too.
 //!
+//! `hide` takes the older versions out of the menu before the system hibernates, and `show` brings them back (boot_keeper/hidden.rs).
+//!
 //! `preset` writes the preset (boot::uki_preset) for each installed kernel that has none: a pacman hook runs it after a
 //! kernel is installed and before mkinitcpio's own hook, which would otherwise write mkinitcpio's stock preset, whose start-up
 //! image no main image is made of. With it come the kernel's copy on the root and the script by which mkinitcpio gives each
@@ -55,13 +57,14 @@
 //! version wrote becomes the present one; the package's scriptlet runs this for that reason too. One that somebody changed stays.
 //! `leave` runs before the package goes: the presets become ones with which mkinitcpio makes both images itself.
 //!
-//! `guard` runs (from labyrinth-boot-guard.service) at the start of a session from a snapshot entry, before the local file
+//! `guard` is there for an older version that starts although the system is hibernated, because `hide` could not do its
+//! work. It runs (from labyrinth-boot-guard.service) at the start of a session from a snapshot entry, before the local file
 //! systems are mounted: the session mounts /home, /var/log and /var/cache read-write, on the same file system as the system
-//! it is older than. When that system was hibernated, the next normal start would take up a memory image over file systems that
-//! changed after it was written. So the guard restarts the computer instead, without writing anything itself (the start-up
-//! image has mounted the file system before it, read-only, which replays btrfs' log: that write the guard does not prevent);
-//! the hibernated system then comes back from the menu's default, and an older version can be started after it was shut down
-//! normally.
+//! it is older than. When that system was hibernated, the next normal start would take up a memory image over file systems
+//! that changed after it was written. So the guard restarts the computer instead, without writing anything itself (the
+//! start-up image has mounted the file system before it, read-only, which replays btrfs' log: that write the guard does not
+//! prevent); the hibernated system then comes back from the menu's default, and an older version can be started after it
+//! was shut down normally.
 //!
 //! Two things tell the guard. systemd's note in the firmware names the place it hibernated to (`hibernation::noted`): an image
 //! there, or a place that cannot be read, restarts the computer. Neither goes on for ever: the normal start removes the note
@@ -89,18 +92,19 @@
 //! write the running system's kernel and start-up images over those of the system that starts next. The mark is written on
 //! systemd-boot only.
 //!
-//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
-//! snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work; labyrinth-boot-generator
-//! (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services from failing for that and for
-//! the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does so whenever it
-//! could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when bootctl must not copy
-//! the systemd-boot that the system has. `check`, `programs` and `removed` exit 1 when something of theirs is not as it should
-//! be afterwards. `sync` exits 1 when it could not begin its work, on a damaged /boot for one, so that the rescue and a
-//! rollback can say that the older versions are missing (the units take that for a normal end); when only one version could not
-//! be made, it says why and exits 0. `guard` exits 0 also when it could not do its work; only when a hibernated system could
-//! not be started again does it never return, so that the older version does not go on. `preset` exits 1 when a preset could
-//! not be put back or written, which pacman shows.
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from
+//! a snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work;
+//! labyrinth-boot-generator (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services
+//! from failing for that and for the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does
+//! so whenever it could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when
+//! bootctl must not copy the systemd-boot that the system has. `check`, `programs` and `removed` exit 1 when something of
+//! theirs is not as it should be afterwards. `sync` exits 1 when it could not begin its work, on a damaged /boot for one,
+//! so that the rescue and a rollback can say that the older versions are missing (the units take that for a normal end);
+//! when only one version could not be made, it says why and exits 0. `hide`, `show` and `guard` exit 0 also when they could
+//! not do their work; only when a hibernated system could not be started again does `guard` never return, so that the
+//! older version does not go on. `preset` exits 1 when a preset could not be put back or written, which pacman shows.
 
+mod hidden;
 mod images;
 pub mod programs;
 
@@ -112,6 +116,7 @@ use crate::package_hold;
 use crate::rollback::{local_time, xml, PENDING};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
+use hidden::shown;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
@@ -273,6 +278,23 @@ fn is_entry(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".conf")
 }
 
+/// The text of the file PATH when it is an entry of the keeper's with this NAME, of the system ID: another system on the computer may keep
+/// its own on the same partition. (One without content is of a run that was cut short.)
+fn ours(id: &str, name: &str, path: &str) -> Option<String> {
+    let text = fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let key = format!("{id}-snapshot-");
+    let own = !sh::non_empty(path) || entry_values(&text, "sort-key").any(|k| k.starts_with(&key));
+    (name.starts_with("snapshot-") && own).then_some(text)
+}
+
+/// The names in the folder DIR, in order.
+fn names(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> =
+        fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    out.sort();
+    out
+}
+
 /// The files an entry names on its partition (`path`), by every key that names one: those of systemd-boot, and `devicetree-overlay`
 /// with its list, which only the Boot Loader Specification has.
 fn named_files(text: &str) -> Vec<String> {
@@ -406,29 +428,25 @@ impl Keeper<'_> {
         let snaps = self.settled();
         let want = self.wanted(&snaps);
         let entries = self.p(ENTRIES);
-        let ours = format!("{id}-snapshot-");
         // the entries: ours that are not wanted, or whose image is not the snapshot's now, go
         let mut alone = true;
         let mut have: HashSet<(u64, String)> = HashSet::new();
-        let mut names: Vec<String> =
-            fs::read_dir(&entries).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        names.sort();
-        for name in names {
+        for name in names(&entries) {
             let path = format!("{entries}/{name}");
             if name.starts_with(".snapshot-") {
                 // a hidden file of ours that a run left which was cut short
                 let _ = sound.remove(&path, &images);
                 continue;
             }
-            if !is_entry(&name) {
+            if !is_entry(shown(&name)) {
                 continue;
             }
-            let text = fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            // (one without content is of a run that was cut short)
-            let mine =
-                name.starts_with("snapshot-") && (!sh::non_empty(&path) || entry_values(&text, "sort-key").any(|k| k.starts_with(&ours)));
-            if !mine {
+            let Some(text) = ours(id, &name, &path) else {
                 alone &= sh::base(MEMTEST_ENTRY) == name;
+                continue;
+            };
+            // (one that could not come back into the menu: the next run tries again)
+            if shown(&name) != name {
                 continue;
             }
             let fits = want.iter().find(|w| {
@@ -479,6 +497,10 @@ impl Keeper<'_> {
         self.room(sound, id, &want, &mut have);
         // what is missing, the newest snapshot first
         for w in want.iter().filter(|w| !have.contains(&(w.n, w.base.clone()))) {
+            // (`hide` waits for the end of this run)
+            if self.put_off() {
+                return;
+            }
             self.add(sound, id, w);
         }
     }
@@ -539,14 +561,14 @@ impl Keeper<'_> {
         }
     }
 
-    /// The files that the entries on /boot name, in small letters.
+    /// The files that the entries on /boot name, in small letters; also those out of the menu, which come back into it.
     fn named(&self) -> io::Result<HashSet<String>> {
         let mut named = HashSet::new();
         for (name, _) in
             self.disk.names(&self.p(ENTRIES)).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(vec![]) } else { Err(e) })?
         {
             let path = self.p(&format!("{ENTRIES}/{name}"));
-            if is_entry(&name) && !sh::is_dir(&path) {
+            if is_entry(shown(&name)) && !sh::is_dir(&path) {
                 named.extend(named_files(&String::from_utf8_lossy(&fs::read(path)?)));
             }
         }
@@ -735,6 +757,12 @@ impl Keeper<'_> {
         // one keeper at a time (the service, which snapper's plugin and the path unit start, and the finishing step or a
         // rollback may start one each)
         let _locked = boot::lock(&self.root, &mut || {}, &|| false)?;
+        if self.put_off() {
+            self.say("the system hibernates: the boot menu follows the snapshots once it is back".into());
+            return Ok(());
+        }
+        // (left by a hibernation whose system was not taken up again)
+        self.bring_back(&id);
         // a rollback (or its undo) moves the collection out of the running system into the one that starts next, and runs the
         // keeper in that one; the path unit then starts this one too, which must not take the entries for gone. A system
         // without snapper's configuration has none either.
@@ -1208,6 +1236,14 @@ fn with_keeper(work: Work) -> i32 {
     })
 }
 
+/// `show`, and the `sync` that was put off while the system hibernated.
+fn show_again(k: &mut Keeper) -> i32 {
+    if k.show() {
+        sh::run(&START, Io::Inherit, Io::Inherit);
+    }
+    0
+}
+
 /// `image` with mkinitcpio's ARGS for its post hooks (the kernel, the start-up image, and the unified image when it made one) and what it
 /// has in the environment.
 fn image(args: &[String]) -> i32 {
@@ -1270,6 +1306,8 @@ fn hold() -> i32 {
 pub const PLUGIN: &str = "/usr/lib/snapper/plugins/50-labyrinth-boot-keeper";
 /// The service that runs `sync`
 pub const SERVICE: &str = "labyrinth-boot-keeper.service";
+/// systemd asked to start it, without waiting for it
+const START: [&str; 5] = ["systemctl", "start", "--no-block", "--no-ask-password", SERVICE];
 /// snapper's actions after which the menu may have to change, each run once the change is on the disk: a snapshot made, its
 /// description changed (an entry's title), a snapshot deleted. The deprecated names without `-post` run at the same moments
 /// and are left to these.
@@ -1280,9 +1318,7 @@ const PLUGIN_ACTIONS: [&str; 3] = ["create-snapshot-post", "modify-snapshot-post
 /// of the root's btrfs was made, changed or deleted; nothing for any other action or configuration.
 pub fn plugin_command(args: &[String]) -> Option<[&'static str; 5]> {
     match args {
-        [action, subvolume, fs, ..] if PLUGIN_ACTIONS.contains(&action.as_str()) && subvolume == "/" && fs == "btrfs" => {
-            Some(["systemctl", "start", "--no-block", "--no-ask-password", SERVICE])
-        }
+        [action, subvolume, fs, ..] if PLUGIN_ACTIONS.contains(&action.as_str()) && subvolume == "/" && fs == "btrfs" => Some(START),
         _ => None,
     }
 }
@@ -1318,6 +1354,11 @@ pub fn main(args: &[String]) -> i32 {
     }
     match args.get(1..).unwrap_or_default() {
         [c] if c == "sync" => with_keeper(&|k| i32::from(!k.sync())),
+        [c] if c == "hide" => with_keeper(&|k| {
+            k.hide();
+            0
+        }),
+        [c] if c == "show" => with_keeper(&show_again),
         [c, made @ ..] if c == "image" && (2..=3).contains(&made.len()) => image(made),
         [c] if c == "check" => check(),
         [c] if c == "removed" => with_keeper(&|k| k.removed()),

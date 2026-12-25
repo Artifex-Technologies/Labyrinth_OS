@@ -537,8 +537,7 @@ fn later(root: &str, pending: &str, make: SwapFile, run: Run) -> i32 {
             return 1;
         }
         if can {
-            say("the system can hibernate from the next start on. An older version from before now may not notice that the system is \
-                 hibernated, so shut the system down, do not hibernate it, before you start one from the boot menu");
+            say("the system can hibernate from the next start on");
         }
     }
     i32::from(!can)
