@@ -8,7 +8,8 @@
 //! the guide docs/RESCUE.md.
 //!
 //! Before anything else, a hibernated system's image is looked for (hibernation.rs, LAB-146): while one waits, no step runs; the
-//! session says what to do and offers to discard it. When that cannot be checked, it says why and asks before it goes on.
+//! session says what to do and offers to discard it. When that cannot be checked, it says why and asks before it goes on. Then the copy of
+//! a boot partition whose repair was cut short (rescue/anew.rs, LAB-214).
 //!
 //! The snapshots and the rollback are labyrinth-rollback's own code (rollback.rs, called in this process with `--device`): its
 //! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes.
@@ -47,7 +48,7 @@
 //! repair the system is looked at as after an update (`update_end::misses`): what it still misses is said, and not that it is
 //! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
-use crate::boot::{self, fat, Loader};
+use crate::boot::{self, anew::World, fat, Loader};
 use crate::boot_keeper::programs;
 use crate::hibernation::{self, Found, Looked};
 use crate::sbctl::{self, keys};
@@ -56,6 +57,9 @@ use crate::update_end::{self, in_words};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
+use std::rc::Rc;
+
+mod anew;
 
 pub const DOC: &str = include_str!("doc/labyrinth-rescue.txt");
 /// GRUB's folder on the EFI partition, and the label of the firmware's boot entry, GRUB's or systemd-boot's: the installer's
@@ -525,6 +529,10 @@ pub trait Sys {
     fn misses(&self, root: &str) -> Vec<String>;
     /// whether something has DEVICE to itself (`fat::in_use`)
     fn in_use(&self, device: &str) -> bool;
+    /// the file check of DEVICE, which changes nothing (`fat::check`)
+    fn check(&self, device: &str, how: &str) -> (i32, String);
+    /// the disks, for `boot::anew`
+    fn world(&self) -> Rc<dyn World>;
     /// a file copied whole (its folder made when missing)
     fn copy(&mut self, from: &str, to: &str) -> Result<(), String>;
     /// a file's date is now
@@ -719,6 +727,7 @@ impl Session<'_> {
         }
         let dev = self.unlock(&t)?;
         self.awake(&dev)?;
+        self.unfinished(&t, &dev)?;
         self.say(&format!("Looking at {dev} (read-only): Labyrinth's layout and its snapshots."));
         let snapshots = self.rollback(&dev, &["list"])? == 0;
         if !snapshots {
@@ -854,9 +863,10 @@ impl Session<'_> {
         Ok(ok)
     }
 
-    /// One of the system's file systems from its /etc/fstab, mounted inside it when it is on the same disk.
-    fn place(&mut self, t: &Target, e: &Entry) -> Res<bool> {
-        let d = match resolve(&self.devs, &e.spec) {
+    /// One of the system's file systems from its /etc/fstab, mounted inside it when it is on the same disk. REPAIR: a boot partition whose
+    /// damage the file check cannot repair is made anew, after a yes, and without it is not mounted.
+    fn place(&mut self, t: &Target, e: &Entry, repair: bool) -> Res<bool> {
+        let mut d = match resolve(&self.devs, &e.spec) {
             Some(d) => d.clone(),
             None => {
                 self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec));
@@ -870,15 +880,34 @@ impl Session<'_> {
         // the system may not have started since the power went, and only a start makes the file check (a person's own FAT partition is
         // left as it is: nobody asked for a repair of that)
         let boot = matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi");
-        if boot && d.fstype == "vfat" && !self.sys.in_use(&d.name) {
+        if boot && d.fstype == "vfat" && self.sys.in_use(&d.name) {
+            if repair && self.damage(&d.name).is_some() {
+                self.say(&format!(
+                    "{} ({}) is damaged and in use by the system that runs. Start the computer from the Labyrinth USB",
+                    e.dir, d.name
+                ));
+                self.say("stick for this repair.");
+                return Ok(false);
+            }
+        } else if boot && d.fstype == "vfat" {
             let sys = &mut *self.sys;
             let sound = fat::repair(&d.name, &mut |argv| {
                 sys.say(&format!("  running: {}", argv.join(" ")));
                 sys.run_alone(argv)
             });
             self.check()?;
-            if !sound {
-                self.say(&format!("  the file check did not end well: files on {} may still be damaged", d.name));
+            if let Some(damage) = if sound { None } else { self.damage(&d.name) } {
+                if repair {
+                    match self.make_anew(t, e, &d, &damage)? {
+                        Some(new) => d = new,
+                        None => return Ok(false),
+                    }
+                } else {
+                    self.say(&format!(
+                        "  {} has damage that the file check cannot repair ({}): the boot loader's repair can",
+                        e.dir, damage.why
+                    ));
+                }
             }
         }
         let mut a = v(&["mount"]);
@@ -941,7 +970,7 @@ impl Session<'_> {
         }
         boot.sort_by_key(|e| depth(&e.dir));
         for e in &boot {
-            if !self.place(t, e)? {
+            if !self.place(t, e, true)? {
                 self.say(&format!("{name} is not repaired."));
                 return Ok(None);
             }
@@ -1252,7 +1281,7 @@ impl Session<'_> {
         rest.sort_by_key(|e| depth(&e.dir));
         for e in &rest {
             // one that cannot be mounted is said; the shell opens anyway
-            self.place(t, e)?;
+            self.place(t, e, false)?;
         }
         self.say("A shell inside the installed system, as its root. Type exit to come back to the rescue.");
         let a = v(&["arch-chroot", ROOT]);
@@ -1274,6 +1303,10 @@ impl Session<'_> {
         }
         self.say("Look for a hibernated system's image in its swap (read-only); while there is one, no step below runs until it is");
         self.say("discarded, after a yes of its own.");
+        self.say(
+            "Look for the copy of a boot partition whose repair was cut short (read-only); while there is one, no step below runs until",
+        );
+        self.say("its files are back, after a yes of its own.");
         self.say("Look at it (read-only): Labyrinth's layout and its snapshots:");
         self.show(&rollback_args(&dev, &["list"]));
         self.say("Repair the boot loader:");
@@ -1287,6 +1320,8 @@ impl Session<'_> {
                 Some(e) => {
                     self.show(&v(&["fsck.fat", "-a", &e.name]));
                     self.say("    (three times at most, while it finds something; and a boot partition beside it)");
+                    self.say("    (when damage is left that it cannot repair, after a yes of its own: the files copied to the system's own disk,");
+                    self.say("    the file system made new with mkfs.fat, and the files put back)");
                     self.say("  On systemd-boot:");
                     self.show(&v(&["mount", &e.name, &format!("{ROOT}/boot")]));
                     self.say("    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)");
@@ -1501,6 +1536,19 @@ impl Sys for Real {
         fat::in_use(device)
     }
 
+    fn check(&self, device: &str, how: &str) -> (i32, String) {
+        fat::check(device, how)
+    }
+
+    fn world(&self) -> Rc<dyn World> {
+        let find = |partuuid: &str| {
+            let (_, out) = sh::capture(&v(&LSBLK), Io::Inherit);
+            let all = devices(&String::from_utf8_lossy(&out)).into_iter();
+            all.filter(|d| d.partuuid.eq_ignore_ascii_case(partuuid)).map(|d| d.name).collect()
+        };
+        Rc::new(boot::anew::Here { find })
+    }
+
     fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
         let data = fs::read(from).map_err(|e| format!("{from}: {e}"))?;
         self.write(to, &data)
@@ -1550,7 +1598,10 @@ pub fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boot::anew::tests::Sim;
     use std::collections::VecDeque;
+
+    mod anew;
 
     const ESP: &str = r#"{"name":"/dev/vda1","type":"part","fstype":"vfat","parttype":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"ABCD-1234","partuuid":"0a0b0c0d-01","label":null,"size":"1G"}"#;
     const MEDIUM: &str = r#"{"name":"/dev/sr0","type":"rom","fstype":"iso9660","parttype":null,"uuid":"2026-12-01-00-00-00-00","partuuid":null,"label":"LABYRINTH_202612","size":"3.9G"},
@@ -1626,6 +1677,14 @@ mod tests {
         program: Option<&'static str>,
         /// devices that are mounted already
         mounted: Vec<String>,
+        /// the EFI partition has a fault that the file check cannot repair, and this is what it looked at then
+        fault: Option<&'static str>,
+        /// what it says then, when that is something else, and how it ends
+        finds: Option<(i32, &'static str)>,
+        /// something takes the EFI partition while its files are copied
+        taken: bool,
+        /// the EFI partition's files, and the top of the btrfs
+        world: Rc<Sim>,
         /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
         log: Vec<String>,
         out: Vec<String>,
@@ -1789,7 +1848,18 @@ mod tests {
         }
 
         fn in_use(&self, device: &str) -> bool {
-            self.mounted.iter().any(|d| d == device)
+            self.mounted.iter().any(|d| d == device) || self.taken && !self.world.tree(boot::anew::tests::TOP).is_empty()
+        }
+
+        fn check(&self, device: &str, how: &str) -> (i32, String) {
+            let Some(at) = self.fault.filter(|_| device == "/dev/vda1" && self.world.fault.get()) else { return (0, String::new()) };
+            let named = if how == "-nl" { format!("Checking file /\nChecking file /{at}\n") } else { String::new() };
+            let (code, finds) = self.finds.unwrap_or((1, "Internal error: next_cluster on bad cluster"));
+            (code, format!("fsck.fat 4.2 (2021-01-31)\n{named}{finds}\n"))
+        }
+
+        fn world(&self) -> Rc<dyn World> {
+            self.world.clone()
         }
 
         fn copy(&mut self, from: &str, to: &str) -> Result<(), String> {
@@ -1840,7 +1910,12 @@ mod tests {
     fn go(f: &mut Fake, args: &[&str]) -> i32 {
         let mut a = vec!["labyrinth-rescue".to_string()];
         a.extend(args.iter().map(|s| s.to_string()));
-        session(f, &a)
+        let code = session(f, &a);
+        // the look for a copy that counts, which only reads, as one line
+        if let Some(n) = f.log.windows(6).position(|w| w[2].contains(" ro,subvolid=5,") && w[3].starts_with("run: umount")) {
+            f.log.splice(n..n + 6, ["read: a copy of a boot partition".to_string()]);
+        }
+        code
     }
 
     const MNT: &str = "run: mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root";
@@ -1859,6 +1934,7 @@ mod tests {
     const OPEN: &str = "run: cryptsetup open /dev/vda2 labyrinth-root";
     const CLOSE: &str = "run: cryptsetup close labyrinth-root";
     const LOOK: &str = "read: hibernated /dev/mapper/labyrinth-root";
+    const COPY: &str = "read: a copy of a boot partition";
     const LIST: &str = "rollback: labyrinth-rollback --device /dev/mapper/labyrinth-root list";
 
     fn seq(parts: &[&[&str]]) -> Vec<String> {
@@ -1947,7 +2023,7 @@ mod tests {
             f.log,
             seq(&[
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, COPY, LIST],
                 &DIRS,
                 &[MNT, CHECK, ESP_MNT, INSTALL, FALLBACK, MENU, UMNT_ESP, UMNT],
                 &RMDIRS,
@@ -2233,7 +2309,7 @@ mod tests {
             f.log,
             seq(&[
                 &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, LIST],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, COPY, LIST],
                 &DIRS,
                 &[MNT, CHECK, BOOT_MNT, EFIBOOTMGR, PROGRAM, BOOTCTL, ENTRY],
                 &["write /run/labyrinth-rescue/root/boot/loader/loader.conf", PRESET],
@@ -2273,8 +2349,8 @@ mod tests {
         }
     }
 
-    /// The file check of a start repairs what it can, so it is not made while the file system is mounted. When it could not repair
-    /// something, the rescue goes on: what it writes there itself, and the keeper, looks first.
+    /// The file check of a start repairs what it can, so it is not made while the file system is mounted. What it could not repair is for
+    /// tests/anew.rs.
     #[test]
     fn a_boot_partition_gets_the_file_check_of_a_start_unless_it_is_mounted() {
         for (mounted, code, checks) in [(true, 0, 0), (false, 0, 1), (false, 1, 3)] {
@@ -2287,7 +2363,8 @@ mod tests {
             let mount = acts.iter().position(|a| *a == BOOT_MNT).unwrap();
             assert_eq!((acts.iter().filter(|a| **a == CHECK).count(), acts[mount - checks..mount] == vec![CHECK; checks]), (checks, true));
             assert_eq!(f.out.iter().filter(|l| *l == "  running: fsck.fat -a /dev/vda1").count(), checks);
-            assert_eq!(f.said("the file check did not end well: files on /dev/vda1 may still be damaged"), code != 0);
+            // (a check that ends with 1 each time may leave it sound all the same)
+            assert!(!f.said("damage"));
             assert!(f.said("systemd-boot is repaired"), "{:#?}", f.out);
         }
     }

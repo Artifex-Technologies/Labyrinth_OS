@@ -40,7 +40,8 @@ the device of /boot in place of DEVICE (findmnt /boot names it):
   umount /boot && fsck.fat -a DEVICE; mount /boot && mkinitcpio -P
 
 (for a file in /boot/EFI/BOOT or /boot/EFI/systemd also `bootctl install`). A fault that is still there after three starts
-is one that the check cannot repair: then the file system of /boot has to be made anew.
+is one that the check cannot repair: start the computer from the Labyrinth USB stick then. The boot loader's repair in its
+rescue makes the file system of /boot new and keeps the files.
 
 check makes a unified image of a start-up image that is there, and never runs mkinitcpio. When an update was cut short before
 that one was whole on the disk, the old image stays, and so does the kernel that this computer starts with;

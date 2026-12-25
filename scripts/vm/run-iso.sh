@@ -37,6 +37,8 @@
 # PAUSED=1: qemu starts stopped (-S): `scripts/vm/qmp-shot.py OUT.png --cont` (or QMP `cont`) lets it run, for timing from
 # power-on.
 # SERIAL_LOG=1: the serial console is also written to $OUT/serial.log (what the guest printed, kernel and boot messages included).
+# CACHE=directsync: how QEMU writes the target disk (its cache= word). By default it does not wait for the computer's own disk,
+# which is quick, but a VM that is killed then loses writes at random; with directsync a kill is what a power cut is.
 # EXTRA_DRIVE=FILE: a raw image attached read-only as a third virtio drive with the serial boot-trial (/dev/disk/by-id/
 # virtio-boot-trial), for scripts to run in the guest. With EXTRA_DRIVE the target disk and the extra drive sit at fixed PCI
 # slots (the disk first).
@@ -123,9 +125,9 @@ if [[ ${TPM:-0} == 1 ]]; then
 fi
 if [[ -n ${EXTRA_DRIVE:-} ]]; then
   # fixed PCI slots: the legacy if=virtio drive is created after every -device and would take the last slot
-  DISK_ARGS=(-drive "file=$DISK,if=none,id=tgt,format=qcow2,cache=unsafe" -device virtio-blk-pci,drive=tgt,addr=0x6)
+  DISK_ARGS=(-drive "file=$DISK,if=none,id=tgt,format=qcow2,cache=${CACHE:-unsafe}" -device virtio-blk-pci,drive=tgt,addr=0x6)
 else
-  DISK_ARGS=(-drive "file=$DISK,if=virtio,format=qcow2,cache=unsafe")
+  DISK_ARGS=(-drive "file=$DISK,if=virtio,format=qcow2,cache=${CACHE:-unsafe}")
 fi
 if [[ ${SERIAL_LOG:-} == 1 ]]; then
   SERIAL_ARGS=(-chardev "socket,id=ser0,path=$OUT/ser.sock,server=on,wait=off,logfile=$OUT/serial.log" -serial chardev:ser0)

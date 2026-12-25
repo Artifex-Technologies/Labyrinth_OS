@@ -83,6 +83,12 @@ These need root, a built ISO, a VM or real hardware:
   folder and one unified kernel image were deleted, it opens the disk, repairs systemd-boot and rolls back to a snapshot, and
   the VM then starts the snapshot's system with the snapshot's own kernel (`uname -r`); the installed system has no
   `labyrinth-rescue.service`.
+- **A `/boot` that the file check cannot repair** ([RESCUE.md](RESCUE.md#a-boot-that-the-file-check-cannot-repair)), on a VM
+  installed with an encrypted disk. In the live system, as root, mark the middle of `EFI/Linux/labyrinth-linux-cachyos.efi` on
+  the EFI partition as bad (`scripts/vm/damage-fat.py`, copied there), then start the Rescue entry with `CACHE=directsync`.
+  The repair names that image as not readable and makes the file system new; the VM starts again and `fsck.fat -n` finds
+  nothing. Once more with QEMU killed while the files are put back: the next session goes on from the copy before its first
+  question.
 - **A really hibernated system met by the stick** ([RESCUE.md](RESCUE.md#the-steps), step 3), in a VM installed with its swap
   file for hibernation, once with an encrypted disk and once without. `scripts/vm/run-iso.sh` switches off the restart by the
   virtual chipset's watchdog; any other QEMU `q35` machine that hibernates needs the same `-global ICH9-LPC.noreboot=true`, or

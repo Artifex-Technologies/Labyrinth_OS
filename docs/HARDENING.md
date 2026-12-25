@@ -146,7 +146,8 @@ So `labyrinth-boot-keeper` writes the system's own images and those of the older
 1. The file check has to find the file system sound (`fsck.fat -n`, which changes nothing). While another program writes, it finds
    faults that are none, so it is asked up to three times, a second apart. With a fault that stays nothing is written or deleted.
    The keeper says which one it is, and `labyrinth-boot-keeper --help` how it is repaired. What the check at a start leaves as it
-   is, and what is about no file (the label, for one), does not count.
+   is, and what is about no file (the label, for one), does not count. A fault that the check cannot repair is one for the
+   rescue on the USB stick, which [makes the file system new](RESCUE.md#a-boot-that-the-file-check-cannot-repair).
 2. The new file is made beside the old one under a hidden name, written to the disk and read back from there. An image that has to
    be signed is made and signed in `/var/cache/labyrinth-boot` first (by the rollback in memory), and only the signed one is copied
    to `/boot`.

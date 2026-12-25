@@ -81,10 +81,7 @@ impl Disk for Real {
     }
 
     fn check(&self, device: &str) -> (i32, String) {
-        match Command::new("fsck.fat").args(["-n", device]).env("LC_ALL", "C").output() {
-            Ok(o) => (o.status.code().unwrap_or(128), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()),
-            Err(e) => (127, format!("fsck.fat: {e}")),
-        }
+        check(device, "-n")
     }
 
     fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>> {
@@ -174,7 +171,7 @@ const PART: [&str; 6] = [
 ];
 
 /// What the file check of DEVICE, which ended with CODE, has SAID; Err: the first lines about what is wrong.
-fn judge(device: &str, code: i32, said: &str) -> Result<(), String> {
+pub fn judge(device: &str, code: i32, said: &str) -> Result<(), String> {
     // "  Not automatically fixing this.", "  Not dropping it in auto-mode.": the check at a start does not repair it either, so nothing is
     // gained by waiting for that
     let stays = |f: &[&str]| f.iter().any(|l| l.starts_with("  Not "));
@@ -285,10 +282,23 @@ fn parent(path: &str) -> &str {
 /// The most files that `Sound::gap` makes.
 const MOST: usize = 2048;
 
+/// `Disk::check`; HOW is -n, or -nl to have each file named before the check looks at it.
+pub fn check(device: &str, how: &str) -> (i32, String) {
+    match Command::new("fsck.fat").args([how, device]).env("LC_ALL", "C").output() {
+        Ok(o) => (o.status.code().unwrap_or(128), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()),
+        Err(e) => (127, format!("fsck.fat: {e}")),
+    }
+}
+
 /// Whether NAME is BEGIN, four digits and END.
 fn numbered(name: &str, begin: &str, end: &str) -> bool {
     let n = name.to_ascii_uppercase();
     n.strip_prefix(begin).and_then(|n| n.strip_suffix(end)).is_some_and(|n| n.len() == 4 && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether NAME is one that `Sound::gap` makes.
+pub fn is_filler(name: &str) -> bool {
+    numbered(name, "FILL", ".TMP")
 }
 
 /// The new file PATH without content.
@@ -548,7 +558,7 @@ impl Sound<'_> {
 
     /// The files of `gap` that a run left in the folder DIR which was cut short.
     pub fn left(&self, dir: &str) -> Vec<String> {
-        let names = self.disk.names(dir).unwrap_or_default().into_iter().filter(|(n, _)| numbered(n, "FILL", ".TMP"));
+        let names = self.disk.names(dir).unwrap_or_default().into_iter().filter(|(n, _)| is_filler(n));
         names.map(|(n, _)| format!("{dir}/{n}")).filter(|p| !sh::non_empty(p)).collect()
     }
 }
