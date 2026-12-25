@@ -87,7 +87,7 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      when it does not start, discard the image after a yes of its own. What was open and not saved is then lost, and the next
      start is a normal one. Discarding puts the swap signature back, the ten bytes the kernel itself puts back when it
      resumes, and writes nothing else.
-   - **It cannot be checked** (an encrypted swap that is not open, a swap file that is not in the system): the rescue says why,
+   - **It cannot be checked** (an encrypted swap that is not open, a swap file that is not there): the rescue says why,
      and goes on only after a yes that the system was shut down.
 
    `labyrinth-rollback` makes the same check before a rollback and an undo, on the installed system too, and refuses the same
@@ -196,8 +196,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    copy. The first two move into the new system, and back again on undo. A move keeps the swap file in its place on the
    disk, so the resume offset on the kernel line still fits (unless the swap file was made anew after the snapshot: then run
    `run0 labyrinth-install-bootfinish hibernation` once in the new system, [INSTALLER.md](INSTALLER.md#hibernation-later)). When `/swap` cannot move, the rollback still finishes: it says
-   where the swap file stays and how to move it by hand, and `labyrinth-rollback status` says it again. Until it is moved,
-   the system starts without it and cannot hibernate. Deleting the kept system before that would delete the swap file too.
+   where the swap file stays, and `labyrinth-rollback status` says it again, with the
+   [command that moves it](#the-swap-file-or-the-snapshots-in-another-system). Until it is moved, the system starts without it
+   and cannot hibernate. Deleting the kept system before that would delete the swap file too.
 
    The copy of the snapshot is made as `@labyrinth-rollback-next` first and made ready under that name: pacman's lock out of
    it, and on GRUB the current GRUB modules into it when GRUB was reinstalled after the snapshot. When one of these steps
@@ -274,6 +275,36 @@ Each step unmounts what it mounted when it ends. On every way out of the session
 a question or while a program runs) the rescue unmounts and closes everything it mounted and opened before it stops; Ctrl+C
 ends it with exit code 130. Ctrl+C inside the shell belongs to the shell.
 
+## The swap file or the snapshots in another system
+
+The swap file and the snapshot collection belong in the system that starts. They can be left in one that a rollback or an undo
+set aside: the `labyrinth-rollback` of version 1.1.0, on its USB stick or in a system that is itself back at that version, does
+not move the swap file, and a power cut between two steps of any rollback can leave both behind. The system then cannot
+hibernate, and each start says that `/swap/swapfile` could not be turned on; or it has no snapshots. `labyrinth-rollback
+status` and `labyrinth-selfcheck` say so. One command moves them back, after a yes:
+
+    run0 labyrinth-rollback finish
+
+It renames a subvolume, so nothing is copied and the swap file keeps its place on the disk. When more than one system has a
+swap file, it moves what only one has, names the systems and wants the name of the right one:
+`run0 labyrinth-rollback finish @broken-DATE`. The right swap file is the one whose place on the disk the system's command line
+names: with the partition mounted at `/mnt` as below, `run0 btrfs inspect-internal map-swapfile -r /mnt/@broken-DATE/swap/swapfile`
+prints the number that `resume_offset=` has in `/mnt/@/etc/cmdline.d/labyrinth-resume.conf`. When no system has one any more, it
+says how to make a new one. It refuses when something else is in the place, and while the swap file holds the image of a
+hibernated system. When `/etc/fstab` does not name the swap file, `run0 labyrinth-install-bootfinish hibernation` in that system
+turns it on afterwards.
+
+A system that is itself back at version 1.1.0 does not have this command. Update it and restart: the update brings the command
+and the service below. Without an update, [move them by hand](#when-the-previous-system-could-not-be-put-back).
+
+A start does the same by itself, before the swap is turned on (`labyrinth-rollback-finish.service`), when nothing about it is in
+doubt: this system's `/etc/fstab` names a file in `/swap`, or snapper is set up for it; exactly one other system has the missing
+one, and nothing is in its place; no rollback or undo waits for the restart or was cut short; the kernel that runs is this
+system's own; and the swap file is one, is not in use and holds no image. Else it moves nothing and says why in the journal
+(`journalctl -b -u labyrinth-rollback-finish`). It does not run at all, and says nothing, when the swap file is there and
+`/.snapshots` is a plain folder with something in it. A rollback that was cut short after the systems changed places, to one with
+the same kernel, cannot be told from one of version 1.1.0 that ended: the start finishes that one too.
+
 ## Deleting a kept system
 
 A rollback keeps the system it replaced as `@broken-DATE`, and an undo keeps the copy it took back as `@rolled-back-DATE`:
@@ -290,8 +321,8 @@ It names the partition (`Partition: ...`) and the systems kept. With that partit
 Restart once between the rollback and this: that start takes out of the kept system what it has of the
 [Secure Boot keys](HARDENING.md#the-secure-boot-keys), a subvolume of its own that nothing can be deleted around.
 
-When `labyrinth-rollback status` says the swap file or the snapshot collection stayed in the kept system, move it out first, as
-it says: deleting the kept system would delete it too.
+When `labyrinth-rollback status` says the swap file or the snapshot collection stayed in the kept system,
+[move it out first](#the-swap-file-or-the-snapshots-in-another-system): deleting the kept system would delete it too.
 
 When btrfs says `Directory not empty` and neither of the two is in there, that subvolume still is. It stays when the system that
 runs has no whole keys of its own, or others than the kept one: the start says so (`journalctl -b -u labyrinth-boot-check`). When
@@ -344,9 +375,10 @@ A rollback by version 1.1.0 or an earlier one can leave no `@` at all when a pow
 
 The snapshot collection and the swap file belong in the `@` that starts: when `/mnt/@/.snapshots` or `/mnt/@/swap` is missing or
 an empty folder, move the real one there, never a copy of it. After the lines above it is in `@rolled-back-by-hand`. When the
-previous system was put back but one of the two could not go with it, it is in `@labyrinth-rollback-next`, the rollback's own
-copy (after an undo, in the `@broken-DATE` it tried to put back). The command says which, and `labyrinth-rollback status` says
-it again with the commands to paste. With that name for `PLACE` (leave out the first line when `/mnt` is still mounted from
+previous system was put back but one of the two could not go with it, it is in `@labyrinth-rollback-next`, the rollback's own copy
+(after an undo, in the `@broken-DATE` it tried to put back). The command says which, and `labyrinth-rollback status` says it again.
+`labyrinth-rollback finish` [moves them](#the-swap-file-or-the-snapshots-in-another-system). By hand, as with a stick of version
+1.1.0, which does not have that command, and with that name for `PLACE` (leave out the first line when `/mnt` is still mounted from
 the lines above):
 
     run0 mount -o subvolid=5 PARTITION /mnt
@@ -401,7 +433,8 @@ ready.
   note, the stick's too. Nor is an image found that a hibernation outside the kernel's own way (TuxOnIce) wrote. When
   `/etc/fstab` mounts something on the folder of its swap file (the installer never does), the file is looked for in the subvolume
   that this line names with `subvol=`. When it names none, or its disk in other words than the line for `/` does, the rescue says
-  that it cannot be checked, unless an image is in the file of that name in the system's own subvolume.
+  that it cannot be checked, unless an image is in the file of that name in the system's own subvolume. A swap file that a rollback
+  left in another system is looked at there.
 - On systemd-boot, an older version started from the menu while the system is hibernated says so for ten seconds and restarts
   the computer into the hibernated system, but not before a little was written to its disk: the start-up image has mounted the
   file system by then, read-only and still with btrfs' log replayed, and only after that does `labyrinth-boot-keeper guard`
@@ -441,7 +474,8 @@ so does each thing that is asked of `/boot`'s disk: the file check, the flush, t
 step there is a whole system called `@`, and at the end it has its own boot files, or the message says that it has not. Others
 show nothing changed after a stop at each point before the switch, GRUB's modules that cannot be copied, a swap file that
 stays behind, a note that cannot be written, the copy left by a run cut short, a btrfs that says it failed when it did not,
-the keeper's lock waited for, the refusals, and on both loaders a snapshot's pacman lock left out of the new system (nothing
+the keeper's lock waited for, the refusals, what an earlier rollback left in another system (moved by the command and by a start,
+and left alone by a start in each case of doubt), and on both loaders a snapshot's pacman lock left out of the new system (nothing
 changed when it cannot be removed). The keeper's tests remove a `/boot/rollback` folder whose subvolume is gone, and refuse
 every package transaction while a rollback waits for the restart. `tests/test_labyrinth_rollback.sh` (root only: release-check
 runs it with `LABYRINTH_ROOT_TESTS=1`) runs `labyrinth-rollback` on a btrfs image, a snapshot collection that cannot move

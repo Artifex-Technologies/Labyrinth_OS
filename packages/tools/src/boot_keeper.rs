@@ -68,8 +68,8 @@
 //! (systemd-hibernate-clear.service, which the guard's unit comes before, so that the note is there still). The exception is a
 //! `resume=` on the system's line that names a disk which is gone: the normal start waits for that one without a limit, and only
 //! a start of the USB stick removes the note then, as the words say. Without a note, or with no image at its place, the guard
-//! looks in the swap areas that the system's fstab names (`hibernation::look_at`, the look of the rescue and the rollback, here in
-//! the subvolume of the system that the started version belongs to), and an image restarts the computer. When one of those cannot
+//! looks in the swap areas that the system's fstab names (`hibernation::look_at`, in the subvolume of the system that the started
+//! version belongs to, and unlike the rescue and the rollback in no other one), and an image restarts the computer. When one of those cannot
 //! be read, the guard says so and the session goes on: on a system whose swap can never be read no older version could be started
 //! otherwise. The older version turns on no swap on a disk that fstab or its line names (`boot::snapshot_line`), which would erase
 //! an image.
@@ -1112,7 +1112,7 @@ fn guard() -> i32 {
     let mut guard = Guard {
         root: String::new(),
         patience: PATIENCE,
-        look: &|device, system| hibernation::look_at(device, system, PATIENCE).found,
+        look: &|device, system| hibernation::look_at(device, system, PATIENCE),
         run: &mut |argv| sh::run(argv, Io::Inherit, Io::Inherit),
         show: &mut show,
     };

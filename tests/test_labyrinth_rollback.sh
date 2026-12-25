@@ -232,9 +232,8 @@ udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
 pass "rollback and undo with the swap file on: it moves in use, stays on, and its resume offset is unchanged"
 
 # a swap subvolume that cannot move: snapshot 4 holds a folder with a file in it where /swap is, so the rollback cannot remove
-# that folder. The rollback still finishes, and it and status say where the swap file stays and that deleting the kept system
-# would delete it too. The steps it prints run as written, with the image's top level for /mnt: mv -T refuses the folder while
-# it holds the file, rather than moving the subvolume into it, and moves the subvolume once the folder is empty.
+# that folder. The rollback still finishes, and it and status say where the swap file stays, that deleting the kept system would
+# delete it too, and the command that moves it: that one refuses while the folder holds the file, and moves it once it is empty.
 m=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); m=${m%.}
 [[ -d $m/@ ]] || fail "could not mount the image's top level"
 s=$m/@/.snapshots/4/snapshot
@@ -245,22 +244,27 @@ $SUDO btrfs subvolume snapshot "$m/@" "$s" >/dev/null && $SUDO rmdir "$s/swap" &
 out=$(T 4 --yes 2>"$W/err") || fail "rollback when the swap subvolume cannot move: $(cat "$W/err")"
 b=$(compgen -G "$m/@broken-*" | tail -1); k=${b##*/}
 [[ $(stat -c %i "$b/swap") == 256 && -f $b/swap/swapfile && -f $m/@/swap/leftover ]] || fail "the swap subvolume left $k"
-grep -qF "The swap file stays in $k/swap/swapfile." "$W/err" && grep -qF "mv -T /mnt/$k/swap /mnt/@/swap" "$W/err" &&
+grep -qF "The swap file stays in $k/swap/swapfile." "$W/err" && grep -qFx "To move it: labyrinth-rollback --device $LOOP finish" "$W/err" &&
   grep -qF "the swap file is moved out of it" <<<"$out" || fail "the rollback did not say where the swap file stays: $out"
+cp "$W/err" "$W/err0"
 out=$(T status)
 grep -qF "The swap file stays in $k/swap/swapfile." <<<"$out" && grep -qF "deleting $k would delete it too" <<<"$out" ||
   fail "status does not say that $k holds the swap file: $out"
-steps=$(grep -E '^  (rmdir|mv) ' "$W/err" | sed "s|/mnt/|$m/|g")
-[[ $(wc -l <<<"$steps") == 2 ]] || fail "the printed steps: $steps"
-if $SUDO bash -c "$steps" 2>/dev/null; then fail "the printed steps moved the swap subvolume into a folder that is not empty"; fi
-[[ $(stat -c %i "$b/swap") == 256 && ! -e $m/@/swap/swap ]] || fail "the printed steps moved something while /swap held a file"
+if T finish --yes >/dev/null 2>"$W/err"; then fail "finish moved the swap subvolume into a folder that is not empty"; fi
+grep -qF "the swap file stays in $k: @/swap holds something else" "$W/err" || fail "finish with a file in /swap: $(cat "$W/err")"
+[[ $(stat -c %i "$b/swap") == 256 && ! -e $m/@/swap/swap ]] || fail "finish moved something while /swap held a file"
 $SUDO rm "$m/@/swap/leftover"
-$SUDO bash -c "$steps" || fail "the printed steps did not move the swap subvolume"
-[[ $(stat -c %i "$m/@/swap") == 256 && ! -e $b/swap && $(offset "$m") == "$OFF" ]] || fail "after the printed steps"
+out=$(T finish --dry-run) && [[ $(stat -c %i "$b/swap") == 256 ]] || fail "finish --dry-run: $out"
+grep -qF "1. the swap file, from $k" <<<"$out" || fail "finish --dry-run does not say what it would move: $out"
+line=$(sed -n 's/^To move it: labyrinth-rollback //p' "$W/err0")
+# shellcheck disable=SC2086 # the words of the command as status gives them
+$SUDO "$TOOL" $line --yes >/dev/null || fail "'$line' did not move the swap subvolume"
+[[ $(stat -c %i "$m/@/swap") == 256 && ! -e $b/swap && $(offset "$m") == "$OFF" ]] || fail "after finish"
+out=$(T finish --yes) && [[ $out == *"Nothing is left to move"* ]] || fail "finish once nothing is left: $out"
 out=$(T status)
 if grep -qF "The swap file stays" <<<"$out"; then fail "status still says the swap file stays: $out"; fi
 udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
-pass "a swap subvolume that cannot move: the rollback finishes, it and status say so, and the printed steps move it safely"
+pass "a swap subvolume that cannot move: the rollback finishes, it and status say so, and finish moves it"
 
 # a snapshot collection that cannot move: snapshot 5 holds a folder with a file in it where .snapshots is. The new system could
 # not do without its snapshots, so the previous one is put back as it was, and the copy of the snapshot is gone.
@@ -286,7 +290,7 @@ done
 pass "a snapshot collection that cannot move: the previous system is put back as it was, with its snapshots and swap file"
 
 # what could not go back when a rollback failed stays in its copy, @labyrinth-rollback-next (made by hand here): status names it
-# and says that deleting the copy would delete it, the next rollback does not delete it, and the printed steps move it into @
+# and says that deleting the copy would delete it, the next rollback does not delete it, and finish moves it into @
 x=@labyrinth-rollback-next
 $SUDO btrfs subvolume snapshot "$m/@" "$m/$x" >/dev/null && $SUDO rmdir "$m/$x/.snapshots" "$m/$x/swap" &&
   $SUDO mv -T "$m/@/swap" "$m/$x/swap" || fail "could not make $x"
@@ -298,18 +302,19 @@ out=$(T status)
 grep -qF "The snapshot collection stays in $x/.snapshots." <<<"$out" && grep -qF "The swap file stays in $x/swap/swapfile." <<<"$out" &&
   grep -qF "deleting $x would delete them all too" <<<"$out" && grep -qF "deleting $x would delete it too" <<<"$out" ||
   fail "status does not say what $x holds: $out"
-steps=$(grep -E '^  (rmdir|mv) ' <<<"$out" | sed "s|/mnt/|$m/|g")
-$SUDO bash -c "$steps" 2>/dev/null || fail "the printed steps did not empty $x: $steps"
+if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback went through without a snapshot collection"; fi
+grep -qF "The snapshot collection is in $x: 'labyrinth-rollback " "$W/err" || fail "no snapshots, and not where they are: $(cat "$W/err")"
+T finish --yes >/dev/null || fail "finish did not empty $x"
 for d in .snapshots swap; do
-  [[ $(stat -c %i "$m/@/$d") == 256 && ! -e $m/$x/$d ]] || fail "after the printed steps $d is not in @"
+  [[ $(stat -c %i "$m/@/$d") == 256 && ! -e $m/$x/$d ]] || fail "after finish $d is not in @"
 done
-[[ $(offset "$m") == "$OFF" ]] || fail "after the printed steps: resume offset $(offset "$m"), was $OFF"
+[[ $(offset "$m") == "$OFF" ]] || fail "after finish: resume offset $(offset "$m"), was $OFF"
 out=$(T status)
 if grep -qF " stays in " <<<"$out"; then fail "status still says that something stays: $out"; fi
 sleep 1   # kept systems are named by the second
 T 1 --yes >/dev/null || fail "rollback after $x was emptied"
 [[ ! -e $m/$x && $(cat "$m/@/etc/marker") == snap1 ]] || fail "the emptied $x is still there, or snapshot 1 is not the system"
-pass "what stayed in $x: status names it, no rollback deletes it, and the printed steps move it into @"
+pass "what stayed in $x: status names it, no rollback deletes it, and finish moves it into @"
 
 # the system that this last one set aside is deleted: an undo takes the one before it, and says so before it asks
 last=$(sed 's/.*; previous system: //' "$m/@/.labyrinth-rollback")

@@ -12,11 +12,11 @@
 //! ten bytes and nothing else, straight to the device, as the kernel does (a mount to write the file would change the file
 //! system before the image is gone).
 //!
-//! Where it looks (`look_in`): every swap file and partition that the /etc/fstab of the system names, and nowhere else. An image
-//! in any other swap area is not found, also when resume= on the system's kernel line names that area. The btrfs is mounted
-//! read-only without its log replayed (`READ_ONLY`: a plain read-only mount writes that log into the file system), and another file
-//! system through a device that takes no writes (`shield`). What cannot be read (an encrypted swap that is not open, a swap file that
-//! is not there) is `Found::Unknown` with the reason, never "no image".
+//! Where it looks (`Swaps`): every swap file and partition that the /etc/fstab of the system names, and nowhere else; a swap file that
+//! a rollback left in another system is looked at there (`others`). An image in any other swap area is not found, also when resume= on
+//! the system's kernel line names that area. The btrfs is mounted read-only without its log replayed (`READ_ONLY`: a plain read-only
+//! mount writes that log into the file system), and another file system through a device that takes no writes (`shield`). What cannot be
+//! read (an encrypted swap that is not open, a swap file that is not there) is `Found::Unknown` with the reason, never "no image".
 //! labyrinth-hibernated (LAB-207) runs all this as root for anybody at the computer and on any disk, also one made up to do harm.
 //! So a file of the system is opened only when it is a plain file of its own file system (`Files`), and what fstab calls a swap
 //! partition only when it is a disk (`named_device`): opening some other devices does something, /dev/watchdog restarts the
@@ -29,6 +29,7 @@
 use crate::boot::{self, at};
 use crate::boot_keeper::{self, efi_string};
 use crate::pycompat::json;
+use crate::rollback;
 use crate::sh::{self, Io};
 use std::fs;
 use std::io::{self, Read};
@@ -295,29 +296,46 @@ fn swap_file(fstab: &[Vec<String>], subvolume: &str, path: &str) -> Option<(Stri
     Some((other.split(',').find_map(|o| o.strip_prefix("subvol="))?.trim_matches('/').into(), rest))
 }
 
-/// The swap file that a line of the FSTAB names (SPEC, its first field), for the system in SUBVOLUME of the file system at TOP.
-fn file(top: &str, fstab: &[Vec<String>], subvolume: &str, spec: &str) -> Found {
+/// The swap file that a line of the FSTAB names (SPEC, its first field), for the system in SUBVOLUME of the file system at TOP. When that
+/// system does not have it, one of the OTHERS there may: a rollback can leave it behind (rollback/left.rs), and the kernel, which goes by
+/// the file's place on the disk, brings an image back from there all the same.
+fn file(top: &str, fstab: &[Vec<String>], subvolume: &str, spec: &str, others: &[String]) -> Found {
     let area = format!("the swap file {spec}");
-    let read = |subvolume: &str, path: &str| match Files::of(top, subvolume).and_then(|files| files.open(path, false)) {
+    // None: it is not there
+    let read = |area: String, subvolume: &str, path: &str| match Files::of(top, subvolume).and_then(|files| files.open(path, false)) {
         Ok(f) => {
             // (its own path: a link on the way leads somewhere else for a program that opens it by the one in the fstab)
             let path = fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd()))
                 .map_or_else(|_| at(&format!("{top}/{subvolume}"), path), |p| p.to_string_lossy().into_owned());
-            said(area.clone(), Place::File(path), head_of(&f, 0).map(|b| header(&b)))
+            Some(said(area, Place::File(path), head_of(&f, 0).map(|b| header(&b))))
         }
-        Err(e) if missing(&e) || e.raw_os_error() == Some(libc::ELOOP) => {
-            Found::Unknown(format!("{area} that its /etc/fstab names is not in the system (/{subvolume})"))
-        }
-        Err(e) => Found::Unknown(format!("{area} that its /etc/fstab names cannot be read: {e}")),
+        Err(e) if missing(&e) || e.raw_os_error() == Some(libc::ELOOP) => None,
+        Err(e) => Some(Found::Unknown(format!("{area} that its /etc/fstab names cannot be read: {e}"))),
     };
     match swap_file(fstab, subvolume, spec) {
-        Some((subvolume, path)) => read(&subvolume, &path),
-        None => match read(subvolume, spec) {
+        Some((own, path)) => read(area.clone(), &own, &path)
+            .or_else(|| {
+                let others = others.iter().filter(|_| own == subvolume);
+                gravest(others.filter_map(|other| read(format!("{area} (in {other}, where a rollback left it)"), other, &path)))
+            })
+            .unwrap_or_else(|| Found::Unknown(format!("{area} that its /etc/fstab names is not in the system (/{own})"))),
+        None => match read(area.clone(), subvolume, spec) {
             // (what is mounted there may be this very file system, by another name for its disk)
-            image @ Found::Image(..) => image,
+            Some(image @ Found::Image(..)) => image,
             _ => Found::Unknown(format!("{area} that its /etc/fstab names is on a mount of its own, which is not looked into")),
         },
     }
+}
+
+/// The systems beside `SYSTEM` at TOP that a rollback set aside or made. More than `SWAPS` of them are none: nobody has that many, and a
+/// disk may be made up to do harm.
+fn others(top: &str) -> Vec<String> {
+    let names = fs::read_dir(top).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let others: Vec<String> = names.filter(|name| rollback::is_other(name)).take(SWAPS + 1).collect();
+    if others.len() > SWAPS {
+        return vec![];
+    }
+    others
 }
 
 /// The swap partition that an fstab names by SPEC, as NAMED finds it. One that holds nothing known is read again until UNTIL.
@@ -356,10 +374,19 @@ fn said(area: String, place: Place, found: io::Result<Header>) -> Found {
     }
 }
 
-/// Whether the system in SUBVOLUME of the btrfs whose top level is at TOP is hibernated; a swap partition that is not there is
-/// waited for, PATIENCE for all of them together. ROOT: "" (the tests' own /dev).
-pub fn look_in(top: &str, root: &str, subvolume: &str, patience: Duration) -> Found {
-    Swaps::of(top, subvolume).look(root, patience)
+/// Whether the installed system on the btrfs whose top level is at TOP is hibernated. ROOT: "" (the tests' own /dev).
+fn look_in(top: &str, root: &str) -> Found {
+    with_others(top).look(root, Duration::ZERO)
+}
+
+/// The swap areas of `SYSTEM` at TOP, also a file that a rollback left in another system.
+fn with_others(top: &str) -> Swaps {
+    Swaps::of(top, SYSTEM, &others(top))
+}
+
+/// The swap areas of the system in SUBVOLUME at TOP as the guard sees them (`look_at`).
+fn alone(top: &str, subvolume: &str) -> Swaps {
+    Swaps::of(top, subvolume, &[])
 }
 
 /// More swap areas than a system has (Linux takes 32 at most). For each file among them all lines of the fstab are gone through, each
@@ -375,8 +402,8 @@ struct Swaps {
 }
 
 impl Swaps {
-    /// Those of the system in SUBVOLUME of the file system at TOP.
-    fn of(top: &str, subvolume: &str) -> Swaps {
+    /// Those of the system in SUBVOLUME of the file system at TOP; OTHERS as in `file`.
+    fn of(top: &str, subvolume: &str, others: &[String]) -> Swaps {
         let cannot = |why| Swaps { files: Found::Unknown(why), partitions: vec![] };
         let read = |files: Files| files.text("/etc/fstab")?.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT));
         let fstab: Vec<Vec<String>> = match Files::of(top, subvolume).and_then(read) {
@@ -389,7 +416,7 @@ impl Swaps {
         if files.len() + partitions.len() > SWAPS {
             return cannot(format!("its /etc/fstab names more than {SWAPS} swap areas"));
         }
-        let files = gravest(files.into_iter().map(|spec| file(top, &fstab, subvolume, spec))).unwrap_or_default();
+        let files = gravest(files.into_iter().map(|spec| file(top, &fstab, subvolume, spec, others))).unwrap_or_default();
         Swaps { files, partitions: partitions.into_iter().cloned().collect() }
     }
 
@@ -611,14 +638,21 @@ const RUN: &str = "/run";
 
 /// Whether the installed system on the btrfs DEV is hibernated. Nothing on a disk changes.
 pub fn look(dev: &str) -> Looked {
-    look_at(dev, SYSTEM, Duration::ZERO)
+    let in_use = in_use(dev);
+    Looked { found: found(dev, Duration::ZERO, with_others), in_use }
 }
 
-/// `look` for the system in SUBVOLUME, whose swap partitions are waited for (PATIENCE, `look_in`).
-pub fn look_at(dev: &str, subvolume: &str, patience: Duration) -> Looked {
-    let in_use = in_use(dev);
-    let swaps = with_top(dev, "btrfs", read_only(dev), RUN, |top| Swaps::of(top, subvolume));
-    Looked { found: swaps.map_or_else(|e| Found::Unknown(e.why()), |s| s.look("", patience)), in_use }
+/// The same for the guard of an older version (labyrinth-boot-keeper guard), whose system is in SUBVOLUME and whose swap partitions
+/// are waited for, PATIENCE for all of them together. It does not look in `others`: it restarts the computer for an image, and when the
+/// start after that does not take up the one in there, it would do so for ever.
+pub fn look_at(dev: &str, subvolume: &str, patience: Duration) -> Found {
+    found(dev, patience, |top| alone(top, subvolume))
+}
+
+/// What the swap areas hold that READ finds at the top of the btrfs DEV.
+fn found(dev: &str, patience: Duration, read: impl FnOnce(&str) -> Swaps) -> Found {
+    let swaps = with_top(dev, "btrfs", read_only(dev), RUN, read);
+    swaps.map_or_else(|e| Found::Unknown(e.why()), |s| s.look("", patience))
 }
 
 /// A system that `see` found, one of ours or not.
@@ -649,7 +683,8 @@ fn system_in(top: &str, subvolume: &str) -> io::Result<Option<(System, Swaps)>> 
         return Ok(None);
     }
     let id = release.and_then(|r| boot::os_field(&r, "ID"));
-    Ok(Some((System { id, fstab: fstab.unwrap_or_default(), found: Found::Nothing }, Swaps::of(top, subvolume))))
+    let others = if subvolume == SYSTEM { others(top) } else { vec![] };
+    Ok(Some((System { id, fstab: fstab.unwrap_or_default(), found: Found::Nothing }, Swaps::of(top, subvolume, &others))))
 }
 
 /// What `system_in` has READ, with what the swap areas hold, whose partitions are as NAMED finds them.
@@ -709,7 +744,7 @@ pub fn noted(root: &str, patience: Duration) -> Option<Result<bool, String>> {
 /// The image `look` finds of the system on the btrfs DEV discarded: the area it was in, in words. Err: why not; the image is there
 /// still.
 pub fn discard(dev: &str) -> Result<String, String> {
-    let (area, device, start) = with_top(dev, "btrfs", read_only(dev), RUN, |top| match look_in(top, "", SYSTEM, Duration::ZERO) {
+    let (area, device, start) = with_top(dev, "btrfs", read_only(dev), RUN, |top| match look_in(top, "") {
         Found::Image(area, Place::Device(d)) => Ok((area, d, 0)),
         Found::Image(area, Place::File(path)) => {
             // where the file starts on the device, in pages: the resume offset
@@ -747,7 +782,7 @@ pub fn wipe(device: &str, start: u64) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::testutil::{efi_variable, TempDir};
     use std::path::Path;
@@ -756,7 +791,7 @@ mod tests {
     const ROOT_LINE: &str = "UUID=1 / btrfs subvol=/@ 0 0\n/dev/zram0 none swap defaults 0 0\n";
 
     /// A swap area with pages of PAGE bytes as mkswap leaves it, or (HIBERNATED) as the kernel does when it hibernated into it.
-    fn swap(page: usize, hibernated: bool) -> Vec<u8> {
+    pub fn swap(page: usize, hibernated: bool) -> Vec<u8> {
         let mut b = vec![0u8; page * 4];
         b[1024..1028].copy_from_slice(&1u32.to_le_bytes());
         b[page - 10..page].copy_from_slice(b"SWAPSPACE2");
@@ -784,7 +819,12 @@ mod tests {
 
     /// What is found of the system in @, with no time for a partition to appear.
     fn found(top: &str, root: &str) -> Found {
-        look_in(top, root, SYSTEM, Duration::ZERO)
+        look_in(top, root)
+    }
+
+    /// The same of the system in SUBVOLUME, whose partitions are waited for.
+    fn waited(top: &str, root: &str, subvolume: &str, patience: Duration) -> Found {
+        alone(top, subvolume).look(root, patience)
     }
 
     fn system_of(top: &str, root: &str, subvolume: &str) -> Seen {
@@ -867,6 +907,61 @@ mod tests {
         unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, cannot be read");
     }
 
+    /// (rollback/left.rs)
+    #[test]
+    fn a_swap_file_that_a_rollback_left_in_another_system_is_looked_at_there() {
+        let t = TempDir::new();
+        let (top, root) = system(&t, FILE);
+        let left = |system: &str| format!("{top}/{system}/swap/swapfile");
+        // (a snapshot has an empty folder there, and the systems of others count for nothing)
+        fs::create_dir_all(format!("{top}/@/swap")).unwrap();
+        put(&left("@mine"), &swap(4096, true));
+        unknown_with(found(&top, &root), "is not in the system (/@)");
+        put(&left("@broken-1"), &swap(4096, false));
+        assert_eq!(found(&top, &root), Found::Nothing);
+        put(&left("@rolled-back-2"), b"no swap file");
+        unknown_with(found(&top, &root), "the swap file /swap/swapfile (in @rolled-back-2, where a rollback left it) does not start as");
+        for system in ["@broken-1", "@rolled-back-2", "@labyrinth-rollback-next", "@set-aside"] {
+            put(&left(system), &swap(4096, true));
+            let area = format!("the swap file /swap/swapfile (in {system}, where a rollback left it)");
+            assert_eq!(found(&top, &root), Found::Image(area.clone(), Place::File(left(system))));
+            // whoever asks about the disk hears the same
+            assert_eq!(system_of(&top, &root, SYSTEM).unwrap().unwrap().found, Found::Image(area, Place::File(left(system))));
+            put(&left(system), &swap(4096, false));
+        }
+        // the guard of an older version would restart the computer for it again and again
+        put(&left("@broken-1"), &swap(4096, true));
+        unknown_with(waited(&top, &root, SYSTEM, Duration::ZERO), "is not in the system (/@)");
+        // nor is it that of another system on the same disk
+        put(&format!("{top}/@mine-too/etc/fstab"), format!("{ROOT_LINE}{FILE}").as_bytes());
+        unknown_with(system_of(&top, &root, "@mine-too").unwrap().unwrap().found, "is not in the system (/@mine-too)");
+        // the system's own counts first
+        put(&left("@"), &swap(4096, false));
+        assert_eq!(found(&top, &root), Found::Nothing);
+        // as many as anybody can have; one more is a disk made up to do harm
+        fs::remove_file(left("@")).unwrap();
+        for n in others(&top).len()..=SWAPS {
+            assert!(matches!(found(&top, &root), Found::Image(..)), "{n}");
+            put(&left(&format!("@broken-many-{n}")), &swap(4096, true));
+        }
+        for system in ["@rolled-back-2", "@labyrinth-rollback-next", "@set-aside"] {
+            put(&left(system), &swap(4096, true));
+        }
+        unknown_with(found(&top, &root), "is not in the system (/@)");
+    }
+
+    /// A swap subvolume of its own, beside the system, is moved by no rollback.
+    #[test]
+    fn a_swap_file_that_is_in_no_system_is_not_looked_for_in_another_one() {
+        let t = TempDir::new();
+        let (top, root) = system(&t, &format!("UUID=1 /swap btrfs subvol=/@swap 0 0\n{FILE}"));
+        fs::create_dir_all(format!("{top}/@swap")).unwrap();
+        for path in ["swapfile", "swap/swapfile"] {
+            put(&format!("{top}/@broken-1/{path}"), &swap(4096, true));
+        }
+        unknown_with(found(&top, &root), "is not in the system (/@swap)");
+    }
+
     #[test]
     fn a_system_in_another_subvolume_is_looked_at_where_it_is() {
         for name in ["root", "systems/one", ""] {
@@ -874,9 +969,9 @@ mod tests {
             let (top, root) = (t.p("top"), t.p(""));
             put(&format!("{top}/{name}/etc/fstab"), format!("{ROOT_LINE}{FILE}").as_bytes());
             put(&format!("{top}/{name}/swap/swapfile"), &swap(4096, true));
-            let found = look_in(&top, &root, name, Duration::ZERO);
+            let found = waited(&top, &root, name, Duration::ZERO);
             assert!(matches!(&found, Found::Image(area, _) if area == "the swap file /swap/swapfile"), "{name:?}: {found:?}");
-            unknown_with(look_in(&top, &root, "elsewhere", Duration::ZERO), "the /etc/fstab of the system (/elsewhere)");
+            unknown_with(waited(&top, &root, "elsewhere", Duration::ZERO), "the /etc/fstab of the system (/elsewhere)");
         }
     }
 
@@ -1229,7 +1324,7 @@ mod tests {
                 assert_eq!(spec, "UUID=a");
                 names.iter().map(|n| t.p(n)).collect()
             };
-            Swaps::of(&top, SYSTEM).hold(&named, Instant::now())
+            Swaps::of(&top, SYSTEM, &[]).hold(&named, Instant::now())
         };
         assert_eq!(look(&["one"]), Found::Nothing);
         for names in [["one", "two"], ["two", "one"], ["closed", "two"]] {
@@ -1269,14 +1364,14 @@ mod tests {
                 fs::create_dir_all(t.p("dev/disk/by-uuid")).unwrap();
                 fs::rename(t.p("new"), &part).unwrap();
             });
-            assert!(matches!(look_in(&top, &root, SYSTEM, Duration::from_secs(60)), Found::Image(..)));
+            assert!(matches!(waited(&top, &root, SYSTEM, Duration::from_secs(60)), Found::Image(..)));
         });
         // and no longer than the time given, however many are missing
         let t = TempDir::new();
         let missing: String = (10..30).map(|n| format!("UUID=5a{n} none swap defaults 0 0\n")).collect();
         let (top, root) = system(&t, &missing);
         let start = Instant::now();
-        unknown_with(look_in(&top, &root, SYSTEM, Duration::from_millis(300)), "UUID=5a10 that its /etc/fstab names cannot be found");
+        unknown_with(waited(&top, &root, SYSTEM, Duration::from_millis(300)), "UUID=5a10 that its /etc/fstab names cannot be found");
         assert!((300..5000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
     }
 
@@ -1293,12 +1388,12 @@ mod tests {
                 put(&t.p("dev/mapper/new"), &swap(4096, false));
                 fs::rename(t.p("dev/mapper/new"), &device).unwrap();
             });
-            assert_eq!(look_in(&top, &root, SYSTEM, Duration::from_secs(60)), Found::Nothing);
+            assert_eq!(waited(&top, &root, SYSTEM, Duration::from_secs(60)), Found::Nothing);
         });
         // an encrypted one that is not open stays so: no waiting
         put(&device, b"LUKS\xba\xbe\x00\x02");
         let start = Instant::now();
-        unknown_with(look_in(&top, &root, SYSTEM, Duration::from_secs(60)), "is encrypted");
+        unknown_with(waited(&top, &root, SYSTEM, Duration::from_secs(60)), "is encrypted");
         assert!(start.elapsed() < Duration::from_secs(30));
     }
 

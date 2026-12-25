@@ -14,6 +14,7 @@ use crate::boot::{self, at, Loader};
 use crate::kernel_modules;
 use crate::py::{self, Crash, Value, R};
 use crate::pycompat::decimal;
+use crate::rollback;
 use crate::sbctl::{self, keys};
 use crate::sh;
 use std::os::unix::fs::MetadataExt;
@@ -283,6 +284,27 @@ fn secure_boot_keys(root: &str) -> Option<(Status, String)> {
     Some(if said.is_empty() { (Status::Ok, keys::DIR.to_string()) } else { (Status::Warn, said.join(". ")) })
 }
 
+/// What the system at ROOT goes by and does not have (`rollback::lacks`), and the command that moves it back. Only of the system that
+/// starts (@): an older version from the boot menu has neither, nor has one that a rollback has set aside until the restart.
+fn left_behind(root: &str) -> Option<(Status, String)> {
+    let mounts = std::fs::read_to_string(at(root, "/proc/self/mountinfo")).unwrap_or_default();
+    // (ID, parent, device, the folder of the file system, where it is; the last one is on top of the others)
+    let of_root = mounts.lines().rfind(|l| l.split(' ').nth(4) == Some("/"));
+    if of_root.and_then(|l| l.split(' ').nth(3)) != Some("/@") {
+        return None;
+    }
+    // (the top folder of a subvolume has the same number in each of them)
+    let is_subvol = |p: &str| std::fs::metadata(p).is_ok_and(|m| m.is_dir() && m.ino() == 256);
+    let lacks: Vec<&str> = rollback::lacks(root, &is_subvol).into_iter().map(|(_, what)| what).collect();
+    let what = lacks.join(" and no ");
+    (!lacks.is_empty()).then(|| {
+        (
+            Status::Warn,
+            format!("this system has no {what}. When a rollback left that in another system, this moves it back: {}", rollback::FINISH),
+        )
+    })
+}
+
 /// What is wrong with the login screen, or None. `display_manager` is where display-manager.service points (empty when it
 /// points nowhere), `greetd_config` the text of /etc/greetd/config.toml.
 pub fn login_screen_problem(display_manager: &str, greetd_config: &str) -> Option<String> {
@@ -386,6 +408,9 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     add(status, "AppArmor", &detail);
     if let Some((status, detail)) = secure_boot_keys("") {
         add(status, "Secure Boot keys", &detail);
+    }
+    if let Some((status, detail)) = left_behind("") {
+        add(status, "what a rollback moves", &detail);
     }
 
     // screens and the panel
@@ -736,6 +761,36 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         std::fs::write(odd.join("modules.order"), "").unwrap();
         assert_eq!(installed_kernels(&root).unwrap(), [lts, "7.4-\u{fffd}"]);
+    }
+
+    #[test]
+    fn what_a_rollback_left_behind_is_said_with_the_command() {
+        let t = TempDir::new();
+        let root = t.p("");
+        let runs = |lines: &[&str]| {
+            let line = |l: &&str| format!("29 1 0:29 {l} rw,relatime shared:1 - btrfs /dev/vda2 rw\n");
+            std::fs::create_dir_all(t.p("proc/self")).unwrap();
+            std::fs::write(t.p("proc/self/mountinfo"), lines.iter().map(line).collect::<String>()).unwrap();
+        };
+        runs(&["/@home /home", "/@ /", "/@log /var/log"]);
+        assert_eq!(left_behind(&root), None, "it goes by neither");
+        std::fs::create_dir_all(t.p("etc/snapper/configs")).unwrap();
+        std::fs::write(t.p("etc/fstab"), "UUID=1 / btrfs subvol=/@ 0 0\n/swap/swapfile none swap defaults 0 0\n").unwrap();
+        let (status, said) = left_behind(&root).unwrap();
+        assert!(status == Status::Warn && said.starts_with("this system has no swap file. "), "{said}");
+        assert!(said.ends_with(": run0 labyrinth-rollback finish"), "{said}");
+        std::fs::write(t.p("etc/snapper/configs/root"), "").unwrap();
+        // (a copy of a snapshot has a plain folder in the place of the subvolume)
+        std::fs::create_dir(t.p(".snapshots")).unwrap();
+        assert!(left_behind(&root).unwrap().1.starts_with("this system has no snapshot collection and no swap file. "));
+        std::fs::create_dir(t.p("swap")).unwrap();
+        std::fs::write(t.p("swap/swapfile"), "").unwrap();
+        assert!(left_behind(&root).unwrap().1.starts_with("this system has no snapshot collection. "));
+        // an older version from the boot menu, its overlay, and the system that a rollback has set aside until the restart
+        for other in [&["/@/.snapshots/3/snapshot /"][..], &["/@ /", "/ /"], &["/@broken-2026-12-17-101500 /"], &["/@ /home"], &[]] {
+            runs(other);
+            assert_eq!(left_behind(&root), None, "{other:?}");
+        }
     }
 
     #[test]
