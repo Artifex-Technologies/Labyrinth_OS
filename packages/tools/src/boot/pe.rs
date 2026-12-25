@@ -133,7 +133,8 @@ pub fn signed_file(path: &str) -> bool {
     fs::File::open(path).and_then(|f| f.take(HEADERS_MAX).read_to_end(&mut head)).is_ok() && signed(&head)
 }
 
-/// Whether the PE program at PATH has all that its headers name, its signature too: one whose writing was cut short ends before.
+/// Whether the PE program at PATH has all that its headers name, its signature too: one whose writing was cut short ends before. sbctl
+/// signs such a one all the same, and then the signature begins where a section should be.
 pub fn whole(path: &str) -> bool {
     let read = || -> io::Result<(Vec<u8>, u64)> {
         let f = fs::File::open(path)?;
@@ -142,8 +143,10 @@ pub fn whole(path: &str) -> bool {
         Ok((head, len))
     };
     let Ok((head, len)) = read() else { return false };
-    let there = |at: u32, size: u32| u64::from(at) + u64::from(size) <= len;
-    headers(&head).is_ok_and(|all| all.iter().all(|h| there(h.4, h.3))) && certificates(&head).is_ok_and(|(at, size)| there(at, size))
+    let Ok((at, size)) = certificates(&head) else { return false };
+    let end = if size == 0 { len } else { at.into() };
+    let there = |at: u32, size: u32, end: u64| u64::from(at) + u64::from(size) <= end;
+    headers(&head).is_ok_and(|all| all.iter().all(|h| there(h.4, h.3, end))) && there(at, size, len)
 }
 
 /// Whether the signature of the PE program at PATH holds the certificate CERT (DER).
@@ -602,6 +605,11 @@ pub mod tests {
         let last = uki(&[(".linux", Source::Bytes(vec![9; 0x10]))]);
         fs::write(&p, &last[..last.len() - 1]).unwrap();
         assert!(!whole(&p), "its start is there");
+        // sbctl signs one that was cut short, and then the file is as long as it was, or longer
+        let mut cut = last[..last.len() - 20].to_vec();
+        sign_with(&mut cut, &[7; 60]);
+        fs::write(&p, &cut).unwrap();
+        assert!(cut.len() > last.len() && signed_file(&p) && !whole(&p));
         fs::write(&p, b"not a program").unwrap();
         assert!(super::section(&p, ".cmdline").unwrap_err().contains("no MZ"));
         assert!(super::section(&t.p("missing.efi"), ".cmdline").is_err());

@@ -5,9 +5,14 @@ menu's older versions.
                                  the system's own unified kernel image of a start-up image, signed when there are keys for
                                  Secure Boot (mkinitcpio runs it after each image, /etc/initcpio/post/sbctl); the old one stays
                                  until the new one is whole and on the disk
-  labyrinth-boot-keeper check    compare these images with what was put there last, and make again what is not so
-                                 (labyrinth-boot-check.service, at each start)
+  labyrinth-boot-keeper check    compare these images with what was put there last, and make again what is not so; the
+                                 same with the memory tester; and keep the keys for Secure Boot out of the snapshots, and
+                                 out of a system that a rollback has set aside (labyrinth-boot-check.service, at each start)
   labyrinth-boot-keeper removed  the images of kernels that are not installed any more go (a pacman hook)
+  labyrinth-boot-keeper loader   whether the systemd-boot that the system has may be put on the EFI partition: exit code 0
+                                 when it is whole and, with keys, signed with them. A copy that is not is signed again
+                                 (systemd-boot-update.service asks this first)
+  labyrinth-boot-keeper programs loader, and the memory tester signed (a pacman hook, after an update of one of the two)
   labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest snapshots
                                  from before an update (the fresh-install snapshot fills in), but not for a kernel whose
                                  start-up image could not start; entries no longer wanted go, and the older one of the two
@@ -43,13 +48,14 @@ that one was whole on the disk, the old image stays, and so does the kernel that
 
 A preset of your own stays as it is. When it has mkinitcpio make a unified kernel image (default_uki), nothing here signs that:
 with Secure Boot on, sign it after each update with `sbctl sign` and its path (mkinitcpio ends with an error that says so, or
-only warns when a program of your own in /etc/initcpio/post runs after this one, since that may sign it). An
-entry of your own in the boot menu that starts a kernel (linux) needs that one signed: save it in sbctl's list once, with
-`sbctl sign -s` and its path, and sbctl signs it again at each kernel update.
+only warns when a program of your own in /etc/initcpio/post runs after this one, since that may sign it). An entry of your own
+in the boot menu that starts a kernel (linux) needs that one signed in the same way. Do not save either in sbctl's list
+(`sbctl sign -s`): what lies on /boot can be changed by any other system on this computer, and sbctl signs all that its list
+names at each kernel update.
 
 sync also takes away what a power cut has left on /boot, and the pieces of files that the check has saved there afterwards
 as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
 system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
 
 On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
-menu, image, check, removed, sync and preset change nothing. Run as root.
+menu, image, check, removed, loader, programs, sync and preset change nothing. Run as root.

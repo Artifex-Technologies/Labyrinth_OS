@@ -2,10 +2,11 @@
 //! of the same name with the same commands, options, output, log lines, calls and exit codes; its help is
 //! src/doc/labyrinth-rollback.txt.
 //!
-//! The layout is flat: the top of the btrfs partition holds @ (the system, mounted at /), @home, @cache and @log. @ holds two
-//! nested subvolumes that no snapshot of it covers: the snapshot collection (.snapshots) and the swap file's subvolume (swap, for
-//! hibernation). The boot loader and /etc/fstab name "@" directly, so `snapper rollback` (which changes the default subvolume)
-//! does not work here: the subvolumes are renamed by hand, and both nested ones move into the @ that is put back.
+//! The layout is flat: the top of the btrfs partition holds @ (the system, mounted at /), @home, @cache and @log. @ holds three
+//! nested subvolumes that no snapshot of it covers: the snapshot collection (.snapshots), the swap file's subvolume (swap, for
+//! hibernation) and the Secure Boot keys (sbctl/keys.rs). The boot loader and /etc/fstab name "@" directly, so `snapper rollback`
+//! (which changes the default subvolume) does not work here: the subvolumes are renamed by hand. The first two nested ones move into
+//! the @ that is put back, and of the keys it gets a copy.
 //!
 //! The system that starts next is made ready while it still has a name of its own, on both loaders (a rollback's copy of the
 //! snapshot is @labyrinth-rollback-next, an undo's system keeps its @broken-* name): what can fail there leaves the system as it
@@ -14,24 +15,26 @@
 //! when the power goes. What the system does not need to start (the swap file, the note that `status` shows) never stops a run: it
 //! goes on and says what is left (LAB-145).
 //!
-//! The boot files follow the loader the system starts with (boot::Loader). With GRUB they are in @ (/boot), so they come with it;
-//! only GRUB's modules are carried over when grub-install ran after the snapshot. With systemd-boot they are on the boot
+//! The boot files follow the loader the system starts with (boot::Loader). With GRUB they are in @ (/boot), so they come with
+//! it; only GRUB's modules are carried over when grub-install ran after the snapshot. With systemd-boot they are on the boot
 //! partition, outside the subvolumes, so the system that starts next gets its own (rollback/boot_files.rs): its unified kernel
 //! images and kernel copies are made from its files before the switch, inside it (arch-chroot, with the boot partition its
-//! /etc/fstab names mounted at its /boot), signed by its own sbctl when it has sbctl's keys, with the boot partition locked
-//! against the keeper, and flushed to the disk. After it, once the btrfs is on the disk, the boot files take their places and
-//! are flushed again, before anything else, and the keeper (labyrinth-boot-keeper sync, in the same chroot) brings the menu's
-//! older versions up to date. It never leaves an unsigned image where the system signs them, and a system whose kernel is not its
-//! own only when the power goes between the two (docs/HARDENING.md), when an exchange on /boot fails and cannot be undone either,
-//! or when the previous system cannot be put back, which it says with the way out (the keeper does not run then, `keeper_sync`).
-//! From the switch until the restart the running system and the one that starts next share /boot, so a package transaction waits
-//! for it (`PENDING`, labyrinth-boot-keeper hold). From an older version started from the boot menu
-//! (systemd.volatile, where /boot is read-only) it does not run on systemd-boot. From the rescue stick it runs the same way,
-//! signing with the installed system's keys. After the "yes", Ctrl+C, a closed terminal or a kill no longer ends it midway
-//! (`sh::catch_signals`): it stops with nothing changed before the renames and finishes once they have begun; btrfs, mount and
-//! cp run in a process group of their own, which the terminal's signals do not reach, and what btrfs did is read from the
-//! subvolumes, never from its exit code alone; a write to a terminal that is gone never stops it. What it does through programs (btrfs,
-//! mount, sbctl) and the renames go through `Ops`, so the tests run both loaders' halves on folders.
+//! /etc/fstab names mounted at its /boot), signed by its own sbctl when there are keys for Secure Boot, with the boot partition
+//! locked against the keeper, and flushed to the disk. Those keys are the present system's, which it gets before that
+//! (sbctl/keys.rs): what a snapshot still has of its own may be keys that the firmware does not take any more. After it, once
+//! the btrfs is on the disk, the boot files take their places and are flushed again, before anything else, and the keeper
+//! (labyrinth-boot-keeper sync, in the same chroot) brings the menu's older versions up to date. It never leaves an unsigned
+//! image where the system signs them, and a system whose kernel is not its own only when the power goes between the two
+//! (docs/HARDENING.md), when an exchange on /boot fails and cannot be undone either, or when the previous system cannot be put
+//! back, which it says with the way out (the keeper does not run then, `keeper_sync`). From the switch until the restart the
+//! running system and the one that starts next share /boot, so a package transaction waits for it (`PENDING`,
+//! labyrinth-boot-keeper hold). From an older version started from the boot menu (systemd.volatile, where /boot is read-only)
+//! it does not run on systemd-boot. From the rescue stick it runs the same way, never with keys of the stick's. After the
+//! "yes", Ctrl+C, a closed terminal or a kill no longer ends it midway (`sh::catch_signals`): it stops with nothing changed
+//! before the renames and finishes once they have begun; btrfs, mount and cp run in a process group of their own, which the
+//! terminal's signals do not reach, and what btrfs did is read from the subvolumes, never from its exit code alone; a write to
+//! a terminal that is gone never stops it. What it does through programs (btrfs, mount, sbctl) and the renames go through
+//! `Ops`, so the tests run both loaders' halves on folders.
 //!
 //! Before the partition is mounted read-write, a hibernated system's image is looked for (hibernation.rs, LAB-146): while one
 //! waits, or when that cannot be checked, the command refuses and says what to do.
@@ -58,6 +61,7 @@ use crate::boot::fat::{self, Disk};
 use crate::boot::{self, at, Loader};
 use crate::first_components;
 use crate::hibernation::{self, Found, Looked};
+use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, End, PROBLEM};
 use std::fs;
@@ -65,6 +69,7 @@ use std::io::Write;
 use std::rc::Rc;
 
 mod boot_files;
+use boot_files::Secure;
 
 pub const DOC: &str = include_str!("doc/labyrinth-rollback.txt");
 const LOG: &str = "/var/log/labyrinth-rollback.log";
@@ -133,6 +138,10 @@ trait Ops {
     fn disk(&self) -> Rc<dyn Disk>;
     /// Whether this computer starts signed programs only (`boot::secure_boot`).
     fn secure_boot(&self) -> bool;
+    /// Whether its firmware is known not to take what the keys in the folder DIR sign (`sbctl::takes`).
+    fn refuses(&self, dir: &str) -> bool;
+    /// What the subvolumes with the Secure Boot keys are made and deleted with (`keys::Real`).
+    fn keys(&self) -> &dyn keys::Btrfs;
     /// The system at SYS (the new @) mounted for a chroot, with its boot partition: Ok(its root), Err why not.
     fn mount(&mut self, sys: &str) -> Result<String, String>;
     /// What `mount` mounted undone, and its folder removed.
@@ -223,7 +232,7 @@ fn unmount_top(st: &mut St) {
 }
 
 /// What is mounted at DIR (with "-R" as HOW: below it too) unmounted, and the folder removed.
-fn unmount(how: &str, dir: &str) {
+pub fn unmount(how: &str, dir: &str) {
     let umount = |lazy: &str| {
         let argv: Vec<&str> = ["umount", how, lazy, dir].into_iter().filter(|a| !a.is_empty()).collect();
         sh::run_alone(&argv, Io::Null, Io::Null) == 0
@@ -746,9 +755,15 @@ fn proc_cmdline() -> String {
     fs::read_to_string("/proc/cmdline").unwrap_or_default()
 }
 
+/// What Secure Boot asks of the images that are made now: the next system gets the keys of the present one, or of one that was set aside.
+fn secure(st: &St) -> Secure {
+    let keys = keys::find(&st.top);
+    Secure { on: st.ops.secure_boot(), keys: keys.is_some(), others: keys.is_some_and(|dir| st.ops.refuses(&dir)) }
+}
+
 /// What WHAT, the system at ROOT, gets on /boot to start through systemd-boot, when it has all that this is made of
-/// (`boot_files::look`; SECURE: its images have to be signed). Err: why it could not start.
-fn starts(root: &str, what: &str, secure: bool) -> Result<boot_files::Plan, String> {
+/// (`boot_files::look`). Err: why it could not start.
+fn starts(root: &str, what: &str, secure: Secure) -> Result<boot_files::Plan, String> {
     if Loader::of(root) != Loader::SystemdBoot {
         return Err(format!(
             "{what} is from before the system started through systemd-boot (it has no {}), so it could not start",
@@ -761,13 +776,13 @@ fn starts(root: &str, what: &str, secure: bool) -> Result<boot_files::Plan, Stri
 /// Why no undo could reverse a rollback on systemd-boot (`St::one_way`): the boot files of the present system go, and an undo makes them
 /// again.
 fn one_way(st: &St) -> Option<String> {
-    starts(&format!("{}/@", st.top), "the present system", st.ops.secure_boot()).err()
+    starts(&format!("{}/@", st.top), "the present system", secure(st)).err()
 }
 
 /// Before a rollback or an undo on systemd-boot changes anything, and before its question: it does not run in an older version
 /// started from the boot menu (systemd.volatile on CMDLINE, the running kernel's, where /boot is read-only), and the system that
 /// would start next (at ROOT, WHAT in the messages) `starts`. Err: why not, and what there is INSTEAD of a system that could not start.
-fn boot_check(cmdline: &str, root: &str, what: &str, instead: &str, secure: bool) -> Result<boot_files::Plan, String> {
+fn boot_check(cmdline: &str, root: &str, what: &str, instead: &str, secure: Secure) -> Result<boot_files::Plan, String> {
     if boot::volatile_session(cmdline) {
         return Err("this is an older version started from the boot menu, where the boot files are read-only: start the system \
                     normally (or from the rescue stick) and run it there; nothing was changed"
@@ -781,7 +796,7 @@ fn checked(st: &St, root: &str, what: &str, instead: &str) -> Res<boot_files::Pl
     if !st.dry && st.ops.busy(&format!("{}/@", st.top)) {
         return die(&format!("{}; nothing was changed", update_end::BUSY));
     }
-    boot_check(&proc_cmdline(), root, what, instead, st.ops.secure_boot()).or_else(|e| die(&e))
+    boot_check(&proc_cmdline(), root, what, instead, secure(st)).or_else(|e| die(&e))
 }
 
 /// Whether the boot files have to change too when the system at NEXT takes the place of the one at CUR: this computer starts through
@@ -866,6 +881,14 @@ impl Ops for Real {
 
     fn secure_boot(&self) -> bool {
         boot::secure_boot("")
+    }
+
+    fn refuses(&self, dir: &str) -> bool {
+        sbctl::takes("", dir) == Some(false)
+    }
+
+    fn keys(&self) -> &dyn keys::Btrfs {
+        &keys::Real
     }
 
     /// The system that starts next (@) for a chroot: mounted at a folder of its own in /run, with the boot partition its
@@ -979,6 +1002,13 @@ enum Now {
 /// The reason the systems are put back after a Ctrl+C, a closed terminal or a kill.
 const STOPPED: &str = "stopped (Ctrl+C, a closed terminal or a kill) before the system that starts next was complete";
 
+/// The system at P, a subvolume, deleted; first the one with its Secure Boot keys, which btrfs would not delete it with. Whether it is
+/// gone. (What is there decides: a delete that was ended after its work says it failed.)
+fn deleted(ops: &mut dyn Ops, p: &str) -> bool {
+    let _ = keys::drop_with(ops.keys(), p);
+    ops.delete(p) || !sh::exists(p)
+}
+
 /// What to do with a rollback's copy that could not be deleted, by its NAME.
 fn undeleted(name: &str) -> &'static str {
     if name == NEXT {
@@ -1005,8 +1035,7 @@ fn let_go_with<T>(st: &mut St, copy: &str, now: &Now, why: &str, kept: &str) -> 
     st.ops.unhold();
     let path = format!("{}/{copy}", st.top);
     let mut end = "nothing was changed".to_string();
-    // what is there decides: a delete ended after its work says it failed
-    if matches!(now, Now::Copy) && !st.ops.delete(&path) && sh::exists(&path) {
+    if matches!(now, Now::Copy) && !deleted(&mut *st.ops, &path) {
         end += &format!(", but the unfinished copy {copy} could not be deleted ({})", undeleted(copy));
     }
     let why = plain(&st.top, &format!("{why}; {end}{kept}"));
@@ -1135,13 +1164,12 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
     for (name, e) in nested.iter().filter_map(|(name, moved)| Some((name, moved.as_ref().err()?))) {
         left.push(format!("{e}, so it stays in {other}: at the top of {dev} (subvolid=5), move {other}/{name} to @/{name}"));
     }
-    // A copy that still holds a nested subvolume is not deleted (btrfs would refuse), nor what is still the previous system on the disk;
-    // what is there decides, as in `let_go`.
+    // A copy that still holds a nested subvolume is not deleted (btrfs would refuse), nor what is still the previous system on the disk.
     let copy = path(other);
     if let Err(e) = ops.flush(&top) {
         let named = if written { format!(" (the previous one is {before} then)") } else { String::new() };
         left.push(format!("{}. If so, {then}{named}", unwritten(e)));
-    } else if matches!(now, Now::Copy) && left.is_empty() && !ops.delete(&copy) && sh::exists(&copy) {
+    } else if matches!(now, Now::Copy) && left.is_empty() && !deleted(ops, &copy) {
         left.push(format!("the unfinished copy {other} could not be deleted ({})", undeleted(other)));
     }
     ops.unhold();
@@ -1190,13 +1218,30 @@ fn switch_boot(st: &mut St, next: &str, aside: &str, now: &Now, what: &str) -> R
         Err(e) => return not_made(st, e),
     }
     say("Making its boot files (this takes a while) ...");
+    // the keys are the present system's: a snapshot has none, or some from before they were changed. (Both have them until the next
+    // start, `keys::tidy`. The lock keeps that away.)
+    // One that an undo puts back can have newer ones: made between the rollback and the restart.
+    let secure = secure(st);
+    let (from, there) = (keys::find(&top), at(&format!("{top}/{next}"), keys::DIR));
+    let newer = matches!(now, Now::Was(_)) && keys::whole(&there) && from.as_ref().is_some_and(|from| !keys::same_pair(from, &there));
+    let carried = match from {
+        Some(_) if newer => {
+            say("It keeps its own Secure Boot keys, which are others than the present system's.");
+            Ok(())
+        }
+        Some(from) => keys::carry(st.ops.keys(), &from, &format!("{top}/{next}")),
+        None => Ok(()),
+    };
+    if let Err(e) = carried {
+        return not_made(st, e);
+    }
     let disk = st.ops.disk();
     let staged = {
         let ops = &*st.ops;
-        // its own keys, inside it: never the keys (or the lack of them) of the system this runs on
+        // inside it: never the keys (or the lack of them) of the system this runs on
         let sign = |input: &str, out: &str| ops.sign(&root, input, out);
         fat::sound(&*disk, &root, boot::BOOT).and_then(|sound| {
-            let plan = boot_files::look(&root, "", ops.secure_boot())?;
+            let plan = boot_files::look(&root, "", secure)?;
             // the system that is set aside, and the earlier ones that a rollback or an undo kept
             let ours = |n: &str| n == "@" || n != next && ["@broken-", "@rolled-back-"].iter().any(|kept| n.starts_with(kept));
             let (old, work) = (sh::glob(&top, ours), ops.work());
@@ -1712,7 +1757,7 @@ fn roll(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Res<Option<St
     let (cur, next) = (format!("{}/@", st.top), format!("{}/{NEXT}", st.top));
     if st.ops.is_subvol(&next) {
         // a run cut short (a power cut) before its copy became @: the system was not changed then
-        if !st.ops.delete(&next) && sh::exists(&next) {
+        if !deleted(&mut *st.ops, &next) {
             return die(&format!("{NEXT}, the copy an earlier rollback did not finish, could not be deleted; nothing was changed"));
         }
         st.ops.note(&format!("deleted {NEXT}, the copy an earlier rollback did not finish"));
@@ -2047,7 +2092,7 @@ mod tests {
         let now = format!("{}/@", st.top);
         assert_eq!(one_way(&st), None);
         st.ops = at_work(&t, Fake { secure: true, ..Fake::default() });
-        let why = "the present system could not start: Secure Boot is on, and it has no keys to sign its images with";
+        let why = "the present system could not start: Secure Boot is on, and there are no keys to sign its images with";
         assert_eq!(one_way(&st).as_deref(), Some(why));
         st.ops = at_work(&t, Fake::default());
         assert_eq!(way_back(None), "'labyrinth-rollback undo' reverses this.");
@@ -2090,6 +2135,8 @@ mod tests {
     // ---- the boot files on systemd-boot, and putting the previous system back, on plain folders
 
     use crate::boot::fat::tests::Fat;
+    use crate::sbctl::keys::tests::{keys_in, number, Folders};
+    use crate::sbctl::keys::Btrfs;
     use std::cell::{Cell, RefCell};
     use std::os::fd::AsRawFd;
     use std::path::Path;
@@ -2102,8 +2149,8 @@ mod tests {
     /// What the boot files of the system set aside and of the snapshot are made of.
     const PREVIOUS_MADE: &str = "made from its own kernels (linux-cachyos 6.19.0-1-cachyos, linux-cachyos-lts 6.12.9-1-lts) and";
     const COPY_MADE: &str = "made from its own kernels (linux-cachyos 6.18.1-2-cachyos) and";
-    const SIGNED: &str = "signed with its Secure Boot keys";
-    const UNSIGNED: &str = "not signed, since it has no Secure Boot keys";
+    const SIGNED: &str = "signed with the Secure Boot keys";
+    const UNSIGNED: &str = "not signed, since there are no Secure Boot keys";
 
     /// What `Fake::snapshot` does.
     #[derive(Clone, Copy, Default, PartialEq)]
@@ -2189,6 +2236,12 @@ mod tests {
         misses: Vec<String>,
         /// what `secure_boot` says
         secure: bool,
+        /// what `refuses` says
+        refuses: bool,
+        /// which folders with keys are subvolumes
+        keys: Rc<Folders>,
+        /// @ had keys at the last step
+        keyed: Cell<bool>,
         seen: Rc<Seen>,
     }
 
@@ -2220,6 +2273,10 @@ mod tests {
             for name in all.iter().filter(|n| n.starts_with("@broken-")) {
                 assert!(which(name) == "previous" || own_copy(&self.top, name), "{name} is no earlier system");
             }
+            // Once the system that starts has keys, it has them at every moment.
+            let keyed = keys::whole(&at(&format!("{}/@", self.top), keys::DIR));
+            let had = self.keyed.replace(keyed);
+            assert!(keyed || !had, "{all:?}: @ has no keys any more");
             // The system that was there first is @, or an undo finds it. (Not when a second step failed on the way back.)
             let failed = self.fails.iter().filter(|(begin, n)| self.seen.count(begin) >= *n).count();
             let found = earlier(&self.top).is_some_and(|last| which(sh::base(&last)) == "previous");
@@ -2250,7 +2307,8 @@ mod tests {
         fn delete(&mut self, p: &str) -> bool {
             self.log(format!("delete {p}"));
             // btrfs refuses a subvolume that holds another
-            if self.delete_fails || self.ended.get() || [".snapshots", SWAP].iter().any(|n| self.is_subvol(&format!("{p}/{n}"))) {
+            let holds = [".snapshots", SWAP].iter().any(|n| self.is_subvol(&format!("{p}/{n}"))) || self.keys.is_subvol(&at(p, keys::DIR));
+            if self.delete_fails || self.ended.get() || holds {
                 return false;
             }
             fs::remove_dir_all(p).is_ok() && !self.delete_says_no
@@ -2284,6 +2342,15 @@ mod tests {
             self.secure
         }
 
+        fn refuses(&self, dir: &str) -> bool {
+            assert!(keys::there(dir), "{dir}");
+            self.refuses
+        }
+
+        fn keys(&self) -> &dyn Btrfs {
+            &*self.keys
+        }
+
         fn mount(&mut self, sys: &str) -> Result<String, String> {
             self.log(format!("mount {sys}"));
             if self.no_boot {
@@ -2305,8 +2372,9 @@ mod tests {
             format!("{}.work", self.top)
         }
 
-        fn sign(&self, _root: &str, input: &str, out: &str) -> Result<(), String> {
+        fn sign(&self, root: &str, input: &str, out: &str) -> Result<(), String> {
             self.log("sign".into());
+            assert!(keys::whole(&at(root, keys::DIR)), "it is signed inside that system, which has no keys");
             if self.sign_fails {
                 return Err("sbctl sign failed (exit code 1): no keys".into());
             }
@@ -2377,16 +2445,13 @@ mod tests {
     }
 
     /// A system at DIR (a subvolume) with KERNELS, whose copies are on /boot (`boot::test_earlier_preset`: more files to change there), the
-    /// WHICH file naming it, /etc/kernel/cmdline, sbctl's keys when KEYS, and its /boot a link to BOOT.
-    fn system(dir: &str, which: &str, kernels: &[(&str, &str)], keys: bool, boot: &str) {
+    /// WHICH file naming it, /etc/kernel/cmdline, and its /boot a link to BOOT.
+    fn system(dir: &str, which: &str, kernels: &[(&str, &str)], boot: &str) {
         boot::test_system(dir, "labyrinth", kernels);
         boot::test_earlier_presets(dir, "labyrinth", kernels);
         put(&format!("{dir}/{SUBVOLUME}"), "");
         put(&format!("{dir}/which"), which);
         put(&format!("{dir}{}", boot::CMDLINE), "quiet root=UUID=1 rootflags=subvol=@ rw\n");
-        if keys {
-            fs::create_dir_all(at(dir, crate::sbctl::KEYS)).unwrap();
-        }
         std::os::unix::fs::symlink(boot, format!("{dir}/boot")).unwrap();
     }
 
@@ -2435,24 +2500,32 @@ mod tests {
     }
 
     /// The top of the partition before a rollback to snapshot 1: @ is the system now (two kernels) with the snapshot collection
-    /// and the swap subvolume; snapshot 1 holds the main kernel only, and an empty folder where the snapshot collection is.
-    /// FAKE stands in for the programs.
+    /// and the swap subvolume, and with the subvolume of its Secure Boot keys when KEYS; snapshot 1 holds the main kernel only, and an
+    /// empty folder where @ has another subvolume. FAKE stands in for the programs.
     fn before(t: &crate::testutil::TempDir, keys: bool, fake: Fake) -> (St, Rc<Seen>) {
         let (top, boot) = (t.p("top"), boot_partition(t));
         let cur = format!("{top}/@");
-        system(&cur, "previous", &[("linux-cachyos", "6.19.0-1-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")], keys, &boot);
+        system(&cur, "previous", &[("linux-cachyos", "6.19.0-1-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")], &boot);
+        if keys {
+            keys_in(&at(&cur, keys::DIR), 1);
+        }
         nested(&cur, ".snapshots", "1/info.xml");
         nested(&cur, SWAP, "swapfile");
         let snap = format!("{cur}/.snapshots/1/snapshot");
-        system(&snap, "copy", &[("linux-cachyos", "6.18.1-2-cachyos")], keys, &boot);
-        fs::create_dir_all(format!("{snap}/.snapshots")).unwrap();
+        system(&snap, "copy", &[("linux-cachyos", "6.18.1-2-cachyos")], &boot);
+        for empty in ["/.snapshots", keys::DIR] {
+            fs::create_dir_all(at(&snap, empty)).unwrap();
+        }
         let seen = fake.seen.clone();
         (St { top, device: "/dev/test".into(), ops: at_work(t, fake), ..St::default() }, seen)
     }
 
-    /// FAKE with the partition and the boot partition of T.
+    /// FAKE with the partition and the boot partition of T. The keys that a system there has are in a subvolume.
     fn at_work(t: &crate::testutil::TempDir, fake: Fake) -> Box<Fake> {
         let (top, boot, seen) = (t.p("top"), t.p("boot"), fake.seen.clone());
+        for dir in names(&top).iter().map(|name| at(&format!("{top}/{name}"), keys::DIR)).filter(|dir| keys::there(dir)) {
+            fake.keys.is_one(&dir);
+        }
         let fake = Fake { top: top.clone(), boot: boot.clone(), ..fake };
         *fake.disk.watch.borrow_mut() = Box::new(move || {
             assert!(locked(boot.trim_end_matches("/boot")), "/boot is written to and the keeper could do so too");
@@ -3000,7 +3073,9 @@ mod tests {
     #[test]
     fn a_rollback_that_waits_for_the_keeper_can_be_stopped() {
         let t = crate::testutil::TempDir::new();
-        fs::create_dir_all(t.p("boot")).unwrap();
+        for dir in ["boot", "top"] {
+            fs::create_dir_all(t.p(dir)).unwrap();
+        }
         for stops in [false, true] {
             let root = t.p("");
             let (got, before) = boot::tests::with_signals(&root, || {
@@ -3128,6 +3203,110 @@ mod tests {
         previous_is_back(&top);
         assert_eq!(contents(&t.p("boot")), boot);
         assert!(seen.log.borrow().last().unwrap().contains("Secure Boot is on"), "{:?}", seen.log.borrow().last());
+        // nor one with keys that the firmware does not have
+        for (secure, refuses) in [(true, false), (false, true), (true, true)] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, _) = before(&t, true, Fake { secure, refuses, ..Fake::default() });
+            let done = roll(&mut st, "1", FROM, KEPT, true).is_ok();
+            assert_eq!((first(&st), done), (!(secure && refuses), !(secure && refuses)), "{secure} {refuses}");
+        }
+    }
+
+    /// A snapshot from before the folder was a subvolume has its own keys, which may have been changed since; one from after it has an
+    /// empty folder, and one from before sbctl was installed nothing. After a cut of an earlier version's run a system that was set aside
+    /// has the only ones.
+    #[test]
+    fn the_next_system_signs_with_the_present_keys_and_keeps_them() {
+        let (cur, kept) = (at("@", keys::DIR), at("@broken-2026-12-01-100000", keys::DIR));
+        for (what, own, has) in [
+            ("an empty folder", "@", &(|_: &str| ()) as &dyn Fn(&str)),
+            ("nothing", "@", &|dir: &str| fs::remove_dir(dir).unwrap()),
+            ("keys from before they were changed", "@", &|dir: &str| keys_in(dir, 2)),
+            ("nothing in the present system either", "@broken-2026-12-01-100000", &|_: &str| ()),
+        ] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, _) = before(&t, own == "@", Fake { secure: true, ..Fake::default() });
+            let (top, seen) = (st.top.clone(), Rc::new(Seen::default()));
+            has(&at(&format!("{top}/@/.snapshots/1/snapshot"), keys::DIR));
+            if own != "@" {
+                keys_in(&format!("{top}/{kept}"), 1);
+                put(&format!("{top}/{own}/which"), "previous");
+            }
+            let folders: Rc<Folders> = Rc::default();
+            st.ops = at_work(&t, Fake { secure: true, keys: folders.clone(), seen: seen.clone(), ..Fake::default() });
+            assert!(checked(&st, &format!("{top}/@/.snapshots/1/snapshot"), "snapshot 1", "").unwrap().signed, "{what}");
+            assert_eq!(roll(&mut st, "1", FROM, KEPT, true).unwrap().unwrap(), format!("{COPY_MADE} {SIGNED}"), "{what}");
+            unmount_root(&mut st);
+            let now = format!("{top}/{cur}");
+            assert!(folders.is_subvol(&now) && keys::whole(&now) && number(&now) == Some(1), "{what}");
+            let previous = if own == "@" { at(&format!("{top}/{KEPT}"), keys::DIR) } else { format!("{top}/{kept}") };
+            assert!(folders.is_subvol(&previous) && number(&previous) == Some(1), "{what}: a power cut now leaves it as it was");
+            // the next start takes them out of the ones that were set aside, and an undo after that gives them back
+            assert!(keys::drop_with(&*folders, &format!("{top}/{KEPT}")).is_ok());
+            put_last(&mut st, KEPT, ASIDE, true).unwrap();
+            assert!(folders.is_subvol(&now) && number(&now) == Some(1) && which(&format!("{top}/@")) == "previous", "{what}");
+        }
+    }
+
+    /// New keys made between the rollback and the restart are in the system that still runs, and the undo puts that one back.
+    #[test]
+    fn an_undo_leaves_the_system_that_it_puts_back_its_own_keys() {
+        // (and a plain folder becomes a subvolume when it has the present ones)
+        for (own, stays, plain) in [(1, 1, false), (1, 1, true), (2, 2, false)] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, _) = rolled_back(&t, true, Fake::default());
+            let (top, folders) = (st.top.clone(), Rc::<Folders>::default());
+            let (now, kept) = (at(&format!("{top}/@"), keys::DIR), at(&format!("{top}/{KEPT}"), keys::DIR));
+            for (dir, n, subvolume) in [(&now, 1, true), (&kept, own, !plain)] {
+                keys_in(dir, n);
+                if subvolume {
+                    folders.is_one(dir);
+                }
+            }
+            if own == 1 {
+                // the present keys, but not all that is beside them
+                fs::write(format!("{kept}/GUID"), "guid 9").unwrap();
+            }
+            st.ops = at_work(&t, Fake { keys: folders.clone(), ..Fake::default() });
+            put_last(&mut st, KEPT, ASIDE, true).unwrap();
+            assert_eq!((which(&format!("{top}/@")), number(&now)), ("previous".to_string(), Some(stays)));
+            assert!(folders.is_subvol(&now), "{plain}");
+            assert_eq!(number(&at(&format!("{top}/{ASIDE}"), keys::DIR)), Some(1));
+        }
+        // ones that are not whole are no reason to do without the present ones
+        let t = crate::testutil::TempDir::new();
+        let (mut st, _) = rolled_back(&t, true, Fake::default());
+        let (top, folders) = (st.top.clone(), Rc::<Folders>::default());
+        let (now, kept) = (at(&format!("{top}/@"), keys::DIR), at(&format!("{top}/{KEPT}"), keys::DIR));
+        for (dir, n) in [(&now, 1), (&kept, 2)] {
+            keys_in(dir, n);
+            folders.is_one(dir);
+        }
+        fs::remove_file(format!("{kept}/keys/db/db.pem")).unwrap();
+        st.ops = at_work(&t, Fake { keys: folders.clone(), ..Fake::default() });
+        put_last(&mut st, KEPT, ASIDE, true).unwrap();
+        assert_eq!((which(&format!("{top}/@")), number(&now)), ("previous".to_string(), Some(1)));
+    }
+
+    #[test]
+    fn keys_that_cannot_be_copied_change_nothing_and_a_copy_with_keys_can_be_deleted() {
+        let t = crate::testutil::TempDir::new();
+        let (mut st, seen) = before(&t, true, Fake::default());
+        let (top, boot, folders) = (st.top.clone(), contents(&t.p("boot")), Rc::<Folders>::default());
+        folders.fails.set(Some(0));
+        st.ops = at_work(&t, Fake { keys: folders.clone(), seen: seen.clone(), ..Fake::default() });
+        assert_eq!(roll(&mut st, "1", FROM, KEPT, true), Err(1));
+        let why = "the keys in @/var/lib/sbctl could not be copied; nothing was changed";
+        assert_eq!(seen.log.borrow().last().unwrap(), &format!("note its boot files could not be made: {why}"));
+        assert_eq!((names(&top), contents(&t.p("boot"))), (vec!["@".to_string()], boot));
+        assert!(unlocked(&t.p("boot")));
+        // a run that the power ended had given its copy the keys
+        folders.fails.set(None);
+        let next = format!("{top}/{NEXT}");
+        system(&next, "copy", &[], &t.p("boot"));
+        assert_eq!(keys::carry(&*folders, &at(&format!("{top}/@"), keys::DIR), &next), Ok(()));
+        roll(&mut st, "1", FROM, KEPT, true).unwrap();
+        assert_eq!(names(&top), ["@", KEPT]);
     }
 
     /// A cut between two steps can leave what a rollback made under the name of the system that it was to set aside. An undo takes the
@@ -3382,7 +3561,7 @@ mod tests {
         // (to the stand-in, what a rollback sets aside is the previous system)
         put(&format!("{}/@/which", st.top), "previous");
         // another distribution's system beside it, whose files on the same /boot stay
-        system(&format!("{}/@other", st.top), "other", &[("linux-other", "6.18.0-1-other")], false, &t.p("boot"));
+        system(&format!("{}/@other", st.top), "other", &[("linux-other", "6.18.0-1-other")], &t.p("boot"));
         put(&t.p("boot/vmlinuz-linux-other"), "kernel");
         assert!(roll(&mut st, "1", FROM, "@broken-2026-12-18-101500", true).is_ok());
         let files: Vec<String> = contents(&t.p("boot")).into_iter().map(|f| f.0).collect();
@@ -3712,7 +3891,8 @@ mod tests {
         let t = crate::testutil::TempDir::new();
         let root = t.p("snap");
         let line = "quiet root=UUID=1 rootflags=subvol=@ rw";
-        let refused = |line: &str, secure: bool| boot_check(line, &root, "snapshot 7", ". Others", secure).unwrap_err();
+        let secure = |on: bool, keys: bool| Secure { on, keys, others: false };
+        let refused = |line: &str, on: bool| boot_check(line, &root, "snapshot 7", ". Others", secure(on, false)).unwrap_err();
         assert_eq!(
             refused(line, false),
             "snapshot 7 is from before the system started through systemd-boot (it has no /etc/kernel/cmdline), so it could \
@@ -3722,25 +3902,25 @@ mod tests {
         put(&format!("{root}{}", boot::CMDLINE), line);
         assert_eq!(refused(line, false), "snapshot 7 could not start: it holds no kernel; nothing was changed. Others");
         boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
-        let secure = "snapshot 7 could not start: Secure Boot is on, and it has no keys to sign its images with; nothing was changed";
-        assert_eq!(refused(line, true), format!("{secure}. Others"));
+        let why = "snapshot 7 could not start: Secure Boot is on, and there are no keys to sign its images with; nothing was changed";
+        assert_eq!(refused(line, true), format!("{why}. Others"));
         let step = |plan: &boot_files::Plan| boot_step(plan, &root, None);
         let place = "boot files take the place of those on /boot now";
-        assert_eq!(step(&boot_check(line, &root, "snapshot 7", "", false).unwrap()), format!("{place}: {COPY_MADE} {UNSIGNED}"));
-        fs::create_dir_all(at(&root, crate::sbctl::KEYS)).unwrap();
-        assert_eq!(step(&boot_check(line, &root, "snapshot 7", "", true).unwrap()), format!("{place}: {COPY_MADE} {SIGNED}"));
+        let checked = |on: bool, keys: bool| step(&boot_check(line, &root, "snapshot 7", "", secure(on, keys)).unwrap());
+        assert_eq!(checked(false, false), format!("{place}: {COPY_MADE} {UNSIGNED}"));
+        // (it has none itself: it gets those of the present system)
+        assert_eq!([checked(true, true), checked(false, true)], [(); 2].map(|()| format!("{place}: {COPY_MADE} {SIGNED}")));
         // one that nobody has mounted gets the file check of a start before it is; what is in use, and what cannot be told, does not
         let check = ". /boot is not mounted: it gets the file check of a start first, which repairs what it can";
-        for (fstab, checked) in [
+        for (fstab, gets) in [
             ("/dev/null /boot vfat umask=0077 0 2", true),
             ("/dev/null /boot ext4 rw 0 2", false),
             ("/dev/none /boot vfat umask=0077 0 2", false),
             ("UUID=1 / btrfs subvol=@ 0 0", false),
         ] {
             put(&format!("{root}/etc/fstab"), fstab);
-            assert_eq!(unchecked(&root), checked.then(|| "/dev/null".to_string()), "{fstab}");
-            let said = step(&boot_check(line, &root, "snapshot 7", "", true).unwrap());
-            assert_eq!(said, format!("{place}: {COPY_MADE} {SIGNED}{}", if checked { check } else { "" }), "{fstab}");
+            assert_eq!(unchecked(&root), gets.then(|| "/dev/null".to_string()), "{fstab}");
+            assert_eq!(checked(true, true), format!("{place}: {COPY_MADE} {SIGNED}{}", if gets { check } else { "" }), "{fstab}");
         }
         // an older version started from the boot menu: /boot is read-only there
         let older = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume";

@@ -19,7 +19,8 @@ ExecStart=/usr/bin/labyrinth-boot-keeper check
 SuccessExitStatus=1
 Nice=19
 IOSchedulingClass=idle
-# it writes /boot, the presets and /var/lib/labyrinth/boot, nothing of the users'
+# it writes /boot, the presets, /var/lib/labyrinth/boot, the Secure Boot keys' folder here and in the systems that a rollback set
+# aside, and the name of the installer's certificate; nothing of the users'
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes

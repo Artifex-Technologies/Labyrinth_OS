@@ -1,11 +1,12 @@
 //! What labyrinth-boot-keeper has put on /boot of the unified kernel images that the computer starts from, written down on the root
-//! (`LIST`): each one's SHA-256, and the start-up image that it is made of. /boot has no journal, it is not encrypted, and every other
-//! system on the computer writes to it. So each start compares it with this list, and makes again what is not so
-//! (boot_keeper/images.rs). An image is in the list before it is in its place, and its line comes from what was written, never from
-//! what was read on /boot.
+//! (`LIST`): each one's SHA-256, and the start-up image that it is made of. The memory tester has a line too
+//! (boot_keeper/programs.rs). /boot has no journal, it is not encrypted, and every other system on the computer writes to it. So
+//! each start compares it with this list, and makes again what is not so (boot_keeper/images.rs). An image is in the list before it
+//! is in its place, and its line comes from what was written, never from what was read on /boot.
 
 use super::fat::Sound;
 use super::{at, image, main_uki, os_id, pe, staged_for, starts_unsigned, write_synced, Loader, Preset, BOOT};
+use crate::bootfinish::MEMTEST;
 use crate::install_cleanup::pkgbase_ok;
 use crate::quarantine::sha256_file;
 use crate::{kernel_modules, sbctl, sh, update_end};
@@ -136,22 +137,22 @@ pub fn may_start(root: &str, path: &str) -> bool {
 
 fn starts(root: &str, path: &str, there: bool) -> Option<String> {
     let file = at(root, path);
-    let signed = || sbctl::certificate(root).is_some_and(|c| pe::signed_with(&file, &c));
-    let taken = there && (starts_unsigned(root) || signed());
+    let taken = there && (starts_unsigned(root) || sbctl::signed(root, &file));
     version(&file).filter(|v| taken && kernel_modules::are_there(root, v))
 }
 
-/// What a run that was cut short left on the /boot of the system at ROOT, which has the ID, goes: the hidden files of its boot files,
-/// those that a preset of somebody's own names among them (a rollback makes them as well) and those of the files ALSO, and the ones that
-/// have no content yet. The images of KERNELS stay also without content.
+/// What a run that was cut short left on the /boot of the system at ROOT, which has the ID, goes: the hidden files of its boot
+/// files, those that a preset of somebody's own names among them (a rollback makes them as well), the memory tester and those of
+/// the files ALSO, and the ones that have no content yet. The images of KERNELS stay also without content.
 pub fn sweep(sound: &Sound, root: &str, id: &str, kernels: &[&str], also: &[String]) -> io::Result<()> {
     let image_of = |file: &str| file.strip_prefix(&format!("{id}-")).and_then(|f| f.strip_suffix(".efi")).map(String::from);
     let ours = |file: &str| image_of(file).as_deref().or_else(|| file.strip_prefix("vmlinuz-")).is_some_and(pkgbase_ok);
     let stays = |file: &str| image_of(file).is_some_and(|base| kernels.contains(&base.as_str()));
-    let named: Vec<String> = super::kernels(root).into_iter().filter_map(|(base, _)| Preset::of(root, id, &base).uki).collect();
+    let presets = super::kernels(root).into_iter().filter_map(|(base, _)| Preset::of(root, id, &base).uki);
+    let named: Vec<String> = presets.chain([MEMTEST.into()]).collect();
     // (FAT does not tell the case of letters apart)
     let hidden = |file: &str| ours(file) || named.iter().chain(also).any(|path| sh::base(path).eq_ignore_ascii_case(file));
-    for dir in [at(root, "/boot/EFI/Linux"), at(root, BOOT)] {
+    for dir in ["/boot/EFI/Linux", BOOT, "/boot/memtest86+"].map(|dir| at(root, dir)) {
         let mut left = sound.left(&dir);
         for e in fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
             let (name, path) = (e.file_name().to_string_lossy().into_owned(), e.path().to_string_lossy().into_owned());

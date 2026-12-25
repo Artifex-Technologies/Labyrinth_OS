@@ -245,11 +245,12 @@ firmware's Secure Boot option is on.
   start-up image, credentials or add-ons from outside the image ([HARDENING.md](HARDENING.md#the-start)).
 - **Updates keep it signed.** The keeper signs every image that it makes, the system's own and the older versions', with
   `sbctl sign -o` once the keys exist. While Secure Boot is on it puts no unsigned one on `/boot`: without the keys the old one
-  stays, and the update says so. sbctl's own pacman hook signs the files in its list (systemd-boot's program among them) when a
-  package has changed one, and at every kernel update ([HARDENING.md](HARDENING.md#the-start) says what is still wrong with
-  that), and `systemd-boot-update.service` puts the signed copy on the EFI partition at the next start. The first start's
-  enrollment checks every file in sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls
-  nothing when one is unsigned.
+  stays, and the update says so. It also signs systemd-boot's program and the memory tester when their packages have changed them,
+  both on the root, and `systemd-boot-update.service` puts the first one on the EFI partition at the next start, once the keeper
+  has found it whole and signed ([HARDENING.md](HARDENING.md#the-start)). The first start's enrollment checks every file in
+  sbctl's list and every image under `/boot/EFI/Linux` and `/boot/snapshots` first, and enrolls nothing when one is unsigned.
+- **No snapshot has the keys.** `/var/lib/sbctl` is a subvolume of its own, which `labyrinth-install-cleanup` makes before the keys
+  are made, and a rollback takes the present ones along ([HARDENING.md](HARDENING.md#the-secure-boot-keys)).
 - **Kernel and modules.** linux-cachyos does not lock the kernel down under Secure Boot, and module signing is not enforced, so
   modules load as before. The prebuilt `-nvidia-open` modules are signed by the kernel build's own key; modules built by DKMS
   load as before. Settings' GPU unlock refuses to arm under Secure Boot: its module is signed only with DKMS's key, which

@@ -188,7 +188,8 @@ tell the other side.
   no `vmlinuz`, so it is no installed kernel: whoever lists those goes by these two files, never by a folder's name, and of two
   versions of one package takes the one whose `vmlinuz` is in pacman's file lists (Arch's kernel-modules-hook, where it is
   installed, puts the old folder back whole).
-- **Who uses it:** the notice "Restart to finish the update" that Yggdrasil will show (not built yet).
+- **Who uses it:** Yggdrasil's notice "Restart to finish the update" and the same in Agora, from the Yggdrasil that has
+  them on. With an older one only the update's last line in the terminal says it.
 - **Where:** `packages/tools/src/kernel_modules.rs` (`REPLACED`); on a system, from `labyrinth-tools`:
   `/usr/bin/labyrinth-kernel-modules`, `/usr/share/libalpm/hooks/15-labyrinth-kernel-modules-save.hook`,
   `15-labyrinth-kernel-modules-restore.hook`, `65-labyrinth-kernel-modules-index.hook` and
@@ -263,16 +264,18 @@ tell the other side.
     keys, mkinitcpio ends with an error then, and that says how to sign it by hand. Only when mkinitcpio runs
     somebody else's program after this one (in `/etc/initcpio/post` or `/usr/lib/initcpio/post`) is that a warning, and it goes
     on: that program may be the one that signs the image, and mkinitcpio runs none after an error. Nor is the kernel signed
-    that a menu entry of somebody's own starts, unless it was saved in sbctl's list (`sbctl sign -s PATH`), by which sbctl's
-    own pacman hook goes at a kernel update: nothing is said of such a kernel. A unified image in that list is still named,
-    since many other updates make it anew and that hook does not run then. Presets with a `default_uki` are also what earlier
-    versions wrote, what `preset` writes where somebody has another program at `/etc/initcpio/post/sbctl`, and what
+    that a menu entry of somebody's own starts: `sbctl sign PATH` after each update does it. (Without `-s`, since sbctl's
+    list may name files on the root only. A kernel that somebody has saved there all the same is signed by sbctl's own
+    pacman hook at a kernel update, and nothing is said of it here. A unified image in that list is still named, since many
+    other updates make it anew and that hook does not run then.) Presets with a `default_uki` are also what earlier versions
+    wrote, what `preset` writes where somebody has another program at `/etc/initcpio/post/sbctl`, and what
     `labyrinth-boot-keeper leave` writes before `labyrinth-tools` is removed.
   - **At each start** `labyrinth-boot-keeper check` compares each of these images with what was put there last, and makes it again
-    when it is another one, is gone, lacks the signature that it needs, or is not made of the present start-up image. It does not
+    when it is another one, is gone, is not made of the present start-up image, or is not signed with the present keys. It does not
     run mkinitcpio: when the start-up image itself is missing or not whole, the image on `/boot` stays as it is. What was put
     there is in `/var/lib/labyrinth/boot/images.list`, for each image its SHA-256, the size and date of its start-up image,
-    and its path. Only the keeper and the rollback write that file, and a snapshot has its own inside. An image that is made
+    and its path. The memory tester has a line as well once it is signed, with the SHA-256 of the certificate in the second
+    place. Only the keeper and the rollback write that file, and a snapshot has its own inside. An image that is made
     by hand, or with another program, is replaced at the next start: words for the command line go into a drop-in (below), and
     `mkinitcpio -P` puts them into the images.
   - **A kernel that is removed** loses its image after that transaction, once the image of another one is as it should be, or at
@@ -293,6 +296,31 @@ tell the other side.
   `/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook` (`preset`, before mkinitcpio's own hook, and the package's scriptlet
   runs it too) and `/usr/share/libalpm/hooks/95-labyrinth-boot-removed.hook` (`removed`, after it). `tests/test_boot_keeper.py`,
   `tests/test_install_cleanup.sh`. Yggdrasil's side: its docs/CONTRACTS.md, "systemd-boot installs".
+
+## The Secure Boot keys (`/var/lib/sbctl`) and what is signed with them
+
+- **What:** on a system that starts through systemd-boot, from btrfs, sbctl's folder is a subvolume inside the system's own, so no
+  snapshot has the keys ([HARDENING.md](HARDENING.md#the-secure-boot-keys)). `labyrinth-install-cleanup` makes it in the new
+  system, before Yggdrasil's installer runs `sbctl create-keys`, and `labyrinth-boot-keeper check` makes one of a plain folder
+  at the next start. `btrfs subvolume delete` refuses a system that still has one in it: whoever deletes a system deletes that
+  one first. `labyrinth-rollback` gives the system that starts next a copy, and the first start after that takes it out of the
+  one that was set aside. The names of those are `@broken-*` and `@rolled-back-*`: under another one nothing looks for keys.
+  - **The installer's copy of the certificate**, `/var/lib/yggdrasil-install/secure-boot.pem`, is called `secure-boot.pem.no-keys`
+    while the system has no keys, so Yggdrasil's Settings finds Secure Boot not set up then. It gets its name back when the keys
+    that belong to it are there again.
+  - **systemd-boot's program** is signed from `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` to the file beside it with
+    `.signed` at its end, by sbctl's hook or by the keeper, whichever finds it unsigned. `systemd-boot-update.service` runs
+    only when `labyrinth-boot-keeper loader` ends with 0: the file that bootctl would copy is whole, and signed with the
+    system's own keys where it has some. Otherwise systemd skips it, and the journal says why.
+  - **The memory tester**, `/boot/memtest86+/memtest86x64.efi`, is signed from a copy on the root, `labyrinth-boot-keeper programs`
+    after its package has changed and `check` at each start.
+  - **sbctl's list** (`/var/lib/sbctl/files.json`) may name files on the root only, since sbctl's pacman hook signs all that
+    it names, at every update of a kernel. The self-check warns of an entry with a file under `/boot` or `/efi`. Nothing takes
+    one out by itself.
+- **Who uses it:** Yggdrasil's installer, which makes the keys, its enrollment at the first start, and its Settings.
+- **Where:** `packages/tools/src/sbctl/keys.rs`, `packages/tools/src/boot_keeper/programs.rs`; on a system, from `labyrinth-tools`:
+  `/usr/lib/systemd/system/systemd-boot-update.service.d/10-labyrinth.conf`,
+  `/usr/share/libalpm/hooks/96-labyrinth-boot-programs.hook` (before sbctl's `zz-sbctl.hook`). `tests/test_boot_keeper.py`.
 
 ## The hold while packages change (`labyrinth-package-hold`)
 
@@ -430,7 +458,7 @@ tell the other side.
   version started from the boot menu, where nothing lasts, nor in a system that a rollback has set aside.
 - **Who uses it:** Yggdrasil: its power menu, sign-out and idle programs know the hold by its who, and the top bar shows
   `state.json` through `labyrinth-update.conf`. The notice about `/run/labyrinth-update-problem.json` and the question
-  before a restart are Yggdrasil's as well (not built yet).
+  before a restart are Yggdrasil's as well; an older one lacks the notice, and the terminal and the self-check say it then.
 - **Where:** `packages/tools/src/package_hold.rs`; on a system, from `labyrinth-tools`: `/usr/bin/labyrinth-package-hold`,
   `/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook` (`begin`; it stops pacman only when the computer is already
   going down, and does nothing where systemd is not running), `/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook`
@@ -540,20 +568,21 @@ tell the other side.
     never sets `HOOKS` anew, so `systemd` and `sd-encrypt` stay, as Yggdrasil's contract asks of the OS's drop-ins.
   - **A rollback's boot files.** `labyrinth-rollback` (and its `undo`) makes, for each kernel of the system that starts next,
     `/boot/EFI/Linux/<id>-<pkgbase>.efi`, or the file in that folder that its preset names, built from that system's own files and
-    signed inside it with `sbctl sign -o` when it has sbctl's keys, and writes down in that system's list (above) what it has put
-    there for its keeper. Where the copy that its preset names is `/boot/vmlinuz-<pkgbase>`, as with an earlier version's
-    preset, it makes that too, from its `/usr/lib/modules/<version>/vmlinuz`. Before anything changes it looks whether that
-    system has all of it: a kernel, for the one that starts by itself a whole program and a whole start-up image that has what
-    a start needs, as the update's note has it, a command line with `rootflags=subvol=`, a stub, its keys where Secure Boot is
-    on, and room on `/boot` for the new files beside the old ones. When something is missing it says what, and nothing is
-    changed. Another kernel that is not whole, or without such a start-up image, gets no unified image, and so no entry in the
-    menu. The new files get hidden names (`.<file>.<8 hex digits>`) first, while the system that starts next still has a name
-    of its own (`@labyrinth-rollback-next`, the copy of the snapshot; on an undo its `@broken-DATE`), with `/boot` locked as
-    the keeper locks it. Once the two systems have changed places and the btrfs is written out, each new file changes places
-    with the old one of its name, and the old ones go, with those of kernels that only the system set aside has. Any other
-    file in `/boot/EFI/Linux` stays, also one called `<id>-*.efi` that is no kernel's of that system. Nothing on `/boot` is
-    kept for the system set aside: an undo makes its files again. An undo that is refused names the folder
-    `/boot/rollback/<subvolume>/` when an earlier version of the rollback has left that system's boot files there.
+    signed inside it with `sbctl sign -o` and the present system's keys, which it gets first, and writes down in that system's
+    list (above) what it has put there for its keeper. Where the copy that its preset names is `/boot/vmlinuz-<pkgbase>`, as
+    with an earlier version's preset, it makes that too, from its `/usr/lib/modules/<version>/vmlinuz`. Before anything
+    changes it looks whether that system has all of it: a kernel, for the one that starts by itself a whole program and a
+    whole start-up image that has what a start needs, as the update's note has it, a command line with `rootflags=subvol=`, a
+    stub, the keys where Secure Boot is on, and room on `/boot` for the new files beside the old ones. When something is
+    missing it says what, and nothing is changed. Another kernel that is not whole, or without such a start-up image, gets no
+    unified image, and so no entry in the menu. The new files get hidden names (`.<file>.<8 hex digits>`) first, while the
+    system that starts next still has a name of its own (`@labyrinth-rollback-next`, the copy of the snapshot; on an undo its
+    `@broken-DATE`), with `/boot` locked as the keeper locks it. Once the two systems have changed places and the btrfs is
+    written out, each new file changes places with the old one of its name, and the old ones go, with those of kernels that
+    only the system set aside has. Any other file in `/boot/EFI/Linux` stays, also one called `<id>-*.efi` that is no kernel's
+    of that system. Nothing on `/boot` is kept for the system set aside: an undo makes its files again. An undo that is
+    refused names the folder `/boot/rollback/<subvolume>/` when an earlier version of the rollback has left that system's boot
+    files there.
   - **The wait for the restart.** After a rollback or an undo on the running system, when it starts through systemd-boot,
     `/run/labyrinth-rollback-pending` says which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper
     hold`) refuses every package transaction, since the running system and the one that starts next share `/boot` until the

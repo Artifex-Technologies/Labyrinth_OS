@@ -136,6 +136,18 @@ fn packed(data: &[u8], see: &mut dyn FnMut(&[u8], u64)) -> Option<()> {
     if data.starts_with(b"\xfd7zXZ") && data.get(7).is_none_or(|check| *check > 1) {
         return None;
     }
+    unpack(data, &mut |from| archive(from, see))
+}
+
+/// The compressed file DATA as it was. None when it is not whole, or when nobody here can unpack it.
+pub fn unpacked(data: &[u8]) -> Option<Vec<u8>> {
+    let mut all = vec![];
+    unpack(data, &mut |from| from.read_to_end(&mut all).ok().map(drop))?;
+    Some(all)
+}
+
+/// What is unpacked of the compressed DATA read by READ. None when it is not whole, or when READ says so.
+fn unpack(data: &[u8], read: &mut dyn FnMut(&mut dyn Read) -> Option<()>) -> Option<()> {
     let (_, argv) = UNPACK.iter().find(|(magic, _)| data.starts_with(magic))?;
     let mut c = Command::new(argv[0]);
     let mut child = c.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
@@ -143,7 +155,7 @@ fn packed(data: &[u8], see: &mut dyn FnMut(&[u8], u64)) -> Option<()> {
     let whole = std::thread::scope(|s| {
         // (one that ends before it has read all is told by its exit code)
         s.spawn(move || to.write_all(data));
-        let whole = archive(&mut from, see);
+        let whole = read(&mut from);
         let _ = io::copy(&mut from, &mut io::sink());
         whole
     });

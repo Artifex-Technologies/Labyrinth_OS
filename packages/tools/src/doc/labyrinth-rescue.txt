@@ -6,14 +6,15 @@ labyrinth-rescue: put an installed Labyrinth OS right from the Labyrinth USB sti
            --console (the rescue console's: at the end it waits for Enter, then its service starts it again)
 
 It finds the installed system's partition and opens it with the disk password when it is encrypted, and looks in its swap for
-the image of a hibernated system: while there is one, nothing is changed until it is discarded on purpose. A boot partition is
-checked and repaired before it is mounted (fsck.fat -a), as at each start of the system. It shows the snapshots,
-repairs the boot loader as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a
-shell inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot
-(a system with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry when it has none,
-loader.conf when it is missing or empty, the preset of a kernel that has none (labyrinth-boot-keeper preset), the lists of its
-modules when they are missing (depmod), its copy where the preset names it when that is missing or another kernel's,
-mkinitcpio -P, sbctl sign-all when the system has sbctl's keys (never for a file that is cut short) and labyrinth-boot-keeper
-sync; on GRUB grub-install and grub-mkconfig, unsigned (for a start with Secure Boot off). At the end it says what the system
-still misses to start. On every way out, Ctrl+C included, it unmounts what it mounted and closes what it opened. The boot
-menu's Rescue entries start it on the first console; docs/RESCUE.md in the Labyrinth OS repository says more.
+the image of a hibernated system: while there is one, nothing is changed until it is discarded on purpose. A boot partition
+is checked and repaired before it is mounted (fsck.fat -a), as at each start of the system. It shows the snapshots, repairs
+the boot loader as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a shell
+inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot (a system
+with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry when it has none,
+loader.conf when it is missing or empty, the preset of a kernel that has none (labyrinth-boot-keeper preset), the lists of
+its modules when they are missing (depmod), its copy where the preset names it when that is missing or another kernel's,
+mkinitcpio -P, sbctl sign-all when the system has sbctl's keys (never for a file that is cut short) and labyrinth-boot-keeper sync; when the system's copy of
+systemd-boot's program is damaged, the one on the EFI partition stays; on GRUB grub-install and grub-mkconfig, unsigned (for
+a start with Secure Boot off). At the end it says what the system still misses to start. On every way out, Ctrl+C included,
+it unmounts what it mounted and closes what it opened. The boot menu's Rescue entries start it on the first console;
+docs/RESCUE.md in the Labyrinth OS repository says more.

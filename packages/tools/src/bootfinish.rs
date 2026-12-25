@@ -18,13 +18,15 @@
 //!    unencrypted system, or else the file says `noresume`. Resume words of somebody else's on the line stay as they are;
 //! 5. one `mkinitcpio -P` (`last_steps`), whatever hibernation did, so that every UKI carries the words of the drop-ins above
 //!    (labyrinth-boot-keeper makes each UKI of its start-up image, and signs it when the Secure Boot keys are there); a failed
-//!    build, a UKI whose command line is not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal;
+//!    build, a UKI whose command line is not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal.
+//!    Then `labyrinth-boot-keeper programs`: with Secure Boot keys it signs the memory tester and keeps it on the root;
 //! 6. snapshots: snapper's configuration for /, the fresh-install snapshot and the timers, then `labyrinth-boot-keeper sync`,
 //!    which gives the fresh-install snapshot its entry in the boot menu (in the installer's chroot neither the keeper's path
 //!    unit nor snapper's plugin starts it: systemctl ignores a start there).
 //!
-//! Steps 2, 4 and 6 and the drop-in, memtest's entry and the one-shot timeout of step 3 may fail with a warning only. The programs
-//! (systemctl, pacman, findmnt, btrfs, snapper, mkinitcpio, labyrinth-boot-keeper, bootctl) are started with their arguments;
+//! Steps 2, 4 and 6, the drop-in, memtest's entry and the one-shot timeout of step 3 and the programs of step 5 may fail with a
+//! warning only. The programs (systemctl, pacman, findmnt, btrfs, snapper, mkinitcpio, labyrinth-boot-keeper, bootctl) are started with
+//! their arguments;
 //! the edits of ufw's files and /etc/fstab, the swap size (/proc/meminfo, statvfs) and the file writes are done here.
 //! LABYRINTH_SWAP_GIB (tests) gives the swap file's size in GiB, read as a decimal number also with leading zeros. A setting
 //! added to /etc/fstab starts a line of its own also when the file does not end with a newline, and a line of ufw's settings
@@ -480,24 +482,31 @@ fn images(run: Run, check: &dyn Fn() -> Result<usize, String>) -> bool {
 
 /// Steps 4 to 6 on the system at ROOT, whose swap file MAKE makes and whose programs RUN starts: `hibernation`, then one
 /// `mkinitcpio -P` whatever it did (without this the machines where hibernation was not set up would start without step 3's USB
-/// words), the check of what it built (`rebuilt`), the snapshots, and the keeper's entries for them. The exit code: 1 when the
-/// images could not be built or are not what the system's files say.
+/// words), the check of what it built (`rebuilt`), the other programs that a start needs, the snapshots, and the keeper's entries for
+/// them. The exit code: 1 when the images could not be built or are not what the system's files say.
 fn last_steps(root: &str, make: SwapFile, run: Run) -> i32 {
     hibernation(root, make);
     if !images(run, &|| rebuilt(root)) {
         return 1;
     }
+    // (before the snapshot, so that a system which goes back to it has the kept memory tester too)
+    keeper(run, "programs", "systemd-boot or the memory tester is not as it should be");
     // 6. snapshots, then the boot menu's older versions: the fresh-install snapshot's entry (in the installer's chroot the path
     // unit on /.snapshots does not run, and systemctl ignores the start snapper's plugin asks for)
     snapshots(run);
-    let (code, said) = run(&["labyrinth-boot-keeper", "sync"]);
+    keeper(run, "sync", "the boot menu's older versions were not made");
+    0
+}
+
+/// The keeper's COMMAND, with what it says; FAILED is the warning when it could not do it.
+fn keeper(run: Run, command: &str, failed: &str) {
+    let (code, said) = run(&["labyrinth-boot-keeper", command]);
     for l in String::from_utf8_lossy(&said).lines() {
         println!("{l}");
     }
     if code != 0 {
-        warn(&format!("the boot menu's older versions were not made (labyrinth-boot-keeper sync, exit code {code})"));
+        warn(&format!("{failed} (labyrinth-boot-keeper {command}, exit code {code})"));
     }
-    0
 }
 
 /// `labyrinth-install-bootfinish hibernation` on the system at ROOT, in use, with the mark of a rollback at PENDING: steps 4 and
@@ -917,7 +926,8 @@ mod tests {
         on(root, offset, "btrfs", mkinitcpio, |root, make, run| later(root, &at(root, "/run/pending"), make, run))
     }
 
-    const SNAPSHOTS: [&str; 5] = [
+    const SNAPSHOTS: [&str; 6] = [
+        "labyrinth-boot-keeper programs",
         "findmnt -no FSTYPE /",
         "snapper --no-dbus -c root create-config /",
         "snapper --no-dbus -c root create --description Fresh Labyrinth OS install --userdata important=yes",
@@ -1188,7 +1198,8 @@ mod tests {
         menu(&root).unwrap();
         let (code, ran) = steps(&root, None, "ext4", 0);
         assert_eq!(code, 0);
-        assert_eq!(ran, ["swap file", "mkinitcpio -P", "findmnt -no FSTYPE /", "labyrinth-boot-keeper sync"]);
+        let programs = "labyrinth-boot-keeper programs";
+        assert_eq!(ran, ["swap file", "mkinitcpio -P", programs, "findmnt -no FSTYPE /", "labyrinth-boot-keeper sync"]);
         let log = RefCell::new(vec![]);
         let mut run = |argv: &[&str]| {
             log.borrow_mut().push(argv.join(" "));
@@ -1199,13 +1210,13 @@ mod tests {
                 }
                 "findmnt" => (0, b"btrfs\n".to_vec()),
                 "snapper" => (1, b"Creating config failed\n".to_vec()),
-                _ => (0, vec![]),
+                _ => (1, b"nothing was done\n".to_vec()),
             }
         };
-        assert_eq!(last_steps(&root, &mut |_| Err("no room".into()), &mut run), 0, "snapshots may fail with a warning only");
+        assert_eq!(last_steps(&root, &mut |_| Err("no room".into()), &mut run), 0, "these may fail with a warning only");
         assert_eq!(
             log.into_inner(),
-            ["mkinitcpio -P", "findmnt -no FSTYPE /", "snapper --no-dbus -c root create-config /", "labyrinth-boot-keeper sync"]
+            ["mkinitcpio -P", programs, "findmnt -no FSTYPE /", "snapper --no-dbus -c root create-config /", "labyrinth-boot-keeper sync"]
         );
     }
 

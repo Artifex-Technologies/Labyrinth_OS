@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::boot_keeper::images::Made;
-use crate::rollback::PENDING;
 use crate::unfinished::{Open, Unfinished};
 use crate::update_end;
 use std::cell::Cell;
@@ -338,13 +337,6 @@ fn two_at_once_wait_for_each_other() {
     assert!(is_whole(&root) && of(&root, MAIN) == NEW);
 }
 
-/// Signs as sbctl does, with these words as the certificate.
-fn sign(i: &str, o: &str) -> Result<(), String> {
-    let mut b = fs::read(i).map_err(|e| e.to_string())?;
-    boot::pe::tests::sign_with(&mut b, b"the certificate");
-    fs::write(o, b).map_err(|e| e.to_string())
-}
-
 #[test]
 fn with_keys_the_main_image_is_signed_or_stays_as_it_was() {
     let t = TempDir::new();
@@ -356,10 +348,114 @@ fn with_keys_the_main_image_is_signed_or_stays_as_it_was() {
     assert_eq!(k.image(&made("linux-cachyos", NEW)), 1);
     assert_eq!(k.said[2], format!("ERROR: {MAIN} stays as it was: sbctl sign failed (exit code 1): no keys"));
     assert!(is_whole(&root) && of(&root, MAIN) == OLD);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
     let mut k = keeper(&root, Some(&sign), &plenty, &none);
     assert_eq!(k.image(&made("linux-cachyos", NEW)), 0, "{:?}", k.said);
     assert!(is_whole(&root) && of(&root, MAIN) == NEW && !sh::exists(&at(&root, WORK)));
-    assert!(boot::pe::signed_with(&at(&root, MAIN), b"the certificate"));
+    assert!(boot::pe::signed_with(&at(&root, MAIN), OURS));
+}
+
+/// The keys were lost, an update made the images without them, and then they came back; or there are new ones. The firmware would refuse
+/// what is there.
+#[test]
+fn a_start_signs_the_main_images_with_the_present_keys() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    for certificate in [OURS, THEIRS] {
+        keys(&root, certificate);
+        let sign = sbctl(&root);
+        let signed = || [MAIN, LTS].iter().all(|path| boot::pe::signed_with(&at(&root, path), certificate));
+        assert!(!signed());
+        let mut k = keeper(&root, Some(&sign), &plenty, &none);
+        assert_eq!(k.check(), 0);
+        let said = |path| format!("made {path} again: it was not signed with the present Secure Boot keys");
+        assert_eq!(k.said, [MAIN, LTS].map(said));
+        assert!(signed() && is_whole(&root));
+        let mut k = keeper(&root, Some(&sign), &plenty, &none);
+        assert_eq!((k.check(), k.said), (0, vec![]));
+    }
+    // without keys nothing has to be signed, or not to be
+    let mut k = keeper(&root, None, &plenty, &none);
+    assert_eq!((k.check(), k.said), (0, vec![]));
+}
+
+#[test]
+fn an_image_that_nothing_can_sign_any_more_comes_with_a_warning() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    updated(&root);
+    // (the certificate that the installer signed it with)
+    put(&root, "/var/lib/yggdrasil-install/secure-boot.pem", b"");
+    let mut k = keeper(&root, None, &plenty, &none);
+    assert_eq!(k.image(&made("linux-cachyos", NEW)), 0);
+    assert_eq!(k.said[2..], [format!("WARNING: {MAIN} is not signed: {}", keys::trouble(&root).unwrap())]);
+    assert!(is_whole(&root) && of(&root, MAIN) == NEW);
+    // sbctl signs with keys that are of a kind that nobody knows here
+    keys(&root, OURS);
+    put(&root, &format!("{}/db/db.key", crate::sbctl::KEYS), b"another kind");
+    let sign = sbctl(&root);
+    let mut k = keeper(&root, Some(&sign), &plenty, &none);
+    assert!(keys::trouble(&root).is_some() && k.image(&made("linux-cachyos", NEW)) == 0);
+    assert!(!k.said.iter().any(|l| l.contains("WARNING")), "{:?}", k.said);
+}
+
+/// Whether anything can be signed so that this computer starts it.
+#[test]
+fn what_an_image_needs_to_be_signed() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    let look = |signs: bool| keeper(&root, signs.then_some(&sign as boot::Signer), &plenty, &none).cannot_sign();
+    let secure = |on: u8| put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, on]);
+    let firmware = |has: &[u8]| put(&root, crate::sbctl::FIRMWARE_DB, &[&[7, 0, 0, 0][..], has].concat());
+    assert_eq!((look(true), look(false)), (Ok(()), Ok(())));
+    // the firmware takes others, which counts once Secure Boot is on
+    firmware(THEIRS);
+    for on in [0, 1] {
+        secure(on);
+        let not_enrolled = Err(crate::sbctl::NOT_ENROLLED.to_string());
+        assert_eq!((look(true), look(false).is_ok()), (if on == 1 { not_enrolled } else { Ok(()) }, on == 0));
+    }
+    firmware(OURS);
+    assert_eq!(look(true), Ok(()));
+    // the keys are there, and only not mounted
+    secure(0);
+    put(&root, "/etc/fstab", b"UUID=1 /var/lib/sbctl btrfs subvol=/@keys 0 0\n");
+    assert_eq!((look(true), look(false)), (Ok(()), Err(keys::NOT_MOUNTED.into())));
+}
+
+#[test]
+fn a_start_looks_at_the_keys_first_and_never_beside_a_rollback() {
+    let t = TempDir::new();
+    let root = computer(&t);
+    put(&root, "/proc/self/mountinfo", b"29 1 0:29 /@ / rw shared:1 - btrfs /dev/mapper/x rw\n");
+    fs::create_dir_all(at(&root, "/var/lib/pacman")).unwrap();
+    keys::tests::keys_in(&at(&root, keys::DIR), 1);
+    let first = || {
+        let on = keys::tests::Folders::default();
+        (keys_first(&root, &on), on.log.take().len())
+    };
+    let nothing = (vec![], 0);
+    put(&root, PENDING, b"the rollback to snapshot 3");
+    assert_eq!(first(), nothing, "one waits for the restart");
+    fs::remove_file(at(&root, PENDING)).unwrap();
+    put(&root, "/proc/cmdline", format!("{NORMAL} systemd.volatile=overlay").as_bytes());
+    assert_eq!(first(), nothing, "an older version from the boot menu");
+    put(&root, "/proc/cmdline", NORMAL.as_bytes());
+    let held = boot::lock(&root, &mut || {}, &|| false).unwrap();
+    let went = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let one = s.spawn(|| (first(), went.load(std::sync::atomic::Ordering::SeqCst)));
+        std::thread::sleep(Duration::from_millis(300));
+        went.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(held);
+        let said = vec!["the Secure Boot keys are in no snapshot from now on".to_string()];
+        assert_eq!(one.join().unwrap(), ((said, 5), true), "one is at work");
+    });
+    fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
+    assert_eq!(first(), nothing, "GRUB");
 }
 
 /// The words for a FILE that nothing signs.
@@ -381,7 +477,7 @@ fn an_image_of_somebody_else_s_preset_is_not_made_or_signed() {
     };
     let ask = |made: &Made| {
         let before = tree(&at(&root, "/boot"));
-        let mut k = keeper(&root, Some(&sign), &plenty, &none);
+        let mut k = keeper(&root, Some(&|_, _| panic!("nothing is signed")), &plenty, &none);
         let code = k.image(made);
         assert_eq!(tree(&at(&root, "/boot")), before);
         (code, k.said)
@@ -597,23 +693,6 @@ fn a_start_makes_an_image_again_that_is_not_as_it_was() {
         assert!(k.said.contains(&format!("made {MAIN} again: {why}")), "{what}: {:?}", k.said);
         assert_eq!(keeper(&root, None, &plenty, &none).check(), 0);
     }
-}
-
-/// The keys came after the images.
-#[test]
-fn a_start_signs_an_image_that_is_not_signed_yet() {
-    let t = TempDir::new();
-    let root = computer(&t);
-    let check = || {
-        let mut k = keeper(&root, Some(&sign), &plenty, &none);
-        (k.check(), k.said)
-    };
-    let again = [LTS, MAIN].map(|path| format!("made {path} again: it was not signed"));
-    let (code, mut said) = check();
-    said.sort();
-    assert_eq!((code, said), (0, again.to_vec()));
-    assert!([LTS, MAIN].iter().all(|path| boot::pe::signed(&read(&root, path))) && is_whole(&root));
-    assert_eq!(check(), (0, vec![]));
 }
 
 #[test]
@@ -1171,8 +1250,8 @@ fn the_older_one_of_two_versions_makes_room_for_the_newest_one_too() {
     put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
     let (said, there) = sync();
     assert_eq!(there, [4, 0], "{said:?}");
-    let refused = "snapshot 5 (linux-cachyos): no entry: Secure Boot is on, and there are no keys to sign it with";
-    assert!(said.contains(&refused.to_string()), "{said:?}");
+    let refused = "snapshot 5 (linux-cachyos): no entry: Secure Boot is on, and there are no keys to sign it with. Switch ";
+    assert!(said.iter().any(|line| line.starts_with(refused)), "{said:?}");
     put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 0]);
     let (said, there) = sync();
     assert_eq!(there, [0, 4], "{said:?}");
@@ -1224,6 +1303,10 @@ fn the_older_version_goes_only_when_the_newest_one_gets_its_place() {
         Broken,
     }
     for newest in [Newest::Larger, Newest::Unsigned, Newest::SaidToBeSigned, Newest::Broken] {
+        let t = TempDir::new();
+        let root = computer(&t);
+        keys(&root, OURS);
+        let sign = sbctl(&root);
         let signer = |works| -> Option<boot::Signer> {
             match newest {
                 Newest::Unsigned | Newest::SaidToBeSigned if works => Some(&sign),
@@ -1232,8 +1315,6 @@ fn the_older_version_goes_only_when_the_newest_one_gets_its_place() {
                 Newest::Larger | Newest::Broken => None,
             }
         };
-        let t = TempDir::new();
-        let root = computer(&t);
         let boot = at(&root, "/boot");
         let sync = |size: u64, sign: Option<boot::Signer>| {
             let free = |_: &str| Some(size.saturating_sub(boot::tree_bytes(&boot)));
@@ -1297,6 +1378,7 @@ fn what_a_cut_left_of_the_main_images_goes_and_what_is_somebody_s_stays() {
     for f in hidden {
         put(&root, &format!("/boot/EFI/Linux/{f}"), b"");
     }
+    put(&root, "/boot/memtest86+/.memtest86x64.efi.12345678", b"the one before");
     // (one of an installed kernel that has no content is made again, not deleted: that leaves its name where it stands)
     put(&root, LTS, b"");
     fs::create_dir_all(at(&root, "/.snapshots")).unwrap();

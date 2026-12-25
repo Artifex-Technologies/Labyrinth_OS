@@ -129,6 +129,17 @@ pub fn known(root: &str) -> HashMap<String, String> {
     entries(root, LOCAL).into_iter().map(|(name, folder)| (name, words(&folder))).collect()
 }
 
+/// The size and the SHA-256 that FILE had when pacman unpacked the package NAME at ROOT, by its database (mtree(5)). None: that package is
+/// not installed, or this cannot be read.
+pub fn unpacked_as(root: &str, name: &str, file: &str) -> Option<(u64, String)> {
+    let (_, folder) = entries(root, LOCAL).into_iter().find(|p| p.0 == name)?;
+    let list = crate::boot::initramfs::unpacked(&fs::read(folder.join("mtree")).ok()?)?;
+    let list = String::from_utf8_lossy(&list);
+    let line = list.lines().find_map(|l| l.strip_prefix('.')?.strip_prefix(file)?.strip_prefix(' '))?;
+    let value = |key: &str| line.split_whitespace().find_map(|w| w.strip_prefix(key));
+    Some((value("size=")?.parse().ok()?, value("sha256digest=")?.to_string()))
+}
+
 /// Whether a file of one of the packages NAMES at ROOT is missing, by pacman's database: it deletes the files of an old version first
 /// and what it knows of them then.
 pub fn misses_a_file(root: &str, names: &[String]) -> bool {

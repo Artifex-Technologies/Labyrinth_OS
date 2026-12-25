@@ -104,6 +104,7 @@ package() {
            labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-check.service labyrinth-boot-guard.service labyrinth-boot-menu.service \
            labyrinth-hibernate-rng.service labyrinth-kernel-modules.service labyrinth-kernel-modules-restore.service \
            labyrinth-first-install.service linux-modules-cleanup.service.d/10-labyrinth.conf \
+           systemd-boot-update.service.d/10-labyrinth.conf \
            labyrinth-package-hold@.service labyrinth-update-look.service; do
     install -Dm644 "$_src/units/system/$u" "$pkgdir/usr/lib/systemd/system/$u"
   done
@@ -139,6 +140,7 @@ package() {
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot-remove.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot-remove.hook"
   install -Dm644 "$_src/hooks/80-labyrinth-uki-preset.hook" "$pkgdir/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook"
   install -Dm644 "$_src/hooks/95-labyrinth-boot-removed.hook" "$pkgdir/usr/share/libalpm/hooks/95-labyrinth-boot-removed.hook"
+  install -Dm644 "$_src/hooks/96-labyrinth-boot-programs.hook" "$pkgdir/usr/share/libalpm/hooks/96-labyrinth-boot-programs.hook"
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
   install -Dm644 "$_src/hooks/01-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook"
   install -Dm644 "$_src/hooks/zzzz-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook"
