@@ -232,6 +232,17 @@ The publish and the ISO's local build (below) build the same way (`packages/publ
   builds everything else of Yggdrasil from. Any recipe source written that way for one of the five repositories is built
   from the copy.
 
+### When it does not go as it should
+
+- **One notification, when the publish is over** (since 2026-12-25, LAB-226): it names what did not build, with the cause, and what
+  is held back; or why the publish stopped, and what did not build besides. It stays until it is closed. All went well: none. The
+  unit's `ExecStopPost=` tells of a publish that was ended before it could say anything (after 4 hours, or for its memory).
+- **GitHub is asked again.** An answer 5xx or a network failure counts only when it comes a fourth time, after 20 seconds, one
+  minute and three more. When it is not known what is online, nothing is uploaded and no new release is made.
+- **What is online is written down at once** (`published/`, `published.json`), before the old files are removed. An old file that
+  GitHub does not remove stays until the next publish and does not make this one a failed one. On 2026-12-24 such an answer ended a
+  publish that was online already, and the next one would have compared against the one before it.
+
 Recipes that build from the publish copy itself (`git+file://`: heimdall-git, heimdall-private-mic-git, heimdall-multilink-git,
 heimdall-yara-check-git, sarina-git, limbo-git) take its `main` branch, so each copy's `main` is moved to GitHub's on every
 publish.

@@ -13,12 +13,13 @@
 //!      is held back (pacman would refuse the whole update on every installed system), its last published build stays;
 //!   5. each package and the database signed with Labyrinth's key (its own keyring, ~/.local/share/labyrinth-signing/gnupg;
 //!      the backup and how to restore it are on Proton Drive, Documents/Github/Labyrinth_OS/package-signing-key);
-//!   6. uploaded: the packages first, the database last, then the files of the publish before last are removed (the last
-//!      publish's stay a day, for systems that read the database just before this one replaced it).
+//!   6. uploaded: the packages first, the database last; that is written down, then the files of the publish before last are
+//!      removed (the last publish's stay a day, for systems that read the database just before this one replaced it).
 //!
 //! Left out on purpose: software whose licence does not allow passing it on (Proton Pass, VS Code: Agora installs those
 //! from the AUR, downloaded from Proton and Microsoft). See docs/PACKAGE_REPO.md.
 
+use crate::build::Failure;
 use crate::cmd::{Cmd, R};
 use crate::pkg;
 use crate::py::{pathlib, state_json, strip};
@@ -29,6 +30,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const ORG: &str = "Artifex-Technologies";
 pub const GH_REPO: &str = "Artifex-Technologies/Labyrinth_OS";
@@ -579,25 +581,68 @@ fn release_notes() -> String {
     )
 }
 
-fn release_assets() -> R<BTreeSet<String>> {
-    let view = Cmd::new(["gh", "release", "view", TAG, "-R", GH_REPO, "--json", "assets"]).text_or_none()?;
-    let Some(text) = view else {
-        say(&format!("making the release {TAG}"));
-        Cmd::new([
-            "gh",
-            "release",
-            "create",
-            TAG,
-            "-R",
-            GH_REPO,
-            "--title",
-            "Package repository",
-            "--notes",
-            &release_notes(),
-            "--latest=false",
-        ])
-        .run()?;
-        return Ok(BTreeSet::new());
+/// GitHub's own program, and how long to wait before each time it is asked again.
+struct Gh {
+    program: OsString,
+    pauses: Vec<Duration>,
+}
+
+impl Gh {
+    fn new() -> Gh {
+        Gh { program: "gh".into(), pauses: [20, 60, 180].map(Duration::from_secs).into() }
+    }
+
+    /// `gh release SUB packages ...`: its output, or what it said. An answer that is GitHub's or the network's trouble, and says
+    /// nothing about what was asked, does not count until it has come once more after the last pause.
+    fn release<S: AsRef<OsStr>>(&self, sub: &str, args: &[S]) -> R<Result<String, String>> {
+        let cmd = Cmd::new([self.program.as_os_str(), "release".as_ref(), sub.as_ref(), TAG.as_ref(), "-R".as_ref(), GH_REPO.as_ref()]);
+        let cmd = cmd.args(args);
+        for pause in &self.pauses {
+            match cmd.said()? {
+                Err(why) if passing(&why) => {
+                    say(&format!("GitHub did not do it (release {sub}: {why}); asking again in {} seconds", pause.as_secs()));
+                    std::thread::sleep(*pause);
+                }
+                other => return Ok(other),
+            }
+        }
+        cmd.said()
+    }
+
+    /// The same where nothing goes on without it.
+    fn must<S: AsRef<OsStr>>(&self, what: &str, sub: &str, args: &[S]) -> R<String> {
+        self.release(sub, args)?.map_err(|why| format!("error: {what}: {why}"))
+    }
+}
+
+/// Whether what gh said is trouble that passes: GitHub's own (5xx), or the network's.
+fn passing(why: &str) -> bool {
+    const SAID: [&str; 9] = [
+        "http 5",
+        "connection reset",
+        "connection refused",
+        "no such host",
+        "timeout",
+        "timed out",
+        "unexpected eof",
+        "deadline exceeded",
+        "network is unreachable",
+    ];
+    let why = why.to_lowercase();
+    SAID.iter().any(|s| why.contains(s))
+}
+
+fn release_assets(gh: &Gh) -> R<BTreeSet<String>> {
+    let text = match gh.release("view", &["--json", "assets"])? {
+        Ok(text) => text,
+        // (only this: a release that could not be asked for is there all the same)
+        Err(why) if why.contains("release not found") => {
+            say(&format!("making the release {TAG}"));
+            let new = ["--title", "Package repository", "--notes", &release_notes(), "--latest=false"];
+            gh.must("GitHub did not make the release", "create", &new)?;
+            return Ok(BTreeSet::new());
+        }
+        Err(why) => return Err(format!("error: GitHub does not say what is online: {why}")),
     };
     let bad = || format!("error: gh release view {TAG} answered something else than the release's assets");
     let j: Value = serde_json::from_str(&text).map_err(|_| bad())?;
@@ -631,8 +676,9 @@ fn previous_files(state: &Path) -> R<BTreeSet<String>> {
     }
 }
 
-fn upload(stage_dir: &Path, state: &Path) -> R<Vec<String>> {
-    let have = release_assets()?;
+/// Puts what is new online, the database last. Comes back with this publish's files, and with those that were online before it.
+fn upload(gh: &Gh, stage_dir: &Path) -> R<(Vec<String>, BTreeSet<String>)> {
+    let have = release_assets(gh)?;
     let mut files: Vec<String> = Vec::new();
     for n in names_in(stage_dir)? {
         if stage_dir.join(&n).is_file() {
@@ -644,30 +690,58 @@ fn upload(stage_dir: &Path, state: &Path) -> R<Vec<String>> {
     let pkgs: Vec<&String> = files.iter().filter(|n| !is_db(n)).collect();
     let new: Vec<&&String> = pkgs.iter().filter(|n| !have.contains(n.as_str())).collect();
     say(&format!("uploading {} new file(s) of {}", new.len(), pkgs.len()));
-    let upload = || Cmd::new(["gh", "release", "upload", TAG, "-R", GH_REPO, "--clobber"]);
+    let upload = |what: &str, names: Vec<PathBuf>| {
+        let args: Vec<OsString> = std::iter::once("--clobber".into()).chain(names.into_iter().map(PathBuf::into_os_string)).collect();
+        gh.must(what, "upload", &args).map(drop)
+    };
     for batch in new.chunks(20) {
-        upload().args(batch.iter().map(|n| stage_dir.join(n))).run()?;
+        upload("the packages could not be uploaded, so nothing new is online", batch.iter().map(|n| stage_dir.join(n)).collect())?;
     }
     say("uploading the database");
-    upload().args(db_files.iter().map(|n| stage_dir.join(n))).run()?;
-    // what neither this publish nor the one before it holds goes
-    let previous = previous_files(state)?;
-    for name in &have {
-        if !files.contains(name) && !previous.contains(name) {
-            Cmd::new(["gh", "release", "delete-asset", TAG, name, "-R", GH_REPO, "--yes"]).run()?;
+    upload("the database could not be uploaded", db_files.iter().map(|n| stage_dir.join(n)).collect())?;
+    Ok((files, have))
+}
+
+/// What neither this publish nor the one before it holds goes. What GitHub does not remove is in nobody's way, and the next publish
+/// tries again.
+fn remove_old(gh: &Gh, have: &BTreeSet<String>, files: &[String], previous: &BTreeSet<String>) -> R<()> {
+    let old: Vec<&String> = have.iter().filter(|n| !files.contains(n) && !previous.contains(*n)).collect();
+    for (n, name) in old.iter().enumerate() {
+        if let Err(why) = gh.release("delete-asset", &[name.as_str(), "--yes"])? {
+            say(&format!("{name} is still online: {why}"));
+            // (it was asked long enough: the others would take as long each)
+            if passing(&why) {
+                say(&format!("{} old file(s) stay online until the next publish", old.len() - n));
+                break;
+            }
         }
     }
-    Ok(files)
+    Ok(())
+}
+
+/// What the next publish compares against: this one's packages and `published.json`. The old ones go when the new ones are there.
+fn write_down(work: &Path, stage_dir: &Path, heads: &[(String, String)], files: &[String]) -> R<()> {
+    let (published, new, state) = (work.join("published"), work.join("published.new"), work.join("published.json"));
+    if new.exists() {
+        rmtree(&new)?;
+    }
+    copytree(stage_dir, &new)?;
+    if published.exists() {
+        rmtree(&published)?;
+    }
+    fs::rename(&new, &published).map_err(|e| io("cannot rename", &new, e))?;
+    fs::write(&state, state_json(heads, files)).map_err(|e| io("cannot write", &state, e))
 }
 
 /// What a publish left behind: the packages that did not build and those held back; of both the last published builds stay.
 #[derive(Default)]
 pub struct Left {
-    pub failed: Vec<String>,
-    pub held: Vec<String>,
+    pub failed: Vec<Failure>,
+    pub held: Vec<Held>,
 }
 
-pub fn publish(opts: &Options) -> R<Left> {
+/// `left` is filled as soon as it is known, so that it can be told when the publish stops later too.
+pub fn publish(opts: &Options, left: &mut Left) -> R<()> {
     let ctx = Ctx { work: work_dir(), gnupg: gnupg_home() };
     if !ctx.gpg(["--batch", "--list-secret-keys", KEY]).quiet_ok()? {
         return Err(format!(
@@ -691,33 +765,24 @@ pub fn publish(opts: &Options) -> R<Left> {
     // the builds come first even when the five sources did not change: the store's apps come from other repositories
     // (Icarus, Kairos, ...), and a build that failed last time is tried again
     let (repo_dir, report) = build(&src, work, opts.force)?;
-    let mut left = Left { failed: report.failed.iter().map(|f| f.name.clone()).collect(), held: Vec::new() };
-    // the timer's runs reach only the journal: a notification names what did not build (LAB-53) and what is held back
-    let tell = |held: &[Held]| {
-        if !(report.failed.is_empty() && held.is_empty() || opts.dry_run) {
-            let (title, body) = crate::notify::left_text(&report.failed, held);
-            crate::notify::send(&title, &body);
-        }
-    };
+    left.failed = report.failed;
     // a newer release of a pinned upstream project is told once, on the desktop and in the journal (LAB-41)
     if !opts.dry_run {
         let recipes = src.join("Labyrinth_OS").join("packages").join("pkgbuilds");
         let mut notify = |title: &str, body: &str| {
-            crate::notify::send(title, body);
+            crate::notify::send(title, body, false);
         };
         for line in crate::pins::tell_new(&recipes, &work.join("pins-told.json"), &crate::pins::ask_newest, &mut notify) {
             say(&line);
         }
     }
     if same_heads && report.built.is_empty() && !opts.force {
-        tell(&[]);
         say("nothing changed since the last publish");
-        return Ok(left);
+        return Ok(());
     }
     let published_dir = work.join("published");
-    let (chosen, held) = choose(&src.join("Labyrinth_OS"), &repo_dir, &published_dir).inspect_err(|_| tell(&[]))?;
-    tell(&held);
-    left.held = held.into_iter().map(|h| h.name).collect();
+    let (chosen, held) = choose(&src.join("Labyrinth_OS"), &repo_dir, &published_dir)?;
+    left.held = held;
     let stage_dir = work.join("stage");
     stage(&ctx, &chosen, &stage_dir)?;
     let changed: Vec<&str> = chosen.iter().filter(|(_, c)| !c.published).map(|(n, _)| n.as_str()).collect();
@@ -725,17 +790,15 @@ pub fn publish(opts: &Options) -> R<Left> {
     say(&format!("{} packages, {} new or changed: {listed}", chosen.len(), changed.len()));
     if opts.dry_run {
         say(&format!("dry run: nothing uploaded; the signed repository is in {}", shown(&stage_dir)));
-        return Ok(left);
+        return Ok(());
     }
-    let files = upload(&stage_dir, &state)?;
-    // what is published now becomes what the next publish compares against
-    if published_dir.exists() {
-        rmtree(&published_dir)?;
-    }
-    copytree(&stage_dir, &published_dir)?;
-    fs::write(&state, state_json(&heads, &files)).map_err(|e| io("cannot write", &state, e))?;
+    let previous = previous_files(&state)?;
+    let gh = Gh::new();
+    let (files, have) = upload(&gh, &stage_dir)?;
+    // before anything else can stop this: it is online (LAB-226)
+    write_down(work, &stage_dir, &heads, &files)?;
     say(&format!("published: https://github.com/{GH_REPO}/releases/tag/{TAG}"));
-    Ok(left)
+    remove_old(&gh, &have, &files, &previous)
 }
 
 #[cfg(test)]
@@ -895,6 +958,75 @@ mod tests {
             free = hold_lock(&dir);
         }
         free.expect("free again once the first has ended");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A stand-in gh: it writes down what it was asked and does what `body` says; and the folder it is in.
+    fn gh(tag: &str, body: &str) -> (Gh, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("publish-gh-test-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("stage")).unwrap();
+        for f in ["labyrinth.db", "new-2.pkg", "same-1.pkg"] {
+            fs::write(dir.join("stage").join(f), f).unwrap();
+        }
+        let program = dir.join("gh");
+        crate::cmd::stand_in(&program, &format!("cd '{}'; echo \"$2 $6 $7\" >> asked; n=$(grep -c \"^$2 \" asked)\n{body}", dir.display()));
+        (Gh { program: program.into_os_string(), pauses: vec![Duration::ZERO; 2] }, dir)
+    }
+
+    fn asked(dir: &Path, what: &str) -> usize {
+        fs::read_to_string(dir.join("asked")).unwrap_or_default().lines().filter(|l| l.starts_with(what)).count()
+    }
+
+    const ONLINE: &str = r#"[ $2 != view ] || echo '{"assets": [{"name": "labyrinth.db"}, {"name": "same-1.pkg"}, {"name": "last-1.pkg"},
+        {"name": "old-1.pkg"}, {"name": "old-2.pkg"}]}'"#;
+    const TROUBLE: &str = "{ echo 'HTTP 502: Server Error (https://api.github.com/)' >&2; exit 1; }";
+
+    /// LAB-226: one answer 502 ended a publish that was online already.
+    #[test]
+    fn an_answer_that_passes_is_asked_for_again() {
+        let (g, dir) = gh("again", &format!("[ $n -gt 2 ] || {TROUBLE}\n{ONLINE}"));
+        let (files, have) = upload(&g, &dir.join("stage")).unwrap();
+        assert_eq!((files.len(), have.len()), (3, 5));
+        assert_eq!((asked(&dir, "view"), asked(&dir, "upload"), asked(&dir, "create")), (3, 4, 0), "the third answer counts");
+        fs::remove_dir_all(&dir).unwrap();
+        // one that does not pass counts at once, and so does the last
+        let (g, dir) = gh("refused", "echo 'HTTP 401: Bad credentials' >&2; exit 1");
+        assert!(upload(&g, &dir.join("stage")).is_err_and(|e| e.contains("401")) && asked(&dir, "view") == 1);
+        fs::remove_dir_all(&dir).unwrap();
+        let (g, dir) = gh("down", TROUBLE);
+        assert!(upload(&g, &dir.join("stage")).is_err_and(|e| e.contains("502")) && asked(&dir, "view") == 3);
+        assert_eq!(asked(&dir, "create"), 0, "a release nobody could ask for is not made anew");
+        fs::remove_dir_all(&dir).unwrap();
+        let (g, dir) = gh("none", "[ $2 != view ] || { echo 'release not found' >&2; exit 1; }");
+        assert!(upload(&g, &dir.join("stage")).is_ok_and(|(_, have)| have.is_empty()) && asked(&dir, "create") == 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_files_that_stay_do_not_make_a_publish_a_failed_one() {
+        let previous = BTreeSet::from(["last-1.pkg".to_string()]);
+        for (tag, says, times) in [("stays", TROUBLE, 3), ("gone", "{ echo 'asset not found' >&2; exit 1; }", 2), ("goes", ":", 2)] {
+            let (g, dir) = gh(tag, &format!("[ $2 != delete-asset ] || {says}\n{ONLINE}"));
+            let (files, have) = upload(&g, &dir.join("stage")).unwrap();
+            assert_eq!(remove_old(&g, &have, &files, &previous), Ok(()));
+            assert_eq!(asked(&dir, "delete-asset"), times, "{tag}");
+            assert_eq!(asked(&dir, "delete-asset old-1.pkg --yes") + asked(&dir, "delete-asset old-2.pkg --yes"), times, "{tag}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_online_is_written_down_for_the_next_publish() {
+        let (_, dir) = gh("down-state", "");
+        fs::create_dir_all(dir.join("published")).unwrap();
+        fs::write(dir.join("published/last-1.pkg"), "").unwrap();
+        // (left by one that was ended while it copied)
+        fs::create_dir_all(dir.join("published.new/half")).unwrap();
+        write_down(&dir, &dir.join("stage"), &[("Limbo".into(), "abc".into())], &["new-2.pkg".into()]).unwrap();
+        assert_eq!(names_in(&dir.join("published")).unwrap().len(), 3);
+        assert!(!dir.join("published.new").exists() && !dir.join("published/last-1.pkg").exists());
+        assert_eq!(previous_files(&dir.join("published.json")), Ok(BTreeSet::from(["new-2.pkg".to_string()])));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

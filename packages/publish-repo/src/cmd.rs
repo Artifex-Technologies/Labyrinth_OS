@@ -125,6 +125,17 @@ impl Cmd {
         Ok(self.output(None)?.status.success())
     }
 
+    /// Its standard output as text; or, when it failed, what it said on standard error (how it ended, if it said nothing).
+    pub fn said(&self) -> R<Result<String, String>> {
+        let o = self.output(None)?;
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().replace('\n', " / ");
+        Ok(match (o.status.success(), text(&o.stderr)) {
+            (true, _) => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+            (false, said) if said.is_empty() => Err(o.status.to_string()),
+            (false, said) => Err(said),
+        })
+    }
+
     /// Runs it with its output kept from the journal; stops on failure.
     pub fn quiet(&self) -> R<()> {
         let o = self.output(None)?;

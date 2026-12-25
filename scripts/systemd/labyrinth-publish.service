@@ -11,3 +11,5 @@ ExecStart=%h/.local/bin/labyrinth-publish-repo
 Nice=15
 IOSchedulingClass=idle
 TimeoutStartSec=4h
+# The program tells how it went; one that was ended before it could (after those 4 hours, or for its memory) is told from here.
+ExecStopPost=/bin/sh -c 'case "$$SERVICE_RESULT" in timeout|signal|core-dump|oom-kill) notify-send --app-name="Labyrinth packages" --icon=dialog-warning --urgency=critical -- "Labyrinth packages: the publish was ended" "It did not get to its end ($$SERVICE_RESULT). Log: journalctl --user -u labyrinth-publish" ;; esac'

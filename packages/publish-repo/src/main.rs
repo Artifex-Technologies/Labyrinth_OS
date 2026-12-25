@@ -5,7 +5,8 @@
 //!     labyrinth-publish-repo pins       the recipes built from a pinned upstream release that are behind (src/pins.rs)
 
 use labyrinth_publish_repo::args::{parse, Parsed};
-use labyrinth_publish_repo::publish::{publish, Options};
+use labyrinth_publish_repo::notify;
+use labyrinth_publish_repo::publish::{publish, Left, Options};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -24,25 +25,35 @@ fn main() {
             eprint!("{text}");
             2
         }
-        Parsed::Run { force, dry_run } => match publish(&Options { force, dry_run }) {
-            Ok(left) if left.failed.is_empty() && left.held.is_empty() => 0,
-            Ok(left) => {
-                let rest = if dry_run { "the others are in the dry run's repository" } else { "the others were published" };
-                let of = |names: &[String], what: &str| (!names.is_empty()).then(|| format!("{} {what}", names.join(", ")));
-                let what: Vec<String> = [of(&left.failed, "did not build"), of(&left.held, "held back")].into_iter().flatten().collect();
-                eprintln!("error: {} (each is named above with why); {rest}", what.join("; "));
-                1
-            }
-            Err(msg) => {
+        Parsed::Run { force, dry_run } => {
+            let mut left = Left::default();
+            let stopped = publish(&Options { force, dry_run }, &mut left).err();
+            if let Some(msg) = &stopped {
                 eprintln!("{msg}");
-                // the whole publish stopped (no key, no network, the release refused): said on the desktop too (LAB-53)
-                if !dry_run {
-                    let first = msg.lines().next().unwrap_or_default();
-                    labyrinth_publish_repo::notify::send("Labyrinth packages: the publish stopped", first);
-                }
-                1
             }
-        },
+            let of = |names: Vec<&str>, what: &str| (!names.is_empty()).then(|| format!("{} {what}", names.join(", ")));
+            let failed = of(left.failed.iter().map(|f| f.name.as_str()).collect(), "did not build");
+            let held = of(left.held.iter().map(|h| h.name.as_str()).collect(), "held back");
+            let what: Vec<String> = [failed, held].into_iter().flatten().collect();
+            if !what.is_empty() {
+                let rest = match (&stopped, dry_run) {
+                    (Some(_), _) => "the publish stopped",
+                    (None, true) => "the others are in the dry run's repository",
+                    (None, false) => "the others were published",
+                };
+                eprintln!("error: {} (each is named above with why); {rest}", what.join("; "));
+            }
+            // a timer's run reaches only the journal: said on the desktop too (LAB-53)
+            match notify::text(stopped.as_deref(), &left) {
+                Some((title, body)) => {
+                    if !dry_run && !notify::send(&title, &body, true) {
+                        eprintln!("no notification could be shown about it");
+                    }
+                    1
+                }
+                None => 0,
+            }
+        }
         Parsed::Pins => match labyrinth_publish_repo::build::labyrinth_here() {
             Ok(root) => {
                 labyrinth_publish_repo::pins::report(&root.join("packages").join("pkgbuilds"), &labyrinth_publish_repo::pins::ask_newest)
