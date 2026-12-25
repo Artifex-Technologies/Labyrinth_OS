@@ -52,3 +52,19 @@ fn snapper_s_command_never_fails_for_the_plugin() {
     assert_eq!((exit, ran), (0, vec![]));
     assert!(said.contains("systemctl: command not found"), "{said}");
 }
+
+/// mkinitcpio runs its post hooks after an image that somebody makes for himself too, and ends with an error when one of them does.
+#[test]
+fn an_image_that_a_person_makes_without_root_is_none_of_its_business() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let env = [("KERNELVERSION".to_string(), "7.3.9-1".to_string()), ("LC_ALL".into(), "C".into())];
+    for args in [&["image", "/boot/vmlinuz-linux", "/tmp/my.img"][..], &["image", "", "/tmp/my.img", "/tmp/my.efi"]] {
+        let o = run(KEEPER, args, &env);
+        assert_eq!((code(&o), out(&o), err(&o)), (0, String::new(), String::new()), "{args:?}");
+    }
+    for args in [&["image"][..], &["image", "a"], &["image", "a", "b", "c", "d"], &["check", "now"]] {
+        assert_eq!(code(&run(KEEPER, args, &env)), 2, "{args:?}");
+    }
+}

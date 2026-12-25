@@ -2,29 +2,30 @@
 //! keeper (labyrinth-boot-keeper, src/boot_keeper.rs), and the clean-up, the finishing step, the rollback and the rescue.
 //!
 //! The installer's side is Yggdrasil's docs/CONTRACTS.md, "systemd-boot installs": a system starts through systemd-boot when
-//! /etc/kernel/cmdline exists (`Loader::of`), which only the installer writes; whatever adds words to the command line writes
-//! its own /etc/cmdline.d/<owner>.conf, and mkinitcpio puts both into each unified kernel image (UKI) it builds from the
-//! presets (`cmdline`). A preset written here (`uki_preset`) keeps the start-up image inside the root subvolume, in
-//! /var/lib/labyrinth/boot, so that every snapshot holds the image that belongs to its kernel, and pins mkinitcpio to its own
-//! builder (`--no-ukify`) and to labyrinth-boot-stub's stub (`STUB`). The keeper builds a snapshot's UKI itself from that
-//! snapshot's files and the running system's stub (`Uki`, with the PE writer in boot/pe.rs: no binutils at run time), once its
-//! start-up image has what a start needs (`Uki::starts`, boot/initramfs.rs), and writes every file whole (`write_synced`;
-//! on /boot as boot/fat.rs says). A signature comes from `Uki::signed` alone, for an image that was made a moment ago from files on
-//! the root, in a folder there or in memory, and never for one read from /boot (`sign`: `sbctl sign -o`, never `-s`, so the file
-//! never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does). The menu's settings
-//! are one file on the EFI partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again
+//! /etc/kernel/cmdline exists (`Loader::of`), which only the installer writes; whatever adds words to the command line writes its own
+//! /etc/cmdline.d/<owner>.conf, and both go into each unified kernel image (UKI, `cmdline`). mkinitcpio makes the start-up image alone:
+//! a preset written here (`uki_preset`) keeps it inside the root subvolume, in /var/lib/labyrinth/boot, so that every snapshot holds
+//! the one that belongs to its kernel. The keeper makes every UKI, the system's own (boot_keeper/images.rs) and a snapshot's from that
+//! snapshot's files, with the running system's stub (`STUB`, labyrinth-boot-stub's; `Uki`, with the PE writer in boot/pe.rs: no
+//! binutils at run time), once its start-up image has what a start needs (`Uki::starts`, boot/initramfs.rs), and writes every file
+//! whole (`write_synced`; on /boot as boot/fat.rs says). A signature comes from `Uki::signed` alone, for an image that was made a
+//! moment ago from files on the root, in a folder there or in memory, and never for one read from /boot (`sign`: `sbctl sign -o`, never
+//! `-s`, so the file never enters sbctl's list; `sign_inside` signs inside another system with its own keys, as a rollback does). The
+//! menu's settings are one file on the EFI partition (`esp`), loader.conf, whose lines the install leaves and a repair writes again
 //! (`loader_conf`); a word for the command line goes into a drop-in of its own (`cmdline_drop_in`).
 
 pub mod fat;
 pub mod initramfs;
 pub mod pe;
+pub mod placed;
 
 use crate::sh;
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// The command line every UKI carries; the installer's alone (its presence means systemd-boot).
@@ -363,8 +364,14 @@ pub fn main_uki(id: &str, base: &str) -> String {
     format!("/boot/EFI/Linux/{id}-{base}.efi")
 }
 
-/// Kernel BASE's copy in /boot, as pacman's script keeps it; the presets read the kernel's version from it.
+/// Kernel BASE's copy, which its preset names: mkinitcpio reads the kernel's version from it, and its pacman hook writes it. On the
+/// root, beside the start-up image, so that a kernel update changes nothing on /boot until the new image is whole.
 pub fn kernel_copy(base: &str) -> String {
+    format!("{IMAGES}/vmlinuz-{base}")
+}
+
+/// Where the presets of an earlier version had it.
+pub fn copy_on_boot(base: &str) -> String {
     format!("/boot/vmlinuz-{base}")
 }
 
@@ -378,42 +385,167 @@ pub fn image(base: &str) -> String {
     format!("{IMAGES}/initramfs-{base}.img")
 }
 
-/// The preset of kernel BASE on a system with the ID: its UKI (`main_uki`), its start-up image inside the root subvolume,
-/// mkinitcpio's own builder (ukify would change the sections and could add a .pcrpkey) with our stub (`STUB`: mkinitcpio would
-/// take systemd's), the kernel's copy (`kernel_copy`).
-pub fn preset_text(id: &str, base: &str) -> String {
+/// The preset of kernel BASE: its start-up image (`image`) and the kernel's copy (`kernel_copy`), both on the root. The unified image
+/// on /boot is not mkinitcpio's work any more: that writes one straight to its place, and a power cut there leaves none that starts.
+/// The keeper makes it as soon as the start-up image is there (`SCRIPT`).
+pub fn preset_text(base: &str) -> String {
     format!(
-        "# mkinitcpio preset file for the '{base}' package: a unified kernel image for systemd-boot (labyrinth-tools, boot.rs)\n\
+        "# mkinitcpio preset file for the '{base}' package on a system that starts through systemd-boot (labyrinth-tools, boot.rs).\n\
+         # mkinitcpio makes the start-up image; labyrinth-boot-keeper makes the unified kernel image on /boot from it.\n\
          \n\
          ALL_kver=\"{}\"\n\
          \n\
          PRESETS=('default')\n\
          \n\
-         default_image=\"{}\"\n\
-         default_uki=\"{}\"\n\
-         default_options=\"--no-ukify --uefistub {STUB}\"\n",
+         default_image=\"{}\"\n",
         kernel_copy(base),
-        image(base),
+        image(base)
+    )
+}
+
+/// The preset of kernel BASE on a system with the ID where the keeper cannot make the unified image (`main_uki`): labyrinth-tools goes,
+/// or `SCRIPT` is somebody else's. mkinitcpio makes it itself then, with its own builder (ukify would change the sections and could add
+/// a .pcrpkey), and with our stub (`STUB`: it would take systemd's) as long as that is there.
+pub fn preset_alone(id: &str, base: &str) -> String {
+    format!(
+        "{}\
+         default_uki=\"{}\"\n\
+         default_options=\"--no-ukify\"\n\
+         if [ -e {STUB} ]; then default_options+=\" --uefistub {STUB}\"; fi\n",
+        preset_text(base).replace(
+            "; labyrinth-boot-keeper makes the unified kernel image on /boot from it.",
+            ", and the unified kernel image on /boot."
+        ),
         main_uki(id, base)
     )
 }
 
-/// Writes kernel BASE's preset for the system at ROOT (whole, 0644), after making the image folder (0700, root's when run as
-/// root) when it is missing: mkinitcpio refuses an image whose folder is not there. A folder already there is given 0700.
-pub fn uki_preset(root: &str, base: &str) -> io::Result<()> {
-    if !crate::install_cleanup::pkgbase_ok(base) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("odd kernel package base '{base}'")));
+/// Whether TEXT, the preset of kernel BASE on a system with the ID, is one that these programs wrote, letter for letter. Any other one is
+/// somebody's own.
+pub fn is_our_preset(id: &str, base: &str, text: &str) -> bool {
+    [preset_text(base), preset_alone(id, base)].iter().chain(&earlier_presets(id, base)).any(|ours| ours == text)
+}
+
+/// The presets of earlier versions: mkinitcpio made the unified image, with systemd's stub and later with ours.
+fn earlier_presets(id: &str, base: &str) -> [String; 2] {
+    ["", " --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub"].map(|stub| {
+        format!(
+            "# mkinitcpio preset file for the '{base}' package: a unified kernel image for systemd-boot (labyrinth-tools, boot.rs)\n\
+             \n\
+             ALL_kver=\"/boot/vmlinuz-{base}\"\n\
+             \n\
+             PRESETS=('default')\n\
+             \n\
+             default_image=\"/var/lib/labyrinth/boot/initramfs-{base}.img\"\n\
+             default_uki=\"/boot/EFI/Linux/{id}-{base}.efi\"\n\
+             default_options=\"--no-ukify{stub}\"\n"
+        )
+    })
+}
+
+/// mkinitcpio runs the programs in this folder after each image that it has made. One here is run in place of the one of the same name
+/// in /usr/lib/initcpio/post, and sbctl has one there.
+pub const SCRIPT: &str = "/etc/initcpio/post/sbctl";
+/// `SCRIPT` is ours when it has this line.
+const SCRIPT_RUNS: &str = "exec /usr/bin/labyrinth-boot-keeper image \"$@\"";
+
+/// Whether the file at PATH, which is `SCRIPT` of some system, is ours. None: there is nothing.
+pub fn is_our_script(path: &str) -> io::Result<Option<bool>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(Some(fs::read(path)?.split(|b| *b == b'\n').any(|l| l == SCRIPT_RUNS.as_bytes()))),
+        Ok(_) => Ok(Some(false)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    let id = os_id(root)?;
+}
+
+/// Writes `SCRIPT` for the system at ROOT when it is not there, or not as it should be. False: somebody else's is there, and stays.
+pub fn post_hook(root: &str) -> io::Result<bool> {
+    match is_our_script(&at(root, SCRIPT))? {
+        Some(false) => return Ok(false),
+        _ if script_fits(root) => return Ok(true),
+        _ => sh::mkdir_p(&at(root, "/etc/initcpio/post"))?,
+    }
+    write_synced(&at(root, SCRIPT), script().as_bytes(), 0o755).map(|()| true)
+}
+
+fn script() -> String {
+    format!(
+        "#!/bin/sh\n\
+         # labyrinth-boot-keeper makes the unified kernel image, and signs it. This file has the name of sbctl's own hook, so that mkinitcpio\n\
+         # does not run that one: it would sign what lies on /boot, whoever put it there. (labyrinth-tools, boot.rs)\n\
+         {SCRIPT_RUNS}\n"
+    )
+}
+
+/// Whether `SCRIPT` is as this program writes it. (One that nobody may run is as good as none: mkinitcpio runs neither that nor sbctl's.)
+fn script_fits(root: &str) -> bool {
+    let path = at(root, SCRIPT);
+    let runs = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755);
+    runs && fs::read(&path).is_ok_and(|there| there == script().as_bytes())
+}
+
+/// Kernel BASE of the system at ROOT, its version VERSION, copied to where its preset reads it (`kernel_copy`), when the copy there is
+/// not the same. The folder of the start-up images is made first (0700, root's when run as root), or given 0700 again: mkinitcpio
+/// refuses an image whose folder is not there.
+pub fn copy_kernel(root: &str, base: &str, version: &str) -> io::Result<()> {
+    if copy_fits(root, base, version) {
+        return Ok(());
+    }
     let images = at(root, IMAGES);
     sh::mkdir_p_mode(&images, 0o700)?;
     fs::set_permissions(&images, fs::Permissions::from_mode(0o700))?;
     if sh::euid() == 0 {
         std::os::unix::fs::chown(&images, Some(0), Some(0))?;
     }
-    let presets = at(root, PRESETS);
+    let kernel = fs::read(at(root, &kernel(version)))?;
+    // (it was the folder alone)
+    if copy_fits(root, base, version) {
+        return Ok(());
+    }
+    write_synced(&at(root, &kernel_copy(base)), &kernel, 0o644)
+}
+
+/// Whether `copy_kernel` has nothing to do.
+fn copy_fits(root: &str, base: &str, version: &str) -> bool {
+    let roots = |m: &fs::Metadata| sh::euid() != 0 || (m.uid(), m.gid()) == (0, 0);
+    let folder = fs::metadata(at(root, IMAGES)).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o7777 == 0o700 && roots(&m));
+    let kernel = || fs::read(at(root, &kernel(version))).ok();
+    folder && kernel().is_some_and(|kernel| fs::read(at(root, &kernel_copy(base))).is_ok_and(|there| there == kernel))
+}
+
+/// The preset of kernel BASE (its version VERSION) for the system at ROOT, whole (0644), and before it all that it needs: the kernel's
+/// copy, and `SCRIPT`. The preset comes last, so a power cut leaves one that makes an image that starts. Where SCRIPT is somebody
+/// else's, it is `preset_alone`. False: the preset was there already.
+pub fn uki_preset(root: &str, base: &str, version: &str) -> io::Result<bool> {
+    if !crate::install_cleanup::pkgbase_ok(base) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("odd kernel package base '{base}'")));
+    }
+    let id = os_id(root)?;
+    copy_kernel(root, base, version)?;
+    let text = if post_hook(root)? { preset_text(base) } else { preset_alone(&id, base) };
+    let (presets, path) = (at(root, PRESETS), at(root, &format!("{PRESETS}/{base}.preset")));
+    if fs::read(&path).is_ok_and(|there| there == text.as_bytes()) {
+        return Ok(false);
+    }
     sh::mkdir_p(&presets)?;
-    write_synced(&format!("{presets}/{base}.preset"), preset_text(&id, base).as_bytes(), 0o644)
+    write_synced(&path, text.as_bytes(), 0o644).map(|()| true)
+}
+
+/// Whether the preset of kernel BASE (its version VERSION) and all that it needs are there, so that `labyrinth-boot-keeper preset` has
+/// nothing to write for it on the system at ROOT with the ID. What cannot be read does not fit.
+pub fn preset_fits(root: &str, id: &str, base: &str, version: &str) -> bool {
+    let Ok(text) = fs::read(at(root, &format!("{PRESETS}/{base}.preset"))) else { return false };
+    let text = String::from_utf8_lossy(&text).into_owned();
+    let theirs = matches!(is_our_script(&at(root, SCRIPT)), Ok(Some(false)));
+    let script = || theirs || script_fits(root);
+    if is_our_preset(id, base, &text) {
+        let ours = if theirs { preset_alone(id, base) } else { preset_text(base) };
+        return text == ours && script() && copy_fits(root, base, version);
+    }
+    let preset = Preset::read(id, base, &text);
+    let copy = || preset.copy != Some(kernel_copy(base)) || copy_fits(root, base, version);
+    !preset.keeper || script() && copy()
 }
 
 /// mkinitcpio's own preset for kernel BASE of the system at ROOT (`TEMPLATE`).
@@ -424,13 +556,14 @@ pub fn template(root: &str, base: &str) -> io::Result<String> {
 /// The files of a kernel that its preset names.
 #[derive(Debug, PartialEq)]
 pub struct Preset {
+    /// It has mkinitcpio make our start-up image (`image`) and no unified one: the keeper makes that.
+    pub keeper: bool,
     /// The copy of the kernel that mkinitcpio reads the version from. None where the preset names the version, or the kernel in its
     /// package.
     pub copy: Option<String>,
     /// the start-up image
     pub image: Option<String>,
-    /// The unified image that the menu starts. mkinitcpio makes it as well; or, where the preset names our start-up image (`image`)
-    /// and no unified one, whoever puts that into the menu (`main_uki`): a later version of the keeper.
+    /// The unified image that the menu starts: the one that it names, or that the keeper makes (`main_uki`).
     pub uki: Option<String>,
     /// whether it names a unified image in a way that cannot be read here, and `uki` is none
     pub unread: bool,
@@ -457,16 +590,16 @@ impl Preset {
         let known = |v: &String| !v.contains(['$', '`']);
         let set = |name: &str| line(name).filter(known);
         // (`efi_image` is mkinitcpio's old word for it)
-        let uki = match line("default_uki").or_else(|| line("default_efi_image")) {
-            None => set("default_image").filter(|i| *i == image(base)).map(|_| main_uki(id, base)),
-            named => named.filter(known),
-        };
+        let named = line("default_uki").or_else(|| line("default_efi_image"));
+        let keeper = named.is_none() && set("default_image") == Some(image(base));
+        let uki = if keeper { Some(main_uki(id, base)) } else { named.filter(known) };
         // (that of a preset with another name than `default` too)
         let names_one = |l: &str| {
             let value = |word: &str| l.split_once(word).is_some_and(|(_, v)| !v.trim_matches(['"', '\'']).is_empty());
             value("_uki=") || value("_efi_image=")
         };
         Preset {
+            keeper,
             copy: set("default_kver").or_else(|| set("ALL_kver")).filter(|c| c.starts_with('/') && !c.starts_with("/usr/")),
             image: set("default_image"),
             unread: uki.is_none() && lines().any(names_one),
@@ -480,7 +613,7 @@ impl Preset {
         let path = at(root, &format!("{PRESETS}/{base}.preset"));
         let text = fs::read(&path).or_else(|_| fs::read(format!("{path}.pacsave"))).map(|t| String::from_utf8_lossy(&t).into_owned());
         let new = || match Loader::of(root) {
-            Loader::SystemdBoot => preset_text(id, base),
+            Loader::SystemdBoot => preset_text(base),
             Loader::Grub => template(root, base).unwrap_or_default(),
         };
         Preset::read(id, base, &text.unwrap_or_else(|_| new()))
@@ -529,6 +662,13 @@ pub fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
         // (blanks and tabs only, as mount(8) splits them: a label may hold another kind of space)
         .map(|l| l.split([' ', '\t']).filter(|f| !f.is_empty()).map(unoctal).collect::<Vec<_>>())
         .filter(|f| f.len() >= 2)
+}
+
+/// Whether the fstab of the system at ROOT has something mounted on DIR.
+pub fn in_fstab(root: &str, dir: &str) -> bool {
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let named = fstab_fields(&fstab).any(|f| f[1].trim_end_matches('/') == dir);
+    named
 }
 
 /// Where the EFI partition of the system at ROOT is mounted, by its fstab (`esp_in`). Its loader/loader.conf is the only one
@@ -644,14 +784,32 @@ impl Uki {
         f.sync_all().map_err(|e| format!("{out}: {e}"))
     }
 
-    pub fn write_to(&self, f: &mut fs::File) -> Result<(), String> {
-        pe::write(&self.stub, &self.sections, &mut io::BufWriter::new(f)).map(drop)
+    fn write_to(&self, out: &mut dyn Write) -> Result<(), String> {
+        pe::write(&self.stub, &self.sections, &mut io::BufWriter::new(out)).map(drop)
+    }
+
+    /// The finished image into the new file F on /boot, signed where SIGN is given: a folder that is not on /boot, and what signs
+    /// there (`signed`). What was written, as its SHA-256.
+    pub fn finish(&self, sign: Option<(&str, Signer)>, f: &mut fs::File) -> Result<String, String> {
+        let mut out = Summed { file: f, sum: Sha256::new() };
+        match sign {
+            None => self.write_to(&mut out)?,
+            Some((work, sign)) => {
+                let signed = self.signed(work, sign).and_then(|signed| {
+                    let copied = fs::File::open(&signed).and_then(|mut from| io::copy(&mut from, &mut out));
+                    copied.map(drop).map_err(|e| format!("{signed}: {e}"))
+                });
+                let _ = fs::remove_dir_all(work);
+                signed?;
+            }
+        }
+        Ok(format!("{:x}", out.sum.finalize()))
     }
 
     /// Made and signed by SIGN in the folder WORK, which is made for it and is not on /boot: the signed file there. These programs
     /// have no other unified image signed, so each was made a moment ago from files on the root. /boot is not encrypted, and what lies
     /// there may be somebody else's.
-    pub fn signed(&self, work: &str, sign: Signer) -> Result<String, String> {
+    fn signed(&self, work: &str, sign: Signer) -> Result<String, String> {
         let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
         let _ = fs::remove_dir_all(work);
         sh::mkdir_p_mode(work, 0o700).map_err(|e| format!("{work}: {e}"))?;
@@ -663,13 +821,40 @@ impl Uki {
         Ok(signed)
     }
 
-    /// Whether the system at ROOT, whose kernel this is, starts with it (`initramfs::starts`); Err: what is wrong with the image.
+    /// Whether the system at ROOT, whose kernel this is, starts with it: the kernel is a whole program, the command line names the
+    /// root, and the start-up image has what a start needs (`initramfs::starts`). Err: what is wrong.
     pub fn starts(&self, root: &str) -> Result<(), String> {
-        let part = |name| self.sections.iter().find(|s| s.0 == name).map_or(Ok(vec![]), |s| s.1.read());
+        let source = |name| self.sections.iter().find(|s| s.0 == name).map(|s| &s.1);
+        match source(".linux") {
+            Some(pe::Source::File(kernel)) if !pe::whole(kernel) => return Err(format!("{kernel} is not whole")),
+            _ => {}
+        }
+        let part = |name| source(name).map_or(Ok(vec![]), pe::Source::read);
         let text = |name| part(name).map(|b| String::from_utf8_lossy(&b).trim_end_matches(['\0', '\n']).to_string());
         let wrong = |e| format!("its start-up image cannot be read: {e}");
         let (version, line, image) = (text(".uname").map_err(wrong)?, text(".cmdline").map_err(wrong)?, part(".initrd").map_err(wrong)?);
+        if !line.split_whitespace().any(|w| w.starts_with("root=")) {
+            return Err("its command line names no root".into());
+        }
         initramfs::starts(root, &version, &line, &image).map_err(|e| format!("its start-up image {e}"))
+    }
+}
+
+/// A file, and the SHA-256 of what is written to it.
+struct Summed<'a> {
+    file: &'a mut fs::File,
+    sum: Sha256,
+}
+
+impl Write for Summed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(bytes)?;
+        self.sum.update(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -723,6 +908,18 @@ pub fn sign_inside(root: &str, input: &str, out: &str) -> Result<(), String> {
 /// ARGV, an sbctl signing that writes OUT, run: Err with sbctl's last words when it failed or OUT is not there.
 fn signed_by<S: AsRef<std::ffi::OsStr>>(argv: &[S], out: &str) -> Result<(), String> {
     let (code, said) = sh::combined(argv);
+    // (where arch-chroot is there it gives this for an sbctl that is not)
+    let program = argv[0].as_ref().to_string_lossy();
+    if code == 127 && sh::base(&program) == "arch-chroot" && !sh::have(&program) {
+        return Err("arch-chroot is not there, and only with it sbctl signs inside another system. Install arch-install-scripts".into());
+    }
+    if code == 127 {
+        return Err(format!(
+            "there are keys in {}, and sbctl is not there to sign with them. Install it again, or put the keys away when Secure Boot is \
+             not to be used",
+            crate::sbctl::KEYS
+        ));
+    }
     if code != 0 || !sh::is_file(out) {
         let said = String::from_utf8_lossy(&said);
         return Err(format!("sbctl sign failed (exit code {code}): {}", said.trim().lines().last().unwrap_or("")));
@@ -819,16 +1016,20 @@ pub fn others(names: Vec<String>, ours: &[&str]) -> Vec<String> {
 /// What a system that starts through systemd-boot has there.
 pub const FOLDERS: [&str; 3] = ["BOOT", "systemd", "Linux"];
 
-/// The bytes /boot (of the system at ROOT, with the ID) must keep free after new files, so that the next kernel update still fits:
-/// room for one more of the system's own UKIs, the largest of those in /boot/EFI/Linux and SIZE, and for a fifth more, since the next
-/// one can be larger than all before.
+/// What must be free beside a new file: its folder may grow, a signature comes to it, and what of its last cluster is empty.
+pub const MORE: u64 = 1 << 20;
+
+/// The bytes /boot (of the system at ROOT, with the ID) must keep free after new files. A rollback makes all of the system's own UKIs
+/// (those in /boot/EFI/Linux, and one of SIZE) beside those that are there; an update makes one after the other. And a fifth of the
+/// largest more, since the next ones can be larger than all before.
 pub fn reserve(root: &str, id: &str, size: u64) -> u64 {
     let own = fs::read_dir(at(root, "/boot/EFI/Linux")).into_iter().flatten().flatten().filter(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         n.starts_with(&format!("{id}-")) && n.ends_with(".efi")
     });
-    let largest = own.filter_map(|e| e.metadata().ok().map(|m| m.len())).fold(size, u64::max);
-    largest + largest / 5
+    let sizes: Vec<u64> = own.filter_map(|e| e.metadata().ok().map(|m| m.len())).collect();
+    let largest = sizes.iter().copied().fold(size, u64::max);
+    sizes.iter().sum::<u64>().max(size) + largest / 5
 }
 
 /// What signs a file: (input, output that is not there yet), as `sign`.
@@ -840,6 +1041,38 @@ pub const SECURE_BOOT: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93c
 /// Whether the firmware starts signed programs only, on the computer whose system is at ROOT.
 pub fn secure_boot(root: &str) -> bool {
     fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1))
+}
+
+/// Whether it is known that the firmware starts programs that are not signed, too: Secure Boot is off, or the firmware has none (it has
+/// other variables). Where there are no variables at all (a chroot) nobody knows.
+pub fn starts_unsigned(root: &str) -> bool {
+    let (path, all) = (at(root, SECURE_BOOT), at(root, "/sys/firmware/efi/efivars"));
+    match fs::read(&path) {
+        Ok(v) => v.last() == Some(&0),
+        Err(e) => e.kind() == io::ErrorKind::NotFound && fs::read_dir(all).is_ok_and(|mut d| d.next().is_some()),
+    }
+}
+
+/// /boot of the system at ROOT locked for the one program that changes it, as long as what this gives is open (a flock on its top
+/// folder, which every mount of the partition shares). When another one has it, WAIT is told once, and this waits for that; when a
+/// signal comes meanwhile, STOP says whether to go on waiting. None: it did not.
+pub fn lock(root: &str, wait: &mut dyn FnMut(), stop: &dyn Fn() -> bool) -> Result<Option<fs::File>, String> {
+    let dir = at(root, BOOT);
+    let f = fs::File::open(&dir).map_err(|e| format!("{dir}: {e}"))?;
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(f));
+    }
+    wait();
+    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(format!("{dir} could not be locked: {e}"));
+        }
+        if stop() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(f))
 }
 
 /// The random bytes in a hidden name (twice as many hex digits).
@@ -917,17 +1150,102 @@ pub fn test_build(root: &str) {
     }
 }
 
-/// For the tests: kernel BASE's preset as a later version writes it, with the kernel's copy on the root too, and without a unified
-/// image, which the keeper makes then.
+/// For the tests: kernel BASE's preset as the last version before this one wrote it, with the kernel's copy on /boot.
 #[cfg(test)]
-pub fn test_later_preset(base: &str) -> String {
-    format!("ALL_kver=\"{IMAGES}/vmlinuz-{base}\"\nPRESETS=('default')\ndefault_image=\"{}\"\n", image(base))
+pub fn test_earlier_preset(id: &str, base: &str) -> String {
+    let [_, last] = earlier_presets(id, base);
+    last
+}
+
+/// For the tests: these presets for KERNELS of the system at ROOT.
+#[cfg(test)]
+pub fn test_earlier_presets(root: &str, id: &str, kernels: &[(&str, &str)]) {
+    fs::create_dir_all(at(root, PRESETS)).unwrap();
+    for (base, _) in kernels {
+        fs::write(at(root, &format!("{PRESETS}/{base}.preset")), test_earlier_preset(id, base)).unwrap();
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::TempDir;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+
+    /// WORK, which is given the root's locked /boot to wait for, while signals come that end the wait of a system call and nothing else.
+    /// The lock is let go after a second; what WORK gave, and whether that was before.
+    pub(crate) fn with_signals<T: Send>(root: &str, work: impl FnOnce() -> T + Send) -> (T, bool) {
+        extern "C" fn nothing(_: libc::c_int) {}
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = nothing as extern "C" fn(libc::c_int) as usize;
+            libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
+        }
+        let held = lock(root, &mut || {}, &|| false).unwrap();
+        let (id, gone) = (std::sync::atomic::AtomicI32::new(0), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let one = s.spawn(|| {
+                id.store(unsafe { libc::syscall(libc::SYS_gettid) } as i32, SeqCst);
+                let done = work();
+                id.store(-1, SeqCst);
+                (done, !gone.load(SeqCst))
+            });
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(50));
+                let id = id.load(SeqCst);
+                if id > 0 {
+                    unsafe { libc::syscall(libc::SYS_tgkill, std::process::id() as i32, id, libc::SIGUSR1) };
+                }
+            }
+            gone.store(true, SeqCst);
+            drop(held);
+            one.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_wait_for_the_lock_on_boot_is_told_once_and_ends_when_it_is_asked_to() {
+        let t = TempDir::new();
+        fs::create_dir_all(t.p("boot")).unwrap();
+        for stops in [false, true] {
+            let (told, asked) = (AtomicBool::new(false), AtomicBool::new(false));
+            let root = t.p("");
+            let (got, before) = with_signals(&root, || {
+                let mut wait = || assert!(!told.swap(true, SeqCst), "told once");
+                let stop = || {
+                    asked.store(true, SeqCst);
+                    stops
+                };
+                lock(&root, &mut wait, &stop).unwrap().is_some()
+            });
+            assert_eq!((got, before), (!stops, stops), "a signal alone ends nothing");
+            assert!(told.load(SeqCst) && asked.load(SeqCst));
+        }
+        // (a program that another test starts has a copy of the lock above for a moment)
+        let t = TempDir::new();
+        fs::create_dir_all(t.p("boot")).unwrap();
+        assert!(lock(&t.p(""), &mut || panic!("nobody has it"), &|| false).unwrap().is_some());
+    }
+
+    #[test]
+    fn what_starts_without_a_signature_is_known_only_where_the_firmware_has_variables() {
+        let t = TempDir::new();
+        let (root, variable) = (t.p(""), t.p(&SECURE_BOOT[1..]));
+        assert!(!starts_unsigned(&root), "a chroot");
+        let folder = variable.rsplit_once('/').unwrap().0;
+        fs::create_dir_all(folder).unwrap();
+        assert!(!starts_unsigned(&root));
+        fs::write(format!("{folder}/Boot0000"), "x").unwrap();
+        assert!(starts_unsigned(&root), "it has none for Secure Boot");
+        for (value, is) in [(&[6, 0, 0, 0, 0][..], true), (&[6, 0, 0, 0, 1], false), (&[], false)] {
+            fs::write(&variable, value).unwrap();
+            assert_eq!(starts_unsigned(&root), is, "{value:?}");
+        }
+        fs::remove_file(&variable).unwrap();
+        fs::create_dir(&variable).unwrap();
+        assert!(!starts_unsigned(&root), "one that cannot be read");
+    }
 
     /// Run on its own (`a_file_system_that_takes_no_writes_has_nothing_on_the_disk` starts it where / is read-only).
     #[test]
@@ -1071,32 +1389,117 @@ mod tests {
         assert_eq!(root_subvolume("rootflags=subvol=@ rootflags=subvol=/@other").as_deref(), Some("/@other"));
     }
 
+    const BASE: &str = "linux-cachyos";
+    const VERSION: &str = "6.18.1-2-cachyos";
+
     #[test]
-    fn the_preset_makes_its_image_folder_first() {
+    fn a_preset_comes_with_all_that_it_needs() {
         let t = TempDir::new();
         let root = t.p("");
-        assert!(uki_preset(&root, "linux-cachyos").is_err(), "no os-release, no ID");
+        put(&t, "usr/lib/modules/6.18.1-2-cachyos/vmlinuz", "kernel");
+        assert!(uki_preset(&root, BASE, VERSION).is_err(), "no os-release, no ID");
         put(&t, "etc/os-release", "NAME=\"Labyrinth OS\"\nID=labyrinth\nID_LIKE=arch\n");
-        assert_eq!(uki_preset(&root, "../x").unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        uki_preset(&root, "linux-cachyos").unwrap();
-        let images = fs::metadata(t.p("var/lib/labyrinth/boot")).unwrap();
-        assert!(images.is_dir());
-        assert_eq!(images.permissions().mode() & 0o7777, 0o700);
-        let preset = fs::read_to_string(t.p("etc/mkinitcpio.d/linux-cachyos.preset")).unwrap();
-        for line in [
-            "ALL_kver=\"/boot/vmlinuz-linux-cachyos\"\n",
-            "PRESETS=('default')\n",
-            "default_image=\"/var/lib/labyrinth/boot/initramfs-linux-cachyos.img\"\n",
-            "default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos.efi\"\n",
-            "default_options=\"--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub\"\n",
-        ] {
-            assert!(preset.contains(line), "{line}");
+        assert_eq!(uki_preset(&root, "../x", VERSION).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(uki_preset(&root, BASE, "6.18.2-1-cachyos").is_err(), "no such kernel");
+        assert!(!sh::exists(&t.p("etc/mkinitcpio.d")), "the preset comes last");
+        let files = ["var/lib/labyrinth/boot", "var/lib/labyrinth/boot/vmlinuz-linux-cachyos", "etc/initcpio/post/sbctl"];
+        let modes = || files.map(|f| fs::metadata(t.p(f)).unwrap().permissions().mode() & 0o7777);
+        let text = |f: &str| fs::read_to_string(t.p(f)).unwrap();
+        let preset = "etc/mkinitcpio.d/linux-cachyos.preset";
+        assert!(uki_preset(&root, BASE, VERSION).unwrap());
+        assert_eq!((text(preset), text(files[1])), (preset_text(BASE), "kernel".into()));
+        assert_eq!(modes(), [0o700, 0o644, 0o755]);
+        assert_eq!(fs::metadata(t.p(preset)).unwrap().permissions().mode() & 0o7777, 0o644);
+        let script = text(files[2]);
+        assert!(
+            script.starts_with("#!/bin/sh\n# ") && script.ends_with("\nexec /usr/bin/labyrinth-boot-keeper image \"$@\"\n"),
+            "{script}"
+        );
+
+        // again: only what is not as it should be is written
+        let changed = |m: fs::Metadata| (m.ino(), m.ctime(), m.ctime_nsec());
+        let inodes = || [preset, files[0], files[1], files[2]].map(|f| changed(fs::metadata(t.p(f)).unwrap()));
+        let before = inodes();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!uki_preset(&root, BASE, VERSION).unwrap());
+        assert_eq!(inodes(), before);
+        fs::set_permissions(t.p(files[0]), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(t.p(files[2]), fs::Permissions::from_mode(0o644)).unwrap();
+        put(&t, files[1], "the kernel before");
+        assert!(!uki_preset(&root, BASE, VERSION).unwrap());
+        assert_eq!((modes(), text(files[1]).as_str()), ([0o700, 0o644, 0o755], "kernel"));
+        put(&t, files[2], &script.replace("# does not", "# DOES not"));
+        fs::remove_file(t.p(preset)).unwrap();
+        assert!(uki_preset(&root, BASE, VERSION).unwrap());
+        assert_eq!(text(files[2]), script);
+    }
+
+    /// mkinitcpio runs the program of that name in /etc in place of sbctl's. One that is not ours stays, also a link to nothing, by which
+    /// somebody has switched sbctl's off. Nobody runs the keeper then, so mkinitcpio makes the unified image.
+    #[test]
+    fn a_script_of_somebody_else_stays_and_mkinitcpio_makes_the_image() {
+        for link in ["", "/dev/null", "/no/such/program", "ours"] {
+            let t = TempDir::new();
+            let root = t.p("");
+            put(&t, "usr/lib/modules/6.18.1-2-cachyos/vmlinuz", "kernel");
+            put(&t, "etc/os-release", "ID=labyrinth\n");
+            let script = t.p("etc/initcpio/post/sbctl");
+            put(&t, "etc/initcpio/post/sbctl", "#!/bin/sh\n# exec /usr/bin/labyrinth-boot-keeper image \"$@\"\n");
+            if !link.is_empty() {
+                // (a link is somebody's, wherever it leads)
+                fs::remove_file(&script).unwrap();
+                assert!(post_hook(&root).unwrap());
+                fs::rename(&script, t.p("etc/initcpio/post/ours")).unwrap();
+                std::os::unix::fs::symlink(link, &script).unwrap();
+            }
+            let there = fs::read(&script).ok();
+            assert!(uki_preset(&root, BASE, VERSION).unwrap());
+            assert_eq!((is_our_script(&script).unwrap(), fs::read(&script).ok()), (Some(false), there));
+            assert_eq!(fs::symlink_metadata(&script).unwrap().is_symlink(), !link.is_empty());
+            let preset = fs::read_to_string(t.p("etc/mkinitcpio.d/linux-cachyos.preset")).unwrap();
+            assert_eq!(preset, preset_alone("labyrinth", BASE));
+            assert!(!uki_preset(&root, BASE, VERSION).unwrap());
+            // the script is gone: the keeper makes it from now on
+            fs::remove_file(&script).unwrap();
+            assert!(uki_preset(&root, BASE, VERSION).unwrap());
+            assert_eq!(fs::read_to_string(t.p("etc/mkinitcpio.d/linux-cachyos.preset")).unwrap(), preset_text(BASE));
         }
-        assert!(!preset.contains("fallback"));
-        assert_eq!(fs::metadata(t.p("etc/mkinitcpio.d/linux-cachyos.preset")).unwrap().permissions().mode() & 0o777, 0o644);
-        fs::set_permissions(t.p("var/lib/labyrinth/boot"), fs::Permissions::from_mode(0o755)).unwrap();
-        uki_preset(&root, "linux-cachyos-lts").unwrap();
-        assert_eq!(fs::metadata(t.p("var/lib/labyrinth/boot")).unwrap().permissions().mode() & 0o7777, 0o700, "made private again");
+    }
+
+    /// What bash makes of the presets: mkinitcpio sources them, and its pacman hook does with `set -e`.
+    #[test]
+    fn the_presets_say_what_mkinitcpio_has_to_make() {
+        let t = TempDir::new();
+        put(&t, "stub", "");
+        let sourced = |text: String| {
+            put(&t, "a.preset", &text);
+            let out = std::process::Command::new("bash")
+                .args(["-euc", "default_uki= default_options=; . \"$1\"; printf '%s\\n' \"$ALL_kver\" \"${PRESETS[*]}\" \"$default_image\" \"$default_uki\" \"$default_options\"", "-"])
+                .arg(t.p("a.preset"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect::<Vec<_>>()
+        };
+        let ours = ["/var/lib/labyrinth/boot/vmlinuz-linux-cachyos", "default", "/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"];
+        assert_eq!(sourced(preset_text(BASE)), [&ours[..], &["", ""]].concat());
+        // with our stub, and without it, when the package with it went too
+        let alone = preset_alone("labyrinth", BASE);
+        let (uki, stub) = ("/boot/EFI/Linux/labyrinth-linux-cachyos.efi", t.p("stub"));
+        let with = format!("--no-ukify --uefistub {stub}");
+        assert_eq!(sourced(alone.replace(STUB, &stub)), [&ours[..], &[uki, &with]].concat());
+        assert_eq!(sourced(alone.replace(STUB, &t.p("none"))), [&ours[..], &[uki, "--no-ukify"]].concat());
+        for text in [preset_text(BASE), alone].iter().chain(&earlier_presets("labyrinth", BASE)) {
+            assert!(is_our_preset("labyrinth", BASE, text), "{text}");
+            assert!(!is_our_preset("labyrinth", BASE, &format!("{text}default_options+=\" -S autodetect\"\n")), "changed by somebody");
+            assert!(!is_our_preset("labyrinth", "linux-zen", text), "another kernel's");
+        }
+        assert_ne!(preset_alone("labyrinth", BASE), preset_alone("other", BASE));
+        // (the two that are on computers already, by what is different in them)
+        let options = |text: &String| text.lines().last().unwrap().to_string();
+        let earlier =
+            [r#"default_options="--no-ukify""#, r#"default_options="--no-ukify --uefistub /usr/lib/initcpio/labyrinth/linuxx64.efi.stub""#];
+        assert_eq!(earlier_presets("labyrinth", BASE).map(|text| options(&text)), earlier);
     }
 
     #[test]
@@ -1104,8 +1507,11 @@ mod tests {
         let uki = |text: &str| Preset::read("labyrinth", "linux-cachyos", text).uki;
         let main = Some("/boot/EFI/Linux/labyrinth-linux-cachyos.efi".to_string());
         let image = Some("/var/lib/labyrinth/boot/initramfs-linux-cachyos.img".to_string());
-        let ours = Preset { copy: Some("/boot/vmlinuz-linux-cachyos".into()), image: image.clone(), uki: main.clone(), unread: false };
-        assert_eq!(Preset::read("labyrinth", "linux-cachyos", &preset_text("labyrinth", "linux-cachyos")), ours);
+        for text in earlier_presets("labyrinth", BASE) {
+            let copy = Some("/boot/vmlinuz-linux-cachyos".to_string());
+            let its = Preset { keeper: false, copy, image: image.clone(), uki: main.clone(), unread: false };
+            assert_eq!(Preset::read("labyrinth", BASE, &text), its);
+        }
         assert_eq!(uki("default_uki='/a.efi'\n  default_uki=\"/b.efi\" # the last one\n").as_deref(), Some("/b.efi"));
         for text in [
             "default_uki=/c.efi\n",
@@ -1121,12 +1527,20 @@ mod tests {
         assert_eq!(uki("#default_uki=\"/boot/EFI/Linux/x.efi\"\ndefault_image=\"/boot/x.img\"\n"), None, "a comment");
         assert_eq!(uki("default_uki=\"\"\n"), None);
         // our start-up image, and no unified one
-        let later = test_later_preset("linux-cachyos");
+        let ours = preset_text(BASE);
         let copy = Some("/var/lib/labyrinth/boot/vmlinuz-linux-cachyos".to_string());
-        assert_eq!(Preset::read("labyrinth", "linux-cachyos", &later), Preset { copy, image, uki: main.clone(), unread: false });
-        assert_eq!(uki(&format!("{later}default_uki=\"\"\n")), main);
-        assert_eq!(uki(&format!("{later}default_uki=/c.efi\n")).as_deref(), Some("/c.efi"));
-        assert_eq!(Preset::read("labyrinth", "linux-zen", &later).uki, None, "another kernel's");
+        let its = |keeper| Preset { keeper, copy: copy.clone(), image: image.clone(), uki: main.clone(), unread: false };
+        assert_eq!(Preset::read("labyrinth", BASE, &ours), its(true));
+        assert_eq!(Preset::read("labyrinth", BASE, &preset_alone("labyrinth", BASE)), its(false));
+        assert_eq!(uki(&format!("{ours}default_uki=\"\"\n")), main);
+        for word in ["default_uki", "default_efi_image"] {
+            let named = Preset::read("labyrinth", BASE, &format!("{ours}{word}=/c.efi\n"));
+            assert_eq!(named, Preset { uki: Some("/c.efi".into()), ..its(false) });
+            // (one with a name that only bash knows is mkinitcpio's to make)
+            let odd = Preset::read("labyrinth", BASE, &format!("{ours}k=a\n{word}=\"/boot/EFI/Linux/$k.efi\"\n"));
+            assert_eq!(odd, Preset { uki: None, unread: true, ..its(false) });
+        }
+        assert_eq!(Preset::read("labyrinth", "linux-zen", &ours).uki, None, "another kernel's");
         // one that has a name which only bash can work out, or that another preset than `default` makes: that is not none
         let unread = |text: &str| {
             let p = Preset::read("labyrinth", "linux-cachyos", text);
@@ -1137,7 +1551,7 @@ mod tests {
             ["default_uki=\"$esp/a.efi\"", "default_uki=`a`", "default_efi_image=$a", "PRESETS=(main)\nmain_uki=/a.efi", "m_efi_image=/a"]
         {
             assert_eq!(
-                [unread(text), unread(&format!("{later}{text}"))],
+                [unread(text), unread(&format!("{ours}{text}"))],
                 [(true, true), (!text.starts_with(['P', 'm']), !text.starts_with(['P', 'm']))]
             );
         }
@@ -1162,8 +1576,8 @@ mod tests {
         assert!(main_images(&root).unwrap_err().starts_with("the system's ID cannot be read"));
         put(&t, "etc/os-release", "ID=labyrinth\n");
         assert_eq!(main_images(&root), Ok(vec![]));
-        uki_preset(&root, "linux-cachyos-lts").unwrap();
-        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset", &test_later_preset("linux-cachyos"));
+        put(&t, "etc/mkinitcpio.d/linux-cachyos-lts.preset", &test_earlier_preset("labyrinth", "linux-cachyos-lts"));
+        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset", &preset_text(BASE));
         put(&t, "etc/mkinitcpio.d/notes.txt", "default_uki=/n.efi\n");
         let pair = |base: &str| (base.to_string(), main_uki("labyrinth", base));
         assert_eq!(main_images(&root), Ok(vec![pair("linux-cachyos"), pair("linux-cachyos-lts")]));
@@ -1176,17 +1590,21 @@ mod tests {
         let t = TempDir::new();
         let root = t.p("");
         let new = || Preset::of(&root, "labyrinth", "linux-cachyos");
-        assert_eq!(new(), Preset { copy: None, image: None, uki: None, unread: false }, "GRUB, and mkinitcpio has none for it");
+        assert_eq!(
+            new(),
+            Preset { keeper: false, copy: None, image: None, uki: None, unread: false },
+            "GRUB, and mkinitcpio has none for it"
+        );
         put(&t, &TEMPLATE[1..], "ALL_kver=/boot/a-%PKGBASE%\ndefault_image=/boot/%PKGBASE%.img\n");
         let (copy, image) = (Some("/boot/a-linux-cachyos".into()), Some("/boot/linux-cachyos.img".into()));
-        assert_eq!(new(), Preset { copy, image, uki: None, unread: false });
+        assert_eq!(new(), Preset { keeper: false, copy, image, uki: None, unread: false });
         put(&t, &CMDLINE[1..], "quiet\n");
-        assert_eq!(new(), Preset::read("labyrinth", "linux-cachyos", &preset_text("labyrinth", "linux-cachyos")));
+        assert_eq!(new(), Preset::read("labyrinth", "linux-cachyos", &preset_text(BASE)));
         let copy = || new().copy.unwrap();
         put(&t, "etc/mkinitcpio.d/linux-cachyos.preset.pacsave", "ALL_kver=/boot/kept\n");
         assert_eq!(copy(), "/boot/kept");
-        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset", &test_later_preset("linux-cachyos"));
-        assert_eq!(copy(), "/var/lib/labyrinth/boot/vmlinuz-linux-cachyos");
+        put(&t, "etc/mkinitcpio.d/linux-cachyos.preset", &test_earlier_preset("labyrinth", BASE));
+        assert_eq!(copy(), "/boot/vmlinuz-linux-cachyos");
         // (one letter of a comment in another alphabet's bytes)
         fs::write(t.p("etc/mkinitcpio.d/linux-cachyos.preset"), b"# f\xfcr mich\nALL_kver=/boot/mine\n").unwrap();
         assert_eq!(copy(), "/boot/mine");
@@ -1318,7 +1736,7 @@ mod tests {
         test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
         assert!(ukis_carry_cmdline(&root).unwrap_err().contains("command line cannot be read"));
         put(&t, "root/etc/kernel/cmdline", "quiet rw\n");
-        uki_preset(&root, "linux-cachyos").unwrap();
+        uki_preset(&root, BASE, VERSION).unwrap();
         test_build(&root);
         assert_eq!(ukis_carry_cmdline(&root), Ok(1));
         // a drop-in written after the build: the UKI is stale until the next one
@@ -1344,6 +1762,38 @@ mod tests {
         for (input, out) in [("/boot/x", "/run/y"), ("/run/x", "/tmp/y"), ("/running", "/run/y")] {
             assert!(sign_inside_argv("/run/r.1", input, out).is_err(), "{input} {out}");
         }
+    }
+
+    /// A rollback makes all of the system's own images beside those that are there, and the next ones can be larger.
+    #[test]
+    fn boot_keeps_room_for_all_of_the_system_s_images() {
+        let t = TempDir::new();
+        let root = t.p("root");
+        fs::create_dir_all(at(&root, "/boot/EFI/Linux")).unwrap();
+        for (file, size) in [("labyrinth-linux-a.efi", 7000), ("labyrinth-linux-b.efi", 3000), ("other-linux.efi", 90_000)] {
+            fs::write(at(&root, &format!("/boot/EFI/Linux/{file}")), vec![0; size]).unwrap();
+        }
+        assert_eq!(reserve(&root, "labyrinth", 0), 7000 + 3000 + 1400);
+        // one that is not there yet
+        assert_eq!(reserve(&root, "labyrinth", 9000), 7000 + 3000 + 1800);
+        assert_eq!(reserve(&root, "labyrinth", 20_000), 20_000 + 4000);
+    }
+
+    #[test]
+    fn a_signature_that_cannot_be_made_says_why() {
+        let t = TempDir::new();
+        let out = t.p("signed.efi");
+        let no_sbctl = signed_by(&["/nowhere/sbctl", "sign"], &out).unwrap_err();
+        assert!(no_sbctl.starts_with("there are keys in /var/lib/sbctl/keys, and sbctl is not there to sign with them."), "{no_sbctl}");
+        let no_chroot = signed_by(&["/nowhere/arch-chroot", "/mnt", "sbctl"], &out).unwrap_err();
+        assert!(no_chroot.starts_with("arch-chroot is not there, ") && no_chroot.ends_with(" arch-install-scripts"), "{no_chroot}");
+        // (arch-chroot is there, and in the other system there is no sbctl)
+        crate::testutil::script(&t.p("arch-chroot"), "exit 127");
+        assert_eq!(signed_by(&[&t.p("arch-chroot")], &out).unwrap_err(), no_sbctl);
+        let failed = signed_by(&["sh", "-c", "echo first; echo last >&2; exit 3"], &out).unwrap_err();
+        assert_eq!(failed, "sbctl sign failed (exit code 3): last");
+        assert_eq!(signed_by(&["true"], &out).unwrap_err(), "sbctl sign failed (exit code 0): ", "nothing came of it");
+        assert_eq!(signed_by(&["sh", "-c", &format!("echo > '{out}'")], &out), Ok(()));
     }
 
     #[test]
@@ -1417,6 +1867,16 @@ mod tests {
         assert_eq!(starts("root=UUID=1").unwrap_err(), "its start-up image lacks the module xfs");
         let line = "rd.luks.name=3=x root=/dev/mapper/x";
         assert_eq!(starts(line).unwrap_err(), "its start-up image lacks the module xfs, systemd-cryptsetup, the module dm_crypt");
+        fs::remove_file(t.p("etc/fstab")).unwrap();
+        for line in ["quiet rw", "rootflags=subvol=@ xroot=UUID=1"] {
+            assert_eq!(starts(line).unwrap_err(), "its command line names no root");
+        }
+        let program = at(&root, &kernel("7.3-1"));
+        let whole = fs::read(&program).unwrap();
+        fs::write(&program, &whole[..100]).unwrap();
+        assert_eq!(starts("root=UUID=1").unwrap_err(), format!("{program} is not whole"));
+        fs::write(&program, whole).unwrap();
+        assert_eq!(starts("root=UUID=1"), Ok(()));
         fs::remove_file(at(&root, &format!("{IMAGES}/initramfs-linux-one.img"))).unwrap();
         assert!(Uki::of(&root, "linux-one", line).is_err());
     }

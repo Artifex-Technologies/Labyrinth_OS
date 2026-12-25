@@ -960,30 +960,12 @@ fn unmount_root(st: &mut St) {
     st.root.clear();
 }
 
-/// The boot partition at ROOT/boot locked as labyrinth-boot-keeper locks it (flock on its top folder; both mounts of the
-/// partition share it), so that the running system's keeper, which snapper or its path unit may start at any snapshot, never
-/// removes or adds files while the boot files are made and put in place. When the keeper has it, this waits for it. Err: why
-/// not, also when the run was stopped while it waited.
+/// The boot partition at ROOT/boot locked (`boot::lock`), so that the running system's keeper, which snapper or its path unit may start
+/// at any snapshot, never removes or adds files while the boot files are made and put in place. Err: why not, also when the run was
+/// stopped while it waited.
 fn lock_boot(ops: &dyn Ops, root: &str) -> Result<fs::File, String> {
-    use std::os::fd::AsRawFd;
-    let dir = at(root, boot::BOOT);
-    let f = fs::File::open(&dir).map_err(|e| format!("{dir}: {e}"))?;
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(f);
-    }
-    say("Waiting for labyrinth-boot-keeper, which is changing the boot menu ...");
-    loop {
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(f);
-        }
-        let e = std::io::Error::last_os_error();
-        if e.raw_os_error() != Some(libc::EINTR) {
-            return Err(format!("{dir} could not be locked: {e}"));
-        }
-        if ops.interrupted() {
-            return Err(STOPPED.into());
-        }
-    }
+    let mut wait = || say("Waiting for labyrinth-boot-keeper, which is changing /boot ...");
+    boot::lock(root, &mut wait, &|| ops.interrupted())?.ok_or_else(|| STOPPED.into())
 }
 
 /// What the system that starts next is while a rollback or an undo works, for putting the previous system back.
@@ -1598,6 +1580,23 @@ fn list(st: &mut St) -> Res<()> {
     Ok(())
 }
 
+/// What the status says of a rollback or an undo that ended between the systems and their boot files (`boot_files::of_another_system`).
+const OTHER_KERNELS: &str = "The start menu has no image of a kernel that this system (@) has: a rollback or an undo was cut short before \
+                             the boot files were changed too. Make a rollback again or undo it (labyrinth-rollback undo) before the \
+                             restart: that makes the boot files again.\n";
+
+/// It, when that is so for the system (@) that starts next, seen from the system at RUNNING, and else nothing. From the stick nobody
+/// knows: /boot is not mounted there. Where @ is the system that runs, no rollback waits for the restart: the update of a kernel was cut
+/// short or has failed then, and labyrinth-update-look says what helps.
+fn other_kernels(st: &St, running: &str) -> &'static str {
+    let system = format!("{}/@", st.top);
+    if st.ops.runs_beside(&system) && !same(&at(running, "/"), &system) && boot_files::of_another_system(running, &system) {
+        OTHER_KERNELS
+    } else {
+        ""
+    }
+}
+
 fn status(st: &mut St) -> Res<()> {
     mount_top(st, "ro")?;
     say(&format!("Partition: {}", st.device));
@@ -1619,7 +1618,7 @@ fn status(st: &mut St) -> Res<()> {
         say(&line);
     }
     // what could not move into @ stays in a kept system, or in the copy of a rollback that failed, until it is moved by hand
-    let _ = write!(std::io::stdout(), "{}", left_behind(st, &[&kept[..], &[NEXT]].concat()));
+    let _ = write!(std::io::stdout(), "{}{}", other_kernels(st, ""), left_behind(st, &[&kept[..], &[NEXT]].concat()));
     Ok(())
 }
 
@@ -2179,6 +2178,8 @@ mod tests {
         looked: Cell<usize>,
         /// `interrupted` says yes from this question on (1: the first); 0: never
         stop_at: usize,
+        /// The running system is none of those on the partition: the stick
+        stick: bool,
         asked: Cell<usize>,
         mounted: Option<fs::File>,
         hibernated: Looked,
@@ -2330,7 +2331,7 @@ mod tests {
         }
 
         fn runs_beside(&self, _system: &str) -> bool {
-            true
+            !self.stick
         }
 
         fn busy(&self, _next: &str) -> bool {
@@ -2375,10 +2376,11 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
-    /// A system at DIR (a subvolume) with KERNELS, the WHICH file naming it, /etc/kernel/cmdline, sbctl's keys when KEYS, and
-    /// its /boot a link to BOOT.
+    /// A system at DIR (a subvolume) with KERNELS, whose copies are on /boot (`boot::test_earlier_preset`: more files to change there), the
+    /// WHICH file naming it, /etc/kernel/cmdline, sbctl's keys when KEYS, and its /boot a link to BOOT.
     fn system(dir: &str, which: &str, kernels: &[(&str, &str)], keys: bool, boot: &str) {
         boot::test_system(dir, "labyrinth", kernels);
+        boot::test_earlier_presets(dir, "labyrinth", kernels);
         put(&format!("{dir}/{SUBVOLUME}"), "");
         put(&format!("{dir}/which"), which);
         put(&format!("{dir}{}", boot::CMDLINE), "quiet root=UUID=1 rootflags=subvol=@ rw\n");
@@ -2995,6 +2997,20 @@ mod tests {
         keeper.join().unwrap();
     }
 
+    #[test]
+    fn a_rollback_that_waits_for_the_keeper_can_be_stopped() {
+        let t = crate::testutil::TempDir::new();
+        fs::create_dir_all(t.p("boot")).unwrap();
+        for stops in [false, true] {
+            let root = t.p("");
+            let (got, before) = boot::tests::with_signals(&root, || {
+                let ops = at_work(&t, Fake { stop_at: usize::from(stops), ..Fake::default() });
+                lock_boot(&*ops, &root).map(drop)
+            });
+            assert_eq!((got, before), (if stops { Err(STOPPED.to_string()) } else { Ok(()) }, stops));
+        }
+    }
+
     /// The top after a rollback to snapshot 1 (as `before` and `roll` leave it), for an undo.
     fn rolled_back(t: &crate::testutil::TempDir, keys: bool, fake: Fake) -> (St, Rc<Seen>) {
         let (mut st, _) = before(t, keys, Fake::default());
@@ -3445,6 +3461,22 @@ mod tests {
             assert_eq!(roll_to_the_end(&mut st, "1", FROM, KEPT, false), Err(1));
             assert_eq!((names(&st.top), note(&st, "@")), (vec!["@".to_string()], None));
             assert_eq!(seen.count("note could not write"), 0, "{:?}", seen.log.borrow());
+        }
+    }
+
+    #[test]
+    fn status_says_that_the_menu_has_another_systems_kernels() {
+        for stick in [false, true] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, _) = before(&t, false, Fake { stick, ..Fake::default() });
+            roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap();
+            let (system, running) = (format!("{}/@", st.top), format!("{}/{KEPT}", st.top));
+            assert_eq!(other_kernels(&st, &running), "");
+            // the systems change places, and the boot files do not (6.18 is in the menu; the previous one has 6.19 and 6.12)
+            sh::rename_exchange(&system, &running).unwrap();
+            assert_eq!(other_kernels(&st, &running), if stick { "" } else { OTHER_KERNELS });
+            // the same menu, and nobody made a rollback: the system that runs has new kernels, whose images were not made
+            assert_eq!(other_kernels(&st, &system), "");
         }
     }
 

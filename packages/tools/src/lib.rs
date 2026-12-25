@@ -22,7 +22,7 @@
 //!   rollback         labyrinth-rollback            the whole system back to a snapshot, and back again
 //!   rescue           labyrinth-rescue              a system that no longer starts put right from the USB stick (new, LAB-12)
 //!   bootfinish       labyrinth-install-bootfinish  the installer's last step in the installed system
-//!   install_cleanup  labyrinth-install-cleanup     the live medium's pieces out of the installed system, the kernels back
+//!   install_cleanup  labyrinth-install-cleanup     the live medium's pieces out of the installed system, a preset for each kernel
 //!   agent_setup      labyrinth-agent-setup         the engineering agent's own account and its sudo rules
 //!   agent_window     labyrinth-agent-window        the owner opens the agent's broad root commands for some hours
 //!   ecosystem        labyrinth-ecosystem-setup     Ollama, Sarina, Heimdall and Limbo wired up together

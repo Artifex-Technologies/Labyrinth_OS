@@ -137,21 +137,31 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      `modules.dep` lacks a module of the package (a full disk). Without the lists mkinitcpio puts not one module into the image
      that starts by itself. So when they are still not whole after `depmod`, which on a disk that takes nothing more says so
      and ends as if all were well, the repair stops, and every image stays as it is. Then each kernel's copy, where its preset
-     names it (usually `/boot/vmlinuz-<kernel>`; mkinitcpio reads the version from it), from the system's own
+     names it (`/var/lib/labyrinth/boot/vmlinuz-<kernel>`, or on a system with an earlier version's preset
+     `/boot/vmlinuz-<kernel>`; mkinitcpio reads the version from it), from the system's own
      `/usr/lib/modules/<version>/vmlinuz` when it is missing or is another kernel's (a rollback cut short leaves the newer
      kernel's copy over the older modules).
-   - **The images.** `mkinitcpio -P` builds every unified kernel image again; its sbctl hook signs each one when the system
-     has its Secure Boot keys (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list
-     (systemd-boot's program, the fallback copy, memtest) again. `sbctl sign-all` exits 1 when a file in its list is gone (a
-     removed kernel or memtest): the rescue goes on, says that not every file was signed, and does not end with "systemd-boot
-     is repaired"; `sbctl remove-file FILE` in the shell step takes a gone file out of the list.
+   - **The images.** `mkinitcpio -P` builds every start-up image again and has `labyrinth-boot-keeper` make its unified kernel
+     image of it (by an earlier version's preset it makes that itself), signed when the system has its Secure Boot keys
+     (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list
+     (systemd-boot's program, the fallback copy, memtest) again. sbctl would also sign a file that is cut short: while one of
+     the list is, the rescue names it and has `sbctl sign FILE` sign each of the others. `sbctl sign-all` exits 1 when a file
+     in its list is gone (a removed kernel or memtest): the rescue goes on, says that not every file was signed, and does not
+     end with "systemd-boot is repaired"; `sbctl remove-file FILE` in the shell step takes a gone file out of the list. When
+     `mkinitcpio` ends with an error the rescue goes on to that all the same, for the boot loader's program is new by then and
+     has to be signed. It does not end with "systemd-boot is repaired" either: what mkinitcpio said stands above, and the look
+     at the end names what the computer lacks to start by itself. Of the other kernels it names only an image of
+     `default_uki` that is cut short or, on a system with sbctl's keys, not signed; for the rest what mkinitcpio said
+     counts. mkinitcpio also ends with an error when a preset that is not Labyrinth's makes an image that nothing signs, and
+     Secure Boot is on or the firmware has the system's keys. `sbctl sign FILE` in the shell step signs it. One that is cut
+     short must not be signed: `mkinitcpio -P` makes it again.
    - **The older versions.** `labyrinth-boot-keeper sync` makes the menu's older versions again, signed with the system's
      keys. When it fails, on a damaged `/boot` for one, the rescue says so and goes on: they follow at the next snapshot, or
      `labyrinth-boot-keeper sync` in the shell step.
 
-   Any other step that fails (the boot loader, `loader.conf`, `depmod`, a kernel copy, `mkinitcpio`) stops the repair: what
-   follows it is not run, and the shell step can look into it. A system whose `/etc/fstab` names its EFI partition at `/efi`
-   but no boot partition at `/boot` is not repaired, since the start-up images would land on the system's own partition.
+   Any other step that fails (the boot loader, `loader.conf`, `depmod`, a kernel copy) stops the repair: what follows it is not
+   run, and the shell step can look into it. A system whose `/etc/fstab` names its EFI partition at `/efi`
+   but no boot partition at `/boot` is not repaired, since the unified kernel images would land on the system's own partition.
 
    **On GRUB** (a system installed before systemd-boot), as the installer did it:
 
@@ -198,11 +208,11 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    Only one rollback or undo runs at a time: a second one is refused. When putting the previous system back fails too, see
    [below](#when-the-previous-system-could-not-be-put-back).
 
-   On systemd-boot the kernels and start-up images are on `/boot`, outside the subvolumes, so a rollback also makes the boot
-   files of the system that starts next, from that system's own files: for each kernel it holds, its unified kernel image, out
-   of its own kernel, start-up image, os-release and command line, and its kernel's copy in `/boot`, where its preset names
-   that. Before the question it looks whether all of this is there and whole. These are refused with the reason, and nothing is
-   changed (another snapshot can be whole):
+   On systemd-boot the unified kernel images are on `/boot`, outside the subvolumes, so a rollback also makes the boot files
+   of the system that starts next, from that system's own files: for each kernel it holds, its unified kernel image, out of
+   its own kernel, start-up image, os-release and command line, and its kernel's copy in `/boot`, where its preset names
+   that. Before the question it looks whether all of this is there and whole. These are refused with the reason, and nothing
+   is changed (another snapshot can be whole):
 
    - a system without a kernel, or from before systemd-boot;
    - one whose command line does not say where the system is;

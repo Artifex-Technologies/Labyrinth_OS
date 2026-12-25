@@ -1,0 +1,15 @@
+# The boot menu's image of a kernel that is not installed any more goes (labyrinth-boot-keeper removed, src/boot_keeper/images.rs), once
+# another kernel's is there as it should be. mkinitcpio's hook takes only what the preset names, and that is nothing on /boot. After
+# mkinitcpio's hook (90), which makes the images of a kernel that takes the place of the one that is gone. Also with an installed
+# kernel, for one that could not go before. On a system that starts through GRUB it does nothing.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Removing the boot files of kernels that are gone...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-boot-keeper removed

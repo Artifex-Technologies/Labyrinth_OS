@@ -1,8 +1,8 @@
 //! labyrinth-install-cleanup: runs inside the installed system right after the installer copied the live image onto the disk.
 //! It removes what only the live medium needs (its passwordless account, autologin, sudo and polkit rules; the units, helper
 //! and packages of its boot entry with speech, and the screen reader the live desktop starts after it; archiso's start-up
-//! image hooks), seeds /etc/skel, puts the kernels back in /boot and writes for each a preset that makes its unified kernel
-//! image for systemd-boot (`boot::uki_preset`, which makes the start-up images' folder first), and then runs
+//! image hooks), seeds /etc/skel, writes for each kernel its copy and a preset that keeps its start-up image on the root, for the
+//! unified kernel image that systemd-boot starts (`boot::uki_preset`, which makes the folder of both first), and then runs
 //! labyrinth-hardware-setup, before the installer builds the start-up images (LAB-66: the installer masks the images' pacman
 //! hook meanwhile, so a computer that loses drivers no longer builds its images twice).
 //! Ported from the bash script of the same name, with its output, calls and exit codes; LABYRINTH_ROOT (tests only) puts a
@@ -102,26 +102,6 @@ fn ln_sf(target: &str, link: &str) -> io::Result<()> {
     })
 }
 
-/// `install -Dm644 SRC DST`: a copy with mode 0644, its folders made (0755) when missing; DST replaced, never written through.
-fn install_644(src: &str, dst: &str) -> io::Result<()> {
-    if let Some(parent) = Path::new(dst).parent() {
-        if !sh::is_dir(&parent.to_string_lossy()) {
-            sh::install_dir(&parent.to_string_lossy(), 0o755, None)?;
-        }
-    }
-    let mut from = fs::File::open(src)?;
-    let (tmp, mut to) = sh::mkstemp(&format!("{dst}.XXXXXX"))?;
-    let r = (|| {
-        io::copy(&mut from, &mut to)?;
-        to.set_permissions(fs::Permissions::from_mode(0o644))?;
-        fs::rename(&tmp, dst)
-    })();
-    if r.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    r
-}
-
 /// A kernel's package base as it may name files in /boot.
 pub fn pkgbase_ok(b: &str) -> bool {
     !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
@@ -212,9 +192,9 @@ fn run(r: &str) -> Res {
         }
     }
 
-    // 3. a preset for every installed kernel that makes its unified kernel image where systemd-boot's menu finds it
-    // (/boot/EFI/Linux/<ID>-<kernel>.efi), its start-up image inside the root subvolume (/var/lib/labyrinth/boot, made first:
-    // mkinitcpio refuses an image whose folder is missing), so that every snapshot keeps the image of its own kernel
+    // 3. a preset for every installed kernel that makes its start-up image inside the root subvolume (/var/lib/labyrinth/boot, made
+    // first: mkinitcpio refuses an image whose folder is missing), so that every snapshot keeps the one of its own kernel. Of that
+    // labyrinth-boot-keeper makes the unified image where systemd-boot's menu finds it (/boot/EFI/Linux/<ID>-<kernel>.efi)
     let presets = boot::at(r, boot::PRESETS);
     // archiso's presets go first, so a kernel no longer installed leaves nothing behind
     // (as rm with all of them: each one it can, then the first error)
@@ -237,10 +217,10 @@ fn run(r: &str) -> Res {
         if !versions.is_empty() && !versions.contains(&sh::base(dir.trim_end_matches('/'))) {
             continue;
         }
-        // 4. the kernel back in /boot (mkarchiso emptied it; the package's own copy in /usr/lib/modules survives)
-        let dst = format!("{r}/boot/vmlinuz-{base}");
-        install_644(&format!("{dir}vmlinuz"), &dst).map_err(|e| fail(&format!("cannot install {dst}"), e))?;
-        boot::uki_preset(r, &base).map_err(|e| fail(&format!("cannot write {presets}/{base}.preset"), e))?;
+        // 4. with it the kernel's copy, which mkinitcpio reads the version from (mkarchiso emptied /boot, where the live system
+        // had one), and mkinitcpio's hook that makes the unified image
+        let version = sh::base(dir.trim_end_matches('/'));
+        boot::uki_preset(r, &base, version).map_err(|e| fail(&format!("cannot write {presets}/{base}.preset"), e))?;
         installed.push(base);
     }
     if installed.is_empty() {

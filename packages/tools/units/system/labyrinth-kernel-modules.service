@@ -7,6 +7,8 @@ ConditionPathExistsGlob=|/usr/lib/modules/*/labyrinth-kept
 ConditionPathExistsGlob=|/usr/lib/modules/.labyrinth-kept*
 ConditionPathIsReadWrite=/usr/lib/modules
 ConditionKernelCommandLine=!systemd.volatile=overlay
+# an image there can still have the old kernel; a /boot that /etc/fstab has as `nofail` is not waited for otherwise
+WantsMountsFor=/boot
 # Arch's kernel-modules-hook, where it is installed, would copy what is kept to a folder of its own first
 Before=linux-modules-cleanup.service
 

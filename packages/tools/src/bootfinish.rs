@@ -17,8 +17,8 @@
 //!    /etc/cmdline.d/labyrinth-resume.conf. Without a swap file they name the swap partition picked in the installer, on an
 //!    unencrypted system, or else the file says `noresume`. Resume words of somebody else's on the line stay as they are;
 //! 5. one `mkinitcpio -P` (`last_steps`), whatever hibernation did, so that every UKI carries the words of the drop-ins above
-//!    (mkinitcpio's sbctl hook signs each UKI when the Secure Boot keys are there); a failed build, a UKI whose command line is
-//!    not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal;
+//!    (labyrinth-boot-keeper makes each UKI of its start-up image, and signs it when the Secure Boot keys are there); a failed
+//!    build, a UKI whose command line is not the system's (`rebuilt`), or a loader.conf default that names no UKI is fatal;
 //! 6. snapshots: snapper's configuration for /, the fresh-install snapshot and the timers, then `labyrinth-boot-keeper sync`,
 //!    which gives the fresh-install snapshot its entry in the boot menu (in the installer's chroot neither the keeper's path
 //!    unit nor snapper's plugin starts it: systemctl ignores a start there).
@@ -451,14 +451,20 @@ fn snapshots(run: Run) {
     }
 }
 
+/// Of what a failed `mkinitcpio -P` SAID: its last lines, and before them every error. (The one of the first kernel's image stands
+/// before all that is said of the second one.)
+fn told(said: &str) -> Vec<&str> {
+    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+    let last = lines.len().saturating_sub(5);
+    lines.into_iter().enumerate().filter(|(n, l)| *n >= last || l.contains("ERROR: ")).map(|(_, l)| l).collect()
+}
+
 /// Step 5: every UKI built again (mkinitcpio -P, which RUN starts), then CHECK of what it built, which counts them. False when
 /// they could not be built or are not what the system's files say (said).
 fn images(run: Run, check: &dyn Fn() -> Result<usize, String>) -> bool {
     let (code, said) = run(&["mkinitcpio", "-P"]);
     if code != 0 {
-        let said = String::from_utf8_lossy(&said);
-        let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
-        for l in &lines[lines.len().saturating_sub(5)..] {
+        for l in told(&String::from_utf8_lossy(&said)) {
             println!("  {l}");
         }
         say(&format!("error: the start-up images could not be built again (mkinitcpio -P, exit code {code})"));
@@ -726,8 +732,8 @@ mod tests {
             )
             .unwrap();
         }
-        for (base, _) in KERNELS {
-            boot::uki_preset(&root, base).unwrap();
+        for (base, version) in KERNELS {
+            boot::uki_preset(&root, base, version).unwrap();
         }
         put(&root, &format!("{esp}{}", boot::LOADER), b"systemd-boot");
         put(&root, &format!("{esp}/loader/loader.conf"), b"timeout 2\neditor no\ndefault labyrinth-*.efi\n");
@@ -1129,6 +1135,16 @@ mod tests {
         // an older version from the menu, a rollback that waits for the restart
         assert_eq!(refused(|root| put(root, "/proc/cmdline", b"root=UUID=1 ro systemd.volatile=overlay noresume")), nothing);
         assert_eq!(refused(|root| put(root, "/run/pending", b"the rollback to snapshot 5\n")), nothing);
+    }
+
+    #[test]
+    fn a_failed_build_says_which_image_and_why() {
+        let one =
+            ["==> Building image from preset: /etc/mkinitcpio.d/one.preset: 'default'", "==> ERROR: one.efi stays as it was: why", ""];
+        let two: Vec<String> = (0..9).map(|n| format!("  -> Running build hook: [{n}]")).collect();
+        let said = [one.join("\n"), two.join("\n")].join("\n");
+        assert_eq!(told(&said), [&[one[1]][..], &two[4..].iter().map(String::as_str).collect::<Vec<_>>()].concat());
+        assert_eq!(told("a\n\nb\n"), ["a", "b"]);
     }
 
     #[test]

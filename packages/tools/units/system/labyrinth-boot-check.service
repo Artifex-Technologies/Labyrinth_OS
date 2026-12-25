@@ -1,0 +1,29 @@
+[Unit]
+Description=Labyrinth: compare the boot files with what this system has put there, and make again what is not so
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+# only on a system that starts through systemd-boot (its kernel command line is there), never in an older version started
+# from the boot menu
+ConditionPathExists=/etc/kernel/cmdline
+ConditionKernelCommandLine=!systemd.volatile=overlay
+RequiresMountsFor=/boot
+# the modules of a kernel that an update was replacing are in their place again, and systemd's own programs have written to /boot
+After=labyrinth-kernel-modules.service systemd-boot-random-seed.service systemd-boot-update.service
+# the look at each start finds what could not be made, and goes by what this one leaves in /run/labyrinth-boot-checked: the images are
+# read to the end once; Secure Boot is turned on with images that are whole
+Before=labyrinth-update-look.service yggdrasil-secure-boot-enroll.service
+
+[Service]
+Type=oneshot
+# exits 1 when an image could not be made, which is no failed service: the look says what that means, and the reason is in the journal
+ExecStart=/usr/bin/labyrinth-boot-keeper check
+SuccessExitStatus=1
+Nice=19
+IOSchedulingClass=idle
+# it writes /boot, the presets and /var/lib/labyrinth/boot, nothing of the users'
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

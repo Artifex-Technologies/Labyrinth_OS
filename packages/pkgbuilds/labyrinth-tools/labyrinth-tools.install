@@ -7,21 +7,33 @@
 # under [General] in /etc/bluetooth/main.conf, only on Labyrinth and only when no Privacy line is there. Nothing is restarted:
 # it applies at the next boot. The package's pacman hook runs it again after bluez is installed or updated.
 #
-# What tells a person of an update that a power cut has ended (labyrinth-package-hold) is on the disk before the update goes on. pacman
-# writes nothing out itself, and the files would be there and empty after a cut in the half minute or so until the system does. (-d:
-# without it Labyrinth's sync writes out all that is in memory.)
+# What gives a kernel its modules back after a power cut (labyrinth-kernel-modules; the kernel's package comes right after this one in
+# an update) and what tells a person of that update (labyrinth-package-hold) are on the disk before the update goes on. pacman
+# writes nothing out itself, and the files would be there and empty after a cut in the half minute or so until the system does. The
+# links that switch the units on count as their folder's: without those the units would be there and never run. (-d: without it
+# Labyrinth's sync writes out all that is in memory.)
+#
+# On a system that starts through systemd-boot, mkinitcpio makes the start-up images and labyrinth-boot-keeper the unified ones on /boot,
+# each from its start-up image (docs/CONTRACTS.md). The presets of an earlier version become those here, and before the package goes
+# they become ones with which mkinitcpio makes both. On a system that starts through GRUB both do nothing.
 #
 # An install from before 2026-11-20 has labyrinth-distress's polkit file without that package. pacman installs no package over a
 # file that no package owns, so the file goes while the package's program is not there; the package brings it again.
 
 post_install() {
-  sync -d usr/bin/labyrinth-package-hold usr/lib/systemd/system/labyrinth-{update-look,package-hold@}.service \
-    usr/share/libalpm/hooks/*-labyrinth-package-hold.hook || true
+  sync -d usr/bin/labyrinth-{package-hold,kernel-modules} \
+    usr/lib/systemd/system/labyrinth-{update-look,package-hold@,kernel-modules-restore}.service \
+    usr/share/libalpm/hooks/*-labyrinth-package-hold.hook usr/lib/systemd/system/{sysinit,multi-user}.target.wants || true
   usr/bin/labyrinth-os-release "$1" || true
   usr/bin/labyrinth-bluetooth-privacy || true
+  usr/bin/labyrinth-boot-keeper preset || true
   [ -e usr/bin/labyrinth-distress ] || rm -f usr/share/polkit-1/actions/org.labyrinth.distress.policy
 }
 
 post_upgrade() {
   post_install "$1"
+}
+
+pre_remove() {
+  usr/bin/labyrinth-boot-keeper leave || true
 }

@@ -51,6 +51,10 @@ pub trait Disk {
     fn flushed(&self, path: &str) -> io::Result<()> {
         flushed(path)
     }
+    /// What was written to the root, which has the folder DIR, is on its disk: a file on /boot may count on it from then on.
+    fn flush(&self, dir: &str) -> io::Result<()> {
+        sync_fs(dir)
+    }
     fn wait(&self, time: Duration);
 }
 
@@ -209,7 +213,11 @@ pub struct Sound<'a> {
 /// it is there three times, a second apart: while another program writes, the check finds some that are none.
 pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>, String> {
     let folder = at(root, dir);
-    let (device, fat) = disk.mounted(root, &folder).ok_or_else(|| format!("{dir} is not mounted"))?;
+    let away = || match super::in_fstab(root, dir) {
+        true => format!("{dir} is not mounted"),
+        false => format!("there is no EFI partition at {dir}"),
+    };
+    let (device, fat) = disk.mounted(root, &folder).ok_or_else(away)?;
     let sound = Sound { disk, dir: folder, fat, filled: Cell::new(0) };
     if !fat {
         return Ok(sound);
@@ -774,6 +782,11 @@ pub mod tests {
             self.unseen.borrow_mut().extend(unseen);
             flushed(path)
         }
+        fn flush(&self, dir: &str) -> io::Result<()> {
+            self.ask(format!("flush {}", sh::base(dir)))?;
+            self.watch.borrow()();
+            sync_fs(dir)
+        }
         fn wait(&self, time: Duration) {
             let _ = self.ask(format!("wait {}", time.as_secs()));
         }
@@ -880,7 +893,13 @@ pub mod tests {
             assert!(sound(&f, "", "/boot").err().unwrap().starts_with(why), "{fails}");
         }
         // a folder of the root is not /boot, and a file system of another kind (a container's) needs none of this
-        assert_eq!(sound(&Fat { mounted: None, ..Fat::new() }, "", "/boot").err().unwrap(), "/boot is not mounted");
+        let d = TempDir::new();
+        let (root, away) = (d.p("root"), Fat { mounted: None, ..Fat::new() });
+        fs::create_dir_all(d.p("root/etc")).unwrap();
+        let why = |dir| sound(&away, &root, dir).err().unwrap();
+        assert_eq!(why("/boot"), "there is no EFI partition at /boot");
+        fs::write(d.p("root/etc/fstab"), "#UUID=1 /efi vfat\nUUID=2\t/boot/ vfat umask=0077 0 2\n").unwrap();
+        assert_eq!((why("/boot").as_str(), why("/efi").as_str()), ("/boot is not mounted", "there is no EFI partition at /efi"));
         let other = Fat { mounted: Some(false), ..Fat::new() };
         assert!(sound(&other, "", "/boot").is_ok() && other.asked.borrow().is_empty());
     }

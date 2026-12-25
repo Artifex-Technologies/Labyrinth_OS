@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """labyrinth-boot-keeper's packaged files (LAB-136; the program is packages/tools/src/boot_keeper.rs, its tests are Rust): the
 path unit on /.snapshots and its service, the program's link in snapper's plugin folder that starts the service too (LAB-169),
-the hibernation guard, the generator, the pacman hook that writes a kernel's unified kernel image preset before mkinitcpio's
-own hook, the one that holds every package transaction while a rollback waits for the restart, and the tmpfiles.d line of the
-image folder; and the boot menu's two units (LAB-132, LAB-154), around loader.conf's hidden menu: the one in the start-up image
+the comparison of /boot at each start (LAB-143), the hibernation guard, the generator, the pacman hook that writes a kernel's
+preset before mkinitcpio's own hook, the one that removes the image of a kernel that is gone, the one that holds every package
+transaction while a rollback waits for the restart, the package's scriptlet, and the tmpfiles.d line of the image folder; and
+the boot menu's two units (LAB-132, LAB-154), around loader.conf's hidden menu: the one in the start-up image
 that sets systemd-boot's one-shot timeout to 2 s early in every start (labyrinth-system-files ships it beside the mkinitcpio
 hook that puts it there, tests/test_boot_menu_hook.sh), and the one that removes it once a start reaches the login screen,
 which labyrinth-install-bootfinish enables; nothing writes the persistent timeout, which every systemd-boot on the computer
@@ -26,8 +27,12 @@ UNITS = TOOLS / "units" / "system"
 HOOK = "80-labyrinth-uki-preset.hook"
 # no package transaction while a rollback waits for the restart (labyrinth-boot-keeper hold)
 HOLD = "00-labyrinth-rollback-hold.hook"
+# the image of a kernel that is gone goes (labyrinth-boot-keeper removed)
+REMOVED = "95-labyrinth-boot-removed.hook"
 RECIPE = ROOT / "packages" / "pkgbuilds" / "labyrinth-tools" / "PKGBUILD"
+SCRIPTLET = RECIPE.parent / "labyrinth-tools.install"
 KEEPER = ("labyrinth-boot-keeper.path", "labyrinth-boot-keeper.service")
+CHECK = "labyrinth-boot-check.service"
 # snapper (0.13.2: SnapperDefines.h, PluginsImpl.cc) runs every program in this folder whose name starts with a digit, before
 # and after each change; the keeper's link there starts its service after a snapshot is made, changed or deleted
 PLUGINS = "/usr/lib/snapper/plugins"
@@ -95,6 +100,25 @@ class TheUnits(unittest.TestCase):
             self.assertIn("ConditionPathExists=/etc/kernel/cmdline", text, name + ": systemd-boot only")
             self.assertIn("ConditionKernelCommandLine=!systemd.volatile=overlay", text, name + ": never in an older version")
 
+    def test_each_start_compares_boot_with_what_was_put_there(self):
+        check = unit(CHECK)
+        for line in ("Type=oneshot", "ExecStart=/usr/bin/labyrinth-boot-keeper check", "WantedBy=multi-user.target",
+                     "RequiresMountsFor=/boot", "ConditionPathExists=/etc/kernel/cmdline",
+                     "ConditionKernelCommandLine=!systemd.volatile=overlay"):
+            self.assertIn(line, check)
+        self.assertIn("SuccessExitStatus=1", check, "an image that could not be made is no failed service")
+        # /boot and /etc would be read-only for it, or fsck.fat would find no device
+        for key in ("ProtectSystem", "PrivateDevices", "DevicePolicy", "ReadOnlyPaths", "InaccessiblePaths", "DynamicUser", "User"):
+            self.assertFalse([l for l in check if l.startswith(key + "=")], key)
+        order = {k: " ".join(l.partition("=")[2] for l in check if l.startswith(k + "=")).split() for k in ("After", "Before")}
+        # the look finds what is still wrong; and nobody else writes to /boot meanwhile
+        self.assertIn("labyrinth-update-look.service", order["Before"])
+        # the first start puts the keys into the firmware: after that only signed images start
+        self.assertIn("yggdrasil-secure-boot-enroll.service", order["Before"])
+        self.assertIn("labyrinth-kernel-modules.service", order["After"])
+        for writes in ("systemd-boot-random-seed.service", "systemd-boot-update.service"):
+            self.assertIn(writes, order["After"])
+
     def test_the_guard_runs_in_an_older_version_before_the_local_file_systems(self):
         guard = unit(GUARD)
         for line in ("ConditionKernelCommandLine=systemd.volatile=overlay", "ConditionPathExists=/etc/kernel/cmdline",
@@ -143,7 +167,7 @@ class TheUnits(unittest.TestCase):
                     "RequiredBy", "StartLimitAction", "JobTimeoutAction"):
             self.assertFalse([l for l in early if l.startswith(key + "=")], key)
         self.assertNotIn("[Install]", early, "the hook links it into the image's initrd.target, nothing enables it")
-        for name in os.listdir(UNITS):
+        for name in (p.relative_to(UNITS) for p in UNITS.rglob("*") if p.is_file()):
             for l in unit(name):
                 if re.match(r"(Requires|Requisite|BindsTo|RequiredBy|Upholds)=", l):
                     self.assertNotIn(EARLY, l, name)
@@ -190,7 +214,7 @@ class TheUnits(unittest.TestCase):
                            r"manager.*not|Transport|Failed to connect|is not executable|Command .* (is not|not found)|"
                            r"Failed to prepare|Failed to lookup|Failed to initialize")
         with tempfile.TemporaryDirectory() as runtime:
-            for name in (*KEEPER, GUARD, MENU, EARLY):
+            for name in (*KEEPER, CHECK, GUARD, MENU, EARLY):
                 r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(unit_file(name))], capture_output=True, text=True,
                                    timeout=60, env=dict(os.environ, XDG_RUNTIME_DIR=runtime))
                 said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not noise.search(l)]
@@ -211,6 +235,14 @@ class TheHook(unittest.TestCase):
             text = stock.read_text(encoding="utf-8")
             self.assertIn("Target = usr/lib/modules/*/vmlinuz", text, "the same kernels start mkinitcpio's hook")
             self.assertIn("When = PostTransaction", text)
+
+    def test_the_image_of_a_kernel_that_is_gone_goes_after_the_others_are_made(self):
+        hook = (TOOLS / "hooks" / REMOVED).read_text(encoding="utf-8")
+        for line in ("Type = Path", "Operation = Install", "Operation = Upgrade", "Operation = Remove",
+                     "Target = usr/lib/modules/*/vmlinuz", "When = PostTransaction", "Exec = /usr/bin/labyrinth-boot-keeper removed"):
+            self.assertIn("\n" + line + "\n", hook, line)
+        self.assertNotIn("AbortOnFail", hook)
+        self.assertLess("90-mkinitcpio-install.hook", REMOVED)
 
     def test_no_package_transaction_runs_while_a_rollback_waits_for_the_restart(self):
         """Every transaction, before snap-pac's snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
@@ -241,17 +273,43 @@ class ThePackage(unittest.TestCase):
         units = re.search(r"^\s*for u in (labyrinth-appnet\.service .*?); do\s*\n\s*install -Dm644 \"\$_src/units/system/\$u\"",
                           self.recipe, re.M | re.S)
         self.assertTrue(units, "the system units' loop")
-        for name in (*KEEPER, GUARD, MENU):
+        for name in (*KEEPER, CHECK, GUARD, MENU):
             self.assertIn(name, units.group(1).replace("\\\n", " ").split())
         self.assertNotIn(EARLY, units.group(1), "labyrinth-system-files ships it, beside the hook")
         self.assertFalse((UNITS / EARLY).exists(), "one copy only")
-        for target, name in (("paths.target", KEEPER[0]), ("sysinit.target", GUARD)):
+        for target, name in (("paths.target", KEEPER[0]), ("sysinit.target", GUARD), ("multi-user.target", CHECK)):
             self.assertIn(f'ln -s ../{name} "$pkgdir/usr/lib/systemd/system/{target}.wants/{name}"', self.recipe)
         self.assertNotIn(".wants/labyrinth-boot-keeper.service", self.recipe, "the path unit starts the service")
         self.assertNotIn(f".wants/{MENU}", self.recipe, "an install enables it, not the package")
         self.assertNotIn(f".wants/{EARLY}", self.recipe, "only the start-up image wants it (the hook labyrinth-boot-menu)")
-        for hook in (HOOK, HOLD):
+        for hook in (HOOK, HOLD, REMOVED):
             self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
+
+    def test_it_brings_all_that_a_main_image_needs(self):
+        """Without the scriptlet an update writes no preset, without dosfstools there is no file check of /boot and so nothing is
+        written there, and without the stub no image can be made."""
+        self.assertRegex(self.recipe, rf"(?m)^install={re.escape(SCRIPTLET.name)}$")
+        needs = " ".join(re.findall(r"(?m)^\s*depends(?:\+)?=\(([^)]*)\)", self.recipe))
+        for package in ("dosfstools", "labyrinth-boot-stub"):
+            self.assertIn(f"'{package}'", needs)
+
+    def test_the_scriptlet_changes_the_presets_and_changes_them_back_before_the_package_goes(self):
+        """pacman runs its functions in the system's root folder. Whatever the keeper ends with, the package comes and goes."""
+        for function, version, words in (("post_install", "1.1.0-1", ["preset"]), ("post_upgrade", "1.2.0-1", ["preset"]),
+                                         ("pre_remove", "1.2.0-1", ["leave"])):
+            for code in (0, 1):
+                with tempfile.TemporaryDirectory() as root:
+                    programs = Path(root) / "usr" / "bin"
+                    programs.mkdir(parents=True)
+                    for name in ("labyrinth-boot-keeper", "labyrinth-os-release", "labyrinth-bluetooth-privacy", "labyrinth-distress"):
+                        (programs / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{root}/ran"\nexit {code}\n', encoding="utf-8")
+                        (programs / name).chmod(0o755)
+                    r = subprocess.run(["bash", "-c", f'. "{SCRIPTLET}"; sync() {{ :; }}; cd "{root}" && {function} {version}'],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""), function)
+                    ran = [l.partition(" ")[2] for l in (Path(root) / "ran").read_text(encoding="utf-8").splitlines()
+                           if l.startswith("labyrinth-boot-keeper ")]
+                    self.assertEqual(ran, words, function)
 
     def test_snapper_starts_the_keeper_through_its_link_in_the_plugin_folder(self):
         """Deleting the newest snapshot changes no entry of /.snapshots (snapper keeps its folder, UNIQUE_NUMBERS), so the path

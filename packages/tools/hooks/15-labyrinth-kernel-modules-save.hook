@@ -1,9 +1,5 @@
-# The running kernel's modules put aside before a transaction that may take them away (labyrinth-kernel-modules save,
-# src/kernel_modules.rs): pacman deletes the old version's folder with an update, and until the restart no driver that is not
-# loaded yet could load. Hard links beside it, so it takes no room. The trigger is that of kmod's own hook (60-depmod.hook):
-# every package with something in the folder of a version, and the program is given those folders. Named to run after snap-pac's
-# snapshot (05-snap-pac-pre.hook) and before DKMS's hooks (70 and 71), which remove its modules of the old version before the
-# transaction. Never AbortOnFail: an update does not wait for this.
+# The modules of each kernel that runs or starts the computer put aside before a transaction that may take them away. Why, and why in
+# this place among the hooks: packages/tools/src/kernel_modules.rs.
 [Trigger]
 Type = Path
 Operation = Install
@@ -13,7 +9,7 @@ Target = usr/lib/modules/*/
 Target = !usr/lib/modules/*/?*
 
 [Action]
-Description = Keeping the running kernel's modules...
+Description = Keeping the kernel's modules for now...
 When = PreTransaction
 Exec = /usr/bin/labyrinth-kernel-modules save
 NeedsTargets

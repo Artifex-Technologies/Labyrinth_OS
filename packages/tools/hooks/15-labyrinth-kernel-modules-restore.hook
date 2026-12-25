@@ -1,7 +1,5 @@
-# What 15-labyrinth-kernel-modules-save.hook put aside given back when the running kernel is not installed any more, and removed
-# when it still is (labyrinth-kernel-modules restore, src/kernel_modules.rs). Named to run after Arch's kernel-modules-hook
-# (10-linux-modules-post.hook, where it is installed: it puts the whole old folder back itself) and before systemd's hooks (30 to
-# 36), which start services again and load the modules that packages name.
+# What `save` put aside given back when its kernel lacks it, or removed. Why, and why in this place among the hooks:
+# packages/tools/src/kernel_modules.rs.
 [Trigger]
 Type = Path
 Operation = Install
@@ -11,6 +9,7 @@ Target = usr/lib/modules/*/
 Target = !usr/lib/modules/*/?*
 
 [Action]
-Description = Checking that the running kernel has its modules...
+Description = Checking that the old kernel has its modules...
 When = PostTransaction
 Exec = /usr/bin/labyrinth-kernel-modules restore
+NeedsTargets
