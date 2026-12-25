@@ -41,20 +41,27 @@ pub fn desktop_dirs() -> Vec<String> {
     out
 }
 
-/// The .desktop file of an id (also inside sub-folders, where the name has a dash for a slash).
+/// `dir`/ID.desktop, or the file below it that the id means: each folder on the way to it is a dash in the id
+/// ("wine-Programs-Notes" is wine/Programs/Notes.desktop).
+fn below(dir: &str, id: &str) -> Option<String> {
+    let p = py::join(dir, &format!("{id}.desktop"));
+    if py::isfile(&p) {
+        return Some(p);
+    }
+    id.match_indices('-').filter(|(i, _)| !matches!(&id[..*i], "" | "." | "..")).find_map(|(i, _)| {
+        let d = py::join(dir, &id[..i]);
+        if py::isdir(&d) {
+            below(&d, &id[i + 1..])
+        } else {
+            None
+        }
+    })
+}
+
+/// The .desktop file of an id (also inside sub-folders).
 pub fn find_desktop(app_id: &str) -> Option<String> {
     let app_id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
-    for d in desktop_dirs() {
-        let p = py::join(&d, &format!("{app_id}.desktop"));
-        if py::isfile(&p) {
-            return Some(p);
-        }
-        let p = py::join(&d, &format!("{}.desktop", app_id.replacen('-', "/", 1)));
-        if app_id.contains('-') && py::isfile(&p) {
-            return Some(p);
-        }
-    }
-    None
+    desktop_dirs().iter().find_map(|d| below(d, app_id))
 }
 
 /// The [Desktop Entry] keys of a .desktop file (first value wins; localised names skipped).
@@ -81,9 +88,33 @@ pub fn get<'a>(entry: &'a [(String, String)], key: &str) -> &'a str {
     entry.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or("")
 }
 
+/// A value of a .desktop file with its escapes undone (`\s`, `\n`, `\t`, `\r`, `\\`); a backslash before anything else stays.
+pub fn unescaped(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut it = v.chars().peekable();
+    while let Some(c) = it.next() {
+        let to = match (c, it.peek()) {
+            ('\\', Some('\\')) => '\\',
+            ('\\', Some('s')) => ' ',
+            ('\\', Some('n')) => '\n',
+            ('\\', Some('t')) => '\t',
+            ('\\', Some('r')) => '\r',
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        it.next();
+        out.push(to);
+    }
+    out
+}
+
 /// The Exec line as an argument list, with the Desktop Entry spec's field codes filled in.
 pub fn expand_exec(exec_line: &str, files: &[String], name: &str, icon: &str, path: &str) -> Vec<String> {
-    let parts = py::shlex_split(exec_line).unwrap_or_else(|_| py::split(exec_line).into_iter().map(String::from).collect());
+    // the backslashes count twice, once for the file and once for the line: Wine writes `C:\\\\Start\\ Menu` for `C:\Start Menu`
+    let line = unescaped(exec_line);
+    let parts = py::shlex_split(&line).unwrap_or_else(|_| py::split(&line).into_iter().map(String::from).collect());
     let mut out = vec![];
     for p in parts {
         match p.as_str() {
@@ -196,7 +227,7 @@ pub fn count_launch(app_id: &str, now: Option<i64>) -> R<()> {
 /// The folders of the home folder that belong to the app, by the usual names (its id, name, program, window class).
 pub fn app_dirs_of(entry: &[(String, String)], app_id: &str) -> Vec<String> {
     let mut names: Vec<String> = vec![app_id.into(), get(entry, "Name").into(), get(entry, "StartupWMClass").into()];
-    if let Ok(parts) = py::shlex_split(get(entry, "Exec")) {
+    if let Ok(parts) = py::shlex_split(&unescaped(get(entry, "Exec"))) {
         if let Some(first) = parts.first() {
             names.push(py::basename(first).to_string());
         }
@@ -407,8 +438,8 @@ pub fn build_command(app_id: &str, files: &[String]) -> R<Option<(Vec<String>, O
     wrapped.push(format!("--slice={}", slice_name(app_id)));
     wrapped.push(format!("--unit=lapp_{}_{ms}", clean(app_id)));
     wrapped.extend(argv);
-    let cwd = get(&entry, "Path");
-    Ok(Some((wrapped, if cwd.is_empty() { None } else { Some(cwd.to_string()) })))
+    let cwd = unescaped(get(&entry, "Path"));
+    Ok(Some((wrapped, if cwd.is_empty() { None } else { Some(cwd) })))
 }
 
 fn run(argv: &[String]) -> R<i32> {
