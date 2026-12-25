@@ -1,0 +1,51 @@
+# Maintainer: Labyrinth OS
+#
+# disktree: a treemap of what fills a disk, with a review before anything is removed (the trash is its default). Offered in Agora, not
+# on the image. Neither Arch nor CachyOS has it, so it is built here from the release's source.
+# Not with upstream's `cargo xtask portable`: that also builds helpers for other computers' SSH servers, for which it downloads
+# toolchains. Without them disktree shows the command that installs disktree-cli on such a server; it runs nothing there by itself.
+# Pinned like labyrinth-coreutils-rs: a new release is changed here by hand (pkgver and the checksum, pkgrel back to 1).
+pkgname=disktree
+pkgver=1.5.0
+pkgrel=1
+pkgdesc='Treemap that shows what fills a disk, and removes what you mark'
+arch=('x86_64')
+url='https://github.com/tobi/disktree'
+license=('MIT')
+# (Vulkan, EGL and Wayland's libraries are opened at run time; fontconfig's fc-match names the desktop's font)
+depends=('glibc' 'libgcc' 'fontconfig' 'hicolor-icon-theme' 'libglvnd' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+  'vulkan-icd-loader' 'wayland')
+makedepends=('rust' 'pkgconf')
+optdepends=('git: whether a folder has work that is not pushed yet'
+            'openssh: look at another computer')
+# !lto: makepkg's -flto is for C and C++ only
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/tobi/disktree/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('8d3f7ef2d3871f3c84a3d8b8eba300361adf66ca5f8a3db4c241fcb7d2ad94b6')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  # (it is for rustup alone, which would fetch another toolchain)
+  rm -f rust-toolchain.toml
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --release --locked --offline -p disktree-app -p disktree-cli
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  # (the app's tests draw a window)
+  cargo test --release --locked --offline -p disktree-core -p disktree-scanner -p disktree-cli
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/disktree target/release/disktree-cli
+  sed "s|@BINDIR@|/usr/bin|; s|@VERSION@|$pkgver|" packaging/disktree.desktop.in > disktree.desktop
+  install -Dm644 disktree.desktop "$pkgdir/usr/share/applications/disktree.desktop"
+  install -Dm644 assets/disktree.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/disktree.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

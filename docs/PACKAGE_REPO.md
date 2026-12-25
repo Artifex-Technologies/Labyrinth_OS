@@ -264,7 +264,7 @@ journalctl --user -u labyrinth-publish     # what the last publish did
 The ISO takes Labyrinth's software from packages built on the build PC from the same recipes: `labyrinth-publish-repo build`,
 run as a normal user inside this checkout, builds its recipes and those of the Yggdrasil checkout next to it (`../Yggdrasil`,
 or `YGGDRASIL_DIR`) into `repo/x86_64`, the way the publish builds (above). Without names it builds what changed and leaves
-out what is not on the ISO (Daedalus CAD, Icarus, yara-x, findutils and diffutils in Rust; `LABYRINTH_SKIP` replaces
+out what is not on the ISO (Daedalus CAD, Icarus, disktree, yara-x, findutils and diffutils in Rust; `LABYRINTH_SKIP` replaces
 the list); named recipes are always built (`labyrinth-publish-repo build yggdrasil-panel`), `--force` builds everything. Not
 installed? From the checkout: `cargo run --release --manifest-path packages/publish-repo/Cargo.toml -- build`. The packages
 are signed, and checked like any repository:

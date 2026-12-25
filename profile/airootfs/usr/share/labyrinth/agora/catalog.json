@@ -1762,6 +1762,33 @@
    "tags": []
   },
   {
+   "id": "disktree",
+   "name": "disktree",
+   "publisher": "Tobi Lütke",
+   "subtitle": "See what fills a disk",
+   "description": "A map of a disk or a folder in which every file and folder is as large as the space it takes. Mark what can go and look at the list before anything happens: it goes to the trash, or is deleted for good after a question. It works on this computer only, unless you connect it to another one over SSH yourself.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "disktree"
+    ]
+   },
+   "icon": "disktree",
+   "icon_url": "https://raw.githubusercontent.com/tobi/disktree/73bdbb305d86dc7dbea60041c0df7e6963903790/assets/disktree.svg",
+   "reviewed": true,
+   "note": "Less space can come back than it shows: what a snapshot still holds is freed only when that snapshot goes, and compressed files take less than their size. Only your home folder and other disks have a trash; files elsewhere on the system's disk can only be deleted for good.",
+   "tags": [
+    "disk",
+    "space",
+    "storage",
+    "cleanup",
+    "treemap"
+   ],
+   "repo": "https://github.com/tobi/disktree"
+  },
+  {
    "id": "flatpak",
    "name": "Flatpak apps",
    "subtitle": "Apps from Flathub",
@@ -2335,6 +2362,7 @@
  },
  "local_builds": [
   "daedalus-cad-git",
+  "disktree",
   "icarus-git",
   "heimdall-git",
   "yggdrasil-calculator",
