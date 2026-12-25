@@ -91,7 +91,8 @@
 //!
 //! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from a
 //! snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work; labyrinth-boot-generator
-//! (`generator_main`) mounts /boot and /efi read-only there, so `image` exits 1, and `loader` too. `image` does so whenever it
+//! (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services from failing for that and for
+//! the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does so whenever it
 //! could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when bootctl must not copy
 //! the systemd-boot that the system has. `check`, `programs` and `removed` exit 1 when something of theirs is not as it should
 //! be afterwards. `sync` exits 1 when it could not begin its work, on a damaged /boot for one, so that the rescue and a
@@ -881,27 +882,47 @@ pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The first line of each of the generator's drop-ins, whose second one goes on with it
+const OLDER_VERSION: &str =
+    "# labyrinth-boot-generator: an older version started from the boot menu (systemd.volatile on the kernel command line)\n";
+
 /// The drop-in that makes a mount read-only.
 pub fn read_only_drop_in(options: &str) -> String {
-    format!(
-        "# labyrinth-boot-generator: an older version started from the boot menu (systemd.volatile on the kernel command line)\n\
-         # reads the boot files but never changes them\n\
-         [Mount]\n\
-         Options={options}\n"
-    )
+    format!("{OLDER_VERSION}# reads the boot files but never changes them\n[Mount]\nOptions={options}\n")
 }
+
+/// systemd's services that cannot do their work in an older version, as (service, its drop-in without the first line): without
+/// these every older version would start with two failed services.
+const OLDER_SERVICES: [(&str, &str); 2] = [
+    // the next normal start renews the seed
+    (
+        "systemd-boot-random-seed.service",
+        "# cannot write the boot loader's random seed, since /boot is read-only\n\
+         [Unit]\n\
+         ConditionKernelCommandLine=!systemd.volatile\n",
+    ),
+    // it runs all the same: what fstab says of /proc and the like it applies here too, and the failure for / comes at the end
+    (
+        "systemd-remount-fs.service",
+        "# cannot give its root the options that fstab has for it, since that root is an overlay\n\
+         [Service]\n\
+         SuccessExitStatus=1\n",
+    ),
+];
 
 /// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): in an
 /// older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them. None elsewhere.
+/// /efi as fstab mounts them, and `OLDER_SERVICES`. None elsewhere.
 pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
     if session(root, cmdline) != Session::Older {
         return vec![];
     }
-    read_only_mounts(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
+    let mounts = read_only_mounts(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
         .into_iter()
-        .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)))
-        .collect()
+        .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)));
+    let services =
+        OLDER_SERVICES.iter().map(|(unit, text)| (format!("{unit}.d/50-labyrinth-older-version.conf"), format!("{OLDER_VERSION}{text}")));
+    mounts.chain(services).collect()
 }
 
 /// labyrinth-boot-generator: systemd runs it at every start and reload with its three output folders (systemd.generator(7));
