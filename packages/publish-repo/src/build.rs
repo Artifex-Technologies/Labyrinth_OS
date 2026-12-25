@@ -28,10 +28,10 @@ use std::time::Instant;
 
 /// The store's recipes: copied onto every system (where they clone from GitHub), built by the publish only.
 pub const STORE: &str = "profile/airootfs/usr/share/labyrinth/pkgbuilds";
-/// Left out of the ISO's local build unless named (LABYRINTH_SKIP replaces the list): Daedalus CAD and Icarus are only in
-/// the Marketplace, yara-x is for Limbo's analysis guest image, findutils and diffutils in Rust are swapped in by hand
+/// Left out of the ISO's local build unless named (LABYRINTH_SKIP replaces the list): Daedalus CAD, Icarus and disktree are
+/// only in the Marketplace, yara-x is for Limbo's analysis guest image, findutils and diffutils in Rust are swapped in by hand
 /// (docs/RUST_BASE.md). The publish builds them all.
-pub const NOT_ON_THE_ISO: &str = "daedalus-cad-git icarus-git yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
+pub const NOT_ON_THE_ISO: &str = "daedalus-cad-git icarus-git disktree yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
 /// The most lines of a log shown for a failure; the log has the rest.
 const SHOWN: usize = 12;
 

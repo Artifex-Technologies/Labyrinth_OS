@@ -143,6 +143,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | --- | --- | --- |
 | **btop** | Resource monitor | `btop` |
 | **GParted** | Partition editor | `gparted` |
+| **disktree** | See what fills a disk | `disktree` |
 | **Flatpak apps** | Apps from Flathub | `flatpak` (component) |
 | **Accessibility tools** | Screen reader and more | `accessibility` (component) |
 | **Logitech devices** | Solaar: receivers, batteries, settings | `logitech` (component) |

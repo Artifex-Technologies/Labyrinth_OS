@@ -1,7 +1,7 @@
 //! Pinned upstream releases (LAB-41): the recipes built from a release on GitHub (a tag's source archive or a release's
 //! download: labyrinth-sudo-rs, labyrinth-coreutils-rs, labyrinth-findutils-rs, labyrinth-diffutils-rs, yara-x,
-//! otf-opendyslexic) compared with that project's newest release, so a new one is noticed without anyone looking. A recipe
-//! with a line `_follows=PACKAGE` is compared with the version of that package in Arch's core repository instead:
+//! disktree, otf-opendyslexic) compared with that project's newest release, so a new one is noticed without anyone looking.
+//! A recipe with a line `_follows=PACKAGE` is compared with the version of that package in Arch's core repository instead:
 //! labyrinth-boot-stub is built from the systemd release Arch ships, not from systemd's newest.
 //! `labyrinth-publish-repo pins` prints the comparison for this checkout (CI runs it weekly; exit code 1 when one is
 //! behind); the daily publish asks too and shows a notification once for each new release.
