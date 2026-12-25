@@ -11,6 +11,12 @@ and the rescue repairs each the way it was installed.
   the boot loader or a start-up image is gone): repair the boot loader.
 - **The boot loader comes up but the system does not**, and none of the older versions in the boot menu helps either (hold the
   space bar while the computer starts; on GRUB, the snapshots submenu): roll back to a snapshot.
+- **A text screen says "Labyrinth OS could not finish starting"** (systemd's emergency mode: a disk that `/etc/fstab` names is
+  gone, `/boot` cannot be mounted, the root file system cannot be opened): it names what helps, in this order: put back the disk
+  that was taken out, the other kernel from the start menu, an older version from it, the stick. The root account is locked, so
+  nobody can sign in there; Enter tries the same start once more. The words are in
+  `/usr/lib/systemd/system/emergency.service.d/10-labyrinth.conf`, a part of `labyrinth-system-files`; a start-up image has them
+  from the next time it is built.
 - **Anything else** inside the installed system (a package to remove, a setting to undo, a file to rescue): the shell.
 
 When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
