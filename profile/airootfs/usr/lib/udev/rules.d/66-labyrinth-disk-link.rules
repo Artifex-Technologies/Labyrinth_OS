@@ -1,0 +1,14 @@
+# /dev/disk/by-uuid has one link per UUID, also when several disks have the same one: a copy of this system's disk on a USB stick, or
+# a RAID on it, which 63-md-raid-arrays.rules gives precedence over an encrypted disk. An /etc/fstab that names the file system
+# by its UUID, as the installer used to write it, would then mount /home and the logs from the stick.
+#
+# So on a system whose / is on the encrypted disk that the installer calls labyrinth-root, no other disk gets the link of that
+# file system: until the disk is opened nothing has it, and whoever waits for it waits for the right one. The others keep all
+# their other names. The UUID is the name of a folder that the start-up image's hook labyrinth-disk-link makes; where there is
+# none, or an old one, this changes nothing. The number is after all rules that set the link (13, 60 and 63).
+SUBSYSTEM!="block", GOTO="labyrinth_disk_link_end"
+ACTION=="remove", GOTO="labyrinth_disk_link_end"
+ENV{ID_FS_UUID_ENC}!="?*", GOTO="labyrinth_disk_link_end"
+ENV{DM_UUID}=="CRYPT-LUKS?-*-labyrinth-root", GOTO="labyrinth_disk_link_end"
+TEST=="/var/lib/labyrinth/own-uuid/$env{ID_FS_UUID_ENC}", SYMLINK-="disk/by-uuid/$env{ID_FS_UUID_ENC}"
+LABEL="labyrinth_disk_link_end"
