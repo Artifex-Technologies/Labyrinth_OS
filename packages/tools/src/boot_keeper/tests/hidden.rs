@@ -314,7 +314,12 @@ fn an_entry_is_there_by_one_of_its_names_whenever_the_power_goes() {
     let top = at(&root, "/boot");
     let look = move |locked: bool| {
         let other = fs::File::open(&top).unwrap();
-        assert_eq!(unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0, locked, "no other keeper runs");
+        let taken = || unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+        // (a program that another test starts has this one's open files for a moment, and the lock with them)
+        while !locked && taken() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(taken(), locked, "no other keeper runs");
         for name in whole.iter().filter(|n| n.ends_with("cachyos.conf") || n.ends_with("lts.conf")) {
             let text = |end: &str| fs::read_to_string(format!("{dir}/{name}{end}")).unwrap_or_default();
             assert!([text(""), text(HIDDEN)].iter().any(|t| t.contains("\nuki /snapshots/") && t.ends_with(".efi\n")), "{name}");

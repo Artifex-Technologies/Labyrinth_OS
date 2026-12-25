@@ -8,6 +8,7 @@ use super::fat::Sound;
 use super::{at, image, main_uki, os_id, pe, staged_for, starts_unsigned, write_synced, Loader, Preset, BOOT};
 use crate::bootfinish::MEMTEST;
 use crate::install_cleanup::pkgbase_ok;
+use crate::own_disk::Own;
 use crate::quarantine::sha256_file;
 use crate::{kernel_modules, sbctl, sh, update_end};
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 
-/// One line for each image: its SHA-256, the start-up image that it is made of (`start_up_image`), and its path.
+/// One line for each image: its SHA-256, what it is made of (`made_of`), and its path.
 pub const LIST: &str = "/var/lib/labyrinth/boot/images.list";
 
 /// Which of the main images are not those in the list, a path on each line, for the look that comes right after `labyrinth-boot-keeper
@@ -32,6 +33,11 @@ pub struct Placed {
 }
 
 impl Placed {
+    /// The start-up image that it is made of (`start_up_image`).
+    pub fn start_up_image(&self) -> &str {
+        self.from.split('+').next().unwrap_or_default()
+    }
+
     /// The line of an image that only has to go: nobody asks what it is.
     pub fn unknown() -> Placed {
         Placed { sha256: "-".into(), from: "-".into() }
@@ -43,6 +49,11 @@ impl Placed {
 pub fn start_up_image(root: &str, base: &str) -> Option<String> {
     let m = fs::metadata(at(root, &image(base))).ok()?;
     Some(format!("{}:{}.{:09}", m.len(), m.mtime(), m.mtime_nsec()))
+}
+
+/// The same with what an image has got that is signed for the system's own disk.
+pub fn made_of(root: &str, base: &str, own: Option<&Own>) -> Option<String> {
+    start_up_image(root, base).map(|from| from + &own.map(|own| format!("+{}", own.id())).unwrap_or_default())
 }
 
 /// The list of the system at ROOT. Nothing that is odd is in it, and what is not in it is made again.

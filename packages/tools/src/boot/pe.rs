@@ -23,11 +23,12 @@ const READ: u32 = 0x4000_0000;
 /// The certificate table is the fifth data directory (IMAGE_DIRECTORY_ENTRY_SECURITY)
 const SECURITY_DIRECTORY: usize = 4;
 
-/// What goes into a section: bytes at hand, or a file copied as it is.
+/// What goes into a section: bytes at hand, a file copied as it is, or a file with bytes behind it.
 #[derive(Debug)]
 pub enum Source {
     Bytes(Vec<u8>),
     File(String),
+    Joined(String, Vec<u8>),
 }
 
 impl Source {
@@ -35,6 +36,7 @@ impl Source {
         match self {
             Source::Bytes(b) => Ok(b.len() as u64),
             Source::File(p) => fs::metadata(p).map(|m| m.len()).map_err(|e| format!("{p}: {e}")),
+            Source::Joined(p, b) => Source::File(p.clone()).size().map(|size| size + b.len() as u64),
         }
     }
 
@@ -42,6 +44,7 @@ impl Source {
         match self {
             Source::Bytes(b) => Ok(b.clone()),
             Source::File(p) => fs::read(p),
+            Source::Joined(p, b) => fs::read(p).map(|file| [&file, &b[..]].concat()),
         }
     }
 }
@@ -296,7 +299,7 @@ pub fn same_or_signed(original: &[u8], file: &[u8]) -> bool {
 
 /// Whether the file at PATH holds what `write` writes for STUB and SECTIONS, signed since or not: the stub with the headers
 /// `layout` gives it (the checksum and the certificate table's entry left out, which a signature sets), and the bytes of each
-/// section given as bytes. A section copied from a file is known by its size, which the headers hold.
+/// section given as bytes. A section copied from a file is known by its size, which the headers hold, and by what is joined to it.
 pub fn matches(stub: &[u8], sections: &[(&str, Source)], path: &str) -> bool {
     let Ok(sizes) = sections.iter().map(|(n, s)| s.size().map(|l| (*n, l))).collect::<Result<Vec<_>, _>>() else { return false };
     let Ok(layout) = layout(stub, &sizes) else { return false };
@@ -311,13 +314,15 @@ pub fn matches(stub: &[u8], sections: &[(&str, Source)], path: &str) -> bool {
     let mut want = layout.head;
     unsigned(&mut want);
     unsigned(&mut head);
+    let mut there = |b: &[u8], at: u64| {
+        let mut got = vec![0u8; b.len()];
+        f.seek(SeekFrom::Start(at)).is_ok() && f.read_exact(&mut got).is_ok() && got == *b
+    };
     head == want
-        && sections.iter().zip(&layout.starts).all(|((_, source), &start)| match source {
-            Source::Bytes(b) => {
-                let mut got = vec![0u8; b.len()];
-                f.seek(SeekFrom::Start(start)).is_ok() && f.read_exact(&mut got).is_ok() && got == *b
-            }
+        && sections.iter().zip(&layout.starts).zip(&sizes).all(|(((_, source), &start), (_, size))| match source {
+            Source::Bytes(b) => there(b, start),
             Source::File(_) => true,
+            Source::Joined(_, b) => there(b, start + size - b.len() as u64),
         })
 }
 
@@ -341,17 +346,21 @@ pub fn write(stub: &[u8], sections: &[(&str, Source)], out: &mut impl Write) -> 
     let mut at = layout.head.len() as u64;
     for (((name, source), start), (_, size)) in sections.iter().zip(&layout.starts).zip(&sizes) {
         zeros(out, start - at).map_err(io)?;
-        match source {
-            Source::Bytes(b) => out.write_all(b).map_err(io)?,
-            Source::File(p) => {
-                let mut f = fs::File::open(p).map_err(|e| format!("{p}: {e}"))?;
-                let copied = io::copy(&mut (&mut f).take(*size), out).map_err(io)?;
-                let mut more = [0u8; 1];
-                if copied != *size || f.read(&mut more).map_err(|e| format!("{p}: {e}"))? != 0 {
-                    return Err(format!("{p} changed while the {name} section was written"));
-                }
+        let (file, bytes) = match source {
+            Source::Bytes(b) => (None, &b[..]),
+            Source::File(p) => (Some(p), &[][..]),
+            Source::Joined(p, b) => (Some(p), &b[..]),
+        };
+        if let Some(p) = file {
+            let mut f = fs::File::open(p).map_err(|e| format!("{p}: {e}"))?;
+            let size = size - bytes.len() as u64;
+            let copied = io::copy(&mut (&mut f).take(size), out).map_err(io)?;
+            let mut more = [0u8; 1];
+            if copied != size || f.read(&mut more).map_err(|e| format!("{p}: {e}"))? != 0 {
+                return Err(format!("{p} changed while the {name} section was written"));
             }
         }
+        out.write_all(bytes).map_err(io)?;
         at = start + size;
     }
     zeros(out, layout.size - at).map_err(io)?;

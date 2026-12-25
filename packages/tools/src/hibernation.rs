@@ -1294,8 +1294,14 @@ pub mod tests {
     #[test]
     fn the_mount_nearest_to_a_swap_file() {
         let place = |lines: &str, path: &str| {
-            let fstab: Vec<_> = boot::fstab_fields(&format!("UUID=a / btrfs subvol=/@ 0 0\n{lines}")).collect();
-            swap_file(&fstab, "@", path).map_or("not known".into(), |(subvolume, path)| format!("{path} in {subvolume}"))
+            // (an encrypted system's fstab names the opened disk by its path: LAB-186)
+            let [by_uuid, by_name] = ["UUID=a", "/dev/mapper/labyrinth-root"].map(|root| {
+                let text = format!("UUID=a / btrfs subvol=/@ 0 0\n{lines}").replace("UUID=a", root);
+                let fstab: Vec<_> = boot::fstab_fields(&text).collect();
+                swap_file(&fstab, "@", path).map_or("not known".into(), |(subvolume, path)| format!("{path} in {subvolume}"))
+            });
+            assert_eq!(by_uuid, by_name, "{lines}");
+            by_uuid
         };
         for swap in ["UUID=a /swap btrfs noatime,subvol=/@swap 0 0\n", "UUID=a /swap/ btrfs subvol=@swap/ 0 0\n"] {
             assert_eq!(place(swap, "/swap/swapfile"), "/swapfile in @swap", "{swap}");

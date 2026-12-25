@@ -518,6 +518,24 @@ ready.
 - A rollback from the stick writes its log line into the stick's own log (gone at the next start); the system's
   `/.labyrinth-rollback` note says what was done, and `labyrinth-rollback status` shows it.
 
+## The computer says that this is not its disk
+
+> This disk is not the one that this computer was set up with. Nothing on it was started.
+
+An encrypted system that starts with Secure Boot on knows its own disk ([HARDENING.md](HARDENING.md#the-computers-own-disk)).
+When you have not changed anything, take it seriously: somebody may have put another disk into the computer. Do not type your
+password again, and look at the disk first.
+
+When you know why, switch Secure Boot off in the firmware's settings and start the system. It writes into the journal why the
+start was refused (`journalctl -b -u labyrinth-own-disk`), and then:
+
+- **A disk that was replaced with `btrfs replace`**, or whose first megabyte was damaged: `labyrinth-boot-keeper check`, which
+  runs at each start, gives it a new secret and makes the system's images again, and those of the older versions follow.
+  Restart once more, and switch Secure Boot back on.
+- **A disk that is being encrypted anew** (`cryptsetup reencrypt`): the text says so. Let it finish (`cryptsetup reencrypt
+  --resume-only DEVICE`), then switch Secure Boot back on.
+- **A copy of the whole disk** starts as the disk itself does.
+
 ## The proof
 
 `cargo test` in `packages/tools` runs the whole session against a stand-in for the computer (`rescue.rs`'s tests): finding the

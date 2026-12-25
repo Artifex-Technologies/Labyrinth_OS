@@ -276,7 +276,8 @@ tell the other side.
     wrote, what `preset` writes where somebody has another program at `/etc/initcpio/post/sbctl`, and what
     `labyrinth-boot-keeper leave` writes before `labyrinth-tools` is removed.
   - **At each start** `labyrinth-boot-keeper check` compares each of these images with what was put there last, and makes it again
-    when it is another one, is gone, is not made of the present start-up image, or is not signed with the present keys. It does not
+    when it is another one, is gone, is not made of the present start-up image, is not signed with the present keys, or knows
+    another disk than the one that the system is on. It does not
     run mkinitcpio: when the start-up image itself is missing or not whole, the image on `/boot` stays as it is. What was put
     there is in `/var/lib/labyrinth/boot/images.list`, for each image its SHA-256, the size and date of its start-up image,
     and its path. The memory tester has a line as well once it is signed, with the SHA-256 of the certificate in the second
@@ -322,6 +323,15 @@ tell the other side.
   - **sbctl's list** (`/var/lib/sbctl/files.json`) may name files on the root only, since sbctl's pacman hook signs all that
     it names, at every update of a kernel. The self-check warns of an entry with a file under `/boot` or `/efi`. Nothing takes
     one out by itself.
+  - **What tells an encrypted system's own disk from others** ([HARDENING.md](HARDENING.md#the-computers-own-disk)): one block
+    of 4096 bytes at 512 KiB of the opened disk (`src/own_disk.rs`: a mark, 32 random bytes, their SHA-256, zeros), which the
+    first program that signs an image writes when it sees a btrfs on the disk, and nothing replaces. Every signed image of a
+    system on an encrypted disk ends its start-up image with a cpio archive of its own: `/usr/lib/labyrinth/own-disk` as
+    `/usr/lib/labyrinth-own-disk/check`, the block's SHA-256, `labyrinth-own-disk.service`, and the drop-ins with which
+    `sysroot.mount` and `systemd-hibernate-resume.service` require it. That program is linked without any library. For an
+    encrypted `/` that is not on btrfs, a `root=` that does not name the opened disk, or a line with neither `noresume` nor
+    `resume=` on the same disk, no image is signed. A refused start leaves the variable
+    `LabyrinthOtherDisk-7d0c4c0e-2f0b-4a53-9f7e-5b1c1d6f8a27` in the firmware, which the next good one reads and removes.
 - **Who uses it:** Yggdrasil's installer, which makes the keys, its enrollment at the first start, and its Settings.
 - **Where:** `packages/tools/src/sbctl/keys.rs`, `packages/tools/src/boot_keeper/programs.rs`; on a system, from `labyrinth-tools`:
   `/usr/lib/systemd/system/systemd-boot-update.service.d/10-labyrinth.conf`,

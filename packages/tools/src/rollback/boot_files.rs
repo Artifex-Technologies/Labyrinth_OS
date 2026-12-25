@@ -12,6 +12,7 @@
 use crate::boot::fat::{Beside, Sound};
 use crate::boot::{self, at, placed, Loader, Preset, Uki};
 use crate::bootfinish::MEMTEST;
+use crate::own_disk::{self, Own};
 use crate::sbctl;
 use crate::sh;
 use crate::update_end::{by_itself, plain};
@@ -27,6 +28,8 @@ pub struct Plan {
     kernels: Vec<(String, String)>,
     /// Whether its images are signed.
     pub signed: bool,
+    /// What a signed one gets that tells the system's own disk from others.
+    own: Option<Own>,
     /// Each image, with its kernel and its place.
     images: Vec<(String, String, Uki)>,
     /// Each kernel that gets none, and why.
@@ -62,6 +65,8 @@ pub struct Secure {
     pub keys: bool,
     /// the firmware is known not to take what they sign (`sbctl::takes`)
     pub others: bool,
+    /// what a signed image gets that tells the system's own disk from others
+    pub own: own_disk::Find,
 }
 
 /// The stub of the system at ROOT, or that of the system this runs on, at RUNNING, when it has none that is whole: a snapshot from
@@ -124,6 +129,7 @@ fn plan(root: &str, running: &str, secure: Secure) -> Result<Plan, String> {
     if secure.on && secure.others {
         return Err(sbctl::NOT_ENROLLED.into());
     }
+    let own = if secure.keys { (secure.own)(root, &line)? } else { None };
     let first = by_itself(root, running, &kernels.iter().map(|k| k.0.as_str()).collect::<Vec<_>>());
     let mut images: Vec<(String, String, Uki)> = vec![];
     let (mut without, mut copies, mut need) = (vec![], vec![], boot::MORE);
@@ -131,7 +137,7 @@ fn plan(root: &str, running: &str, secure: Secure) -> Result<Plan, String> {
     for (base, version) in kernels.chunk_by(|a, b| a.0 == b.0).map(|same| &same[0]) {
         let kernel = at(root, &boot::kernel(version));
         let image = || {
-            let uki = Uki::with_stub(&stub, root, base, &line)?;
+            let uki = Uki::with_stub(&stub, root, base, &line, own.as_ref())?;
             uki.starts(root)?;
             let dest = at(root, &place(root, &id, base)?);
             if images.iter().any(|(_, other, _)| other.eq_ignore_ascii_case(&dest)) {
@@ -157,7 +163,7 @@ fn plan(root: &str, running: &str, secure: Secure) -> Result<Plan, String> {
             copies.push((kernel, at(root, &copy)));
         }
     }
-    Ok(Plan { id, kernels, signed: secure.keys, images, without, copies, need })
+    Ok(Plan { id, kernels, signed: secure.keys, own, images, without, copies, need })
 }
 
 /// The places on /boot of the boot files that the systems at OLD have, and of the images in their lists: a system that is not there any
@@ -248,7 +254,7 @@ pub fn stage<'a>(
             make(dest, &|f| uki.finish(plan.signed.then_some(sign), f).map(|s| *sum.borrow_mut() = s))?;
             // (one that somebody's own preset names is mkinitcpio's to make at the next update, and nobody would write that down)
             if Preset::of(root, &plan.id, base).keeper {
-                let from = placed::start_up_image(root, base).unwrap_or_default();
+                let from = placed::made_of(root, base, plan.own.as_ref()).unwrap_or_default();
                 list.insert(boot::main_uki(&plan.id, base), placed::Placed { sha256: sum.into_inner(), from });
             }
         }
@@ -396,7 +402,7 @@ mod tests {
 
     /// The look with Secure Boot off, on a system that may have keys.
     fn off(root: &str, running: &str) -> Result<Plan, String> {
-        look(root, running, Secure { on: false, keys: sh::is_dir(&at(root, sbctl::KEYS)), others: false })
+        look(root, running, Secure { on: false, keys: sh::is_dir(&at(root, sbctl::KEYS)), others: false, own: |_, _| Ok(None) })
     }
 
     /// The boot files of the system at ROOT made on the /boot of its folder, the one at OLD set aside.
@@ -411,7 +417,7 @@ mod tests {
         let lacks = |change: &dyn Fn(&str), on: bool| {
             let root = system(&t, "root", &[("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-lts")]);
             change(&root);
-            let secure = Secure { on, keys: sh::is_dir(&at(&root, sbctl::KEYS)), others: false };
+            let secure = Secure { on, keys: sh::is_dir(&at(&root, sbctl::KEYS)), others: false, own: |_, _| Ok(None) };
             let said = look(&root, "/none", secure).map(|p| p.made()).unwrap_or_else(|e| e);
             fs::remove_dir_all(&root).unwrap();
             said
@@ -731,6 +737,37 @@ mod tests {
         assert_eq!(names(&root), ["EFI/Linux/labyrinth-linux-cachyos.efi", "vmlinuz-linux-cachyos"]);
     }
 
+    /// The system that starts next is on the same disk, and its images are signed.
+    #[test]
+    fn its_images_know_their_disk() {
+        let t = TempDir::new();
+        let (root, old) = rolled(&t);
+        put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", boot::preset_text("linux-cachyos").as_bytes());
+        let with = |own| look(&root, "/none", Secure { on: false, keys: true, others: false, own });
+        assert_eq!(with(|_, _| Err("no btrfs".into())).unwrap_err(), "no btrfs");
+        // one that starts without systemd cannot tell its disk from others
+        let image = at(&root, &boot::image("linux-cachyos"));
+        let good = fs::read(&image).unwrap();
+        fs::write(&image, boot::initramfs::tests::cpio(&[("init", b"#!/usr/bin/ash"), ("usr/bin/cryptsetup", b"x")])).unwrap();
+        let said = with(|_, _| Ok(Some(own_disk::tests::own("a")))).map(|p| p.made()).unwrap_or_else(|e| e);
+        assert!(said.contains("is not started by systemd"), "{said}");
+        fs::write(&image, good).unwrap();
+        let plan = with(|root, line| {
+            assert!(root.ends_with("/root") && line.contains("root="), "{root} {line}");
+            Ok(Some(own_disk::tests::own("a")))
+        });
+        let (disk, plan) = (Fat::new(), plan.unwrap());
+        let sound = fat::sound(&disk, &root, boot::BOOT).unwrap();
+        let work = format!("{root}.work");
+        stage(sound, &root, &[old], &plan, (&work, &sign), &plenty, &|| false).unwrap().commit().unwrap();
+        let image = boot::pe::section(&at(&root, MAIN), ".initrd").unwrap();
+        let own = own_disk::split(&image).len();
+        assert_eq!(image[own..], own_disk::tests::own("a").joined(own as u64));
+        // (its keeper finds the same, and does not make it once more)
+        let from = placed::made_of(&root, "linux-cachyos", Some(&own_disk::tests::own("a")));
+        assert_eq!(Some(&placed::read(&root)[MAIN].from), from.as_ref());
+    }
+
     #[test]
     fn a_failed_signing_or_too_little_room_leaves_boot_as_it_was() {
         let t = TempDir::new();
@@ -942,6 +979,8 @@ mod tests {
                      UUID=EF56-7890 /boot vfat umask=0077 0 2\n";
         let m = boot_mount(fstab).unwrap();
         assert_eq!(m, ["UUID=AB12-CD34", "vfat", "umask=0077,rw"].map(str::to_string), "the EFI partition at /efi is not needed");
+        let opened = fstab.replace("UUID=1 ", "/dev/mapper/labyrinth-root ").replace("UUID=2 ", "/dev/mapper/labyrinth-root ");
+        assert_eq!(boot_mount(&opened).unwrap(), m, "an encrypted system's (LAB-186)");
         assert_eq!(mount_argv(&m, "/run/r/boot"), ["mount", "-t", "vfat", "-o", "umask=0077,rw", "--", "UUID=AB12-CD34", "/run/r/boot"]);
         let auto = boot_mount("LABEL=BOOT /boot auto\n").unwrap();
         assert_eq!(mount_argv(&auto, "/b"), ["mount", "-o", "defaults,rw", "--", "LABEL=BOOT", "/b"]);

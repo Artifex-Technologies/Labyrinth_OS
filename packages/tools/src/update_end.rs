@@ -28,7 +28,7 @@ use crate::boot::fat::Disk;
 use crate::boot::{self, at, initramfs, pe, placed, Loader};
 use crate::rollback::PACMAN_LOCK;
 use crate::unfinished::{self, Unfinished};
-use crate::{boot_keeper, kernel_modules, sh};
+use crate::{boot_keeper, kernel_modules, own_disk, sh};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -664,7 +664,9 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
         }
         // The list has it of an earlier start-up image. What is in it tells then: without the keeper mkinitcpio makes it by itself, and
         // the list stays as it was.
-        let older = |uki: &str| put_there(uki).is_some_and(|p| Some(&p.from) != placed::start_up_image(root, &k.base).as_ref());
+        let start_up_image = |uki: &str| pe::section(uki, ".initrd").ok().map(|image| own_disk::split(&image).to_vec());
+        let older =
+            |uki: &str| put_there(uki).is_some_and(|p| Some(p.start_up_image()) != placed::start_up_image(root, &k.base).as_deref());
         for (uki, spare) in &unified {
             let path = at(root, uki);
             // (what GRUB starts is the kernel's copy and the image)
@@ -675,7 +677,7 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
                 Ok(_) if !pe::whole(&path) => bad(uki, spare, "is not a whole unified image".into()),
                 Ok(kernel) if !pe::same_or_signed(&itself, &kernel) => bad(uki, spare, "is not made of the installed kernel".into()),
                 _ if signed_only && !pe::signed_file(&path) => bad(uki, spare, "is not signed".into()),
-                _ if older(uki) && pe::section(&path, ".initrd").ok() != fs::read(at(root, &boot::image(&k.base))).ok() => {
+                _ if older(uki) && start_up_image(&path) != fs::read(at(root, &boot::image(&k.base))).ok() => {
                     bad(uki, spare, "is not made of the start-up image that is there now".into())
                 }
                 _ if !older(uki) && put_there(uki).is_some() && !there(uki) => {
@@ -1843,6 +1845,29 @@ pub(crate) mod tests {
             put(&d, PRESET, &preset);
             assert_eq!(bad(&d), Vec::<String>::new(), "{preset}");
         }
+        // a signed one of an encrypted system has more behind its start-up image, and its line says so
+        let own = own_disk::tests::own("a");
+        let image = boot::image("linux-one");
+        let make = || {
+            fs::remove_file(&uki).unwrap();
+            let line = boot::cmdline(&root).unwrap();
+            boot::Uki::with_stub(&at(&root, boot::STUB), &root, "linux-one", &line, Some(&own)).unwrap().write(&uki).unwrap();
+        };
+        put(&d, PRESET, &boot::preset_text("linux-one"));
+        make();
+        written_down(&d);
+        let mut list = placed::read(&root);
+        list.get_mut(LABYRINTHS).unwrap().from = placed::made_of(&root, "linux-one", Some(&own)).unwrap();
+        placed::write(&root, &list).unwrap();
+        assert_eq!(bad(&d), Vec::<String>::new());
+        // (as below: the list is an old one, and the image is of the start-up image that is there)
+        list.get_mut(LABYRINTHS).unwrap().from = "1:2.3+4".into();
+        placed::write(&root, &list).unwrap();
+        assert_eq!(bad(&d), Vec::<String>::new());
+        let before = fs::read(at(&root, &image)).unwrap();
+        put(&d, &image, "a newer start-up image");
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not made of the start-up image that is there now")]);
+        fs::write(at(&root, &image), before).unwrap();
         put(&d, PRESET, &boot::preset_text("linux-one"));
         placed::write(&root, &Default::default()).unwrap();
         assert_eq!(bad(&d), Vec::<String>::new());

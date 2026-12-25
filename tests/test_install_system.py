@@ -348,7 +348,10 @@ class FirmwareUpdates(unittest.TestCase):
         # a systemd generator goes where systemd looks for generators instead (tests/test_boot_keeper.py)
         generators = re.findall(r'install -Dm755 "\$srcdir/target/release/([^"]+)" '
                                 r'"\$pkgdir/usr/lib/systemd/system-generators/\1"', pkgbuild)
-        self.assertEqual([b for b in bins if b not in words + generators], [],
+        # and the check that the keeper puts into signed start-up images is no command (built a second time, without any library)
+        self.assertIn('install -Dm755 "$srcdir/static/$CARCH-unknown-linux-gnu/release/labyrinth-own-disk" '
+                      '"$pkgdir/usr/lib/labyrinth/own-disk"', pkgbuild)
+        self.assertEqual([b for b in bins if b not in words + generators + ["labyrinth-own-disk"]], [],
                          "every program of the crate is installed by the package")
         hooks = os.path.join(ROOT, "packages", "tools", "hooks")
         # installed: signed and configured once the program is there (an upgrade is sbctl's own hook's: it signs listed files)

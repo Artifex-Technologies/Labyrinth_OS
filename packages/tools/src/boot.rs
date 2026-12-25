@@ -20,6 +20,7 @@ pub mod initramfs;
 pub mod pe;
 pub mod placed;
 
+use crate::own_disk::Own;
 use crate::sh;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -741,8 +742,8 @@ pub fn osrel(os_release: &[u8], version: &str) -> Vec<u8> {
 
 impl Uki {
     /// Kernel BASE of the system at ROOT with the file STUB before it: ROOT's os-release, the kernel in its /usr/lib/modules and
-    /// its start-up image in /var/lib/labyrinth/boot; LINE is the command line.
-    pub fn with_stub(stub: &str, root: &str, base: &str, line: &str) -> Result<Uki, String> {
+    /// its start-up image in /var/lib/labyrinth/boot; LINE is the command line. With OWN the start-up image knows its disk.
+    pub fn with_stub(stub: &str, root: &str, base: &str, line: &str, own: Option<&Own>) -> Result<Uki, String> {
         let mut found = kernels(root).into_iter().filter(|(b, _)| b == base).map(|(_, v)| v);
         let version = match (found.next(), found.next()) {
             (Some(v), None) => v,
@@ -750,16 +751,20 @@ impl Uki {
             (Some(_), Some(_)) => return Err(format!("{base}: more than one kernel of that package in {}", at(root, "/usr/lib/modules"))),
         };
         let image = at(root, &image(base));
-        if !fs::metadata(&image).is_ok_and(|m| m.is_file()) {
+        let Some(size) = fs::metadata(&image).ok().filter(|m| m.is_file()).map(|m| m.len()) else {
             return Err(format!("{base}: no start-up image at {image}"));
-        }
+        };
+        let image = match own {
+            Some(own) => pe::Source::Joined(image, own.joined(size)),
+            None => pe::Source::File(image),
+        };
         let stub = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
         let release = os_release(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
         let sections = vec![
             (".osrel", pe::Source::Bytes(osrel(&release, &version))),
             (".cmdline", pe::Source::Bytes(format!("{line}\n\0").into_bytes())),
             (".uname", pe::Source::Bytes(version.clone().into_bytes())),
-            (".initrd", pe::Source::File(image)),
+            (".initrd", image),
             (".linux", pe::Source::File(at(root, &kernel(&version)))),
         ];
         Ok(Uki { stub, sections })
@@ -768,7 +773,7 @@ impl Uki {
     /// The same with ROOT's own stub.
     #[cfg(test)]
     pub fn of(root: &str, base: &str, line: &str) -> Result<Uki, String> {
-        Uki::with_stub(&at(root, STUB), root, base, line)
+        Uki::with_stub(&at(root, STUB), root, base, line, None)
     }
 
     /// The file's size.
@@ -831,7 +836,12 @@ impl Uki {
         if !line.split_whitespace().any(|w| w.starts_with("root=")) {
             return Err("its command line names no root".into());
         }
-        initramfs::starts(root, &version, &line, &image).map_err(|e| format!("its start-up image {e}"))
+        // (what is joined to it for the system's own disk is a unit)
+        let units = match source(".initrd") {
+            Some(pe::Source::Joined(..)) => initramfs::runs_units(&image),
+            _ => Ok(()),
+        };
+        units.and_then(|()| initramfs::starts(root, &version, &line, &image)).map_err(|e| format!("its start-up image {e}"))
     }
 }
 
@@ -1121,7 +1131,8 @@ pub fn staged_for(name: &str) -> Option<&str> {
 #[cfg(test)]
 pub fn test_image(base: &str, ver: &str) -> Vec<u8> {
     let volatile = ("usr/lib/systemd/systemd-volatile-root", &b""[..]);
-    initramfs::tests::cpio(&[("init", format!("image of {base} {ver}").as_bytes()), volatile])
+    let systemd = format!("image of {base} {ver}");
+    initramfs::tests::cpio(&[("init", initramfs::tests::SYSTEMD), ("usr/lib/systemd/systemd", systemd.as_bytes()), volatile])
 }
 
 /// For the tests: the kernel VERSION, a program that is whole.
