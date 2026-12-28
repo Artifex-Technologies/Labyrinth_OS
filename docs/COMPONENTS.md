@@ -41,6 +41,7 @@ the machine only when that cannot be reached.
 | Devices: `logitech`, `gaming-mice`, `razer`, `ckb-next`, `xbox-controllers`, `hp-printers` | Solaar; Piper + libratbag; OpenRazer and Input Remapper; ckb-next (Corsair); xpadneo; HPLIP | Not on the ISO: the installer offers them (ticked when such a USB device is plugged in) and installs them at the first login. Razer and xpadneo bring dkms and both kernels' headers, which only drivers built on the machine need |
 | Devices: `firmware-updates` | fwupd, from Arch's `extra` repository (CachyOS's rebuild of it where that comes first): firmware for the BIOS, Thunderbolt, docks, fingerprint readers, disks and more from the Linux Vendor Firmware Service (LVFS, no account) | Not on the ISO. Ticked on a laptop, with a Thunderbolt or USB4 controller (`/sys/bus/thunderbolt/devices/domain0`), or with a fingerprint reader fwupd 2.1.10 updates (by exact USB id). Set after the install to share no firmware with other computers on the network (`P2pPolicy=nothing`; passim, which fwupd brings, would offer it). Where the install set Secure Boot up (sbctl (`/usr/bin/sbctl`) and its keys, `/var/lib/sbctl/keys`, which the installer makes), `labyrinth-fwupd-secure-boot` signs fwupd's EFI program with them (`sbctl sign -s -o /usr/lib/fwupd/efi/fwupdx64.efi.signed ...`) and sets `DisableShimForSecureBoot` under `[uefi_capsule]` in fwupd's config, as there is no shim; a pacman hook runs it once fwupd-efi's program is installed (so a plain `pacman -S fwupd` is covered too), and a second hook takes the program out of sbctl's list when fwupd-efi is removed. Settings > General > Software Update > Firmware lists and installs the updates (Yggdrasil's docs/APPS_SETTINGS.md) |
 | Accessibility: `accessibility` | Orca (screen reader), Speech Dispatcher with eSpeak NG, brltty (braille displays) | On the ISO (the `everything` and `full` presets) but not in the base system: the installer offers it under "Accessibility", ticked by itself when the stick was started with its boot entry with speech (`accessibility=on` on the kernel command line, `chosen_if_cmdline`); unticked, the install removes it (eSpeak NG stays when Sarina is ticked). Super+Alt+S starts Orca; after the boot entry with speech the live desktop starts it by itself |
+| Languages: `east-asian-fonts` | noto-fonts-cjk: a font for Japanese, Chinese and Korean | Not on the ISO, for its size (190 MB to download). The installer ticks it with one of these languages or keyboards (`chosen_if_language`) and it is installed at the first login; Settings > Appearance > Fonts and Agora offer it on every computer |
 | This laptop: `fingerprint`, `thermald`, `on-screen-keyboard` | fprintd + libfprint; thermald; wvkbd (AUR) | Not on the ISO. `thermald` and `on-screen-keyboard` are ticked by the hardware: an Intel laptop whose firmware does not run the cooling itself (not a ThinkPad with DYTC: thermald stops there), a tablet-mode switch. `fingerprint` is in Agora only: the installer leaves it out while it sets no Secure Boot up, which adding a finger needs. Installing fprintd changes nothing in PAM; fingerprint for sudo is a switch in Settings > Users, off until I turn it on. See [HARDWARE.md](HARDWARE.md) |
 
 **Not a component: the reading fonts.** Atkinson Hyperlegible, Atkinson Hyperlegible Next and Mono, Lexend, OpenDyslexic and
@@ -126,7 +127,8 @@ switch, a path that must not or must exist). `chosen_if_machine` may be a list o
 updates (fwupd) is ticked on a laptop or with a Thunderbolt controller, and by the fingerprint readers whose firmware fwupd
 updates, by the exact reader (`chosen_if_usb` with vendor:product). The screen reader, under "Accessibility", is ticked
 when the stick was started with its boot entry with speech (`chosen_if_cmdline`: `accessibility=on` on the live system's
-kernel command line). Where a maker also makes other things, its id counts only for its kind of device (`usb_kind`, read from
+kernel command line). The font for Japanese, Chinese and Korean, under "Languages", is ticked while the language or the
+keyboard chosen in the installer is one of theirs (`chosen_if_language`). Where a maker also makes other things, its id counts only for its kind of device (`usb_kind`, read from
 the device's USB interfaces): Logitech and Corsair for keyboards and mice, the gaming-mouse makers for mice (plus the exact
 mice libratbag supports from smaller makers), HP for printers, Microsoft for Xbox controllers. So a Corsair fan controller
 does not tick ckb-next, and a HyperX mouse (HP's vendor id) does not tick HPLIP. HP scanners without a printer part are not
@@ -210,6 +212,7 @@ size once it is built.
 | `logitech` | 14 MiB | 9 |
 | `gaming-mice` | 15 MiB | 5 |
 | `hp-printers` | 49 MiB | 3 |
+| `east-asian-fonts` | 299 MiB | 1 |
 | `fingerprint` | 3.6 MiB | 3 |
 | `firmware-updates` | 21 MiB | 4 |
 | `thunderbolt` | 487 KiB | 1 |

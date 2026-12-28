@@ -114,10 +114,12 @@ tell the other side.
   `labyrinth-packages.conf`'s `devices`), in the shape Yggdrasil's docs/INSTALLER.md defines. The `firmware-updates` entry
   uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller; Yggdrasil `be69006` or
   later). The `accessibility` entry (the screen reader) uses `chosen_if_cmdline` with `accessibility=on`, the word the live
-  medium's boot entry with speech puts on the kernel command line (Yggdrasil `19a37bc` or later). And the component and Agora
+  medium's boot entry with speech puts on the kernel command line (Yggdrasil `19a37bc` or later). The `east-asian-fonts` entry uses `chosen_if_language`, language codes
+  that tick it with the language or the keyboard chosen (YGG-678; an older Yggdrasil lists it and ticks nothing). And the component and Agora
   entry ids that Yggdrasil's
   Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
-  when this computer's offers list it), `kairos` and `frame-generation` (Games).
+  when this computer's offers list it), `kairos` and `frame-generation` (Games), `east-asian-fonts` (Appearance > Fonts installs it with the component
+  command, under the name and description it has here).
 - **Who uses it:** Yggdrasil (the installer, `yggdrasil-device-offers`, Settings).
 - **Where:** components.json, installer-extras.json and agora/catalog.json under `profile/airootfs/usr/share/labyrinth/`.
   Renaming one of those ids changes Yggdrasil's Settings in the same push.

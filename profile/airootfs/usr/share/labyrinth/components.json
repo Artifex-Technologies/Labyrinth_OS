@@ -322,6 +322,15 @@
       ]
     },
     {
+      "id": "east-asian-fonts",
+      "name": "Japanese, Chinese and Korean letters",
+      "description": "A font for these languages (Noto CJK). Without it, their letters show as empty boxes. 190 MB to download, 300 MB on the disk.",
+      "proprietary": false,
+      "packages": [
+        "noto-fonts-cjk"
+      ]
+    },
+    {
       "id": "hp-printers",
       "name": "HP printers and scanners (HPLIP)",
       "description": "HP's own printer and scanner drivers and tools. Other printers work with the drivers already in the system.",
