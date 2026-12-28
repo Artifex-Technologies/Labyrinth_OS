@@ -1805,6 +1805,21 @@
    "logo": "flatpak"
   },
   {
+   "id": "east-asian-fonts",
+   "name": "Japanese, Chinese and Korean letters",
+   "subtitle": "A font for these languages (Noto CJK)",
+   "description": "Names, web pages and documents in Japanese, Chinese and Korean show their letters instead of empty boxes. 190 MB to download, 300 MB on the disk. Programs that are open use it at once, or when they start again. Settings > Appearance > Fonts installs it too.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "east-asian-fonts"
+   },
+   "icon": "preferences-desktop-font",
+   "reviewed": true,
+   "tags": ["font", "fonts", "japanese", "chinese", "korean", "cjk", "noto", "kanji", "hangul"]
+  },
+  {
    "id": "accessibility",
    "name": "Accessibility tools",
    "subtitle": "Screen reader and more",

@@ -548,6 +548,19 @@ class SpeechBootEntry(unittest.TestCase):
         self.assertIn("Changed for Labyrinth OS on 2026-12-02", unmuter, "archiso's GPL: the change is said in the file")
         self.assertIn("`livecd-alsa-unmuter.service` changed", self.read("THIRD_PARTY_NOTICES.md"))
 
+    def test_the_font_for_east_asia_is_ticked_with_its_languages(self):
+        """YGG-678: 190 MB, so not on the medium; Yggdrasil's Settings names the component's id."""
+        e = next(x for x in self.extras if x["id"] == "east-asian-fonts")
+        self.assertEqual((e["group"], e["components"], e["chosen_if_language"]), ("Languages", ["east-asian-fonts"], ["ja", "zh", "ko"]))
+        for other in ("chosen", "chosen_if_exists", "chosen_if_usb", "chosen_if_machine", "chosen_if_cmdline"):
+            self.assertNotIn(other, e, "nobody else is asked for the download")
+        self.assertEqual(self.comps["east-asian-fonts"]["packages"], ["noto-fonts-cjk"])
+        for packages in ("packages.x86_64", "packages.base"):
+            self.assertNotIn("noto-fonts-cjk", self.read("profile", packages).split())
+        catalog = json.loads(self.read("profile", "airootfs", "usr", "share", "labyrinth", "agora", "catalog.json"))
+        app = next(a for a in catalog["apps"] if a["id"] == "east-asian-fonts")
+        self.assertEqual(app["source"], {"type": "component", "id": "east-asian-fonts"})
+
     def test_the_installer_ticks_the_screen_reader_after_it(self):
         e = next(x for x in self.extras if x["id"] == "accessibility")
         self.assertEqual((e["group"], e["components"], e["chosen_if_cmdline"]), ("Accessibility", ["accessibility"], self.WORD))
