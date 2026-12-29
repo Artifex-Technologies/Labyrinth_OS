@@ -12,18 +12,10 @@ post_upgrade() {
 	else
 		start_image_timer
 	fi
-	restart_note
 }
 
-# The daemon is replaced at its next restart, which destroys the guest of a validation run in progress (as any restart
-# does), so it is left to the person: nothing here restarts it.
-restart_note() {
-	if [ -d /run/systemd/system ] && systemctl -q is-active limbo.service 2>/dev/null; then
-		echo "==> Restart limbo.service to run this version's daemon (not while a validation run is active):"
-		echo "    sudo systemctl restart limbo.service"
-	fi
-}
-
+# (After an update limbo-after-update.hook, from Limbo's own list of files, restarts the service.)
+#
 # The weekly image re-check's timer is wanted by timers.target from the package; start it now rather than at the next
 # boot (as Yggdrasil's game time does with its catch-up timer). It does nothing until a start has proven an image.
 # Inside a chroot (an ISO build) there is no running systemd, and the package's link enables it at boot.
