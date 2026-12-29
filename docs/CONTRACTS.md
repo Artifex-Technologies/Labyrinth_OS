@@ -52,7 +52,8 @@ tell the other side.
   security, update):
   how Yggdrasil's panel, Settings, Agora and installer show and drive Labyrinth's parts, in the format Yggdrasil defines. The
   report file names where Settings > About > Report a problem sends a report (support@artifextech.sh, or a GitHub issue on
-  this repository for someone with an account) and adds Labyrinth's self-check and package list to it.
+  this repository for someone with an account) and adds Labyrinth's self-check, its package list and Heimdall's `heimdalld report`
+  (the network and security, with no address or name in it) to it.
 - **Who uses it:** Yggdrasil (Settings, Agora, the installer, the panel).
 - **Where:** `profile/airootfs/usr/share/yggdrasil/integrations/`; on a system, owned by `labyrinth-system-files`, so updates
   bring a changed file. The installer's file stays on the live medium only. It names `memtest86+-efi` in
