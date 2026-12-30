@@ -92,14 +92,18 @@
 //! write the running system's kernel and start-up images over those of the system that starts next. The mark is written on
 //! systemd-boot only.
 //!
+//! `mounted` runs from a pacman hook before a transaction that has a kernel's files or other ones for /boot. A start goes on without a
+//! /boot that cannot be mounted (`go_on_without`). An update would then take the old kernel away and write into the empty folder below, and
+//! the computer would start with an image whose modules are gone. So it exits 75 too, before anything has changed. Every other update goes on.
+//!
 //! `look` is asked at every start before systemd's file check of /boot and of the EFI partition (labyrinth-boot-generator writes that
 //! into the check's service). That check has no time limit and may be writing, so nothing ends it. On the damage that keeps it busy for
 //! hours (boot/fat.rs, `LIMIT`) the start would stand still with it. `look` makes the same check without writing, for a minute at most.
 //! When that does not come to its end, systemd leaves its own out and mounts the partition as it is, which it also does with damage that
 //! its check gives up on. So the computer starts, and everything of ours that writes there finds the damage again (`fat::sound`).
 //!
-//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look` does nothing and exits 0. In a session from
-//! a snapshot entry (systemd.volatile on the kernel command line) only `hold`, `guard` and `look` do their work;
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look` and `mounted` does nothing and exits 0. In a session from
+//! a snapshot entry (systemd.volatile on the kernel command line) only `hold`, `mounted`, `guard` and `look` do their work;
 //! labyrinth-boot-generator (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services
 //! from failing for that and for the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does
 //! so whenever it could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when
@@ -975,7 +979,7 @@ const LOOK_FIRST: &str = "# labyrinth-boot-generator: a file check that would no
 /// The services with which systemd checks the partitions that the computer starts from at a start, as FSTAB names them: those on FAT, and
 /// those whose file system FSTAB leaves open (`look` lets the check of any other one run).
 pub fn checks(fstab: &str) -> Vec<String> {
-    let boot = |f: &Vec<String>| matches!(f[1].trim_end_matches('/'), "/boot" | "/efi" | "/boot/efi");
+    let boot = |f: &Vec<String>| boot::STARTS_FROM.contains(&f[1].trim_end_matches('/'));
     let checked = |f: &Vec<String>| {
         f.get(2).is_some_and(|t| ["vfat", "msdos", "auto"].contains(&t.as_str())) && f.get(5).is_some_and(|pass| pass != "0")
     };
@@ -1036,8 +1040,39 @@ pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
     all
 }
 
+/// Yggdrasil's unit that enrolls the Secure Boot keys at the first start.
+const ENROLL: &str = "yggdrasil-secure-boot-enroll.service";
+
+/// The start goes on to the login when a partition that the computer starts from cannot be mounted. For systemd every line of fstab is one
+/// that the start cannot do without: where its mount fails, it ends in a text screen at which nobody can sign in. But nothing of what runs
+/// is on these. What is wrong is in the desktop's note (update_end.rs), and what writes there finds it out by itself.
+///
+/// For the mount unit of each of them: in the output folder EARLY, which goes before systemd's own, a link to /dev/null takes the place of the one
+/// with which systemd's generator has local-fs.target require the mount; in the folder NORMAL a link has it want the mount. All else that
+/// fstab says of them stays, the order too. Where a link cannot be made, the mount is required as before.
+///
+/// Before that, a drop-in for the unit of Yggdrasil's installer that enrolls the Secure Boot keys: it has one try, takes its mark away
+/// first, and needs what is on these partitions (DIRS, where they are mounted).
+fn go_on_without(dirs: &[&str], normal: &str, early: &str) -> io::Result<()> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let (enroll, mounted) = (format!("{normal}/{ENROLL}.d"), dirs.iter().map(|dir| format!("ConditionPathIsMountPoint={dir}\n")));
+    fs::create_dir_all(&enroll)?;
+    let text =
+        format!("# labyrinth-boot-generator: it has one try, which waits for a start with these\n[Unit]\n{}", mounted.collect::<String>());
+    fs::write(format!("{enroll}/50-labyrinth-mounted.conf"), text)?;
+    let link =
+        |to: &str, dir: String, unit: &str| fs::create_dir_all(&dir).and_then(|()| std::os::unix::fs::symlink(to, format!("{dir}/{unit}")));
+    for unit in dirs.iter().map(|dir| format!("{}.mount", escaped(dir))) {
+        link(&format!("../{unit}"), format!("{normal}/local-fs.target.wants"), &unit)?;
+        link("/dev/null", format!("{early}/local-fs.target.requires"), &unit)?;
+    }
+    Ok(())
+}
+
 /// labyrinth-boot-generator: systemd runs it at every start and reload with its three output folders (systemd.generator(7));
-/// it writes `generator_drop_ins` into the first. Always exit 0 for systemd.
+/// it writes `generator_drop_ins` into the first, and `go_on_without` the first two. Always exit 0 for systemd.
 pub fn generator_main(args: &[String]) -> i32 {
     let Some(out) = args.get(1) else {
         eprintln!("usage: labyrinth-boot-generator NORMAL-DIR [EARLY-DIR LATE-DIR] (systemd runs it at start)");
@@ -1048,6 +1083,10 @@ pub fn generator_main(args: &[String]) -> i32 {
         if let Err(e) = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, text)) {
             eprintln!("labyrinth-boot-generator: {}: {e}", path.display());
         }
+    }
+    let dirs = boot::needed(&fs::read_to_string("/etc/fstab").unwrap_or_default());
+    if let Some(Err(e)) = args.get(2).map(|early| go_on_without(&dirs, out, early)) {
+        eprintln!("labyrinth-boot-generator: the mounts of the boot partitions: {e}");
     }
     0
 }
@@ -1374,8 +1413,25 @@ pub fn held(mark: &str) -> (Option<String>, i32) {
     }
 }
 
-fn hold() -> i32 {
-    let (said, code) = held(crate::rollback::PENDING);
+/// `mounted` for the system at ROOT: what to say and `package_hold::STOP` when its fstab names /boot and nothing is mounted there; else
+/// nothing and 0. (Whoever has no such line has /boot in the system itself, as in a container, or in one that is being installed.)
+/// RUNS: it is the system that runs, and not one in the rescue's shell, where there is no run0.
+pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
+    if crate::update_end::boot_is_there(root) {
+        return (None, 0);
+    }
+    let (before, rescue) = match runs {
+        true => (format!("{} ", sh::AS_ROOT), "the rescue on the Labyrinth USB stick can repair it"),
+        false => (String::new(), "leave this shell with `exit` and have the rescue repair the boot loader"),
+    };
+    let said = format!(
+        "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount it \
+         with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
+    );
+    (Some(said), crate::package_hold::STOP)
+}
+
+fn stop((said, code): (Option<String>, i32)) -> i32 {
     if let Some(l) = said {
         say(&l);
     }
@@ -1452,7 +1508,8 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "preset" => preset(),
         [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),
-        [c] if c == "hold" => hold(),
+        [c] if c == "hold" => stop(held(crate::rollback::PENDING)),
+        [c] if c == "mounted" => stop(mounted("", crate::kernel_modules::running_system())),
         [c, device] if c == "look" => look(device),
         [h] if h == "-h" || h == "--help" => {
             print!("{DOC}");

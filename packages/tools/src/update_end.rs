@@ -735,8 +735,9 @@ fn starts(bad: &[&Bad]) -> &'static str {
     }
 }
 
-/// The words for the desktop: BAD and HALF are what is wrong, LEFT the packages that `repair` has to install again besides.
-fn note(bad: &[&Bad], half: &[String], left: &[String]) -> Value {
+/// The words for the desktop: BAD and HALF are what is wrong, LEFT the packages that `repair` has to install again besides, and AWAY the
+/// partitions that this computer starts from and that are not mounted.
+fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str]) -> Value {
     let mut kernels: Vec<&str> = bad.iter().filter(|b| !b.spare).map(|b| b.kernel.as_str()).collect();
     kernels.dedup();
     let half: Vec<&str> = half.iter().map(String::as_str).collect();
@@ -745,23 +746,31 @@ fn note(bad: &[&Bad], half: &[String], left: &[String]) -> Value {
         why.push("No kernel is installed.".into());
     } else if !kernels.is_empty() {
         let (s, have) = if kernels.len() == 1 { ("", "does") } else { ("s", "do") };
-        let away = if bad.iter().any(|b| b.file == boot::BOOT) { ": /boot is not mounted" } else { "" };
-        why.push(format!("The kernel{s} {} {have} not have all of the files to start with{away}.", in_words(&kernels)));
+        let without = if bad.iter().any(|b| b.file == boot::BOOT) { ": /boot is not mounted" } else { "" };
+        why.push(format!("The kernel{s} {} {have} not have all of the files to start with{without}.", in_words(&kernels)));
     }
     if !half.is_empty() {
         why.push(format!("An update was cut short in the middle of {}.", in_words(&half)));
     }
     let mut title = "This computer may not start again";
     let mild = why.is_empty() && left.is_empty();
+    let gone = away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)).map(|dir| {
+        format!("The partition for {dir}, which this computer starts from, is not mounted. Updates do not get there before it is.")
+    });
     if mild {
-        let files: Vec<&str> = bad.iter().map(|b| b.file.as_str()).collect();
-        title = "Some start-up files are not finished";
-        why.push(format!("The update could not finish {}. {}", in_words(&files), starts(bad)));
+        title = "A partition to start from is not mounted";
+        if !bad.is_empty() {
+            let files: Vec<&str> = bad.iter().map(|b| b.file.as_str()).collect();
+            title = "Some start-up files are not finished";
+            why.push(format!("The update could not finish {}. {}", in_words(&files), starts(bad)));
+        }
+        why.extend(gone);
     } else {
         if why.is_empty() {
             title = "An update was cut short";
             why.push("Some programs may be only half updated.".into());
         }
+        why.extend(gone);
         why.push("Please do not restart, switch off or hibernate before that is repaired.".into());
     }
     let mut note = json!({ "title": title, "text": why.join(" "), "command": command(), "packages": left });
@@ -848,10 +857,11 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
     // already goes on about it)
     let last = end != End::Unbegun || path.is_some_and(sh::exists);
     let of_now = |b: &Bad| !b.spare || b.before || (b.now && last) || targets.contains(&b.kernel);
+    let away = boot::away(root);
     if let Some(path) = path {
         let bad: Vec<&Bad> = bad.iter().filter(|b| of_now(b) && !(b.spare && !b.before && end == End::Repaired)).collect();
-        let text = format!("{}\n", note(&bad, &half, &left));
-        let nothing = well && bad.is_empty();
+        let text = format!("{}\n", note(&bad, &half, &left, &away));
+        let nothing = well && bad.is_empty() && away.is_empty();
         let done = if nothing { sh::rm_f(path) } else { sh::replace_file(path, text.as_bytes(), 0o644, None) };
         if let Err(e) = done {
             say(&format!("{path}: {e}"));
@@ -869,14 +879,17 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
     for b in &bad {
         say(&b.words());
     }
+    // (in the rescue's shell the person is root, and run0 would run it on the stick)
+    let command = COMMAND[usize::from(path.is_none())..].join(" ");
+    for dir in away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)) {
+        say(&format!("{dir} is not mounted, and updates do not get there. This mounts it: {command}"));
+    }
     for name in &half {
         say(&format!("{name}: is only half there"));
     }
     if !left.is_empty() {
         say(&format!("An update was cut short. Packages of it that still have to be installed again: {}", left.len()));
     }
-    // (in the rescue's shell the person is root, and run0 would run it on the stick)
-    let command = COMMAND[usize::from(path.is_none())..].join(" ");
     // (labyrinth-kernel-modules has said a moment ago that the running kernel is not installed any more)
     let new = || sh::exists(&at(root, kernel_modules::REPLACED)) && known_kernels(root).iter().any(|k| targets.contains(k));
     let replaced = path.is_some() && matches!(end, End::Whole | End::Repaired) && new();
@@ -925,7 +938,7 @@ pub struct Around<'a> {
 }
 
 /// Finishes at ROOT what the note at PATH is about: the packages of a transaction that was cut short, the half unpacked ones and
-/// the kernels that miss something are installed again. Its exit code: 0 when the computer can be restarted.
+/// the kernels that miss something are installed again. Its exit code: 0 when the computer can be restarted and the note is gone.
 ///
 /// All of it in one transaction and with the lists that the cut one had: that is the same update once more. Its files are in
 /// pacman's cache as a rule, and no other package can be in its way. New lists are for the case that this fails.
@@ -952,6 +965,19 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
             return 1;
         }
     }
+    // (a kernel can be made whole without the EFI partition beside /boot)
+    let (mut mounted, mut stays) = (false, false);
+    for dir in boot::away(root).into_iter().filter(|dir| *dir != boot::BOOT) {
+        if (a.run)(&["mount", dir], false) == 0 {
+            mounted = true;
+            continue;
+        }
+        if (a.stopped)() {
+            return STOPPED;
+        }
+        stays = true;
+        (a.say)(&format!("{dir} could not be mounted. When that stays so: labyrinth-rescue, on the USB stick, repairs it."));
+    }
     // (left by a repair that was killed)
     if !on_the_database(root, &|| put_back(root, &[])) {
         eprintln!("{BUSY}");
@@ -959,6 +985,9 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     }
     let (half, moved, was) = (half(root), moved(root), installed(root));
     let all = in_order([left(root, path), half.clone(), moved.clone(), before, kernels()].concat());
+    if all.is_empty() && (mounted || stays) {
+        return i32::from(!(a.look)(End::Unbegun, &[]) || stays);
+    }
     let (mut left, lost) = (all.clone(), Unfinished::read(root).lost);
     // what the update takes away for another one
     let mut replaced = vec![];
@@ -1052,7 +1081,7 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     let came = |n: &String| code == 0 && !mine.contains(n) && (gone(n) || there.contains(n) && !half.contains(n));
     // also when there was nothing to install, and so no hook that looks
     let done: Vec<String> = all.into_iter().filter(|n| absent.contains(n) || came(n)).collect();
-    i32::from(!(a.look)(End::Repaired, &done) || code != 0)
+    i32::from(!(a.look)(End::Repaired, &done) || code != 0 || stays)
 }
 
 #[cfg(test)]
@@ -2522,7 +2551,7 @@ pub(crate) mod tests {
             Bad { kernel: kernel.into(), file, how: "".into(), spare, before: false, now: true }
         };
         let text = |bad: &[&Bad], left: &[&str]| {
-            let v = note(bad, &[], &names(left));
+            let v = note(bad, &[], &names(left), &[]);
             format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap())
         };
         let (one, two, three) = (&bad("one", false), &bad("two", false), &bad("three", true));
@@ -2541,6 +2570,16 @@ pub(crate) mod tests {
         let with = "Until that is repaired, this computer starts with the kernel from before the update.";
         assert_eq!(text(&[&before], &[]), calm.replace(same, with).replace("three", "four"));
         assert_eq!(text(&[three], &["a"]), format!("An update was cut short: Some programs may be only half updated. {stay}"));
+        // a partition that is not mounted: by itself no reason against a restart, and /boot is not said twice
+        let with = |bad: &[&Bad], left: &[&str], dirs: &[&str]| {
+            let v = note(bad, &[], &names(left), dirs);
+            (format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap()), v["may_restart"] == true)
+        };
+        let efi = "The partition for /efi, which this computer starts from, is not mounted. Updates do not get there before it is.";
+        assert_eq!(with(&[], &[], &["/efi"]), (format!("A partition to start from is not mounted: {efi}"), true));
+        assert_eq!(with(&[three], &[], &["/efi"]), (format!("{calm} {efi}"), true));
+        assert_eq!(with(&[away], &[], &["/boot"]), (text_of_it.clone(), false));
+        assert_eq!(with(&[away], &[], &["/boot", "/efi"]), (text_of_it.replace(stay, &format!("{efi} {stay}")), false));
     }
 
     /// Package NAME 2-1 as pacman leaves it when it is killed while it unpacks it.
@@ -2749,6 +2788,43 @@ pub(crate) mod tests {
         assert!(told().ends_with(&format!("mine is in no repository. {by_hand}")) && !told().contains("old is"), "{}", told());
         assert_eq!(repaired(&d, 0), (1, names(&["-Su"])), "and it is still named");
         assert_eq!(told(), format!("mine is in no repository. {by_hand}"));
+    }
+
+    /// The EFI partition beside /boot: the note says it, and the repair mounts it and installs nothing.
+    #[test]
+    fn the_efi_partition_is_mounted_too() {
+        let d = system();
+        let (root, path) = (d.p(""), d.p("problem.json"));
+        let fstab = |options: &str| put(&d, "/etc/fstab", &format!("UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /efi vfat {options} 0 2\n"));
+        for by_hand in ["noauto", "umask=0077,x-systemd.automount"] {
+            fstab(by_hand);
+            assert!(look(&root, End::Unbegun, &[], Some(&path)));
+            assert!(!sh::exists(&path), "{by_hand}");
+        }
+        fstab("umask=0077");
+        assert!(look(&root, End::Unbegun, &[], Some(&path)), "it is no reason against a restart");
+        assert!(may_restart(&path) && words(&path).unwrap().1.starts_with("The partition for /efi"));
+        assert_eq!(repaired_by(&d, &|_| 32, &|| false), (1, names(&["mount /efi"])));
+        assert!(fs::read_to_string(d.p("told")).unwrap().starts_with("/efi could not be mounted."));
+        assert_eq!(repaired_by(&d, &|_| 130, &|| true).0, 130, "Ctrl+C");
+        let mounts = |_: &[&str]| {
+            remove(&d, "/etc/fstab");
+            0
+        };
+        assert_eq!(repaired_by(&d, &mounts, &|| false), (0, names(&["mount /efi"])));
+        assert!(!sh::exists(&path));
+        // a kernel that misses something is repaired without it
+        fstab("umask=0077");
+        remove(&d, IMAGE);
+        let pacman = |argv: &[&str]| {
+            if argv[0] == "mount" {
+                return 32;
+            }
+            put(&d, IMAGE, "made again");
+            0
+        };
+        assert_eq!(repaired_by(&d, &pacman, &|| false), (1, names(&["mount /efi", "-Su --overwrite * linux-one"])));
+        assert!(may_restart(&path) && sh::exists(&path), "that one is still away");
     }
 
     /// With /boot not mounted pacman would write into the folder below it once more.

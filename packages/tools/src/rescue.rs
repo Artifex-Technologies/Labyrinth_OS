@@ -61,6 +61,7 @@ use std::io::Write;
 use std::rc::Rc;
 
 mod anew;
+mod second;
 
 pub const DOC: &str = include_str!("doc/labyrinth-rescue.txt");
 /// GRUB's folder on the EFI partition, and the label of the firmware's boot entry, GRUB's or systemd-boot's: the installer's
@@ -74,6 +75,8 @@ const BASE: &str = "/run/labyrinth-rescue";
 pub const ROOT: &str = "/run/labyrinth-rescue/root";
 /// GPT's type of an EFI system partition, as lsblk writes it
 const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+/// and that of a boot partition beside it
+const BOOT_TYPE: &str = "bc13c2ff-59e6-4262-a352-b275fd6f7172";
 /// The file the firmware's boot entry starts (the installer's): the same path on every EFI partition, so only an entry that
 /// also names this EFI partition counts
 const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
@@ -865,22 +868,28 @@ impl Session<'_> {
     }
 
     /// One of the system's file systems from its /etc/fstab, mounted inside it when it is on the same disk. REPAIR: a boot partition whose
-    /// damage the file check cannot repair is made anew, after a yes, and without it is not mounted.
+    /// damage the file check cannot repair is made anew, after a yes, and without it is not mounted. So is one whose first sector is
+    /// damaged, unless that is put back (rescue/second.rs).
     fn place(&mut self, t: &Target, e: &Entry, repair: bool) -> Res<bool> {
-        let mut d = match resolve(&self.devs, &e.spec) {
-            Some(d) => d.clone(),
-            None => {
-                self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec));
-                return Ok(false);
-            }
-        };
-        if d.disk != t.disk {
+        let found = resolve(&self.devs, &e.spec).cloned();
+        if let Some(d) = found.as_ref().filter(|d| d.disk != t.disk) {
             self.say(&format!("{} ({}) is on another disk, {}: the rescue leaves it alone", e.dir, d.name, d.disk));
             return Ok(false);
         }
         // the system may not have started since the power went, and only a start makes the file check (a person's own FAT partition is
         // left as it is: nobody asked for a repair of that)
-        let boot = matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi");
+        let boot = boot::STARTS_FROM.contains(&e.dir.as_str());
+        let mut d = match found {
+            Some(d) if !boot || !d.fstype.is_empty() => d,
+            found if boot => match self.first_sector(t, e, found, repair)? {
+                Some(d) => d,
+                None => return Ok(false),
+            },
+            _ => {
+                self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec));
+                return Ok(false);
+            }
+        };
         if boot && d.fstype == "vfat" && self.sys.in_use(&d.name) {
             if repair && self.damage(&d.name).is_some() {
                 self.say(&format!(
@@ -1333,6 +1342,8 @@ impl Session<'_> {
                     self.say("    (it changes nothing, and is ended after a minute; the next one is run only when it came to its end)");
                     self.show(&v(&["fsck.fat", "-a", &e.name]));
                     self.say("    (both three times at most, while they find something; and a boot partition beside it)");
+                    self.say("    (when its first sector is damaged, so that it cannot be mounted at all, before that and after a yes of its own:");
+                    self.say("    the second copy of that sector, which the file system has, put in its place)");
                     self.say("    (when damage is left that it cannot repair, after a yes of its own: the files copied to the system's own disk,");
                     self.say("    the file system made new with mkfs.fat, and the files put back)");
                     self.say("  On systemd-boot:");
@@ -1615,6 +1626,7 @@ mod tests {
     use std::collections::VecDeque;
 
     mod anew;
+    mod second;
 
     const ESP: &str = r#"{"name":"/dev/vda1","type":"part","fstype":"vfat","parttype":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"ABCD-1234","partuuid":"0a0b0c0d-01","label":null,"size":"1G"}"#;
     const MEDIUM: &str = r#"{"name":"/dev/sr0","type":"rom","fstype":"iso9660","parttype":null,"uuid":"2026-12-01-00-00-00-00","partuuid":null,"label":"LABYRINTH_202612","size":"3.9G"},

@@ -105,7 +105,8 @@ package() {
     install -dm755 "$pkgdir/usr/lib/systemd/user/$t.wants"
     ln -s ../labyrinth-first-components.service "$pkgdir/usr/lib/systemd/user/$t.wants/labyrinth-first-components.service"
   done
-  # systemd runs a generator at every start and reload: no start waits for a file check of /boot without an end, and in an older
+  # systemd runs a generator at every start and reload: no start waits for a file check of /boot without an end or
+  # ends without a login when /boot cannot be mounted, and in an older
   # version started from the boot menu /boot and /efi are read-only
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
@@ -156,6 +157,7 @@ package() {
   install -Dm644 "$_src/hooks/95-labyrinth-boot-removed.hook" "$pkgdir/usr/share/libalpm/hooks/95-labyrinth-boot-removed.hook"
   install -Dm644 "$_src/hooks/96-labyrinth-boot-programs.hook" "$pkgdir/usr/share/libalpm/hooks/96-labyrinth-boot-programs.hook"
   install -Dm644 "$_src/hooks/97-labyrinth-fwupd-signed-copy.hook" "$pkgdir/usr/share/libalpm/hooks/97-labyrinth-fwupd-signed-copy.hook"
+  install -Dm644 "$_src/hooks/00-labyrinth-boot-mounted.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-boot-mounted.hook"
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
   install -Dm644 "$_src/hooks/01-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook"
   install -Dm644 "$_src/hooks/zzzz-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook"

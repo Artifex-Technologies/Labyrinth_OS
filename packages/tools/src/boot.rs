@@ -19,6 +19,7 @@ pub mod fat;
 pub mod initramfs;
 pub mod pe;
 pub mod placed;
+pub mod second;
 
 use crate::own_disk::Own;
 use crate::sh;
@@ -675,6 +676,37 @@ pub fn in_fstab(root: &str, dir: &str) -> bool {
     let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
     let named = fstab_fields(&fstab).any(|f| f[1].trim_end_matches('/') == dir);
     named
+}
+
+/// Where the partitions are mounted that the computer starts from.
+pub const STARTS_FROM: [&str; 3] = [BOOT, "/efi", "/boot/efi"];
+
+/// The lines of an fstab (its text) for `STARTS_FROM`, each with its folder and the options.
+fn starts_from(fstab: &str) -> impl Iterator<Item = (&'static str, Vec<String>)> + '_ {
+    fstab_fields(fstab).filter_map(|f| {
+        let dir = STARTS_FROM.into_iter().find(|dir| *dir == f[1].trim_end_matches('/'))?;
+        Some((dir, f.get(3).map_or("", |o| o).split(',').map(String::from).collect()))
+    })
+}
+
+/// Those of `STARTS_FROM` for which systemd would not come to the login when they cannot be mounted, as an fstab (its text) has them: not
+/// where it says that they are mounted later, by something else, or that the start goes on without them.
+pub fn needed(fstab: &str) -> Vec<&'static str> {
+    let later = |o: &String| {
+        ["noauto", "nofail", "_netdev", "x-systemd.automount"].contains(&o.as_str())
+            || ["x-systemd.wanted-by=", "x-systemd.required-by="].iter().any(|k| o.starts_with(k))
+    };
+    starts_from(fstab).filter(|(_, options)| !options.iter().any(later)).map(|(dir, _)| dir).collect()
+}
+
+/// Those of `STARTS_FROM` that the fstab of the system at ROOT mounts at a start and that are not mounted.
+pub fn away(root: &str) -> Vec<&'static str> {
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let by_hand = |o: &String| ["noauto", "x-systemd.automount"].contains(&o.as_str());
+    // (against the folder that it is in: /boot/efi can lie in a /boot that is mounted itself)
+    let folder = |dir: &str| at(root, dir.rsplit_once('/').map_or("", |(folder, _)| folder));
+    let there = |dir: &str| fat::Disk::mounted(&fat::Real, &folder(dir), &at(root, dir)).is_some();
+    starts_from(&fstab).filter(|(dir, o)| !o.iter().any(by_hand) && !there(dir)).map(|(dir, _)| dir).collect()
 }
 
 /// Where the EFI partition of the system at ROOT is mounted, by its fstab (`esp_in`). Its loader/loader.conf is the only one

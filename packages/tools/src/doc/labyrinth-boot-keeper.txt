@@ -31,6 +31,8 @@ menu's older versions.
                                  (labyrinth-boot-guard.service)
   labyrinth-boot-keeper hold     exit code 75 while a rollback or its undo waits for the restart, so the pacman hook stops
                                  every package transaction until then (the running system and the next share /boot)
+  labyrinth-boot-keeper mounted  exit code 75 when /etc/fstab names /boot and it is not mounted, so the pacman hook stops the
+                                 update of a kernel, or of another package with files for /boot, before anything has changed
   labyrinth-boot-keeper look DEVICE
                                  exit code 1 when the file check of the FAT on DEVICE does not come to its end within a minute:
                                  systemd asks this before its own check at a start, which it leaves out then
@@ -67,5 +69,5 @@ sync also takes away what a power cut has left on /boot, and the pieces of files
 as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
 system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
 
-On a system that starts through GRUB (no /etc/kernel/cmdline) only look does anything. In an older version started from the boot
+On a system that starts through GRUB (no /etc/kernel/cmdline) only look and mounted do anything. In an older version started from the boot
 menu, image, check, removed, loader, programs, sync, hide, show and preset change nothing. Run as root.

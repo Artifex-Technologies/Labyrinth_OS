@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Seek, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -81,6 +82,8 @@ pub trait World {
     fn partition(&self, partuuid: &str) -> Result<Partition, String>;
     /// LEN bytes of DEVICE from AT on
     fn read(&self, device: &str, at: u64, len: u64) -> io::Result<Vec<u8>>;
+    /// DATA as the first bytes of DEVICE, on the disk and read again from there; nothing may have the device to itself
+    fn begin_with(&self, device: &str, data: &[u8]) -> io::Result<()>;
     fn mkfs(&self, argv: &[String]) -> Result<(), String>;
     /// the FAT on DEVICE on the folder DIR
     fn mount(&self, device: &str, dir: &str, write: bool) -> Result<(), String>;
@@ -661,6 +664,17 @@ impl World for Here {
         } else {
             Err(io::ErrorKind::UnexpectedEof.into())
         }
+    }
+    fn begin_with(&self, device: &str, data: &[u8]) -> io::Result<()> {
+        // (O_EXCL: not while it is mounted)
+        let mut f = fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_EXCL).open(device)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        if self.read(device, 0, data.len() as u64)? != data {
+            return Err(io::Error::other("the disk does not give back what was written to it"));
+        }
+        Ok(())
     }
     fn mkfs(&self, argv: &[String]) -> Result<(), String> {
         self.run(argv)
