@@ -2155,6 +2155,33 @@
    "repo": "https://github.com/Artifex-Technologies/Icarus"
   },
   {
+   "id": "boreas",
+   "name": "Boreas",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Weather and the northern lights",
+   "description": "Can you see the northern lights tonight, and if not, why? Boreas looks at how dark and how clear your night is and how near the lights come, and says it in one sentence. A map shows the lights and the clouds for the next 24 hours. The weather is there too: now, the next 36 hours and ten days, from three models. Called Weather in the menus. Made by Artifex, in Rust.",
+   "category": "Utilities",
+   "subcategory": "Weather",
+   "source": {
+    "type": "component",
+    "id": "boreas"
+   },
+   "icon": "boreas",
+   "reviewed": true,
+   "note": "Made by Artifex. No account and no key: your place goes to Open-Meteo and aviationweather.gov, rounded to about a kilometer; NOAA does not learn it. Your place and units are set in Settings, under Weather.",
+   "tags": [
+    "artifex",
+    "weather",
+    "forecast",
+    "aurora",
+    "northern lights",
+    "southern lights",
+    "kp index",
+    "clouds"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Boreas"
+  },
+  {
    "id": "coolercontrol",
    "name": "CoolerControl",
    "subtitle": "Fan curves and AIO coolers",
@@ -2654,6 +2681,7 @@
   "disktree",
   "bolttorrent",
   "icarus-git",
+  "boreas-git",
   "heimdall-git",
   "yggdrasil-calculator",
   "saga-git",
