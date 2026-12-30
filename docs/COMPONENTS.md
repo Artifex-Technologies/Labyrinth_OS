@@ -115,7 +115,10 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   `labyrinth-apps` names the drivers for this computer's chips with it: `lib32-nvidia-utils`, `lib32-vulkan-radeon`,
   `lib32-vulkan-intel`; nouveau's where NVIDIA's own driver is not installed; `vulkan-swrast`, where the processor draws, without
   such a chip, as in a virtual machine. Where another package stands in for the 64-bit driver (`mesa-git`,
-  `nvidia-580xx-utils`), it is that one's own 32-bit part.
+  `nvidia-580xx-utils`), it is that one's own 32-bit part. A system that got Steam before that has `lib32-mesa-git`: its user is
+  asked once, in a notification, whether the stable driver shall take its place (`labyrinth-stable-driver`). After a yes and the
+  password the system is updated and the driver changed, in one transaction of pacman's. Nobody is asked where `mesa-git` is the
+  64-bit driver too, or where `lib32-mesa-git` was installed by its name.
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
