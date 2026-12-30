@@ -93,20 +93,20 @@ class SystemFiles(unittest.TestCase):
         for kind in ("audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"):
             self.assertEqual(ours[kind], "yggdrasil-player.desktop")
         # and under Pictures
-        for kind in ("image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/heic", "image/avif"):
-            self.assertEqual(ours[kind], "org.gnome.Loupe.desktop")
+        for kind in ("image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/heif", "image/avif"):
+            self.assertEqual(ours[kind], "yggdrasil-pictures.desktop")
         self.assertEqual(ours["inode/directory"], "minos.desktop")
         etc = defaults(AIROOTFS / "etc" / "xdg" / "mimeapps.list")
         self.assertEqual(sorted(ours.keys() & etc.keys()), [], "the list in /etc would hide it")
         # what each names is in every install: a program of the base list
         base = (ROOT / "profile" / "packages.base").read_text(encoding="utf-8").split()
-        package = {"minos": "yggdrasil-minos", "org.gnome.Loupe": "loupe"}
+        package = {"minos": "yggdrasil-minos"}
         programs = {p.removesuffix(".desktop") for p in ours.values()}
         self.assertEqual([p for p in sorted(programs) if package.get(p, p) not in base], [])
 
     @unittest.skipUnless(shutil.which("gio"), "needs gio (glib2)")
     def test_a_sound_a_picture_and_a_folder_open_in_ours_until_somebody_chooses_another(self):
-        for kind, ours in (("audio/mpeg", "yggdrasil-player"), ("image/png", "org.gnome.Loupe"), ("inode/directory", "minos")):
+        for kind, ours in (("audio/mpeg", "yggdrasil-player"), ("image/png", "yggdrasil-pictures"), ("inode/directory", "minos")):
             with self.subTest(kind):
                 self.opens_in(kind, ours)
 
