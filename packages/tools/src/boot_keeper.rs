@@ -14,7 +14,8 @@
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
 //! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
 //! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-N`, so the snapshots follow the
-//! system's own UKIs (sort-key <id>) in the menu and never become its default; its file is
+//! system's own UKIs (sort-key <id>) in the menu and never become its default, and with the main kernel before the others
+//! (`boot::menu_version`). Its title says when the snapshot was taken and what the packages' change after it was (`title`); its file is
 //! /boot/snapshots/N-<kernel>.efi, never under /boot/EFI/Linux (systemd-boot lists every file there as an entry of its
 //! own). No snapshot has a folder of its own there: a power cut does the most harm while a folder is made or deleted
 //! (boot/fat.rs). Yggdrasil's installer relies on that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o`
@@ -124,9 +125,10 @@ use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
 use crate::own_disk::{self, Own};
 use crate::package_hold;
-use crate::rollback::{local_time, xml, PENDING};
+use crate::rollback::{local_time, updates_all, xml, PENDING};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
+use crate::snapshot;
 use hidden::shown;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -150,6 +152,8 @@ const KEEP: usize = 2;
 const YOUNG: Duration = Duration::from_secs(60);
 /// The longest a title's description may be (characters)
 const TITLE_LEN: usize = 60;
+/// And the names of packages in it
+const NAMES_LEN: usize = 30;
 
 fn say(m: &str) {
     println!("{PROG}: {m}");
@@ -189,6 +193,8 @@ pub struct Snap {
     pub kind: String,
     pub date: String,
     pub description: String,
+    /// of one from after a change: the number of the one from before it
+    pub before: Option<u64>,
     /// info.xml and the snapshot's subvolume are there
     pub complete: bool,
     /// made less than a minute ago
@@ -217,6 +223,7 @@ pub fn snapshots(dir: &str, now: SystemTime) -> Vec<Snap> {
             kind: xml(&info, "type"),
             date: xml(&info, "date"),
             description: unescape(&xml(&info, "description")),
+            before: xml(&info, "pre_num").parse().ok(),
             complete: sh::is_file(&info) && sh::is_dir(&format!("{folder}/snapshot")),
             young,
         });
@@ -238,11 +245,43 @@ pub fn keep(snaps: &[Snap]) -> Vec<u64> {
     keep
 }
 
-/// The menu's words for a snapshot's entry: when it was taken (local time), what it was taken for, and the kernel.
-pub fn title(snap: &Snap, base: &str) -> String {
+/// What the package manager's command LINE was about to do, and with what: labyrinth-snapshot describes a snapshot from before a change
+/// with it, cut off somewhere. CHANGED are the packages it changed, by the snapshot from after it (none yet while it runs).
+fn change(line: &str, changed: Option<&str>) -> String {
+    let removes = |w: &str| w == "--remove" || w.starts_with("-R");
+    let (some, of) = match updates_all(line) {
+        Some(true) => ("an update", "an update of"),
+        _ if line.split_whitespace().skip(1).any(removes) => ("removing packages", "removing"),
+        // (an install is as often of a newer version, and can take another package's place; and a cut hides what more there is)
+        _ => ("a change of the packages", "a change of"),
+    };
+    let changed = changed.unwrap_or_default();
+    let mut names: Vec<&str> = changed.split_whitespace().collect();
+    let all = names.len();
+    if changed.chars().count() >= snapshot::DESCRIPTION_LEN {
+        // (the last one can be a part of a name)
+        names.pop();
+    }
+    while names.join(", ").chars().count() > NAMES_LEN {
+        names.pop();
+    }
+    match (names.split_last(), names.len() < all) {
+        (None, _) => format!("before {some}"),
+        (_, true) => format!("before {of} {} and more", names.join(", ")),
+        (Some((last, [])), _) => format!("before {of} {last}"),
+        (Some((last, others)), _) => format!("before {of} {} and {last}", others.join(", ")),
+    }
+}
+
+/// The menu's words for a snapshot's entry: when it was taken (local time), what it was taken for, and the kernel. CHANGED as `change` has it.
+pub fn title(snap: &Snap, changed: Option<&str>, base: &str) -> String {
     let when = local_time(&snap.date).unwrap_or_else(|| format!("snapshot {}", snap.n));
     let clean: String = snap.description.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut what = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    // (somebody can have taken one by hand, with words of their own)
+    if snap.kind == "pre" && (what.starts_with("pacman -") || what.starts_with('/')) {
+        what = change(&snap.description, changed);
+    }
     if what.chars().count() > TITLE_LEN {
         what = what.chars().take(TITLE_LEN - 3).collect::<String>() + "...";
     }
@@ -262,9 +301,11 @@ pub fn uki_file(n: u64, base: &str) -> String {
     format!("/snapshots/{n}-{base}.efi")
 }
 
-/// A snapshot entry (Boot Loader Specification type #1): no options, the UKI holds its command line.
-pub fn entry_text(id: &str, n: u64, base: &str, title: &str) -> String {
-    format!("title {title}\nsort-key {id}-snapshot-{n}\nuki {}\n", uki_file(n, base))
+/// The entry of snapshot N's kernel BASE (Boot Loader Specification type #1): no options, the UKI holds its command line. VERSION is for the
+/// menu's order alone (`boot::menu_version`).
+pub fn entry_text(id: &str, n: u64, base: &str, version: Option<&str>, title: &str) -> String {
+    let version = version.map(|v| format!("version {v}\n")).unwrap_or_default();
+    format!("title {title}\nsort-key {id}-snapshot-{n}\n{version}uki {}\n", uki_file(n, base))
 }
 
 /// The values of an entry's KEY lines (`key value`), read as systemd-boot reads them (`line_get_key_value` of its efi-string.c): a
@@ -337,7 +378,8 @@ struct Want {
     base: String,
     root: String,
     line: String,
-    title: String,
+    /// its entry
+    text: String,
 }
 
 /// The keeper of the snapshot entries of the system at `root` ("" on the running system).
@@ -395,7 +437,7 @@ impl<'a> Keeper<'a> {
     }
 
     /// The entries the menu should have, as the snapshots are now.
-    fn wanted(&mut self, snaps: &[Snap]) -> Vec<Want> {
+    fn wanted(&mut self, id: &str, snaps: &[Snap]) -> Vec<Want> {
         let mut want = vec![];
         for n in keep(snaps) {
             let snap = snaps.iter().find(|s| s.n == n).expect("kept from the list");
@@ -416,9 +458,11 @@ impl<'a> Keeper<'a> {
                 continue;
             };
             let line = boot::snapshot_line(&line, &format!("{subvolume}/.snapshots/{n}/snapshot"));
-            for (base, _) in boot::kernels(&root) {
-                let words = title(snap, &base);
-                want.push(Want { n, base, root: root.clone(), line: line.clone(), title: words });
+            let changed = snaps.iter().find(|s| s.kind == "post" && s.before == Some(n)).map(|s| s.description.as_str());
+            for (base, version) in boot::kernels(&root) {
+                let title = title(snap, changed, &base);
+                let text = entry_text(id, n, &base, boot::menu_version(&base, &version).as_deref(), &title);
+                want.push(Want { n, base, root: root.clone(), line: line.clone(), text });
             }
         }
         want
@@ -457,7 +501,7 @@ impl<'a> Keeper<'a> {
     fn pass(&mut self, sound: &Sound, id: &str) {
         let images = self.images();
         let snaps = self.settled();
-        let want = self.wanted(&snaps);
+        let want = self.wanted(id, &snaps);
         let entries = self.p(ENTRIES);
         // the entries: ours that are not wanted, or whose image is not the snapshot's now, go
         let mut alone = true;
@@ -487,9 +531,9 @@ impl<'a> Keeper<'a> {
             });
             match fits {
                 Some(w) if self.current(w) => {
-                    let (text_now, file) = (entry_text(id, w.n, &w.base, &w.title), uki_file(w.n, &w.base));
-                    if text != text_now {
-                        if let Err(e) = sound.put(&path, text_now.as_bytes()) {
+                    let file = uki_file(w.n, &w.base);
+                    if text != w.text {
+                        if let Err(e) = sound.put(&path, w.text.as_bytes()) {
                             self.say(e);
                         }
                     }
@@ -683,7 +727,7 @@ impl<'a> Keeper<'a> {
         let entries = self.p(ENTRIES);
         let entry = format!("{entries}/{}", entry_name(w.n, &w.base));
         let folder = sound.folder(&entries).map_err(|e| format!("{entries}: {e}"));
-        let written = folder.and_then(|()| sound.put(&entry, entry_text(id, w.n, &w.base, &w.title).as_bytes()));
+        let written = folder.and_then(|()| sound.put(&entry, w.text.as_bytes()));
         match written {
             Ok(()) => {
                 self.say(format!("{what}: entry {} written{}", entry_name(w.n, &w.base), if self.sign.is_some() { ", signed" } else { "" }))

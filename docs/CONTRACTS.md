@@ -241,7 +241,10 @@ tell the other side.
 - **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),
   `labyrinth-boot-keeper sync` gives each kernel of the two newest snapshots from before an update (snapper's kind `pre`; the
   fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
-  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N-<pkgbase>.efi`. A kernel whose
+  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N-<pkgbase>.efi`. For any
+  kernel but `linux-cachyos` there is a fourth, `version ~<the kernel's version>`: systemd-boot lists that one after the
+  others of its `sort-key`. The system's own images do the same in their `.osrel` section (`IMAGE_VERSION`), whose
+  `PRETTY_NAME` ends with such a kernel's name in brackets. A kernel whose
   start-up image lacks what a start needs (as the update's note has it, below) gets no entry. An entry's unified
   kernel image is `/boot/snapshots/N-<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
   command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
