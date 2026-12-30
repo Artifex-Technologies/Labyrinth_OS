@@ -124,6 +124,7 @@ yggdrasil-safe
 yggdrasil-lock
 yggdrasil-installer
 yggdrasil-player
+loupe
 plymouth
 gnome-keyring
 power-profiles-daemon

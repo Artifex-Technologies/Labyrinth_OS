@@ -199,6 +199,8 @@ yggdrasil-lock
 yggdrasil-installer
 # Player: Yggdrasil's video player (VLC underneath; continue where you left off)
 yggdrasil-player
+# pictures: GNOME's viewer (Rust; each picture is read in a locked-in process of its own), until Yggdrasil has one
+loupe
 # the boot screen (Settings > Appearance > Boot screen; theme labyrinth-rain)
 plymouth
 # the keyring that keeps apps' passwords (yggdrasil-keyring-sync keeps its password in step with the login password)
