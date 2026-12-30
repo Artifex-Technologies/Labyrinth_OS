@@ -36,9 +36,9 @@ hibernate: `run0 labyrinth-package-hold repair` finishes that update and install
 again. pacman alone does not install a half unpacked one again, and says "invalid or corrupted
 package" once there is a newer one: `repair` helps then too, also when no note is there. The settings
 files of such a package stay as they are, with the new ones beside them as .pacnew: look at those.
-Any other file of your own that lies where a package of that update has one is overwritten, and hooks
-that run only for a first installation (Heimdall's, for example) do not run again. It takes no
-snapshot, so `labyrinth-rollback last-update` still goes back to before that update.
+Any other file of your own that lies where one of the packages that were cut short has one is
+overwritten, and hooks that run only for a first installation (Heimdall's, for example) do not run
+again. It takes no snapshot, so `labyrinth-rollback last-update` still goes back to before that update.
 
 Where there is a snapshot from before the update, `labyrinth-rollback` is the other way: back to that.
 The lock of a pacman that was killed while it changed packages is taken away, so that the next one can

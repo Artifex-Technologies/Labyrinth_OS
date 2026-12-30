@@ -473,15 +473,18 @@ tell the other side.
   its own (`SNAP_PAC_SKIP`): the newest one from before an update stays the one from before this update, for "Undo the last
   update" and the boot menu. A half unpacked package is taken out of pacman's database for that (until it is there again it
   is kept in `/var/lib/pacman/labyrinth-repair`), and so is one with a file that another package gave it and still lists,
-  whether the note names it or not; pacman installs them as new ones over their files (`--overwrite`). For those a settings
+  whether the note names it or not; pacman installs them as new ones over their files (`--overwrite`, with just the files that
+  are in the way of the packages the note names: the repair has these packages brought into pacman's cache first and reads
+  their lists). For those a settings
   file stays as it is, also one that nobody changed, with the new one beside it as `.pacnew`, and they count as installed by
   the person, as do the ones that had not come, unless another package brings them. So do those that were lost between two
   versions: nobody knows any more whether the person had asked for them, and as a dependency they would go with the package
   that needs them one day. (`update.json` has their names for that.) It goes by the packages' names: in place of a version
   from a file (`pacman -U`) comes the one of the repositories, which pacman says before it asks (of one that was left half
-  unpacked it shows only the version that comes). A file of the person's own that lies where a package has one is
-  overwritten too, for every package that this update brings and not only for those that the note names, also with the lists
-  as they are; the repair says so before pacman asks. (Settings files that a package lists as such are safe.) Files that only
+  unpacked it shows only the version that comes). A file of the person's own that lies where one of those
+  packages has one is overwritten too; the repair says so before pacman asks. (Settings files that a package lists as such are safe.)
+  Where any other package of this update has one, pacman stops and names it, as always. Where a package was left half unpacked
+  and no note says what else belonged to that update (one in a chroot, for example), all packages that come now count as cut short. Files that only
   the version cut short had stay. Hooks that run only for a first installation do not run for a package that had come before
   pacman was cut short, since the repair installs that one again: Heimdall's, for example. What no repository has is named,
   for the person to install; one of those that is not there at all is named once and leaves the note, because pacman does not
