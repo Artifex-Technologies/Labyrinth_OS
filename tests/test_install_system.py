@@ -363,7 +363,7 @@ class FirmwareUpdates(unittest.TestCase):
         self.assertEqual([b for b in bins if b not in words + generators + ["labyrinth-own-disk"]], [],
                          "every program of the crate is installed by the package")
         hooks = os.path.join(ROOT, "packages", "tools", "hooks")
-        # installed: signed and configured once the program is there (an upgrade is sbctl's own hook's: it signs listed files)
+        # installed: signed and configured once the program is there (an upgrade is another hook's, below)
         # removed: taken out of sbctl's list first, or every later `sbctl sign-all` exits 1 for the missing file
         for name, lines in (
             ("labyrinth-fwupd-secure-boot", ("Operation = Install", "Type = Path", "Target = usr/lib/fwupd/efi/fwupdx64.efi",
@@ -376,10 +376,19 @@ class FirmwareUpdates(unittest.TestCase):
                 self.assertIn("\n" + line + "\n", hook, name + ": " + line)
             self.assertNotIn("Operation = Upgrade", hook)
             self.assertIn(f'install -Dm644 "$_src/hooks/{name}.hook" "$pkgdir/usr/share/libalpm/hooks/{name}.hook"', pkgbuild)
-        # sbctl's own hook signs a listed file again when fwupd-efi is upgraded: the target list covers the program's folder
+        # sbctl's own hook runs when fwupd-efi is upgraded, and so does ours before it: the target list covers the program's folder
         sbctl_hook = "/usr/share/libalpm/hooks/zz-sbctl.hook"
         if os.path.exists(sbctl_hook):
             self.assertIn("Target = usr/lib/**/efi/*.efi*", open(sbctl_hook).read())
+        # its signed copy is made anew before that, whenever sbctl's hook runs: sbctl fails on a damaged one
+        name = "97-labyrinth-fwupd-signed-copy"
+        hook = open(os.path.join(hooks, name + ".hook")).read()
+        self.assertIn("\nExec = /usr/bin/labyrinth-fwupd-secure-boot --again\n", hook)
+        self.assertIn(f'install -Dm644 "$_src/hooks/{name}.hook" "$pkgdir/usr/share/libalpm/hooks/{name}.hook"', pkgbuild)
+        self.assertLess(name + ".hook", os.path.basename(sbctl_hook), "pacman runs them in the order of their names")
+        if os.path.exists(sbctl_hook):
+            when = lambda text: sorted(re.findall(r"^(?:Type|Operation|Target|When) = .*$", text, re.M))
+            self.assertEqual(when(hook), when(open(sbctl_hook).read()))
         self.assertFalse(c["proprietary"])
         self.assertFalse(any("firmware-updates" in p for p in self.comps["presets"].values()), "in no preset: never on an ISO")
         with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:

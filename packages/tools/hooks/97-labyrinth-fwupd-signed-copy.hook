@@ -1,0 +1,20 @@
+# fwupd's signed EFI program made anew before sbctl's own hook (zz-sbctl.hook) comes to it (labyrinth-fwupd-secure-boot --again,
+# src/fwupd_secure_boot.rs): sbctl reads the copy that is there, and one that a power cut has damaged makes it fail or crash at every
+# update, before it has signed the rest of its list. So the targets are those of sbctl's hook. Without Secure Boot keys, or without
+# fwupd's program in sbctl's list, it changes nothing.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = boot/*
+Target = efi/*
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/modules/*/extramodules/*
+Target = usr/lib/**/efi/*.efi*
+Target = usr/share/**/*.efi*
+
+[Action]
+Description = Checking fwupd's signed EFI program...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-fwupd-secure-boot --again

@@ -6,7 +6,8 @@
 # Sarina's launcher, settings, helpers and voice programs, REA, Claude Code's installer, the live installer's launcher, the
 # notification activation, labyrinth-os-release (the system version in /etc/os-release, run by the scriptlet) and
 # labyrinth-bluetooth-privacy (BlueZ's address privacy, run by the scriptlet and a pacman hook), labyrinth-fwupd-secure-boot (fwupd's
-# EFI program signed with the Secure Boot keys, run by two pacman hooks, once fwupd-efi's program is installed and before it is removed)
+# EFI program signed with the Secure Boot keys, run by three pacman hooks: once fwupd-efi's program is installed, before sbctl's own hook
+# signs it again, and before it is removed)
 # and labyrinth-boot-keeper with labyrinth-boot-generator (the unified kernel images that systemd-boot starts, the system's own and
 # its older versions', the kernels' presets, and no package transaction while a rollback waits for the restart; run by mkinitcpio
 # after each start-up image, by snapper as its plugin, at each start, by a path unit and three pacman hooks), and
@@ -153,6 +154,7 @@ package() {
   install -Dm644 "$_src/hooks/80-labyrinth-uki-preset.hook" "$pkgdir/usr/share/libalpm/hooks/80-labyrinth-uki-preset.hook"
   install -Dm644 "$_src/hooks/95-labyrinth-boot-removed.hook" "$pkgdir/usr/share/libalpm/hooks/95-labyrinth-boot-removed.hook"
   install -Dm644 "$_src/hooks/96-labyrinth-boot-programs.hook" "$pkgdir/usr/share/libalpm/hooks/96-labyrinth-boot-programs.hook"
+  install -Dm644 "$_src/hooks/97-labyrinth-fwupd-signed-copy.hook" "$pkgdir/usr/share/libalpm/hooks/97-labyrinth-fwupd-signed-copy.hook"
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
   install -Dm644 "$_src/hooks/01-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook"
   install -Dm644 "$_src/hooks/zzzz-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook"
