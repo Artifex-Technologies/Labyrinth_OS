@@ -237,10 +237,20 @@ fn fresh_copies(src: &Path) -> R<Vec<(String, String)>> {
 
 // --- 2: building ---------------------------------------------------------------------------------------------------------
 
-fn build(src: &Path, work: &Path, force: bool) -> R<(PathBuf, crate::build::Report)> {
+fn build(src: &Path, work: &Path, force: bool, dry_run: bool) -> R<(PathBuf, crate::build::Report)> {
     let labyrinth = src.join("Labyrinth_OS");
     // the publish leaves nothing out: the apps that are not on the ISO are in [labyrinth] too
-    let recipes = crate::build::recipes(&labyrinth, &src.join("Yggdrasil"), Some(&work.join("store")))?;
+    let mut recipes = crate::build::recipes(&labyrinth, &src.join("Yggdrasil"), Some(&work.join("store")))?;
+    // a project that releases almost every day: its newest proven release that is a few days old (LAB-234)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut notify = |title: &str, body: &str| {
+        if !dry_run {
+            crate::notify::send(title, body, true);
+        }
+    };
+    for line in crate::taken::take_all(&mut recipes, work, now, &crate::taken::GitHub, &mut notify) {
+        say(&line);
+    }
     let repo_dir = labyrinth.join("repo").join("x86_64");
     let mut settings = crate::build::Settings::new(labyrinth.join("scripts").join("makepkg.conf"), repo_dir.clone(), force);
     // the store's recipes clone Yggdrasil from GitHub on a user's system; here they take the copy step 1 just fetched
@@ -643,7 +653,7 @@ impl Gh {
 }
 
 /// Whether what gh said is trouble that passes: GitHub's own (5xx), or the network's.
-fn passing(why: &str) -> bool {
+pub(crate) fn passing(why: &str) -> bool {
     const SAID: [&str; 9] = [
         "http 5",
         "connection reset",
@@ -792,7 +802,7 @@ pub fn publish(opts: &Options, left: &mut Left) -> R<()> {
     }
     // the builds come first even when the five sources did not change: the store's apps come from other repositories
     // (Icarus, Kairos, ...), and a build that failed last time is tried again
-    let (repo_dir, report) = build(&src, work, opts.force)?;
+    let (repo_dir, report) = build(&src, work, opts.force, opts.dry_run)?;
     left.failed = report.failed;
     // a newer release of a pinned upstream project is told once, on the desktop and in the journal (LAB-41)
     if !opts.dry_run {

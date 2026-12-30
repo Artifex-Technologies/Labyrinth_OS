@@ -1931,6 +1931,31 @@
    "publisher": "The qBittorrent Project"
   },
   {
+   "id": "bolttorrent",
+   "name": "BoltTorrent",
+   "publisher": "Piwqust",
+   "subtitle": "Torrent client",
+   "description": "A BitTorrent client with two looks, a dashboard and a classic list. It can send everything through a VPN from a WireGuard file and wait while that VPN is down. Agora has its newest version a few days after it comes out.",
+   "category": "Internet",
+   "subcategory": "Downloads",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "bolttorrent"
+    ]
+   },
+   "icon": "bolttorrent",
+   "icon_url": "https://raw.githubusercontent.com/Piwqust/BoltTorrent/2452bc341b943350de93553400227571c262c1a4/crates/bolttorrent_services/src/webui/assets/icon.svg",
+   "reviewed": true,
+   "note": "A young project by one person, first published in December 2026. Search plugins are programs by other people that run with all your rights: add only ones you trust. It may tell you about a new version before Agora has it.",
+   "tags": [
+    "torrent",
+    "bittorrent",
+    "vpn"
+   ],
+   "repo": "https://github.com/Piwqust/BoltTorrent"
+  },
+  {
    "id": "deluge",
    "name": "Deluge",
    "subtitle": "Torrent client",
@@ -2627,6 +2652,7 @@
  "local_builds": [
   "daedalus-cad-git",
   "disktree",
+  "bolttorrent",
   "icarus-git",
   "heimdall-git",
   "yggdrasil-calculator",

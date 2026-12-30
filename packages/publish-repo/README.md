@@ -29,6 +29,12 @@ labyrinth-publish-repo sign ISO...          # NAME.iso.sig beside an image that 
   synced it. `pins` prints one line each and ends with 1 when one is behind, 2 when GitHub or pacman gave no answer; CI runs it weekly. The publish asks too and shows a
   notification once for each newer release (`pins-told.json` in its working folder).
 
+- Releases taken without me (`src/taken.rs`): a recipe with the lines `_takes_releases_after=DAYS` and `_built_by=WORKFLOW`
+  (bolttorrent, whose project releases almost every day) is built with the project's newest final release that has been out,
+  unchanged, for that many days. Its file must have the checksum GitHub lists, and `gh attestation verify` must prove that this
+  workflow of the project built it on GitHub's computer from that version's tag. If not, the last good version stays and a
+  notification says so once. What was taken is in `taken.json` in the publish's folder; the recipe is built from a copy in
+  `taken/NAME`, and the recipe's own version is where this begins. `pins` leaves such a recipe out.
 - Only what changed: each recipe's key (the files makepkg says it makes, the recipe as committed, the commits its git
   sources point at, `scripts/makepkg.conf`, the checkout's uncommitted changes) is compared with its last good build's in
   `repo/builds.json`; a match whose files are still in `repo/x86_64` is not built again. `--force` builds everything; a
@@ -51,7 +57,7 @@ labyrinth-publish-repo sign ISO...          # NAME.iso.sig beside an image that 
   it, and checks the signature before the file gets its name. A good signature that is already there stays.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.
 - The ISO's build (`build`) leaves out what is not on the ISO unless named (`LABYRINTH_SKIP`, default
-  `daedalus-cad-git icarus-git disktree yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
+  `daedalus-cad-git icarus-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
   database (`LABYRINTH_UNSIGNED=1` without the key).
 
 ## Installing and running it

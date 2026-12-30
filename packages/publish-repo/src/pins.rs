@@ -45,7 +45,8 @@ pub fn pin_of(recipe: &str, text: &str) -> Option<Pin> {
     (!pinned.is_empty()).then(|| Pin { recipe: recipe.to_string(), repo, pinned, follows })
 }
 
-/// Every pinned recipe in a folder of recipes (one folder each, its PKGBUILD inside), by folder name.
+/// Every pinned recipe in a folder of recipes (one folder each, its PKGBUILD inside), by folder name. A recipe that takes its
+/// project's releases by itself (src/taken.rs) is not one: nobody has to be told.
 pub fn pins(recipes: &Path) -> Vec<Pin> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(recipes) else { return out };
@@ -53,7 +54,7 @@ pub fn pins(recipes: &Path) -> Vec<Pin> {
     dirs.sort();
     for d in dirs {
         let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(p) = fs::read_to_string(d.join("PKGBUILD")).ok().and_then(|t| pin_of(&name, &t)) {
+        if let Some(p) = fs::read_to_string(d.join("PKGBUILD")).ok().filter(|t| !crate::taken::takes(t)).and_then(|t| pin_of(&name, &t)) {
             out.push(p);
         }
     }

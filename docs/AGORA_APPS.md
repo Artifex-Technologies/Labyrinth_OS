@@ -115,6 +115,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **Element** | Matrix chat | `element-desktop` |
 | **qBittorrent** | Torrent client | `qbittorrent` |
 | **Deluge** | Torrent client | `deluge-gtk` |
+| **BoltTorrent** | Torrent client | `bolttorrent` |
 
 ## Play
 

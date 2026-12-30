@@ -1,0 +1,43 @@
+# Maintainer: Labyrinth OS
+#
+# BoltTorrent: a BitTorrent client in Rust. Offered in Agora, not on the image. Neither Arch nor the AUR had it on 2026-12-29.
+# The project's own Linux archive, not a build of mine: its name and logo belong to unmodified copies only, and a build takes a
+# thousand crates. What proves where the archive comes from is GitHub's build record of it (below). I read version 2.9.3 and let
+# it run in a sealed machine before this recipe was written (LAB-234).
+# It releases almost every day, so the publish takes its releases by itself (packages/publish-repo/src/taken.rs): the newest one
+# that has been out for three days and whose build record names this project's release workflow and the version's tag. pkgver
+# and the checksum here are where that begins, also for a build by hand.
+# Left out of the package: the three libraries the archive brings for other distributions (the program looks for them in
+# ../lib/bolttorrent and takes the system's when they are not there) and the word that says "from the archive", so the program knows
+# that it came with a package. It never changes itself then, it only tells of a new version.
+# Nothing in this recipe starts the program.
+pkgname=bolttorrent
+pkgver=2.9.1
+pkgrel=1
+_takes_releases_after=3
+_built_by=.github/workflows/release.yml
+pkgdesc='BitTorrent client with a dashboard, a classic view and seeding through a VPN'
+arch=('x86_64')
+url='https://github.com/Piwqust/BoltTorrent'
+license=('GPL-3.0-or-later')
+# (Vulkan and Wayland's libraries are opened at run time; fc-match names the desktop's font, gio moves files to the trash)
+depends=('fontconfig' 'glib2' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'shared-mime-info'
+  'vulkan-icd-loader' 'wayland')
+optdepends=('python: search plugins (programs by other people, with your rights)')
+# as it was released: not stripped either
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver-linux-x86_64.tar.gz::https://github.com/Piwqust/BoltTorrent/releases/download/v$pkgver/bolttorrent-linux-x86_64.tar.gz")
+sha256sums=('6fa6b06749f4c756956e378742bea986cc68862ca72a4fabf686577c5283e3ab')
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" bin/bolttorrent
+  install -Dm644 -t "$pkgdir/usr/share/applications" share/applications/bolttorrent.desktop
+  install -Dm644 -t "$pkgdir/usr/share/mime/packages" share/mime/packages/bolttorrent.xml
+  install -Dm644 -t "$pkgdir/usr/share/metainfo" share/metainfo/io.github.piwqust.BoltTorrent.metainfo.xml
+  local i
+  for i in share/icons/hicolor/*/{apps,mimetypes}/bolttorrent*; do
+    install -Dm644 "$i" "$pkgdir/usr/$i"
+  done
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" share/doc/bolttorrent/{LICENSE,LICENSE-with-icons.txt,NOTICE,THIRD-PARTY-NOTICES.md}
+}

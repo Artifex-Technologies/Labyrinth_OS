@@ -31,9 +31,9 @@ use std::time::Instant;
 /// The store's recipes: copied onto every system (where they clone from GitHub), built by the publish only.
 pub const STORE: &str = "profile/airootfs/usr/share/labyrinth/pkgbuilds";
 /// Left out of the ISO's local build unless named (LABYRINTH_SKIP replaces the list): Daedalus CAD, Icarus and disktree are
-/// only in the Marketplace, yara-x is for Limbo's analysis guest image, findutils and diffutils in Rust are swapped in by hand
+/// only in the Marketplace (so is BoltTorrent), yara-x is for Limbo's analysis guest image, findutils and diffutils in Rust are swapped in by hand
 /// (docs/RUST_BASE.md). The publish builds them all.
-pub const NOT_ON_THE_ISO: &str = "daedalus-cad-git icarus-git disktree yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
+pub const NOT_ON_THE_ISO: &str = "daedalus-cad-git icarus-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
 /// The folders where a program keeps its own files, by the XDG base directory specification, each with its name below `Folders`. HOME
 /// stays: cargo's store and rustup's compilers are found by it, and shared between the builds.
 const XDG: [(&str, &str); 4] =
@@ -306,6 +306,11 @@ fn key(s: &Settings, r: &Recipe, conf: &str, dirty: &str) -> R<(String, Vec<Stri
         .text_or_none()?;
     add(&mut h, "recipe", tree.as_deref().map_or("not committed", str::trim));
     add(&mut h, "uncommitted", dirty);
+    // a recipe outside its checkout is a copy with a version of its own in it (src/taken.rs)
+    if !r.dir.starts_with(&r.checkout) {
+        let text = fs::read(r.dir.join("PKGBUILD")).map_err(|e| format!("error: cannot read the recipe {}: {e}", r.name))?;
+        add(&mut h, "copy", &hex(Sha256::digest(&text)));
+    }
     for g in git_sources(&srcinfo) {
         add(&mut h, "source", &format!("{} {:?} {}", g.url, g.pick, commit_of(&g)));
     }
@@ -1079,6 +1084,25 @@ error: test failed, to rerun pass `--bin yggdrasil-installer`
         // and --force builds everything
         let s = Settings { force: true, ..w.settings() };
         assert_eq!(sorted(build_all(recipes(&w.checkout(), &w.dir.join("ygg"), None).unwrap(), &s).unwrap().built), ["aaa", "bbb", "ccc"]);
+    }
+
+    /// src/taken.rs: the copy is outside the checkout, so git does not say when it changed.
+    #[test]
+    fn a_copy_outside_the_checkout_is_built_when_its_text_changes_and_only_it() {
+        let w = World::new("copy");
+        w.build();
+        let copy = w.dir.join("taken/bbb");
+        fs::create_dir_all(&copy).unwrap();
+        let build = |text: &str| {
+            fs::write(copy.join("PKGBUILD"), text).unwrap();
+            let mut all = recipes(&w.checkout(), &w.dir.join("ygg"), None).unwrap();
+            all.iter_mut().filter(|r| r.name == "bbb").for_each(|r| r.dir = copy.clone());
+            build_all(all, &w.settings()).unwrap().built
+        };
+        assert_eq!(build("pkgname=bbb\npkgver=1-2\n"), ["bbb"]);
+        assert!(build("pkgname=bbb\npkgver=1-2\n").is_empty());
+        assert_eq!(build("pkgname=bbb\npkgver=1-2\n# another checksum\n"), ["bbb"]);
+        assert!(w.checkout().join("repo/x86_64/bbb-1-2-any.pkg.tar.zst").is_file());
     }
 
     #[test]

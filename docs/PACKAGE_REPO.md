@@ -102,6 +102,27 @@ builds it here, my own recipe:
   weekly CI run (`labyrinth-publish-repo pins`) say when one is out, for every recipe pinned this way. If Arch ever packages
   `yara-x`, theirs wins (this repository is listed last).
 
+## Somebody else's own build, taken as it comes out: bolttorrent
+
+BoltTorrent releases almost every day, so its recipe takes the releases by itself (two lines in it,
+`packages/publish-repo/src/taken.rs`), and Agora offers them with the other updates. Four things stand between a release and this
+repository:
+
+- It has been out for three days, and its file has not changed since. A bad release is usually noticed by then.
+- The file has the checksum GitHub lists for it.
+- GitHub's build record (`gh attestation verify`) proves that the project's own release workflow built the file on GitHub's
+  computer from that version's tag. A release the project started by hand from its main branch has no such proof and is left out
+  (2.8.0 and 2.9.0 were), the next one is taken.
+- makepkg checks the file against the checksum of the file that passed.
+
+If one of them fails, the last good version stays and a notification says so once. None of this helps against a project
+that turns bad itself: whoever adds such a recipe reads the project first and lets it run in a sealed machine.
+To stop at a version, take the line `_takes_releases_after` out and set `pkgver` and the checksum. That works forwards only: pacman
+does not go back to a lower version by itself.
+
+The archive is taken unmodified, because the project's name and logo belong to unmodified copies only. Nothing in the recipe or the
+publish starts the program.
+
 ## Built from someone else's source: labyrinth-boot-stub
 
 systemd's EFI stub with a small patch, so that the stub of a signed unified kernel image takes no start-up image, credentials
@@ -272,8 +293,8 @@ journalctl --user -u labyrinth-publish     # what the last publish did
 The ISO takes Labyrinth's software from packages built on the build PC from the same recipes: `labyrinth-publish-repo build`,
 run as a normal user inside this checkout, builds its recipes and those of the Yggdrasil checkout next to it (`../Yggdrasil`,
 or `YGGDRASIL_DIR`) into `repo/x86_64`, the way the publish builds (above). Without names it builds what changed and leaves
-out what is not on the ISO (Daedalus CAD, Icarus, disktree, yara-x, findutils and diffutils in Rust; `LABYRINTH_SKIP` replaces
-the list); named recipes are always built (`labyrinth-publish-repo build yggdrasil-panel`), `--force` builds everything. Not
+out what is not on the ISO (Daedalus CAD, Icarus, disktree, BoltTorrent, yara-x, findutils and diffutils in Rust;
+`LABYRINTH_SKIP` replaces the list); named recipes are always built (`labyrinth-publish-repo build yggdrasil-panel`), `--force` builds everything. Not
 installed? From the checkout: `cargo run --release --manifest-path packages/publish-repo/Cargo.toml -- build`. The packages
 are signed, and checked like any repository:
 

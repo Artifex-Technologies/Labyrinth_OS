@@ -14,6 +14,9 @@ builds on from others is listed here.
   (`packages/pkgbuilds/yara-x`); the package installs its licence at `/usr/share/licenses/yara-x/LICENSE`.
 - **disktree** (MIT, Tobi Lütke): built unmodified from its release source into the `disktree` package
   (`packages/pkgbuilds/disktree`); the package installs its licence at `/usr/share/licenses/disktree/LICENSE`.
+- **BoltTorrent** (GPL-3.0-or-later, Piwqust): the project's own release archive, unmodified, in the `bolttorrent` package
+  (`packages/pkgbuilds/bolttorrent`); its source is at https://github.com/Piwqust/BoltTorrent under the version's tag, and the
+  package installs its licence, NOTICE and third-party notices in `/usr/share/licenses/bolttorrent/`.
 - **systemd** (LGPL-2.1-or-later, the systemd authors): its EFI stub, built from its release source with my patch into the
   `labyrinth-boot-stub` package and part of every unified kernel image an install builds. The recipe names the source and holds
   the patch (`packages/pkgbuilds/labyrinth-boot-stub`); the package installs the licence at
