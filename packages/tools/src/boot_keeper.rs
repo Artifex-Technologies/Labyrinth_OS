@@ -13,9 +13,9 @@
 //! reaches the older versions too. The command line has the root on the snapshot
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
 //! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
-//! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-N`, so the snapshots follow the
-//! system's own UKIs (sort-key <id>) in the menu and never become its default, and with the main kernel before the others
-//! (`boot::menu_version`). Its title says when the snapshot was taken and what the packages' change after it was (`title`); its file is
+//! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-older`, so the snapshots follow
+//! the system's own UKIs (sort-key <id>) in the menu and never become its default, and `version N`, the newest first and of each the
+//! main kernel before the others (`boot::menu_version`). Its title says when the snapshot was taken and what the packages' change after it was (`title`); its file is
 //! /boot/snapshots/N-<kernel>.efi, never under /boot/EFI/Linux (systemd-boot lists every file there as an entry of its
 //! own). No snapshot has a folder of its own there: a power cut does the most harm while a folder is made or deleted
 //! (boot/fat.rs). Yggdrasil's installer relies on that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o`
@@ -301,11 +301,12 @@ pub fn uki_file(n: u64, base: &str) -> String {
     format!("/snapshots/{n}-{base}.efi")
 }
 
-/// The entry of snapshot N's kernel BASE (Boot Loader Specification type #1): no options, the UKI holds its command line. VERSION is for the
-/// menu's order alone (`boot::menu_version`).
+/// The entry of snapshot N's kernel BASE (Boot Loader Specification type #1): no options, the UKI holds its command line. systemd-boot
+/// lists the entries of one sort-key by their versions, the highest first: the newest snapshot, and of its kernels the main one, which has
+/// no VERSION of its own (`boot::menu_version`).
 pub fn entry_text(id: &str, n: u64, base: &str, version: Option<&str>, title: &str) -> String {
-    let version = version.map(|v| format!("version {v}\n")).unwrap_or_default();
-    format!("title {title}\nsort-key {id}-snapshot-{n}\n{version}uki {}\n", uki_file(n, base))
+    let version = version.unwrap_or_default();
+    format!("title {title}\nsort-key {id}-snapshot-older\nversion {n}{version}\nuki {}\n", uki_file(n, base))
 }
 
 /// The values of an entry's KEY lines (`key value`), read as systemd-boot reads them (`line_get_key_value` of its efi-string.c): a
@@ -524,11 +525,8 @@ impl<'a> Keeper<'a> {
             if shown(&name) != name {
                 continue;
             }
-            let fits = want.iter().find(|w| {
-                entry_name(w.n, &w.base) == name
-                    && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)])
-                    && entry_values(&text, "sort-key").eq([format!("{id}-snapshot-{}", w.n).as_str()])
-            });
+            // (another order in the menu, as earlier versions had it, or another title is written over below: its image is right)
+            let fits = want.iter().find(|w| entry_name(w.n, &w.base) == name && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)]));
             match fits {
                 Some(w) if self.current(w) => {
                     let file = uki_file(w.n, &w.base);

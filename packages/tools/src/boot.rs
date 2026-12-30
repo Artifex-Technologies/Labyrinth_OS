@@ -762,9 +762,10 @@ pub struct Uki {
 }
 
 /// The version by which the menu puts kernel BASE VERSION behind the main one (None: that is it), and a newer one of the others before an
-/// older one. systemd-boot lists the entries of one sort-key by their versions, the highest first, and takes one with a ~ for older than
-/// any other, or none. With the same version for all, the last name came first: linux-lts before linux-cachyos. (A sort-key of its own, from
-/// IMAGE_ID, is none for it: systemd-stub also derives a system's secret from that.)
+/// older one. systemd-boot lists the entries of one sort-key by their versions, the highest first, and takes one that begins with a ~
+/// for older than any other, or none. With the same version for all, the last name came first: linux-lts before linux-cachyos. (A sort-key
+/// of its own, from IMAGE_ID, is none for it: systemd-stub also derives a system's secret from that.) An older version's entry has its
+/// snapshot's number before it, N~VERSION: older than N alone, newer than any lower number (`boot_keeper::entry_text`).
 pub fn menu_version(base: &str, version: &str) -> Option<String> {
     (base != MAIN_KERNEL).then(|| format!("~{version}"))
 }
