@@ -14,7 +14,7 @@ image. That install stays in `--base` as it was new. What a good check left is k
 changed since, and the next check goes on from there, as a computer does that is updated every day. With an empty `--kept` the base
 takes all updates since it was made, at once.
 
-On GitHub `.github/workflows/daily-check.yml` runs it, by hand for now. `github/day.sh` is its day: the kept disk takes the day's
+On GitHub `.github/workflows/daily-check.yml` runs it, every day at 14:17 UTC (GitHub may start it later) and by hand. `github/day.sh` is its day: the kept disk takes the day's
 updates; once a week the base takes the week's, and then a new base is made from an image built that day (`github/image.sh`), unless the
 day's updates failed: in a new install a bad update would be there from the start and never be tried again. Base and layer are kept in
 the repository's cache. When it gives nothing back, a new base is made too.

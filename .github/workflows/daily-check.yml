@@ -1,4 +1,4 @@
-# LAB-242: an ordinary install in a VM takes the day's updates and is looked at (packages/daily-check). Started by hand for now. What
+# LAB-242: an ordinary install in a VM takes the day's updates and is looked at (packages/daily-check), every day and by hand. What
 # the day does is in packages/daily-check/github/day.sh; here is what only GitHub has: the runner and the cache.
 #
 # In the cache: `daily-check-base-ID`, an install as it was new, and `layer-on-daily-check-base-ID-RUN`, what a day's check left on
@@ -8,6 +8,8 @@
 # pictures and the console's text stay with the run for a week.
 name: daily check
 on:
+  schedule:
+    - cron: "17 14 * * *" # after the publish, and not on a full hour, when GitHub is busiest
   workflow_dispatch:
     inputs:
       new_base:
