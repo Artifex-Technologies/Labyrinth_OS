@@ -23,6 +23,7 @@
           "proton-cachyos-slr"
         ]
       },
+      "vulkan_driver_for": "steam",
       "notes": "Start Steam once and sign in, then run: labyrinth-gaming setup",
       "after_install": [
         [

@@ -128,16 +128,43 @@ pub fn vendor(which: &str, kernels: &[String], bits32: bool) -> Vec<String> {
     v
 }
 
-/// The 32-bit Vulkan drivers this computer's chips need (Steam's games): what the Steam component and labyrinth-gaming
-/// install.
-pub fn vulkan32(c: Chips) -> Vec<String> {
+/// The 32-bit Vulkan drivers this computer's chips need (Steam's games): what labyrinth-gaming checks and installs.
+pub fn vulkan32(c: Chips, provider: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     let mut out = vec![];
-    for (on, v) in [(c.nvidia, NVIDIA), (c.amd, AMD), (c.intel, INTEL)] {
-        if on {
-            out.extend(vendor(v, &[], true).into_iter().filter(|p| p.starts_with("lib32-")));
+    for (on, name) in [(c.nvidia, "nvidia-utils"), (c.amd, "vulkan-radeon"), (c.intel, "vulkan-intel")] {
+        let part = part32(name, provider);
+        if on && !out.contains(&part) {
+            out.push(part);
         }
     }
     out
+}
+
+/// The 32-bit part of the driver NAME, whose place PROVIDER may have taken: the two come from one source (mesa-git's cannot be mixed
+/// with the drivers by themselves, nor one NVIDIA series with another).
+pub fn part32(name: &str, provider: &dyn Fn(&str) -> Option<String>) -> String {
+    format!("lib32-{}", provider(name).as_deref().unwrap_or(name))
+}
+
+/// The Vulkan drivers Steam needs on this computer, the 64-bit ones and their 32-bit parts. Steam asks for any, and pacman takes the
+/// first in its lists then: the development version (lib32-mesa-git), which cannot even be installed where no 64-bit driver is.
+/// `provider` names the installed package that is or stands for one, if any.
+pub fn for_steam(c: Chips, provider: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut names = vec![];
+    // (without NVIDIA's own driver its chip has nouveau: nvidia-utils would keep that from being loaded)
+    for (on, name) in [
+        (c.nvidia && provider("nvidia-utils").is_some(), "nvidia-utils"),
+        (c.nvidia && provider("nvidia-utils").is_none(), "vulkan-nouveau"),
+        (c.amd, "vulkan-radeon"),
+        (c.intel, "vulkan-intel"),
+        // the processor draws, as in most virtual machines
+        (c == Chips::default(), "vulkan-swrast"),
+    ] {
+        if on {
+            names.extend([name.to_string(), part32(name, provider)].into_iter().filter(|n| !names.contains(n)).collect::<Vec<_>>());
+        }
+    }
+    names
 }
 
 /// What to install and what to remove: install first, then remove, so a program that needs a driver always has one.
@@ -279,7 +306,7 @@ mod tests {
         let p = plan(c, &kernels(), true, &|x| have.contains(&x));
         assert_eq!(p.install, ["intel-media-driver", "lib32-vulkan-intel"]);
         assert_eq!(p.remove, ["lib32-nvidia-utils", "linux-cachyos-nvidia-open", "nvidia-utils"]);
-        assert_eq!(vulkan32(c), ["lib32-vulkan-intel"]);
+        assert_eq!(vulkan32(c, &|_| None), ["lib32-vulkan-intel"]);
     }
 
     #[test]
@@ -319,7 +346,25 @@ mod tests {
             ]
         );
         assert!(p.remove.is_empty());
-        assert_eq!(vulkan32(c), ["lib32-nvidia-utils", "lib32-vulkan-intel"]);
+        assert_eq!(vulkan32(c, &|_| None), ["lib32-nvidia-utils", "lib32-vulkan-intel"]);
+    }
+
+    #[test]
+    fn steam_gets_the_32_bit_part_of_the_driver_that_is_there() {
+        let nvidia = Chips { nvidia: true, ..Chips::default() };
+        let both = Chips { nvidia: true, intel: true, ..Chips::default() };
+        let amd = Chips { amd: true, ..Chips::default() };
+        let as_named = |p: &str| Some(p.to_string());
+        let git = |p: &str| p.starts_with("vulkan-").then(|| "mesa-git".to_string());
+        let old = |p: &str| (p == "nvidia-utils").then(|| "nvidia-580xx-utils".to_string());
+        assert_eq!(for_steam(amd, &as_named), ["vulkan-radeon", "lib32-vulkan-radeon"]);
+        assert_eq!(for_steam(amd, &git), ["vulkan-radeon", "lib32-mesa-git"]);
+        assert_eq!(for_steam(both, &as_named), ["nvidia-utils", "lib32-nvidia-utils", "vulkan-intel", "lib32-vulkan-intel"]);
+        assert_eq!(for_steam(Chips { amd: true, intel: true, nvidia: false }, &git), ["vulkan-radeon", "lib32-mesa-git", "vulkan-intel"]);
+        assert_eq!(vulkan32(Chips { amd: true, intel: true, nvidia: false }, &git), ["lib32-mesa-git"]);
+        assert_eq!(for_steam(nvidia, &old), ["nvidia-utils", "lib32-nvidia-580xx-utils"]);
+        assert_eq!(for_steam(nvidia, &|_| None), ["vulkan-nouveau", "lib32-vulkan-nouveau"], "nouveau is not taken away");
+        assert_eq!(for_steam(Chips::default(), &|_| None), ["vulkan-swrast", "lib32-vulkan-swrast"]);
     }
 
     #[test]
