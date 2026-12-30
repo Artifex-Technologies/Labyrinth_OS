@@ -136,15 +136,19 @@ pub fn provider(name: &str) -> Option<String> {
 }
 
 /// Whether a repository pacman knows has the package NAME.
-fn listed(name: &str) -> bool {
+pub(crate) fn listed(name: &str) -> bool {
     sh::quiet(&["pacman", "-Si", name])
 }
 
-/// The drivers to name in the pacman that installs Steam (`gpu::for_steam`), those that nothing installed provides. LISTED says
-/// whether pacman can have one.
-pub fn for_steam(listed: &dyn Fn(&str) -> bool) -> Vec<String> {
+/// The drivers Steam needs with this computer's chips (`gpu::for_steam`), whether they are here or not.
+pub(crate) fn all_for_steam() -> Vec<String> {
     let chips = gpu::chips(&gpu::controllers(&env_or("LABYRINTH_HW_SYS", "/sys")));
-    let names = gpu::for_steam(chips, &provider);
+    gpu::for_steam(chips, &provider)
+}
+
+/// Those of them to name in the pacman that installs Steam: what nothing installed provides. LISTED says whether pacman can have one.
+pub fn for_steam(listed: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let names = all_for_steam();
     wanting(&names.iter().map(String::as_str).collect::<Vec<_>>()).into_iter().filter(|p| listed(p)).collect()
 }
 
@@ -263,7 +267,7 @@ fn nvidia_here(c: &Ctx, install: &mut Vec<String>, kernels: &[String]) -> Nvidia
     Nvidia::Here
 }
 
-fn env_or(name: &str, default: &str) -> String {
+pub(crate) fn env_or(name: &str, default: &str) -> String {
     match std::env::var(name) {
         Ok(s) if !s.is_empty() => s,
         _ => default.into(),

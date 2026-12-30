@@ -44,10 +44,10 @@ use std::time::Duration;
 pub const DOC: &str = include_str!("doc/labyrinth-first-components.txt");
 const PROG: &str = "labyrinth-first-components";
 const ME: &str = "/usr/bin/labyrinth-first-components";
-const UNIT: &str = "labyrinth-first-install.service";
+pub(crate) const UNIT: &str = "labyrinth-first-install.service";
 const AGORA_SUDO: &str = "/usr/lib/agora/sudo";
 /// The user's folder for the logs and the number of tries.
-const STATE: &str = "~/.local/state/labyrinth";
+pub(crate) const STATE: &str = "~/.local/state/labyrinth";
 /// What pkexec says when no program of the session can ask for a password and it may not ask in a terminal itself, which a unit does not
 /// have (its exit code is the one of a refused password).
 const NO_AGENT: &str = "No authentication agent found";
@@ -73,14 +73,14 @@ fn failed_marker() -> Option<String> {
 
 /// Yggdrasil shows one line of BODY, about 65 characters: what somebody has to know or do comes first. All of it is in the journal.
 /// Whether the desktop took it.
-fn notify(title: &str, body: &str) -> R<bool> {
+pub(crate) fn notify(title: &str, body: &str) -> R<bool> {
     println!("{title}: {body}");
     // no -A: notify-send would wait for an answer
     Ok(py::call(&["notify-send", "-a", "Labyrinth", "-i", "system-software-install", title, body])? == 0)
 }
 
 /// True once NetworkManager says the internet is reachable (it may still be connecting just after login).
-fn online(wait: f64) -> R<bool> {
+pub(crate) fn online(wait: f64) -> R<bool> {
     let end = py::now() + wait;
     loop {
         let r = py::run(&["nmcli", "-t", "networking", "connectivity", "check"])?;
@@ -330,7 +330,7 @@ struct Finds<'a> {
 
 /// Whether nothing speaks against another update: it would not repair one that was cut short (update_end.rs), and the snapshot from
 /// before it would be one of the damaged system.
-fn whole() -> bool {
+pub(crate) fn whole() -> bool {
     update_end::may_restart(update_end::PROBLEM)
 }
 
@@ -414,16 +414,16 @@ fn install_command(ids: &[String], sudo: Option<&str>, broker: bool) -> (String,
     }
 }
 
-/// Whether the service is at work, or its start waits for another one (a job). No answer is no end: systemctl is missing for a moment
-/// while the update replaces it.
-fn at_work() -> bool {
-    let said = py::run(&["systemctl", "show", "-p", "ActiveState", "-p", "Job", UNIT]).map(|r| r.stdout).unwrap_or_default();
+/// Whether the service UNIT is at work, or its start waits for another one (a job). No answer is no end: systemctl is missing for
+/// a moment while the update replaces it.
+pub(crate) fn at_work(unit: &str) -> bool {
+    let said = py::run(&["systemctl", "show", "-p", "ActiveState", "-p", "Job", unit]).map(|r| r.stdout).unwrap_or_default();
     let says = |line: &str| said.lines().any(|l| l == line);
     !(says("ActiveState=inactive") || says("ActiveState=failed")) || said.lines().any(|l| l.starts_with("Job=") && l != "Job=")
 }
 
 /// Said at the end: what the update left unfinished (update_end.rs), and that it replaced the running kernel (kernel_modules.rs).
-fn restart_wanted() -> R<()> {
+pub(crate) fn restart_wanted() -> R<()> {
     // (a test has a sign of its own: this computer may be waiting for its restart)
     let sign = py::env_get("LABYRINTH_FIRST_COMPONENTS_REPLACED", kernel_modules::REPLACED);
     for (title, body) in about_a_restart(update_end::PROBLEM, sh::exists(&sign)) {
@@ -531,11 +531,11 @@ fn let_go(path: &str, missing: &[String], open: &[String], m: &Manifest, log: &s
     Ok(0)
 }
 
-/// Has the password asked and the service started: the exit code, or None when no program of the session can ask for one. It may
-/// only come up later than this one, so that is waited for a little.
-fn ask() -> R<Option<i32>> {
+/// Has the password asked and the service started, by `PROGRAM start` as root: the exit code, or None when no program of the
+/// session can ask for one. It may only come up later than this one, so that is waited for a little.
+pub(crate) fn ask(program: &str) -> R<Option<i32>> {
     for again in [true, true, true, false] {
-        let r = py::run(&["pkexec", "--disable-internal-agent", ME, "start"])?;
+        let r = py::run(&["pkexec", "--disable-internal-agent", program, "start"])?;
         eprint!("{}", r.stderr);
         if r.code == 0 || !r.stderr.contains(NO_AGENT) {
             return Ok(Some(r.code));
@@ -566,7 +566,7 @@ fn nobody_can_ask(missing: &[String], open: &[String], m: &Manifest) -> R<i32> {
 }
 
 /// The time a new desktop takes until everything is there, and more than it shows a notification.
-fn settle() {
+pub(crate) fn settle() {
     std::thread::sleep(Duration::from_secs(py::env_get("LABYRINTH_FIRST_COMPONENTS_SETTLE", "15").parse().unwrap_or(15)));
 }
 
@@ -611,7 +611,7 @@ fn session() -> R<i32> {
         }
     };
     // the service may be at work since before a sign-out: then only the wait for it is left
-    if !at_work() {
+    if !at_work(UNIT) {
         let (missing, open) = unfinished(&list, &ids, &m)?;
         if missing.is_empty() && open.is_empty() {
             clear(&list);
@@ -649,7 +649,7 @@ fn session() -> R<i32> {
                  while; the top bar shows how far it is."
             ),
         )?;
-        match ask()? {
+        match ask(ME)? {
             // what comes now is counted when it fails, not when the session or the computer ends meanwhile
             Some(0) => {
                 count(before);
@@ -668,7 +668,7 @@ fn session() -> R<i32> {
             _ => return failed(&list, &m, Some(&journal)),
         }
     }
-    while at_work() {
+    while at_work(UNIT) {
         std::thread::sleep(Duration::from_secs(2));
     }
     // a restart ends the service before the last programs of the session, and that is no failure
@@ -723,7 +723,7 @@ fn session() -> R<i32> {
 
 /// A program run for USER by the service. It has no terminal: AGORA_SUDO, which nothing is run through as root, keeps
 /// labyrinth-apps from having pacman ask questions, and SUDO_USER is who a component's groups are for.
-fn run_for(argv: &[String], user: &str) -> R<i32> {
+pub(crate) fn run_for(argv: &[String], user: &str) -> R<i32> {
     // the hold of the pacman before this one takes its file away as it ends
     std::thread::sleep(Duration::from_secs(2));
     package_hold::show(package_hold::STATE, &package_hold::downloading());

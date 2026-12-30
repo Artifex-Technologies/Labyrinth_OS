@@ -33,6 +33,9 @@ What it checks:
 - **pins** (weekly and by hand only): `labyrinth-publish-repo pins`, which fails when a recipe built from a pinned upstream
   release is behind that project's newest release ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
 
+`.github/workflows/daily-check.yml` (every day, and by hand) takes an ordinary install in a VM through the day's updates and looks at it: login screen,
+desktop, a window, network, sound, services, and the version from before the updates ([daily-check](../packages/daily-check/README.md)).
+
 ## Known warnings (not vulnerabilities)
 
 `cargo audit` reports some crates as "unmaintained", pulled in by the GUI and D-Bus libraries (among them `paste` through egui
@@ -66,6 +69,10 @@ These need root, a built ISO, a VM or real hardware:
   longer has the checksum the build wrote. Then `scripts/release-check.sh` again, which fails while an ISO of this version in
   `out/` is not signed: a test image is never signed, it goes out of the folder first. The image, its `.sha256` and its `.sig`
   go online together, and the README's checksum and file name are the new image's.
+- **Updating from the released image**, before each release and after a change of what starts the system: the daily check builds its own
+  image and never tries that jump. `labyrinth-daily-check run --image RELEASED.iso` with empty `--base` and `--kept` folders installs it
+  and takes all updates at once ([daily-check](../packages/daily-check/README.md)); the answer must be `passed`. For an install that
+  starts with GRUB, an image from before systemd-boot.
 - **Booting it in a VM** (`scripts/vm`), **installing** (`yggdrasil-installer` with `yggdrasil-install-system`), and after the
   reboot `labyrinth-selfcheck` and the checks in [FIRST_BOOT.md](FIRST_BOOT.md#6-what-to-check), among them AppArmor on
   (`aa-enabled`) with no profile in enforce mode (`labyrinth-selfcheck`) after each entry of the stick's menu and on the

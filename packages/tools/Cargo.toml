@@ -100,6 +100,10 @@ name = "labyrinth-hardware-setup"
 path = "src/bin/labyrinth-hardware-setup.rs"
 
 [[bin]]
+name = "labyrinth-stable-driver"
+path = "src/bin/labyrinth-stable-driver.rs"
+
+[[bin]]
 name = "labyrinth-security-setting"
 path = "src/bin/labyrinth-security-setting.rs"
 

@@ -1,0 +1,18 @@
+# Labyrinth: asks once whether the stable 32-bit graphics driver shall take the place of the development version that came with
+# Steam (packages/tools/src/stable_driver.rs). Started at sign-in and whenever the computer comes online, as
+# labyrinth-first-components.service is, and only where that package is installed (the conditions: else not even started).
+[Unit]
+Description=Ask about the stable graphics driver
+ConditionPathExistsGlob=/var/lib/pacman/local/lib32-mesa-git-*
+ConditionPathExists=!%S/labyrinth/stable-driver-told
+# not in an older version from the boot menu: its changes go with the next start, and /home, where the answer is kept, is the real one
+ConditionKernelCommandLine=!systemd.volatile=overlay
+After=graphical-session.target
+# a sign-out ends the question with the desktop
+PartOf=graphical-session.target
+# and only there, not for a text console or an SSH session that comes online
+Requisite=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/labyrinth-stable-driver
