@@ -107,7 +107,9 @@ mod tests {
     }
 
     #[test]
-    fn the_password_can_be_typed() {
-        assert!(crate::disk::PASSWORD.chars().all(|c| keys_of(c).is_ok()));
+    fn the_passwords_can_be_typed() {
+        for p in [crate::disk::PASSWORD, crate::disk::WRONG_PASSWORD] {
+            assert!(p.chars().all(|c| keys_of(c).is_ok()));
+        }
     }
 }

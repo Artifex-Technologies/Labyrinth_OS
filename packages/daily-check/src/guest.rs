@@ -46,6 +46,8 @@ pub trait Guest {
     fn type_text(&mut self, text: &str) -> Result<(), Trouble>;
     /// Whether the screen shows something, looked at for up to `limit`; the last picture is kept under this name.
     fn screen(&mut self, name: &str, limit: Duration) -> Result<bool, Trouble>;
+    /// The same, and it has to be the picture `other` once more, or (`same` is false) another one.
+    fn screen_beside(&mut self, name: &str, other: &str, same: bool, limit: Duration) -> Result<bool, Trouble>;
     /// Whether the computer it runs on reaches the internet itself.
     fn online(&mut self) -> bool;
     /// Whether the sound card got the test tone since the last start.

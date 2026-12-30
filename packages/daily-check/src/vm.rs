@@ -1,15 +1,16 @@
 //! The VM itself: QEMU with KVM and OVMF, no window, a disk, a network card and a sound card whose output goes into a file. It gets
 //! nothing of the computer's: an environment with PATH alone, no shared folder, no file but its disks, the image and the plan.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::day::NETWORK;
 use crate::disk::{PLAN, SHELL_UNIT};
 use crate::guest::{Disk, Guest, Trouble};
+use crate::look::NETWORK;
 use crate::qmp::Qmp;
 use crate::shell::{ask, encode, Said};
 use crate::{screen, sound, R};
@@ -37,6 +38,8 @@ pub struct Vm {
     firmware: (PathBuf, PathBuf),
     running: Option<Child>,
     starts: u32,
+    /// The last picture of each name since the last start.
+    shown: HashMap<String, screen::Picture>,
 }
 
 /// What the guest wrote on its console in this start of the VM.
@@ -86,7 +89,14 @@ impl Vm {
         for old in consoles.chain(shots) {
             fs::remove_file(&old).map_err(|e| computer(format!("{}: {e}", old.display())))?;
         }
-        Ok(Vm { work: work.into(), pictures: pictures.into(), firmware: (code.into(), vars.into()), running: None, starts: 0 })
+        Ok(Vm {
+            work: work.into(),
+            pictures: pictures.into(),
+            firmware: (code.into(), vars.into()),
+            running: None,
+            starts: 0,
+            shown: HashMap::new(),
+        })
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -141,6 +151,7 @@ impl Vm {
 
     fn launch(&mut self, disk: &Disk, iso: Option<&Path>) -> Result<(), Trouble> {
         self.end();
+        self.shown.clear();
         self.starts += 1;
         for f in ["qmp", "shell", "sound.wav"] {
             let _ = fs::remove_file(self.at(f));
@@ -195,6 +206,28 @@ impl Vm {
         let read = fs::read(&ppm).ok().and_then(|b| screen::read(&b).ok());
         let _ = fs::remove_file(ppm);
         read
+    }
+
+    /// Looks until the picture is as it should be, for up to `limit`.
+    fn shows(
+        &mut self,
+        name: &str,
+        limit: Duration,
+        right: impl Fn(&HashMap<String, screen::Picture>, &screen::Picture) -> bool,
+    ) -> Result<bool, Trouble> {
+        let end = Instant::now() + limit;
+        loop {
+            self.runs()?;
+            let picture = self.picture(name);
+            let is = picture.as_ref().is_some_and(|p| right(&self.shown, p));
+            if is || Instant::now() > end {
+                // (none at all is not a dark screen)
+                let picture = picture.ok_or_else(|| computer("QEMU gives no picture of the screen"))?;
+                self.shown.insert(name.into(), picture);
+                return Ok(is);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     fn end(&mut self) {
@@ -353,17 +386,11 @@ impl Guest for Vm {
     }
 
     fn screen(&mut self, name: &str, limit: Duration) -> Result<bool, Trouble> {
-        let end = Instant::now() + limit;
-        loop {
-            self.runs()?;
-            let picture = self.picture(name);
-            let shows = picture.as_ref().is_some_and(|p| p.shows_something());
-            if shows || Instant::now() > end {
-                // (none at all is not a dark screen)
-                return picture.map(|_| shows).ok_or_else(|| computer("QEMU gives no picture of the screen"));
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        self.shows(name, limit, |_, p| p.shows_something())
+    }
+
+    fn screen_beside(&mut self, name: &str, other: &str, same: bool, limit: Duration) -> Result<bool, Trouble> {
+        self.shows(name, limit, |shown, p| p.shows_something() && shown.get(other).is_some_and(|o| p.differs(o) != same))
     }
 
     fn online(&mut self) -> bool {
@@ -407,7 +434,14 @@ mod tests {
         }
         let work = std::env::temp_dir().join(format!("daily-layer-{}", std::process::id()));
         fs::create_dir_all(&work).unwrap();
-        let mut vm = Vm { work: work.clone(), pictures: work.clone(), firmware: ("/x".into(), "/x".into()), running: None, starts: 0 };
+        let mut vm = Vm {
+            work: work.clone(),
+            pictures: work.clone(),
+            firmware: ("/x".into(), "/x".into()),
+            running: None,
+            starts: 0,
+            shown: HashMap::new(),
+        };
         let [base, old, day, first, kept] = ["base", "old", "day", "first", "kept"].map(|n| Disk::named(&work, n));
         let io = |d: &Disk, does: &[&str]| -> bool {
             let words = does.iter().flat_map(|c| ["-c", c]);
@@ -441,8 +475,14 @@ mod tests {
     #[test]
     fn the_vm_gets_nothing_of_the_computers() {
         let work = PathBuf::from("/w");
-        let vm =
-            Vm { work: work.clone(), pictures: work.clone(), firmware: ("/fw/code".into(), "/fw/vars".into()), running: None, starts: 1 };
+        let vm = Vm {
+            work: work.clone(),
+            pictures: work.clone(),
+            firmware: ("/fw/code".into(), "/fw/vars".into()),
+            running: None,
+            starts: 1,
+            shown: HashMap::new(),
+        };
         let disk = Disk::named(&work, "d");
         let all = |iso: Option<&Path>| -> Vec<String> { vm.arguments(&disk, iso).into_iter().map(|a| a.into_string().unwrap()).collect() };
         let words = all(Some(Path::new("/i/a,b.iso")));

@@ -3,7 +3,11 @@
 
 pub mod day;
 pub mod disk;
+#[cfg(test)]
+mod fake;
 pub mod guest;
+pub mod look;
+pub mod new;
 pub mod qmp;
 pub mod result;
 pub mod screen;

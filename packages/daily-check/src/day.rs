@@ -4,28 +4,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crate::disk::PASSWORD;
 use crate::guest::{Disk, Guest, Trouble};
+use crate::look::{itself, last_lines, look, minutes, must, step_or_computer, Health, Stop, STARTED};
 use crate::result::{differing, installed, Outcome, Report, Source, Step, Why};
-use crate::{shell, sound};
 
-const STARTED: &str = include_str!("guest/started.sh");
-const DESKTOP: &str = include_str!("guest/desktop.sh");
-const WINDOW: &str = include_str!("guest/window.sh");
-const HEALTH: &str = include_str!("guest/health.sh");
-pub const NETWORK: &str = include_str!("guest/network.sh");
 const DOWNLOAD: &str = include_str!("guest/download.sh");
-const PENDING: &str = include_str!("guest/pending.sh");
-const UPDATE: &str = include_str!("guest/update.sh");
+pub const PENDING: &str = include_str!("guest/pending.sh");
+pub const UPDATE: &str = include_str!("guest/update.sh");
 const OLDER: &str = include_str!("guest/older.sh");
 const TIDY: &str = include_str!("guest/tidy.sh");
-pub const SCRIPTS: [&str; 10] = [STARTED, DESKTOP, WINDOW, HEALTH, NETWORK, DOWNLOAD, PENDING, UPDATE, OLDER, TIDY];
-
-const fn minutes(n: u64) -> Duration {
-    Duration::from_secs(n * 60)
-}
+pub const SCRIPTS: [&str; 5] = [DOWNLOAD, PENDING, UPDATE, OLDER, TIDY];
 
 /// The files of a check.
 pub struct Files {
@@ -95,22 +84,6 @@ pub struct Day<'a, G: Guest> {
     /// Install from the image although there is a base.
     pub anew: bool,
     pub say: &'a mut dyn FnMut(&str),
-}
-
-/// What a look at the running desktop found: the services that failed and the self check's faults.
-type Health = BTreeSet<String>;
-
-/// Why a look or a try ended early.
-#[derive(Clone, Debug, PartialEq)]
-enum Stop {
-    At(Step, String),
-    Trouble(Trouble),
-}
-
-impl From<Trouble> for Stop {
-    fn from(t: Trouble) -> Stop {
-        Stop::Trouble(t)
-    }
 }
 
 struct Ready {
@@ -228,7 +201,7 @@ impl<G: Guest> Day<'_, G> {
     fn before(&mut self, from: &Disk, disk: &Disk, n: u32) -> Result<Health, Stop> {
         self.guest.fork(from, disk)?;
         self.guest.start(disk)?;
-        self.look(&format!("before-{n}"), None)
+        look(self.guest, &format!("before-{n}"), None)
     }
 
     fn attempt(&mut self, ready: &Ready, n: u32, base: &str, packages: &mut BTreeMap<String, String>) -> Result<(), Stop> {
@@ -249,7 +222,7 @@ impl<G: Guest> Day<'_, G> {
         *packages = installed(&said.text).map_err(|e| Stop::At(Step::Update, e))?;
         (self.say)(&format!("try {n}: the restart"));
         self.guest.restart().map_err(at(Step::Restart))?;
-        self.look(&format!("try-{n}"), Some(&ready.health))?;
+        look(self.guest, &format!("try-{n}"), Some(&ready.health))?;
         if n == 1 && self.extra.is_none() {
             self.guest.ask(TIDY, minutes(5)).map_err(at(Step::Restart))?;
         }
@@ -276,39 +249,6 @@ impl<G: Guest> Day<'_, G> {
         replace(kept, base, |next| self.guest.layer(disk, below, next))
     }
 
-    /// The desktop as somebody would find it. `before`: what was already wrong before the updates (None: tell it).
-    fn look(&mut self, name: &str, before: Option<&Health>) -> Result<Health, Stop> {
-        let at = |step: Step| move |t: Trouble| step_or_computer(step, t);
-        self.itself()?;
-        if !self.guest.screen(&format!("{name}-login"), minutes(1)).map_err(at(Step::LoginScreen))? {
-            return Err(Stop::At(Step::LoginScreen, "the screen shows nothing".into()));
-        }
-        self.guest.type_text(&format!("{PASSWORD}\n")).map_err(at(Step::Desktop))?;
-        self.must(Step::Desktop, DESKTOP, 4)?;
-        if !self.guest.screen(&format!("{name}-desktop"), minutes(1)).map_err(at(Step::Desktop))? {
-            return Err(Stop::At(Step::Desktop, "the screen shows nothing".into()));
-        }
-        self.must(Step::Window, WINDOW, 2)?;
-        if let Err(stop) = self.must(Step::Network, NETWORK, 2) {
-            let ours = matches!(stop, Stop::At(..)) && !self.guest.online();
-            return Err(if ours { Stop::Trouble(Trouble::Computer("this computer is not online itself".into())) } else { stop });
-        }
-        let tone = format!("TONE={}\n{}", shell::encode(&sound::tone()), include_str!("guest/sound.sh"));
-        self.must(Step::Sound, &tone, 2)?;
-        if !self.guest.heard_the_tone() {
-            return Err(Stop::At(Step::Sound, "the sound card did not get the tone".into()));
-        }
-        let health: Health = self.guest.ask(HEALTH, minutes(3)).map_err(at(Step::Services))?.text.lines().map(str::to_string).collect();
-        if let Some(before) = before {
-            let more: Vec<&str> = health.difference(before).map(String::as_str).collect();
-            if !more.is_empty() {
-                let step = if more.iter().any(|l| l.starts_with("service ")) { Step::Services } else { Step::SelfCheck };
-                return Err(Stop::At(step, more.join(", ")));
-            }
-        }
-        Ok(health)
-    }
-
     /// On a copy, so that the disk that is kept never hears of it: the older version is picked for one start.
     fn older(&mut self, disk: &Disk, n: u32) -> Result<(), Stop> {
         let at = |step: Step| move |t: Trouble| step_or_computer(step, t);
@@ -316,10 +256,10 @@ impl<G: Guest> Day<'_, G> {
         self.guest.fork(disk, &copy)?;
         // (this is also the second start of the updated system)
         self.guest.start(&copy).map_err(at(Step::Restart))?;
-        self.itself()?;
-        self.must(Step::OlderVersion, OLDER, 1)?;
+        itself(self.guest)?;
+        must(self.guest, Step::OlderVersion, OLDER, 1)?;
         self.guest.restart().map_err(at(Step::OlderVersion))?;
-        let said = self.must(Step::OlderVersion, STARTED, 4)?;
+        let said = must(self.guest, Step::OlderVersion, STARTED, 4)?;
         if !said.contains("an older version runs") {
             return Err(Stop::At(Step::OlderVersion, "the system itself started instead".into()));
         }
@@ -328,37 +268,6 @@ impl<G: Guest> Day<'_, G> {
         }
         self.guest.stop().map_err(at(Step::OlderVersion))
     }
-
-    /// The login screen is there, and it is the system's own, on its usual kernel: when that does not start, the boot menu can go on with
-    /// an older version or the other kernel, and all looks well.
-    fn itself(&mut self) -> Result<(), Stop> {
-        let said = self.must(Step::LoginScreen, STARTED, 4)?;
-        if said.contains("the system itself runs") && said.contains("on its usual kernel") {
-            return Ok(());
-        }
-        Err(Stop::At(Step::Restart, format!("something else started: {}", last_lines(&said))))
-    }
-
-    fn must(&mut self, step: Step, script: &str, limit: u64) -> Result<String, Stop> {
-        let said = self.guest.ask(script, minutes(limit)).map_err(|t| step_or_computer(step, t))?;
-        if said.code == 0 {
-            Ok(said.text)
-        } else {
-            Err(Stop::At(step, last_lines(&said.text)))
-        }
-    }
-}
-
-fn step_or_computer(step: Step, t: Trouble) -> Stop {
-    match t {
-        Trouble::Guest(said) => Stop::At(step, said),
-        t => Stop::Trouble(t),
-    }
-}
-
-fn last_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(15)..].join("\n")
 }
 
 /// The disks a check makes on its way are gone after it; the pictures and the console's files stay.

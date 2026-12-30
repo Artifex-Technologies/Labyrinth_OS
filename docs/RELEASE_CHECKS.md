@@ -34,7 +34,18 @@ What it checks:
   release is behind that project's newest release ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
 
 `.github/workflows/daily-check.yml` (every day, and by hand) takes an ordinary install in a VM through the day's updates and looks at it: login screen,
-desktop, a window, network, sound, services, and the version from before the updates ([daily-check](../packages/daily-check/README.md)).
+desktop, a window, the lock screen, network, sound, services, and the version from before the updates ([daily-check](../packages/daily-check/README.md)).
+
+`.github/workflows/new-install.yml` (every pull request that changes `packages/`, `profile/` or `scripts/`, and by hand) builds an image with the pull request's
+own code, installs it unattended in a VM and goes through the same looks, without updates, then starts the system a second time. On a
+new system every failed service and every fault of `labyrinth-selfcheck` counts. A look that fails gets one more try from the same
+install: failing twice is red, and so is an image that does not build or install, and a run that found nothing out. A pass at the second
+try is green with a warning. The run keeps the pictures of the screen and the console's text for a week.
+
+- The packages made from this repository alone (`labyrinth-tools`, `labyrinth-system-files`, `labyrinth-distress`,
+  `labyrinth-keyring`) are the pull request's. The desktop, Heimdall, Limbo, Sarina and the other packages are the published ones; a
+  warning names each of them whose recipe the pull request changes.
+- The same on a computer with KVM, QEMU and OVMF, with any image: `labyrinth-daily-check new --work DIR --image FILE.iso`.
 
 ## Known warnings (not vulnerabilities)
 
