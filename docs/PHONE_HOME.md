@@ -30,7 +30,7 @@ Three ways:
 | avahi | the local network only (multicast DNS) | Finds printers and other devices on the network. It also tells that network the computer's name and addresses, at the start and when either changes. |
 | Heimdall's `heimdall-lan-scan` (component `heimdall`) | the devices on the local network | Every 5 minutes, only on a network marked as home: which devices are there. |
 | `archlinux-keyring-wkd-sync` (Arch's) | `archlinux.org` | Once a week: renewed keys of the people who sign Arch's packages. |
-| `yggdrasil-weather` (component `weather`) | Open-Meteo, NOAA's aviationweather.gov (measured temperatures from nearby airports); beaconDB | The weather in the bar and Fylgja, recorded hourly, and every 10 minutes the rain warning, for the place chosen. beaconDB only when the place is found automatically: it gets nothing but the request itself and places the IP address it comes from (no Wi-Fi networks, no hardware IDs); nothing is asked while a VPN is on. |
+| `yggdrasil-weather` (component `weather`) | Open-Meteo, NOAA's aviationweather.gov (measured temperatures from nearby airports); beaconDB; NOAA's Space Weather Prediction Center | The weather in the bar and Fylgja, recorded hourly, and every 10 minutes the rain warning, for the place chosen. beaconDB only when the place is found automatically: it gets nothing but the request itself and places the IP address it comes from (no Wi-Fi networks, no hardware IDs); nothing is asked while a VPN is on. The Space Weather Prediction Center only while the Kp index is switched on (off by default): one file that is the same for everybody, no place is sent. |
 | Settings > Date & Time, "Set time zone automatically" | beaconDB, the same way | Off by default; when on, every 3 hours. |
 | Fylgja's speed test | Cloudflare (`speed.cloudflare.com`) | Only when "Run speed test" is pressed. |
 | Settings > General > Software Update > Firmware (component `firmware-updates`) | the Linux Vendor Firmware Service (LVFS) | Only when Refresh or Update is pressed there. |
@@ -78,7 +78,8 @@ and Safe Browsing (a security feature; left on).
 - The week's record has TCP connections only, each program's first one to a place. QUIC (HTTP/3 over UDP, which browsers use a lot)
   is not in it, so Vivaldi's and Google's share above is low.
 - The recordings are of a VM: no Wi-Fi, no Bluetooth, no graphics card of a maker's, and twenty minutes each.
-- The first connection to a network tells its router the computer's name (in the DHCP request), also with Heimdall, which holds the
-  name back from the second connection on.
+- Without Heimdall, each connection tells the network's router the computer's name (in the DHCP request). Heimdall holds the name back,
+  since its version of 2026-12-30 from the first connection on (read when NetworkManager starts the next time). A network trusted with
+  `--real-address` gets it.
 - DNS is not encrypted: names are looked up in plain text through the network's resolver. There is no tracker blocking;
   Heimdall's DNS block list covers malware, phishing and scam domains.
