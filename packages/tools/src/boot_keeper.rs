@@ -992,7 +992,7 @@ pub fn checks(fstab: &str) -> Vec<String> {
 }
 
 /// PATH as systemd has it in the name of a unit (`systemd-escape --path`).
-fn escaped(path: &str) -> String {
+pub fn escaped(path: &str) -> String {
     let path = path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
     let letter = |(n, b): (usize, u8)| match b {
         b'/' => "-".to_string(),

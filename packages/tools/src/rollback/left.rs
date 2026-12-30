@@ -182,6 +182,7 @@ pub fn move_all(st: &mut St) -> Res<()> {
     if let Err(e) = st.ops.flush(&top) {
         wrong.push(format!("the change could not be written to {}: {e}", st.device));
     }
+    swap_follows(st, false);
     if !wrong.is_empty() {
         let why = wrong.join("; ");
         st.ops.note(&format!("finish: {why}"));
@@ -200,7 +201,7 @@ pub fn move_all(st: &mut St) -> Res<()> {
 
 /// The swap files in the swap subvolume that the fstab of the system at ROOT names, by their paths in that system. (None where it mounts
 /// something else there: the file is in that.)
-fn swap_files(root: &str) -> Vec<String> {
+pub fn swap_files(root: &str) -> Vec<String> {
     let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
     if boot::fstab_fields(&fstab).any(|f| f.get(1).is_some_and(|point| *point == format!("/{SWAP}"))) {
         return vec![];

@@ -231,6 +231,12 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    [command that moves it](#the-swap-file-or-the-snapshots-in-another-system). Until it is moved, the system starts without it
    and cannot hibernate. Deleting the kept system before that would delete the swap file too.
 
+   The swap file is on while it moves, and the running system has no path to it any more. So that the shutdown can still end
+   cleanly, the rollback switches it off as its last step; the swap in memory (zram) stays on. Until the restart the computer
+   cannot hibernate. An `undo` before the restart switches it on again. When it holds more than the free memory has room for, or
+   reading it back takes longer than a minute, it stays on: `/var/log/labyrinth-rollback.log` says so, and the shutdown then says
+   that it cannot switch off a swap. The systems are not harmed by that.
+
    The copy of the snapshot is made as `@labyrinth-rollback-next` first and made ready under that name: pacman's lock out of
    it, and on GRUB the current GRUB modules into it when GRUB was reinstalled after the snapshot. When one of these steps
    fails, or Ctrl+C stops the run, nothing has changed. Only then does the copy get the name `@broken-DATE` and, right after,
