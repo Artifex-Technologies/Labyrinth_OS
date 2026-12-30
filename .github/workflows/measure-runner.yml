@@ -1,0 +1,127 @@
+# LAB-242, step 1: what a GitHub runner has for the daily update check (a VM with an ordinary install): the disk that is really
+# free, KVM and the processor, how fast it downloads, how fast a system starts in a VM there, and how fast the cache takes and
+# gives back a file the size of a VM's disk. Started by hand only. It leaves one thing behind: that file, 6.5 GB, stays in the
+# repository's cache (measure-RUN-ATTEMPT) until nobody has read it for 7 days or it is deleted there. The only secret it uses is
+# the job's own token, which may only read. The numbers are in the run's summary. It goes when the check itself is there.
+name: measure the runner
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: The machine
+        run: |
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          . /etc/os-release
+          say "- system: $PRETTY_NAME, kernel $(uname -r)"
+          say "- processor: $(nproc) x $(lscpu | sed -n 's/^Model name: *//p' | head -n 1)"
+          missing=
+          for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do grep -qw "$f" /proc/cpuinfo || missing="$missing $f"; done
+          say "- x86-64-v3, which CachyOS's packages need: $([ -z "$missing" ] && echo all there || echo "missing:$missing")"
+          say "- memory: $(free -h | awk '/^Mem/ { print $2 " (free " $7 ")" }')"
+          say "- /dev/kvm: $(ls -l /dev/kvm 2>&1)"
+          say '```'
+          df -hT -x tmpfs -x devtmpfs -x efivarfs -x squashfs | tee -a "$GITHUB_STEP_SUMMARY"
+          say '```'
+      - name: The disk after GitHub's big tools are gone
+        run: |
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          before=$(df --output=avail -B1M / | tail -n 1)
+          t=$SECONDS
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          after=$(df --output=avail -B1M / | tail -n 1)
+          say "- free on /: $before MB, and $after MB without Android, .NET, Haskell, CodeQL and Swift ($((SECONDS - t)) s to remove)"
+          for d in / /mnt; do
+            [ -d "$d" ] || continue
+            say "- writing 4 GB to $d: $(sudo dd if=/dev/zero of="$d/measure" bs=4M count=1000 oflag=direct conv=fsync 2>&1 | tail -n 1)"
+            sudo rm -f "$d/measure"
+          done
+      - name: Downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          get() { # NAME URL [FILE]
+            local out
+            out=$(curl -fsSL --max-time 600 -o "${3:-/dev/null}" -w '%{size_download} %{time_total} %{speed_download}' "$2") || { say "- $1: the download failed"; return 0; }
+            say "- $1: $(awk '{ printf "%.0f MB in %.1f s, %.0f MB/s", $1 / 1e6, $2, $3 / 1e6 }' <<<"$out")"
+          }
+          image=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2
+          get "Arch's mirror (its cloud image)" "$image" arch.qcow2
+          curl -fsSL "$image.SHA256" -o arch.sha256
+          [ "$(cut -d' ' -f1 arch.sha256)" = "$(sha256sum arch.qcow2 | cut -d' ' -f1)" ] || { echo "the image is not whole" >&2; exit 1; }
+          cachy=https://cdn77.cachyos.org/repo/x86_64_v3/cachyos-v3
+          curl -fsSL "$cachy/cachyos-v3.db" -o cachy.db
+          kernel=$(tar -xOf cachy.db --wildcards 'linux-cachyos-[0-9]*/desc' | grep -m 1 -A1 '^%FILENAME%$' | tail -n 1)
+          get "CachyOS's mirror (its kernel)" "$cachy/$kernel"
+          api=https://api.github.com/repos/Artifex-Technologies/Labyrinth_OS/releases/tags/packages
+          # (with the job's own read-only token: without one, GitHub counts the requests of all who share the runner's address)
+          big=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$api" | jq -r '.assets | max_by(.size).browser_download_url')
+          get "a GitHub release (the largest package of ours)" "$big"
+      - name: A system in a VM
+        run: |
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf >/dev/null
+          say "- $(qemu-system-x86_64 --version | head -n 1); firmware: $(ls /usr/share/OVMF | tr '\n' ' ')"
+          # (the runner's account may not use /dev/kvm until a rule says so)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          sudo udevadm settle
+          if [ ! -w /dev/kvm ]; then
+            say "- **no KVM on this runner: no VM**"
+            exit 0
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+          # the same way three times: the time to the text login, with a graphics card the desktop could draw on
+          for run in 1 2 3; do
+            rm -f serial.log
+            start=$(date +%s.%N)
+            qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 8G -machine q35 -display none -device virtio-vga \
+              -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=vars.fd \
+              -drive file=arch.qcow2,if=virtio,format=qcow2,snapshot=on -nic user,model=virtio-net-pci \
+              -serial file:serial.log -pidfile qemu.pid -daemonize
+            end=none
+            for _ in $(seq 1200); do
+              if grep -aq 'login:' serial.log; then end=$(date +%s.%N); break; fi
+              sleep 0.25
+            done
+            if [ "$end" = none ]; then
+              say "- start $run: no login after 5 minutes; the console's last lines:"
+              say '```'; tail -n 15 serial.log | tr -cd '[:print:]\n' | tee -a "$GITHUB_STEP_SUMMARY"; say '```'
+            else
+              say "- start $run: $(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }') s from power-on to the login"
+            fi
+            kill "$(cat qemu.pid)" || true
+            for _ in $(seq 40); do [ -e qemu.pid ] || break; sleep 0.25; done
+          done
+      - name: A file the size of a VM's disk
+        run: |
+          rm -f arch.qcow2
+          mkdir kept
+          openssl enc -aes-256-ctr -pass pass:measure -nosalt -pbkdf2 </dev/zero 2>/dev/null | head -c 6500000000 >kept/disk
+          sha256sum kept/disk >disk.sha256
+          echo "SAVE_AT=$(date +%s)" >>"$GITHUB_ENV"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: kept
+          key: measure-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: The cache took it
+        run: |
+          echo "- the cache took 6.5 GB in $(($(date +%s) - SAVE_AT)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf kept
+          echo "LOAD_AT=$(date +%s)" >>"$GITHUB_ENV"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: kept
+          key: measure-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: The cache gave it back
+        run: |
+          echo "- the cache gave it back in $(($(date +%s) - LOAD_AT)) s: $(sha256sum --quiet -c disk.sha256 && echo whole)" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h / | tee -a "$GITHUB_STEP_SUMMARY"

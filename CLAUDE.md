@@ -7,7 +7,7 @@ follows: what this is, build and test, rules, contracts, open work, know-how.
 
 Labyrinth OS is a CachyOS-based daily and gaming distribution with Yggdrasil as its desktop. This repository holds the
 archiso profile (`profile/`), Labyrinth's own Rust programs (`packages/tools` is `labyrinth-tools`, plus `distress`,
-`distress-pam` and `publish-repo`), the recipes of the signed `[labyrinth]` package repository (`packages/pkgbuilds/`), the
+`distress-pam`, `publish-repo` and `daily-check`), the recipes of the signed `[labyrinth]` package repository (`packages/pkgbuilds/`), the
 build and release scripts (`scripts/`) and the tests (`tests/`). What the OS is: [README.md](README.md); the design:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The desktop's code is in the Yggdrasil repository, checked out next to
 this one (`../Yggdrasil`, or `YGGDRASIL_DIR`).
@@ -18,7 +18,7 @@ Every cargo run under the memory cap, one crate at a time:
 
 ```bash
 CAP="systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0"
-cd packages/tools && $CAP env CARGO_BUILD_JOBS=4 nice -n 19 cargo test        # likewise distress, distress-pam, publish-repo
+cd packages/tools && $CAP env CARGO_BUILD_JOBS=4 nice -n 19 cargo test        # likewise distress, distress-pam, publish-repo, daily-check
 cargo fmt --check && $CAP env CARGO_BUILD_JOBS=4 nice -n 19 cargo clippy --all-targets -- -D warnings
 scripts/release-check.sh quick      # no root: package list, scripts parse, shellcheck, units, profiledef, PKGBUILDs, Python and shell tests
 scripts/release-check.sh            # also every crate's cargo test and cargo audit (about 8 minutes)
