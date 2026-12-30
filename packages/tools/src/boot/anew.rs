@@ -260,6 +260,16 @@ fn look(w: &dyn World, boot: &str, fat: &Fat) -> Result<Tree, String> {
             t.unread.push(if dir.is_empty() { "/".into() } else { inside });
             continue;
         };
+        // What stood on the disk before the folder is taken for names, with lengths that cannot be. A few such files are left out; when what
+        // stays is still more than there can be, nothing in the folder is what it says.
+        let (entries, wrong): (Vec<Entry>, Vec<Entry>) =
+            entries.into_iter().partition(|e| e.folder || fat.clusters_of(e.len) <= fat.clusters);
+        let named: u64 = entries.iter().filter(|e| !e.folder).map(|e| fat.clusters_of(e.len)).sum();
+        if named > fat.clusters && !dir.is_empty() {
+            t.unread.push(inside);
+            continue;
+        }
+        t.unread.extend(wrong.into_iter().map(|e| format!("{inside}{}", e.name)));
         let mut seen = BTreeSet::new();
         for e in entries {
             let name = format!("{inside}{}", e.name);
@@ -464,7 +474,16 @@ pub fn is_back(w: &dyn World, boot: &str, kept: &Kept) -> Result<bool, String> {
         Err(_) => Ok(false),
     };
     let efi = || w.list(boot).is_ok_and(|names| names.iter().any(|e| e.name.eq_ignore_ascii_case(EFI)));
-    Ok(look(&efi)? && w.sound(&now.device).is_ok() && look(&|| all_there(w, boot, kept))?)
+    if !look(&efi)? {
+        return Ok(false);
+    }
+    if let Err(why) = w.sound(&now.device) {
+        // (the files may all be back, and newer ones there: the person decides)
+        w.say(&format!("The file check of {} finds damage: {why}. So nobody can say whether all files are back there.", kept.dir));
+        w.say(&format!("If this computer has started since {}, the files on it may be newer than those of the copy.", kept.when));
+        return Ok(false);
+    }
+    look(&|| all_there(w, boot, kept))
 }
 
 fn all_there(w: &dyn World, boot: &str, kept: &Kept) -> bool {
@@ -584,10 +603,14 @@ impl World for Here {
     fn list(&self, dir: &str) -> io::Result<Vec<Entry>> {
         let entry = |e: io::Result<fs::DirEntry>| {
             let e = e?;
-            let m = e.metadata()?;
             // (a name that is no text gets a sign that no FAT takes, and counts as not read)
             let name = e.file_name().into_string().unwrap_or_else(|n| n.to_string_lossy().replace('\u{fffd}', "?"));
-            Ok(Entry { name, folder: m.is_dir(), len: m.len(), time: m.mtime() })
+            // The kernel gives an error for a folder without "." and "..", whose content never got to the disk. That is one damaged name
+            // among good ones: it gets a length that cannot be.
+            Ok(match e.metadata() {
+                Ok(m) => Entry { name, folder: m.is_dir(), len: m.len(), time: m.mtime() },
+                Err(_) => Entry { name, folder: false, len: u64::MAX, time: 0 },
+            })
         };
         fs::read_dir(dir)?.map(entry).collect()
     }

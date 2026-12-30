@@ -198,7 +198,7 @@ impl Keeper<'_> {
         if version.is_none() && self.not_so(id, base).is_none() {
             return Ok(());
         }
-        let sound = fat::sound(self.disk, &self.root, boot::BOOT)?;
+        let sound = self.sound()?;
         let all: Vec<&str> = kernels.iter().map(|(b, _)| b.as_str()).collect();
         placed::sweep(&sound, &self.root, id, &all, &[]).map_err(|e| format!("/boot cannot be written to: {e}"))?;
         self.put_in_place(&sound, id, base)
@@ -375,7 +375,7 @@ impl Keeper<'_> {
         if !boot::kernels(&self.root).iter().any(|(base, version)| self.stands(id, base, version)) {
             return Err("no other image there is as it should be".into());
         }
-        let sound = fat::sound(self.disk, &self.root, boot::BOOT)?;
+        let sound = self.sound()?;
         let images: Vec<String> = gone.iter().map(|path| self.p(path)).collect();
         sound.retire(&images).map_err(|e| format!("/boot cannot be written to: {e}"))?;
         let mut list = placed::read(&self.root);

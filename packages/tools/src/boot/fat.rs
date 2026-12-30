@@ -28,15 +28,16 @@ use std::hash::Hasher;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// What this module asks of the computer.
 pub trait Disk {
     /// The device of the file system that is mounted on the folder DIR, and whether it is FAT; None when the folder is on the same
     /// file system as ROOT, the system it belongs to.
     fn mounted(&self, root: &str, dir: &str) -> Option<(String, bool)>;
-    /// The exit code of the file check of DEVICE, which changes nothing, and what it said.
+    /// The exit code of the file check of DEVICE, which changes nothing, and what it said; `NO_END` when it was ended.
     fn check(&self, device: &str) -> (i32, String);
     /// The names in the folder DIR in the order in which FAT has them there, each with the place where its entries begin, in bytes.
     fn names(&self, dir: &str) -> io::Result<Vec<(String, u64)>>;
@@ -172,6 +173,9 @@ const PART: [&str; 6] = [
 
 /// What the file check of DEVICE, which ended with CODE, has SAID; Err: the first lines about what is wrong.
 pub fn judge(device: &str, code: i32, said: &str) -> Result<(), String> {
+    if code == NO_END {
+        return Err(NOT_ENDED.into());
+    }
     // "  Not automatically fixing this.", "  Not dropping it in auto-mode.": the check at a start does not repair it either, so nothing is
     // gained by waiting for that
     let stays = |f: &[&str]| f.iter().any(|l| l.starts_with("  Not "));
@@ -207,7 +211,8 @@ pub struct Sound<'a> {
 }
 
 /// Whether the file system mounted on DIR (/boot or /efi) of the system at ROOT may be written to; Err: why not. A fault counts when
-/// it is there three times, a second apart: while another program writes, the check finds some that are none.
+/// it is there three times, a second apart: while another program writes, the check finds some that are none. A check that did not come
+/// to its end is not made again: each one takes the whole `LIMIT`.
 pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>, String> {
     let folder = at(root, dir);
     let away = || match super::in_fstab(root, dir) {
@@ -228,6 +233,7 @@ pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>,
         let (code, said) = disk.check(&device);
         match judge(&device, code, &said) {
             Ok(()) => return Ok(sound),
+            Err(_) if code == NO_END => return Err(not_ended(dir)),
             Err(why) if code > 1 => wrong = format!("the file check of {dir} could not be made ({why})"),
             Err(why) => {
                 wrong = format!("the file check of {dir} finds a fault ({why}); `labyrinth-boot-keeper --help` says how that is repaired")
@@ -235,6 +241,14 @@ pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>,
         }
     }
     Err(wrong)
+}
+
+/// What is said when the file check of DIR was ended.
+pub fn not_ended(dir: &str) -> String {
+    format!(
+        "the file check of {dir}: {NOT_ENDED}. Start the computer from the Labyrinth USB stick: the boot loader's repair in its rescue can \
+         make the file system new"
+    )
 }
 
 /// Whether something has the block DEVICE to itself, as a file system that is mounted has it, also one that is mounted elsewhere or
@@ -245,9 +259,25 @@ pub fn in_use(device: &str) -> bool {
 }
 
 /// The file check of the FAT file system on DEVICE as a start makes it: it repairs what it can, and asks nothing. RUN runs it: its exit
-/// code. Once it has repaired something it can find more, and it ends with 0 when it found nothing: whether it came to that.
-pub fn repair(device: &str, run: &mut dyn FnMut(&[&str]) -> i32) -> bool {
-    (0..3).any(|_| run(&["fsck.fat", "-a", device]) == 0)
+/// code. Once it has repaired something it can find more. The exit code of the last one: 0 when it found nothing.
+///
+/// It is not ended after a time, since it may be writing then. Instead LOOK, the check that changes nothing (`check` with -n), goes
+/// before each run: the two take the same way through the file system, and what the one that repairs has to write, it writes at its very
+/// end. So where LOOK does not come to its end (it gives more than 1 then: `NO_END`, or that somebody has stopped it), that one is not
+/// started, and LOOK's code is given.
+pub fn repair(device: &str, look: &mut dyn FnMut() -> i32, run: &mut dyn FnMut(&[&str]) -> i32) -> i32 {
+    let mut code = 0;
+    for _ in 0..3 {
+        let looked = look();
+        if looked > 1 {
+            return looked;
+        }
+        code = run(&["fsck.fat", "-a", device]);
+        if code == 0 {
+            break;
+        }
+    }
+    code
 }
 
 /// The small file PATH of the system at ROOT with this content, and its folder when that is missing: on the partitions that
@@ -282,12 +312,59 @@ fn parent(path: &str) -> &str {
 /// The most files that `Sound::gap` makes.
 const MOST: usize = 2048;
 
-/// `Disk::check`; HOW is -n, or -nl to have each file named before the check looks at it.
+/// How long a file check may take. A sound file system takes less than a second, also one of 32 GiB in the smallest clusters, of which
+/// the check reads half a GiB; a /boot of the usual size takes a few milliseconds, and a slow stick a second or two. But where a folder's
+/// name is on the disk and its content is not, the check takes what stood there before for thousands of names, looks at each one again for
+/// each one that it renames, and is busy for hours.
+const LIMIT: Duration = Duration::from_secs(60);
+/// More than this no check says that comes to its end.
+const SAID: u64 = 16 << 20;
+/// The exit code of a check that was ended, as `timeout` has it. fsck.fat has none above 16.
+pub const NO_END: i32 = 124;
+/// What is said of it.
+pub const NOT_ENDED: &str = "it did not come to its end within a minute";
+
+/// `Disk::check`; HOW is -n, or -nl to have each file named before the check looks at it. It changes nothing, so it can be ended.
 pub fn check(device: &str, how: &str) -> (i32, String) {
-    match Command::new("fsck.fat").args([how, device]).env("LC_ALL", "C").output() {
-        Ok(o) => (o.status.code().unwrap_or(128), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()),
-        Err(e) => (127, format!("fsck.fat: {e}")),
+    within(LIMIT, SAID, Command::new("fsck.fat").args([how, device]).env("LC_ALL", "C"))
+}
+
+/// The exit code of C and what it said, first its output and then its errors; `NO_END` when it was ended, since it took longer than TIME
+/// or said more than MOST bytes on one of the two; 128 when a signal ended it (Ctrl+C at a terminal). It gets no standard input: fsck.fat
+/// changes a terminal that it has there, and puts it back only when it ends by itself.
+fn within(time: Duration, most: u64, c: &mut Command) -> (i32, String) {
+    let name = c.get_program().to_string_lossy().into_owned();
+    let mut child = match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        Err(e) => return (127, format!("{name}: {e}")),
+    };
+    let until = Instant::now() + time;
+    let (tell, told) = mpsc::channel();
+    let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
+    for (n, pipe) in pipes.into_iter().enumerate() {
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            let mut said = vec![];
+            let _ = pipe.take(most + 1).read_to_end(&mut said);
+            let _ = tell.send((n, said));
+        });
     }
+    let mut said = [vec![], vec![]];
+    let mut whole = true;
+    for _ in 0..2 {
+        match told.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok((n, text)) if text.len() as u64 <= most => said[n] = text,
+            _ => {
+                whole = false;
+                break;
+            }
+        }
+    }
+    if !whole {
+        let _ = child.kill();
+    }
+    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(128);
+    (if whole { code } else { NO_END }, String::from_utf8_lossy(&said.concat()).into_owned())
 }
 
 /// Whether NAME is BEGIN, four digits and END.
@@ -627,6 +704,8 @@ pub mod tests {
         begin: RefCell<HashMap<String, u32>>,
         /// what the next checks find, a line for each; nothing is wrong once they are used up
         pub finds: RefCell<Vec<&'static str>>,
+        /// no check comes to its end
+        pub no_end: Cell<bool>,
         /// what was asked, in order
         pub asked: RefCell<Vec<String>>,
         /// what fails from now on: the first letters of what is asked
@@ -658,6 +737,7 @@ pub mod tests {
                 twice: Default::default(),
                 begin: Default::default(),
                 finds: Default::default(),
+                no_end: Cell::new(false),
                 asked: Default::default(),
                 fails: Cell::new("-"),
                 spared: Cell::new(0),
@@ -716,6 +796,9 @@ pub mod tests {
         fn check(&self, device: &str) -> (i32, String) {
             if self.ask("check".into()).is_err() {
                 return (127, "fsck.fat: it is not there".into());
+            }
+            if self.no_end.get() {
+                return (NO_END, MOUNTED.into());
             }
             let mut finds = self.finds.borrow_mut();
             let line = if finds.is_empty() { String::new() } else { format!("{}\n", finds.remove(0)) };
@@ -1168,16 +1251,62 @@ pub mod tests {
     /// The first run can leave something that the next one finds.
     #[test]
     fn the_file_check_that_repairs_runs_until_it_finds_nothing() {
-        let runs = |ends: &[i32]| {
-            let mut asked = vec![];
-            repair("/dev/sdx1", &mut |argv| {
+        // (looks that came to their end, and what the next one gives; how the runs end) -> how many runs, and what is given
+        let runs_until = |looks: usize, stop: i32, ends: &[i32]| {
+            let (mut looked, mut asked) = (0, vec![]);
+            let mut look = || {
+                looked += 1;
+                if looked > looks {
+                    stop
+                } else {
+                    1
+                }
+            };
+            let code = repair("/dev/sdx1", &mut look, &mut |argv| {
                 assert_eq!(argv, ["fsck.fat", "-a", "/dev/sdx1"]);
                 asked.push(ends[asked.len()]);
                 *asked.last().unwrap()
             });
-            asked.len()
+            (asked.len(), code)
         };
-        assert_eq!([runs(&[0]), runs(&[1, 0]), runs(&[1, 1, 0]), runs(&[1, 1, 1]), runs(&[127, 0])], [1, 2, 3, 3, 2]);
+        let runs = |looks, ends| runs_until(looks, NO_END, ends);
+        assert_eq!([runs(3, &[0]), runs(3, &[1, 0]), runs(3, &[1, 1, 0])], [(1, 0), (2, 0), (3, 0)]);
+        assert_eq!([runs(3, &[1, 1, 1]), runs(3, &[127, 0])], [(3, 1), (2, 0)]);
+        // one that would not come to its end is never started, also when a run before has left that
+        assert_eq!([runs_until(0, 128, &[0]), runs_until(1, 128, &[1, 0]), runs_until(0, 127, &[0])], [(0, 128), (1, 128), (0, 127)]);
+        assert_eq!([runs(0, &[0]), runs(1, &[1, 0]), runs(2, &[1, 1, 0])], [(0, NO_END), (1, NO_END), (2, NO_END)]);
+    }
+
+    /// The program that is ended writes without end, or nothing at all.
+    #[test]
+    fn a_check_that_does_not_come_to_its_end_is_ended() {
+        let sh = |time, most, script: &str| within(time, most, Command::new("sh").args(["-c", script]));
+        let (long, short) = (Duration::from_secs(600), Duration::from_millis(200));
+        assert_eq!(sh(long, 99, "echo out; echo err >&2; exit 3"), (3, "out\nerr\n".into()));
+        assert_eq!(sh(long, 4, "echo out"), (0, "out\n".into()));
+        assert_eq!(sh(long, 99, "kill -9 $$").0, 128);
+        let input = |c: &mut Command| within(long, 99, c.args(["-c", "readlink /proc/self/fd/0"]).stdin(Stdio::piped()));
+        assert_eq!(input(&mut Command::new("sh")), (0, "/dev/null\n".into()), "never a terminal");
+        let began = Instant::now();
+        assert_eq!(sh(short, 99, "exec sleep 600").0, NO_END);
+        assert_eq!(sh(short, u64::MAX - 1, "while :; do echo out; done").0, NO_END);
+        assert_eq!(sh(long, 1 << 16, "while :; do echo out; done").0, NO_END);
+        assert_eq!(sh(long, 1 << 16, "while :; do echo err >&2; done").0, NO_END);
+        assert!(began.elapsed() < long);
+        assert_eq!(within(long, 99, &mut Command::new("/no/such/check")).0, 127);
+        // it is no sound file system, whatever it has said until then
+        assert_eq!(judge("/dev/sdx1", NO_END, "/dev/sdx1: 4 files, 9/99 clusters\n"), Err(NOT_ENDED.into()));
+        assert!(NOT_ENDED.ends_with("a minute") && LIMIT == Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_check_without_an_end_is_made_once_and_nothing_is_written() {
+        let f = Fat::new();
+        f.no_end.set(true);
+        let why = sound(&f, "", "/boot").err().unwrap();
+        assert_eq!(f.said(), "settle, check");
+        let says = "the file check of /boot: it did not come to its end within a minute. Start the computer from the Labyrinth USB stick: ";
+        assert!(why.starts_with(says), "{why}");
     }
 
     /// A new file for DEST with this TEXT, beside it.

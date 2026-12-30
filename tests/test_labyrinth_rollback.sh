@@ -681,7 +681,7 @@ pass "labyrinth-rescue: Ctrl+C does not cut the repair of /boot's file system sh
 
 in_use_when_the_power_went
 rescue 'yes\n|yes\n|no\n|no\n|no\n'
-[[ $rc == 0 && $(dirty) == 0 && $(head -n 1 "$W/calls") == "fsck.fat -a ${PLOOP}p1" ]] || fail "rescue: the repair ($rc): $out"
+[[ $rc == 0 && $(dirty) == 0 && $(grep -F "fsck.fat -" "$W/calls" | head -n 2) == "fsck.fat -n ${PLOOP}p1"$'\n'"fsck.fat -a ${PLOOP}p1" ]] || fail "rescue: the repair ($rc): $out"
 for c in "bootctl install --esp-path=/boot" "efibootmgr -q -c -d $PLOOP -p 1" "labyrinth-boot-keeper preset" "mkinitcpio -P" \
   "labyrinth-boot-keeper sync"; do
   grep -qF "inside: $c" "$W/calls" || fail "rescue: $c was not run: $(<"$W/calls")"

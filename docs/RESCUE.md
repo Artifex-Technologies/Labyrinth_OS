@@ -122,8 +122,10 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). Before "Run them?" the rescue lists the steps, with
    what it found decided; which kernel's copy has to be written it finds out when it comes to that. Each of these partitions
    gets the file check of a start before it is mounted (`fsck.fat -a`), which repairs what a power cut left there. It runs again
-   while it finds something, three times at most. When damage is left that it cannot repair, the rescue offers to
-   [make the file system new](#a-boot-that-the-file-check-cannot-repair), and without a yes it does not repair the boot loader.
+   while it finds something, three times at most. Before each run the same check looks without changing anything (`fsck.fat -n`),
+   and when that has not come to its end after a minute, the one that repairs is not started. When damage is left that it cannot
+   repair, the rescue offers to [make the file system new](#a-boot-that-the-file-check-cannot-repair), and without a yes it does
+   not repair the boot loader.
 
    **On systemd-boot**, as the installer left it:
 
@@ -368,9 +370,12 @@ has started, `run0 mkinitcpio -P` makes the start-up images that it lacks.
 ## A /boot that the file check cannot repair
 
 `fsck.fat` gives up on some damage of a FAT file system: it says `Internal error: next_cluster on bad cluster`, for one, and
-changes nothing, at every start again. The computer may start all the same, but nothing can be written to `/boot` any more, so
-no update gives it a new kernel. The rescue then offers to make the file system new, in step 4, for `/boot` and for the EFI
-partition at `/efi` or `/boot/efi`:
+changes nothing, at every start again. On other damage it does not come to its end for hours: the name of a new folder is on the
+disk, its content is not, and what stood there before is taken for thousands of names. The rescue ends the check after a
+minute. With the first kind the computer may start all the same, but nothing can be written to `/boot` any more, so no update
+gives it a new kernel. With the second kind the start itself stands still at the file check of `/boot`, which has no time limit
+there: start the computer from the stick then. In both cases the rescue offers to make the file system new, in step 4, for
+`/boot` and for the EFI partition at `/efi` or `/boot/efi`:
 
 1. It copies all files of the partition to the system's own disk, into the folder `labyrinth-boot-copy` at the top of the btrfs
    (outside `@`, so that no rollback takes it along; on an encrypted system it is encrypted), and reads the copy again.
@@ -389,11 +394,13 @@ help with a disk that loses what it has confirmed as written; such a disk may lo
 **Other systems' files** on the partition, Windows' for one, are copied and put back like all others. What is not kept: the
 date a file was made, its hidden, system and read-only marks, and its short name of the `NAME~1` kind.
 
-**Files that cannot be read** are named, and they are gone afterwards. The repair makes what Labyrinth OS itself starts with
-again; it cannot make another system's files. When a **folder** is damaged, nobody can say which files were in it: the rescue
-says that, and how much of the partition no file names any more. When that folder is Windows', answer no and first try
-Windows' own check: from Windows, or from the command prompt of its installation medium, `mountvol S: /S` and `chkdsk S: /F`.
-I have not tried that on a partition like this. Windows' installation medium can also make its boot files again.
+**Files that cannot be read**, or cannot be what they say, are named, and they are gone afterwards. The repair makes what
+Labyrinth OS itself starts with again; it cannot make another system's files. When a **folder** is damaged, nobody can say which
+files were in it: the rescue says that, and how much of the partition no file names any more. A file with a length that the
+partition has no room for is left out. A folder whose files are still more than it can hold is left out as a whole, and is empty
+afterwards. When that folder is Windows', answer no and first try Windows' own check: from Windows, or from the command prompt of
+its installation medium, `mountvol S: /S` and `chkdsk S: /F`. I have not tried that on a partition like this. Windows'
+installation medium can also make its boot files again.
 
 The rescue does not make a file system new
 

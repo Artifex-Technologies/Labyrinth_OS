@@ -98,6 +98,7 @@ fn keeper<'a>(
         settle: Duration::ZERO,
         game: &|| false,
         said: vec![],
+        no_end: Default::default(),
     }
 }
 
@@ -426,6 +427,16 @@ fn nothing_is_changed_on_a_boot_partition_that_is_damaged_or_not_mounted() {
         assert_eq!((k.said, tree(&root)), (vec![format!("nothing was changed: {why}")], before.clone()));
     }
     assert!(DOC.contains("fsck.fat -a"), "the help says how");
+    // a check without an end is made once, whatever else this run would do on /boot
+    let endless = Fat::new();
+    endless.no_end.set(true);
+    let mut k = Keeper { disk: &endless, ..keeper(&root, None, &plenty, &|| Some(vec![])) };
+    assert!(!k.sync() && !k.sync());
+    assert_eq!(
+        (k.said[0].as_str(), endless.said().as_str()),
+        (&*format!("nothing was changed: {}", fat::not_ended("/boot")), "settle, check")
+    );
+    assert_eq!(tree(&root), before);
     // repaired: all three are gone, and the snapshot has its entries
     let mut k = Keeper { disk: &damaged, ..keeper(&root, None, &plenty, &|| Some(vec![])) };
     assert!(k.sync());
