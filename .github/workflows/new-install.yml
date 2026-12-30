@@ -1,0 +1,64 @@
+# LAB-105: each pull request's own image is built, installed unattended in a VM and looked at: login screen, desktop with its panel, a
+# window, the lock screen, network, sound, services, and a second start (packages/daily-check, `labyrinth-daily-check new`). Red when
+# something is not in order twice, when the image cannot be built, and when nothing could be found out.
+#
+# The image has the packages that are made from this repository alone as the pull request makes them; the others (the desktop, Heimdall,
+# Limbo, Sarina) are the published ones, and their own pull requests are not tested here.
+#
+# A pull request from a fork runs its own code here: the job has no secret and may only read, and the runner is thrown away. No image and
+# no disk is kept, and nothing goes into the cache, whose room the daily check needs. The pictures of the screen and what the system
+# wrote on its console stay with the run for a week.
+name: new install
+on:
+  pull_request:
+    # what is in the image, and what builds, installs and starts it (scripts/build.sh runs that one test on the image)
+    paths:
+      - "packages/**"
+      - "profile/**"
+      - "scripts/**"
+      - VERSION
+      - tests/test_apparmor_profiles.py
+      - .github/workflows/new-install.yml
+      - "!**/*.md"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: new-install-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # a package's build number counts the commits
+      - name: QEMU, KVM and the check itself
+        run: packages/daily-check/github/runner.sh
+      - name: The image with this pull request's code
+        env:
+          GH_TOKEN: ${{ github.token }} # reads the packages' release
+        run: |
+          mkdir ni
+          packages/daily-check/github/image.sh --own ni/labyrinth.iso
+      - name: The new system
+        run: |
+          set -o pipefail
+          packages/daily-check/target/release/labyrinth-daily-check new --work ni/work --image ni/labyrinth.iso | tee ni/said
+      - name: What was found
+        if: always()
+        run: |
+          [ ! -e ni/said ] || tail -n 1 ni/said | tee -a "$GITHUB_STEP_SUMMARY" | sed -n '/second try/s/^/::warning title=New install::/p'
+      - name: The pictures and the console's text
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, pinned by commit
+        with:
+          name: new-install
+          path: |
+            ni/said
+            ni/work/pictures
+            ni/work/console-*.log
+          retention-days: 7
+          if-no-files-found: ignore

@@ -7,6 +7,7 @@ there, do the network and the sound work, and does the version from before the u
 cargo build --release
 target/release/labyrinth-daily-check run --work /var/tmp/dc --base ~/dc/base --kept ~/dc/kept --image labyrinth.iso --out daily-check.json
 target/release/labyrinth-daily-check read daily-check.json      # reads a result as data from a stranger
+target/release/labyrinth-daily-check new --work /var/tmp/dc --image labyrinth.iso      # a new install, looked at without updates
 ```
 
 It needs KVM, a processor with x86-64-v3, QEMU, OVMF, about 25 GB of disk and 6 GB of memory; no root. The first run installs the
@@ -24,7 +25,8 @@ the repository's cache. When it gives nothing back, a new base is made too.
 1. **Before.** The kept disk starts and goes through every look below. When something is wrong already, the updates are not to blame:
    not checked. It gets a second look before that is said. Then the updates are downloaded.
 2. **The update** (`pacman -Su`, from what was downloaded), a restart, and the looks: the login screen, of the system itself on its
-   usual kernel; a typed password brings the desktop up, and it stays; a window opens; a page loads over HTTPS; a tone played on the
+   usual kernel; a typed password brings the desktop up, and it stays; a window opens; the lock screen
+   covers it, stays for a wrong password and opens for the right one; a page loads over HTTPS; a tone played on the
    desktop reaches the sound card; and no service and no line of `labyrinth-selfcheck` has failed that was in order before.
 3. **The version from before the update** is started once, on a copy of the disk.
 
@@ -42,7 +44,7 @@ try that passes, or fails elsewhere, says nothing about the updates: not checked
   that day. On GitHub that image is built from the day's own packages, so such a check says that a new install works, and little about
   updating an older one. The released image is not tried there.
 - `result`: `passed`, `failed` or `not-checked`.
-- `step`, when it failed: `update`, `restart`, `login-screen`, `services`, `self-check`, `desktop`, `window`, `network`, `sound` or
+- `step`, when it failed: `update`, `restart`, `login-screen`, `services`, `self-check`, `desktop`, `window`, `lock-screen`, `network`, `sound` or
   `older-version`. When it was not checked: `computer` (it cannot run the VM), `install` (no install, or one that was not in order
   before the updates), `download` or `unsteady` (the two tries ended differently).
 - `packages`: what was installed after the update. `new`: those that differ from the last check that passed (`--last`).

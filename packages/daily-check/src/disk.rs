@@ -5,6 +5,8 @@
 
 pub const LOGIN: &str = "test";
 pub const PASSWORD: &str = "test-password";
+/// What the lock screen must not open for.
+pub const WRONG_PASSWORD: &str = "wrong-password";
 pub const SHELL_UNIT: &str = include_str!("guest/shell.service");
 
 /// The plan of the unattended install: the whole disk, unencrypted, since nobody types a disk's password here.
@@ -45,7 +47,7 @@ mod tests {
     #[test]
     fn the_unit_and_the_scripts_take_nothing_from_outside() {
         let scripts = [SHELL_UNIT, include_str!("guest/put-shell.sh"), include_str!("guest/sound.sh")];
-        for s in scripts.iter().chain(&crate::day::SCRIPTS) {
+        for s in scripts.iter().chain(&crate::day::SCRIPTS).chain(&crate::look::SCRIPTS) {
             for word in ["GITHUB", "SECRET", "EnvironmentFile", "PassEnvironment", "LoadCredential"] {
                 assert!(!s.contains(word), "{word}");
             }

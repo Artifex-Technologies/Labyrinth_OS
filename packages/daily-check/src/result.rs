@@ -53,6 +53,8 @@ words! {
         Desktop = "desktop",
         /// A window does not open.
         Window = "window",
+        /// The lock screen does not come, opens for a wrong password, or does not open for the right one.
+        LockScreen = "lock-screen",
         Network = "network",
         Sound = "sound",
         /// The version from before the updates does not start.

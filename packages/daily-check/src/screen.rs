@@ -45,6 +45,16 @@ impl Picture {
         let most = counts.values().max().copied().unwrap_or(all);
         (all - most) * 50 >= all
     }
+
+    /// Whether it is another picture: a tenth of its points have a clearly different colour. The lock screen has the desktop's own
+    /// wallpaper, and its sign-in makes it differ in a third of them; a clock, a message or the pointer change far fewer.
+    pub fn differs(&self, from: &Picture) -> bool {
+        let all = self.width * self.height;
+        let points = |p: &Picture| p.points.as_chunks::<3>().0.to_vec();
+        let other = |(a, b): &([u8; 3], [u8; 3])| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 16);
+        (self.width, self.height) != (from.width, from.height)
+            || points(self).into_iter().zip(points(from)).filter(other).count() * 10 >= all
+    }
 }
 
 #[cfg(test)]
@@ -67,6 +77,15 @@ mod tests {
         assert!(!shows(&ppm(100, 50, |_, _| [0, 0, 0])));
         assert!(!shows(&ppm(100, 50, |x, y| if y == 3 && x < 20 { [200, 200, 200] } else { [0, 0, 0] })), "a line of text");
         assert!(shows(&ppm(100, 50, |x, _| [x as u8 * 2, 40, 90])));
+    }
+
+    #[test]
+    fn the_same_picture_and_another() {
+        let shade = |light: u8, w: usize| read(&ppm(100, 50, |x, y| if x < w { [light; 3] } else { [y as u8, 40, 90] })).unwrap();
+        assert!(!shade(200, 0).differs(&shade(200, 9)), "a message on it");
+        assert!(!shade(100, 100).differs(&shade(116, 100)), "a shade lighter");
+        assert!(shade(100, 100).differs(&shade(117, 100)) && shade(200, 0).differs(&shade(200, 10)));
+        assert!(shade(1, 0).differs(&read(&ppm(50, 100, |_, _| [0; 3])).unwrap()), "of another size");
     }
 
     #[test]

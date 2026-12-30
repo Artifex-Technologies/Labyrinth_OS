@@ -32,16 +32,7 @@ jobs:
           persist-credentials: false
       - name: QEMU, KVM and the check itself
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf >/dev/null
-          # (the runner's account may not use /dev/kvm until a rule says so)
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
-          sudo udevadm settle
-          # QEMU 10.2 can stand still while it waits through io_uring (its issue 4581)
-          sudo sysctl -q kernel.io_uring_disabled=2
-          cargo build --release --locked --manifest-path packages/daily-check/Cargo.toml
+          packages/daily-check/github/runner.sh
           mkdir -p dc
       # (a cache that gives nothing back, or something damaged, is as good as none: day.sh then makes a new base)
       - name: Which base is the newest
