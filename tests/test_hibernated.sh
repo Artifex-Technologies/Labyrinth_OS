@@ -65,7 +65,10 @@ waits() {
 }
 
 for kind in btrfs ext4 xfs; do
-  if ! command -v "mkfs.$kind" >/dev/null; then echo "skipped - $kind: there is no mkfs.$kind here"; continue; fi
+  if ! command -v "mkfs.$kind" >/dev/null; then
+    [[ ${LABYRINTH_NO_SKIP:-} != 1 ]] || fail "nothing may be skipped here: there is no mkfs.$kind"
+    echo "skipped - $kind: there is no mkfs.$kind here"; continue
+  fi
   hibernated "$kind"
   waits "$kind" || fail "$kind: the image is not as a hibernated system leaves its disk"
   before=$(bytes)

@@ -13,7 +13,8 @@ What it checks:
 - every systemd unit in the profile verifies (`systemd-analyze verify`);
 - every file `profiledef.sh` lists exists;
 - every PKGBUILD parses (`makepkg --printsrcinfo`), here and in the Yggdrasil checkout beside this one (`YGGDRASIL_DIR`);
-- every Python and shell test in `tests/` (a shell test marked `# needs: root` runs only with `LABYRINTH_ROOT_TESTS=1`);
+- every Python and shell test in `tests/` (a shell test marked `# needs: root` runs only with `LABYRINTH_ROOT_TESTS=1`;
+  CI runs those with `tests/root_tests.sh`, in a container on a machine of its own, and fails when a part of one is skipped);
 - `cargo test` for each Rust crate in `packages/`;
 - Yggdrasil's install program with Labyrinth's lists and settings (`tests/test_install_system.py TheInstallProgram`);
 - `cargo audit` on each `Cargo.lock` (install: `cargo install cargo-audit --locked`).
@@ -26,6 +27,8 @@ What it checks:
 - **rust**: for each crate, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo audit -D
   warnings`; then the Python and shell tests of labyrinth-tools' programs on the debug build, and Yggdrasil's install program
   with Labyrinth's lists and settings, from a pinned Yggdrasil commit.
+- **root**: every test marked `# needs: root` (`tests/root_tests.sh`), in a privileged Arch Linux container: the rollback, its undo
+  and the rescue on btrfs and vfat images, and the look at a hibernated system. It fails when a part of one is skipped.
 - **pins** (weekly and by hand only): `labyrinth-publish-repo pins`, which fails when a recipe built from a pinned upstream
   release is behind that project's newest release ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
 
