@@ -190,7 +190,8 @@ path = "src/bin/labyrinth-boot-keeper.rs"
 name = "labyrinth-package-hold"
 path = "src/bin/labyrinth-package-hold.rs"
 
-# a systemd generator (installed in /usr/lib/systemd/system-generators): /boot and /efi read-only in an older version
+# a systemd generator (installed in /usr/lib/systemd/system-generators): no start waits for a file check of /boot without an end, and
+# /boot and /efi are read-only in an older version
 [[bin]]
 name = "labyrinth-boot-generator"
 path = "src/bin/labyrinth-boot-generator.rs"

@@ -43,7 +43,8 @@
 //!   bt_privacy       labyrinth-bluetooth-privacy   Bluetooth address privacy on in BlueZ's main.conf (scriptlet and hook)
 //!   fwupd_secure_boot labyrinth-fwupd-secure-boot  fwupd's EFI program signed with the Secure Boot keys (pacman hooks)
 //!   boot_keeper      labyrinth-boot-keeper, labyrinth-boot-generator   the boot menu's older versions on systemd-boot, the
-//!                    guard of a hibernated system, and /boot read-only in an older version
+//!                    guard of a hibernated system, /boot read-only in an older version, and no start that waits for a
+//!                    file check of /boot without an end
 //!   kernel_modules   labyrinth-kernel-modules      the running kernel's modules kept until the restart when an update
 //!                    replaces that kernel (pacman hooks and a system unit)
 //!   hibernated       labyrinth-hibernated          whether writing to a disk would damage a hibernated system (pkexec, for Minos)
