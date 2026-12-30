@@ -997,7 +997,7 @@ class SudoOnEveryInstall(unittest.TestCase):
     def test_the_iso_build_makes_it(self):
         # the ISO's local repository leaves out what NOT_ON_THE_ISO names; a package the list names must not be there
         build = self.read("packages", "publish-repo", "src", "build.rs")
-        skipped = re.search(r'pub const NOT_ON_THE_ISO: &str = "([^"]*)";', build).group(1).split()
+        skipped = re.search(r'pub const NOT_ON_THE_ISO: &str =\s*"([^"]*)";', build).group(1).split()
         self.assertNotIn("labyrinth-sudo-rs", skipped)
 
     def test_it_stands_in_for_sudo(self):
@@ -1044,7 +1044,7 @@ class RustCoreutilsOnEveryInstall(unittest.TestCase):
 
     def test_the_iso_build_makes_it(self):
         build = self.read("packages", "publish-repo", "src", "build.rs")
-        skipped = re.search(r'pub const NOT_ON_THE_ISO: &str = "([^"]*)";', build).group(1).split()
+        skipped = re.search(r'pub const NOT_ON_THE_ISO: &str =\s*"([^"]*)";', build).group(1).split()
         self.assertNotIn("labyrinth-coreutils-rs", skipped)
 
     def test_it_stands_in_for_coreutils(self):
