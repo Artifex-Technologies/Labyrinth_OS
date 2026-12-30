@@ -49,10 +49,17 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **DesignCraft** | Page layout and publishing (ArtCraft) | `designcraft-bin` (AUR) |
 | **VectorCraft** | Vector illustration (ArtCraft) | `vectorcraft-bin` (AUR) |
 | **PhotoCraft** | Photo editing (ArtCraft) | `photocraft-bin` (AUR) |
+| **LightCraft** | Photo library and raw development (ArtCraft) | `lightcraft-bin` (AUR) |
 | **FilmCraft** | Video editing (ArtCraft) | `filmcraft-bin` (AUR) |
+| **EffectCraft** | Motion graphics and effects (ArtCraft) | `effectcraft-bin` (AUR) |
 | **SoundCraft** | Audio production (ArtCraft) | `soundcraft-bin` (AUR) |
 | **CADCraft** | CAD (ArtCraft) | `cadcraft-bin` (AUR) |
+| **TextureCraft** | 3D texture painting (ArtCraft) | `texturecraft-bin` (AUR) |
+| **MaterialCraft** | 3D material design (ArtCraft) | `materialcraft-bin` (AUR) |
 | **FigCraft** | Interface design (ArtCraft) | `figcraft` (AUR) |
+| **AniCraft** | 2D animation (ArtCraft) | `anicraft-bin` (AUR) |
+| **FontCraft** | Font manager (ArtCraft) | `fontcraft-bin` (AUR) |
+| **ArtCraft Launcher** | All ArtCraft apps in one place (ArtCraft) | `artcraft-launcher-bin` (AUR) |
 
 ## Work
 
@@ -89,6 +96,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **Virtual Machine Manager** | Virtual machines | `virt-manager` |
 | **Local AI models** | Run AI on your computer | `local-ai` (component) |
 | **Claude** | Anthropic's assistant: Chat, Cowork and Code | `claude-desktop` (AUR) |
+| **Craft Anything** | Build your own version with AI (ArtCraft) | `craft-anything-bin` (AUR) |
 
 ## Internet
 

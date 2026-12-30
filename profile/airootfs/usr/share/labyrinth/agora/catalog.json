@@ -279,7 +279,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.designcraft",
    "appstream": "ai.storyteller.designcraft",
    "repo": "https://github.com/storytold/designcraft"
@@ -304,7 +304,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.vectorcraft",
    "appstream": "ai.storyteller.vectorcraft",
    "repo": "https://github.com/storytold/vectorcraft"
@@ -329,10 +329,35 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.photocraft",
    "appstream": "ai.storyteller.photocraft",
    "repo": "https://github.com/storytold/photocraft"
+  },
+  {
+   "id": "lightcraft",
+   "name": "LightCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Photo library and raw development (ArtCraft)",
+   "description": "A Rust desktop app for sorting photos and developing raw files without changing the originals, in the spirit of Lightroom.",
+   "category": "Create",
+   "subcategory": "Photography",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "lightcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.lightcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/lightcraft/9539e5ad6a614cb7e718108d3332f1b2fb74d36a/assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com, map and place-name services, and optional model downloads from Hugging Face. Young software, largely AI-written.",
+   "launch": "ai.storyteller.lightcraft",
+   "appstream": "ai.storyteller.lightcraft",
+   "repo": "https://github.com/storytold/lightcraft"
   },
   {
    "id": "filmcraft",
@@ -354,10 +379,35 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.filmcraft",
    "appstream": "ai.storyteller.filmcraft",
    "repo": "https://github.com/storytold/filmcraft"
+  },
+  {
+   "id": "effectcraft",
+   "name": "EffectCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Motion graphics and effects (ArtCraft)",
+   "description": "A Rust desktop app for motion graphics and compositing, in the spirit of After Effects.",
+   "category": "Create",
+   "subcategory": "Video",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "effectcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.effectcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/effectcraft/79446981c6bf38da8fb0c72d77704d0ea68b823e/assets/app-icon/hicolor/128x128/apps/ai.storyteller.effectcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com, and optional model downloads from Hugging Face. Young software, largely AI-written.",
+   "launch": "ai.storyteller.effectcraft",
+   "appstream": "ai.storyteller.effectcraft",
+   "repo": "https://github.com/storytold/effectcraft"
   },
   {
    "id": "soundcraft",
@@ -379,7 +429,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.soundcraft",
    "appstream": "ai.storyteller.soundcraft",
    "repo": "https://github.com/storytold/soundcraft"
@@ -404,10 +454,60 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.cadcraft",
    "appstream": "ai.storyteller.cadcraft",
    "repo": "https://github.com/storytold/cadcraft"
+  },
+  {
+   "id": "texturecraft",
+   "name": "TextureCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "3D texture painting (ArtCraft)",
+   "description": "A Rust desktop app for painting textures directly on 3D models, in the spirit of Substance Painter.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "texturecraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.texturecraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/texturecraft/d81788b0e8e431c416235079887fe5954e028123/assets/app-icon/hicolor/128x128/apps/ai.storyteller.texturecraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com. Young software, largely AI-written.",
+   "launch": "ai.storyteller.texturecraft",
+   "appstream": "ai.storyteller.texturecraft",
+   "repo": "https://github.com/storytold/texturecraft"
+  },
+  {
+   "id": "materialcraft",
+   "name": "MaterialCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "3D material design (ArtCraft)",
+   "description": "A Rust desktop app for designing materials for 3D models from nodes, in the spirit of Substance Designer.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "materialcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.materialcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/materialcraft/02bde1ccd064f3dd856048b128cc9a522f0b89f0/assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com, and its manual at craft.wiki. Young software, largely AI-written.",
+   "launch": "ai.storyteller.materialcraft",
+   "appstream": "ai.storyteller.materialcraft",
+   "repo": "https://github.com/storytold/materialcraft"
   },
   {
    "id": "figcraft",
@@ -429,10 +529,85 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: built from the release at github.com/storytold, with a checksum; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.figcraft",
    "appstream": "ai.storyteller.figcraft",
    "repo": "https://github.com/storytold/figcraft"
+  },
+  {
+   "id": "anicraft",
+   "name": "AniCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "2D animation (ArtCraft)",
+   "description": "A Rust desktop app for drawing and animating on a timeline, in the spirit of Adobe Animate.",
+   "category": "Create",
+   "subcategory": "Graphics & Design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "anicraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.anicraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/anicraft/5e07c6a5dd9e360c762e60dbca1ccca1f30be4a7/assets/app-icon/hicolor/128x128/apps/ai.storyteller.anicraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com. Young software, largely AI-written.",
+   "launch": "ai.storyteller.anicraft",
+   "appstream": "ai.storyteller.anicraft",
+   "repo": "https://github.com/storytold/anicraft"
+  },
+  {
+   "id": "fontcraft",
+   "name": "FontCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Font manager (ArtCraft)",
+   "description": "A Rust desktop app to browse, install and switch fonts on and off. Its online library shows fonts from the Internet.",
+   "category": "Create",
+   "subcategory": "Graphics & Design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "fontcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.fontcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/fontcraft/af63e43c444e485d6799f44b2c87f5f243b57cd5/assets/app-icon/hicolor/128x128/apps/ai.storyteller.fontcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub, jsDelivr and fonts.artcraft.build, for its online font library. Young software, largely AI-written.",
+   "launch": "ai.storyteller.fontcraft",
+   "appstream": "ai.storyteller.fontcraft",
+   "repo": "https://github.com/storytold/fontcraft"
+  },
+  {
+   "id": "artcraft-launcher",
+   "name": "ArtCraft Launcher",
+   "publisher": "ArtCraft",
+   "subtitle": "All ArtCraft apps in one place (ArtCraft)",
+   "description": "Shows every ArtCraft app and opens the ones you have. Apps from Agora keep getting their updates here; one that the launcher installs itself is updated in the launcher.",
+   "category": "Create",
+   "subcategory": "Graphics & Design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "artcraft-launcher-bin"
+    ]
+   },
+   "icon": "ai.storyteller.artcraft-launcher",
+   "icon_url": "https://raw.githubusercontent.com/storytold/craft-launcher/231b36ba0dcac4ca71e9e41f8723e256d417eb47/assets/app-icon/hicolor/128x128/apps/ai.storyteller.artcraft-launcher.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com. It can install software, and asks for the administrator password then. It also brings craft-ai-mcp, through which AI programs can use the ArtCraft apps. Young software, largely AI-written.",
+   "launch": "ai.storyteller.artcraft-launcher",
+   "appstream": "ai.storyteller.artcraft-launcher",
+   "repo": "https://github.com/storytold/craft-launcher"
   },
   {
    "id": "libreoffice",
@@ -478,7 +653,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.pdfcraft",
    "appstream": "ai.storyteller.pdfcraft",
    "repo": "https://github.com/storytold/pdfcraft"
@@ -503,7 +678,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.wordcraft",
    "appstream": "ai.storyteller.wordcraft",
    "repo": "https://github.com/storytold/wordcraft"
@@ -528,7 +703,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.gridcraft",
    "appstream": "ai.storyteller.gridcraft",
    "repo": "https://github.com/storytold/gridcraft"
@@ -553,7 +728,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software (v0.6 to 0.10), largely AI-written.",
+   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
    "launch": "ai.storyteller.deckcraft",
    "appstream": "ai.storyteller.deckcraft",
    "repo": "https://github.com/storytold/deckcraft"
@@ -1382,6 +1557,31 @@
     "code"
    ],
    "logo": "claude"
+  },
+  {
+   "id": "craft-anything",
+   "name": "Craft Anything",
+   "publisher": "ArtCraft",
+   "subtitle": "Build your own version with AI (ArtCraft)",
+   "description": "Studies a website, an app or a game, and has an AI coding agent build your own version. It needs a coding agent or a key of an online AI service, and what you give it goes to that service.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "craft-anything-bin"
+    ]
+   },
+   "icon": "ai.storyteller.craft-anything",
+   "icon_url": "https://raw.githubusercontent.com/storytold/craft-anything/e4488ac96b7b5bc4fcce9bd6220607d77b067647/assets/app-icon/hicolor/128x128/apps/ai.storyteller.craft-anything.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. It connects to the AI service that you choose, GitHub and getartcraft.com, and has its agent run commands on your computer. Young software, largely AI-written.",
+   "launch": "ai.storyteller.craft-anything",
+   "appstream": "ai.storyteller.craft-anything",
+   "repo": "https://github.com/storytold/craft-anything"
   },
   {
    "id": "ghidra",

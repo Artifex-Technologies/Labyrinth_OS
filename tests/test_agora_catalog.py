@@ -74,7 +74,7 @@ class Catalog(unittest.TestCase):
             self.assertTrue(m, a["id"])
             self.assertEqual(a.get("repo"), "https://github.com/" + m.group(1), a["id"] + ": the icon comes from the app's own repository")
         artcraft = [a["id"] for a in APPS if "artcraft" in a.get("tags", [])]
-        self.assertEqual(len(artcraft), 11)
+        self.assertEqual(len(artcraft), 19)
         self.assertTrue(all(a in {x["id"] for x in with_url} for a in artcraft), "every ArtCraft app names its icon")
 
     def test_the_integration_points_at_this_catalog(self):
