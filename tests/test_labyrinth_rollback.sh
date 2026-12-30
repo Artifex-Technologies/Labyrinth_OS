@@ -41,7 +41,7 @@ info() { printf '<?xml version="1.0"?>\n<snapshot>\n  <type>%s</type>\n  <num>%s
 
 # the layout: the system now, two snapshots of it, a home; each snapshot has an empty folder where @'s nested subvolumes are
 R=$W/root
-mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@/.snapshots" "$R/@/swap"
+mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@log" "$R/@/.snapshots" "$R/@/swap"
 echo current >"$R/@/etc/marker"
 echo "/swap/swapfile none swap defaults,pri=1 0 0" >"$R/@/etc/fstab"   # where a hibernated system's image is looked for
 echo grub-now >"$R/@/boot/grub/x86_64-efi/normal.mod"
@@ -134,6 +134,9 @@ check_rolled() {
   grep -q "from snapshot 2" "$m/@/.labyrinth-rollback" || { echo "no note"; return 1; }
 }
 look check_rolled || fail "after rollback"
+look bash -c '[[ $(grep -c "rollback to snapshot 2 (.*previous system is kept as @broken-\|rollback to snapshot 2 done" "$0/@log/labyrinth-rollback.log") == 2 ]]' ||
+  fail "the rollback is not in the log of the system on the image"
+pass "rollback: its log lines are in the log of the system it changed, not in that of the system it ran from"
 pass "rollback: snapshot 2 is the system, the old one kept, snapshots moved, GRUB carried over, home untouched"
 pass "rollback: pacman's lock from the snapshot is not in the new system; the snapshot keeps it"
 pass "rollback: the swap subvolume moved into @, swapon takes its file, and the resume offset is the same"
@@ -710,6 +713,30 @@ udisksctl unmount --no-user-interaction -b "${PLOOP}p1" >/dev/null || fail "resc
 [[ $rc == 0 && $(<"$W/calls") != *"fsck.fat -a"* ]] || fail "rescue: /boot is mounted elsewhere ($rc): $out $(<"$W/calls")"
 closed || fail "rescue: something is still mounted"
 pass "labyrinth-rescue: a /boot that is mounted elsewhere is not repaired while it is in use"
+
+# this system was rolled back, and the one from before that is kept: the rescue offers to undo it, first the plan, then a yes
+top3() { # COMMAND at the top of that disk's btrfs; $0: sudo, $1: the kept system
+  mkdir -p "$W/pctop" && $SUDO mount -o subvolid=5 "${PLOOP}p2" "$W/pctop" || return 1
+  local rc=0; (cd "$W/pctop" && bash -c "$1" "$SUDO" "$k") || rc=$?
+  $SUDO umount "$W/pctop" && return $rc
+}
+k=@broken-2026-12-30-120000
+# (with no list of modules, which its start-up image would have to hold)
+top3 '$0 btrfs -q subvolume snapshot @ "$1" && $0 rm "$1/usr/lib/modules/6.19.0-1-cachyos"/modules.* && $0 rmdir "$1/.snapshots" && $0 mkdir "$1/.snapshots" @log &&
+  $0 tee "$1/etc/marker" <<<before >/dev/null && $0 tee @/.labyrinth-rollback <<<"from snapshot 7 at 2026-12-30 12:00:00; previous system: $1" >/dev/null' ||
+  fail "rescue: could not set a system aside"
+rescue 'no\n|yes\n|no\n|no\n|no\n|no\n'
+[[ $rc == 0 && $out == *"Undo that, so that $k, the system from before it"*"Put back $k as the system"*"Dry run: nothing was changed"* ]] ||
+  fail "rescue: the plan of an undo ($rc): $out"
+top3 '[[ -e $1 && ! -e @/etc/marker && ! -e @log/labyrinth-rollback.log ]]' || fail "rescue: a no to the plan changed something"
+rescue 'no\n|yes\n|yes\n|no\n|no\n|no\n'
+[[ $rc == 0 && $out == *"Done. Restart to start the system that was set aside."* && $out == *"Roll the system back to one of the snapshots?"* ]] ||
+  fail "rescue: the undo ($rc): $out"
+top3 '[[ $(cat @/etc/marker) == before && ! -e $1 && ! -e @/.labyrinth-rollback && $(stat -c %i @/.snapshots) == 256 ]] &&
+  grep -q " undo: $1 becomes the system again" @log/labyrinth-rollback.log && grep -q " undo done$" @log/labyrinth-rollback.log' ||
+  fail "rescue: after the undo the system from before is not @, or its log does not have it"
+closed || fail "rescue: something is still mounted"
+pass "labyrinth-rescue: the last rollback is undone after its plan and a yes, and the log of the installed system has it"
 
 before=$(bget EFI/systemd/systemd-bootx64.efi | sha256sum)
 mkdir "$W/pcsystem" && $SUDO mount -o subvol=@ "${PLOOP}p2" "$W/pcsystem" && $SUDO truncate -s 20000 "$W/pcsystem$program" &&
