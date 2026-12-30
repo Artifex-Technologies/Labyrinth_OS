@@ -25,6 +25,7 @@ What it looks at (read-only, nothing is changed):
   * where Secure Boot is set up: its keys are there, and sbctl's list names no file on /boot or /efi, where any other system
     on the computer could put a program of its own to be signed
   * the snapshot collection and the swap file are in this system, and not in one that a rollback set aside
+  * the clock is set over the network (a warning when it is not: it may be your choice)
   * the compositor reports the screen(s), and the panel is running
   * greetd is the login screen and its greeter is installed, and /usr/lib/yggdrasil/greeter-cage too when greetd's config
     starts the greeter with it
