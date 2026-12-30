@@ -118,6 +118,13 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   asked once, in a notification, whether the stable driver shall take its place (`labyrinth-stable-driver`). After a yes and the
   password the system is updated and the driver changed, in one transaction of pacman's. Nobody is asked where `mesa-git` is the
   64-bit driver too, or where `lib32-mesa-git` was installed by its name.
+- **And that driver gone with it.** Removing Steam takes the 32-bit graphics drivers along, whichever chips they are for: they were
+  installed by their names, and pacman would refuse the whole removal, since most of them need the Vulkan loader that goes with
+  Steam. `labyrinth-apps` first asks pacman what would go. All the 32-bit graphics stay when another program needs 32-bit Vulkan
+  or lists any of them as optional (Lutris); with one that needs only 32-bit OpenGL, the parts for Vulkan alone go. The 64-bit
+  drivers always stay. What stays of the component is named (`kept: lib32-vulkan-icd-loader (other software here uses it)`).
+  Where pacman would take something that is to stay, as a dependency nobody needs any more, it is told each package that goes
+  (`pacman -R` in place of `-Rs`). When something needs Steam itself, nothing is removed and pacman says what it is.
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or

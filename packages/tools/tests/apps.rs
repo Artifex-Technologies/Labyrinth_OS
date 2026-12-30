@@ -205,6 +205,34 @@ fn removing_components_never_takes_a_base_package() {
     assert!(out(&o).contains("pacman -Rs asusctl vulkan-tools darktable") && !out(&o).contains("kept:"), "{}", out(&o));
 }
 
+/// LAB-264: pacman is asked what would go before anything does, and the 32-bit driver that was installed by its name is named with
+/// Steam, or everything stays that another program can use. (What pacman makes of it was looked at with the real one.)
+#[test]
+fn removing_steam_names_the_32_bit_driver_too() {
+    let have = ["steam", "lib32-vulkan-icd-loader", "gamemode", "lib32-mesa", "lib32-vulkan-radeon", "vulkan-radeon", "lutris"];
+    let w = world(&have, true);
+    // (as if Steam had brought the driver as a dependency)
+    let removal = |optional: &str| {
+        let said = format!(
+            "case \"$1\" in -Qq) printf '%s\\n' {};; -Rsup) shift 3; printf '%s\\n' \"$@\" lib32-vulkan-radeon;; \
+             -Rup) shift 3; printf '%s\\n' \"$@\";; \
+             -Qi) shift; [ \"$LC_ALL\" = C ] || exit 1; for p; do printf 'Name            : %s\\nOptional For    : {optional}\\nX : y\\n' \"$p\"; done;; \
+             *) exit 1;; esac",
+            have.join(" ")
+        );
+        stub(&w._d.p("bin"), "pacman", &said);
+        let (rc, said, e) = run_apps(&w, &["remove", "steam", "--dry-run"]);
+        assert_eq!(rc, 0, "{said}{e}");
+        said
+    };
+    let said = removal("None");
+    let line = "pacman -Rs steam lib32-vulkan-icd-loader gamemode lib32-mesa lib32-vulkan-radeon";
+    assert!(said.lines().any(|l| l.trim_start().ends_with(line)) && !said.contains("kept"), "{said}");
+    let said = removal("steam  lutris");
+    assert!(said.starts_with("kept: lib32-vulkan-icd-loader (other software here uses it)\n==> remove 2 package(s)\n"), "{said}");
+    assert!(said.lines().any(|l| l.trim_start().ends_with("pacman -R steam gamemode")), "{said}");
+}
+
 #[test]
 fn weather_enables_its_timer_and_removing_it_disables_the_timer_first() {
     let w = world(&[], true);

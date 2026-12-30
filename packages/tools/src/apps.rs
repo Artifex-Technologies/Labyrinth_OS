@@ -18,6 +18,7 @@
 //! (exit code 1).
 
 use crate::first_components;
+use crate::gpu;
 use crate::hardware;
 use crate::py::{self, Crash, Map, Value, R};
 
@@ -458,11 +459,109 @@ pub fn plan_teardown(chosen: &[String], m: &Manifest, installed: &[String]) -> R
     Ok(steps)
 }
 
+/// What pacman answers about a removal, before anything is removed.
+pub trait Pacman {
+    /// The packages that would go with TARGETS (with UNNEEDED their unneeded dependencies too), without those that something staying
+    /// needs. None when pacman does not say.
+    fn goes(&self, targets: &[String], unneeded: bool) -> Option<Vec<String>>;
+    /// The installed packages that can use one of NAMES without needing it (pacman's optional dependencies).
+    fn optional_for(&self, names: &[String]) -> Vec<String>;
+}
+
+/// The computer's own.
+struct Installed;
+
+impl Pacman for Installed {
+    fn goes(&self, targets: &[String], unneeded: bool) -> Option<Vec<String>> {
+        if targets.is_empty() {
+            return Some(vec![]);
+        }
+        let mut argv = s(&["pacman", if unneeded { "-Rsup" } else { "-Rup" }, "--print-format", "%n"]);
+        argv.extend(targets.iter().cloned());
+        let o = py::run_opts(&argv, py::Run::default()).ok().filter(|o| o.code == 0)?;
+        Some(o.stdout.lines().map(|l| l.trim().to_string()).collect())
+    }
+
+    fn optional_for(&self, names: &[String]) -> Vec<String> {
+        if names.is_empty() {
+            return vec![];
+        }
+        let mut argv = s(&["pacman", "-Qi"]);
+        argv.extend(names.iter().cloned());
+        let english = py::Run { env: vec![("LC_ALL".into(), "C".into())], ..Default::default() };
+        let said = py::run_opts(&argv, english).map(|o| o.stdout).unwrap_or_default();
+        let lines = said.lines().filter_map(|l| l.strip_prefix("Optional For")?.trim_start().strip_prefix(':'));
+        lines.flat_map(str::split_whitespace).filter(|p| *p != "None").map(String::from).collect()
+    }
+}
+
+const LOADER32: &str = "lib32-vulkan-icd-loader";
+const OPENGL32: &str = "lib32-libglvnd";
+
+fn has(names: &[String], p: &str) -> bool {
+    names.iter().any(|n| n == p)
+}
+
+/// The packages to name to pacman, and whether it takes their unneeded dependencies along by itself.
+struct Taken {
+    names: Vec<String>,
+    unneeded: bool,
+}
+
+/// Steam's removal as pacman can do it. PK: what is to go. MAIN: the package its component is about (`vulkan_driver_for`). The 32-bit
+/// graphics (the loader, the OpenGL library and the drivers of `gpu::drivers_in`) came for Steam. The drivers were installed by their
+/// names, and most of them need the loader: pacman removes nothing at all unless they are named too (LAB-264). What other software
+/// can use keeps all of them; what it needs for OpenGL alone, all but the parts for Vulkan alone. None: pacman is asked for PK as it is.
+fn steams_removal(pk: &[String], main: &str, installed: &[String], base: &[String], pacman: &dyn Pacman) -> Option<Taken> {
+    if !has(pk, main) && !has(pk, LOADER32) {
+        return None;
+    }
+    let (opengl, drivers) = gpu::drivers_in(installed, "lib32-");
+    // (one of these may have come with Steam or with its 32-bit part, and is the desktop's all the same)
+    let bits64 = gpu::drivers_in(installed, "");
+    let desktops = [bits64.0, bits64.1].concat();
+    let here = |p: &str| has(installed, p).then(|| p.to_string());
+    let vulkan: Vec<String> = here(LOADER32).into_iter().chain(drivers).collect();
+    let all: Vec<String> = here(OPENGL32).into_iter().chain(opengl).chain(vulkan.iter().cloned()).collect();
+    // (whether for OpenGL or for Vulkan they do not say)
+    let users = pacman.optional_for(&all);
+    for part in [&all, &vulkan, &vec![]] {
+        let mut names: Vec<String> = pk.iter().filter(|p| !has(&all, p) || has(part, p)).cloned().collect();
+        names.extend(part.iter().filter(|p| !has(pk, p)).cloned());
+        let goes = pacman.goes(&names, true)?;
+        if has(pk, main) && !has(&goes, main) {
+            // something needs Steam itself: pacman refuses, and says what it is
+            return None;
+        }
+        let in_use = part.iter().any(|p| !has(&goes, p)) || users.iter().any(|u| !has(&goes, u));
+        if in_use && !part.is_empty() {
+            continue;
+        }
+        let stays = |p: &String| (has(&all, p) && !has(part, p)) || has(&desktops, p) || has(base, p);
+        if !goes.iter().any(stays) {
+            names.retain(|p| has(&goes, p));
+            return Some(Taken { names, unneeded: true });
+        }
+        // pacman would take some of it as a dependency nobody needs any more: it is told each package that goes instead
+        let goes: Vec<String> = goes.into_iter().filter(|p| !stays(p)).collect();
+        return Some(Taken { names: pacman.goes(&goes, false)?, unneeded: false });
+    }
+    None
+}
+
+/// A removal: its steps, and the installed packages that are held back, which `remove` names: the base system's (LAB-93), and those
+/// other software uses.
+pub struct Removal {
+    pub steps: Vec<Step>,
+    pub base: Vec<String>,
+    pub needed: Vec<String>,
+}
+
 /// Removing components takes their packages, except those another component that stays installed lists (eSpeak NG is the
 /// screen reader's voice and Sarina's phonemes), as the installer keeps what a chosen part needs, and those of the base system
-/// (`base`): a component that also names one (asusctl, vulkan-tools until LAB-91) leaves it where every install has it. The
-/// steps, and the installed base packages held back that way, which `remove` names (LAB-93).
-pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: &[String]) -> R<(Vec<Step>, Vec<String>)> {
+/// (`base`): a component that also names one (asusctl, vulkan-tools until LAB-91) leaves it where every install has it. Steam's takes
+/// the 32-bit graphics drivers along (`steams_removal`).
+pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: &[String], pacman: &dyn Pacman) -> R<Removal> {
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut staying: Vec<String> = vec![];
     for (i, c) in &m.comps {
@@ -482,6 +581,14 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: 
             }
         }
     }
+    let (mut needed, mut unneeded): (Vec<String>, bool) = (vec![], true);
+    for i in chosen {
+        let main = comp(i)?.get("vulkan_driver_for").and_then(Value::as_str);
+        if let Some(taken) = main.and_then(|main| steams_removal(&pk, main, installed, base, pacman)) {
+            needed.extend(pk.iter().filter(|p| !has(&taken.names, p)).cloned());
+            (pk, unneeded) = (taken.names, taken.unneeded);
+        }
+    }
     let mut steps: Vec<Step> = vec![];
     let mut down: Vec<String> = vec![];
     for i in chosen {
@@ -496,12 +603,13 @@ pub fn plan_remove(chosen: &[String], m: &Manifest, installed: &[String], base: 
         steps.push((format!("switch off {} as administrator: {}", names(&down, m)?, what.join("; ")), sudo(cmd), None));
     }
     if !pk.is_empty() {
-        let mut cmd = s(&["pacman", "-Rs"]);
+        let mut cmd = s(&["pacman", if unneeded { "-Rs" } else { "-R" }]);
         cmd.extend(no_questions());
         cmd.extend(pk.iter().cloned());
-        steps.push((format!("remove {} package(s) and their unneeded dependencies", pk.len()), sudo(cmd), None));
+        let too = if unneeded { " and their unneeded dependencies" } else { "" };
+        steps.push((format!("remove {} package(s){too}", pk.len()), sudo(cmd), None));
     }
-    Ok((steps, kept))
+    Ok(Removal { steps, base: kept, needed })
 }
 
 /// shutil.copytree(src, dst) (links followed, as copytree does by default): the folders with their modes, the files with copy2.
@@ -758,11 +866,13 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
             let drivers = || hardware::for_steam(&|p| fresh || in_repos(p));
             plan_install(&chosen, &m, &installed, &in_repos, &drivers, fresh)?
         } else {
-            let (steps, kept) = plan_remove(&chosen, &m, &installed, &base_packages(&base_list()))?;
-            if !kept.is_empty() {
-                println!("kept: {} (on every install)", kept.join(", "));
+            let r = plan_remove(&chosen, &m, &installed, &base_packages(&base_list()), &Installed)?;
+            for (kept, why) in [(&r.base, "on every install"), (&r.needed, "other software here uses it")] {
+                if !kept.is_empty() {
+                    println!("kept: {} ({why})", kept.join(", "));
+                }
             }
-            steps
+            r.steps
         };
         if steps.is_empty() {
             println!("nothing to do");
