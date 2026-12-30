@@ -57,7 +57,7 @@ labyrinth-publish-repo sign ISO...          # NAME.iso.sig beside an image that 
   it, and checks the signature before the file gets its name. A good signature that is already there stays.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.
 - The ISO's build (`build`) leaves out what is not on the ISO unless named (`LABYRINTH_SKIP`, default
-  `daedalus-cad-git icarus-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
+  `daedalus-cad-git icarus-git boreas-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
   database (`LABYRINTH_UNSIGNED=1` without the key).
 
 ## Installing and running it

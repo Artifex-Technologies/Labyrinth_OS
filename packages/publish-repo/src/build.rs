@@ -33,7 +33,8 @@ pub const STORE: &str = "profile/airootfs/usr/share/labyrinth/pkgbuilds";
 /// Left out of the ISO's local build unless named (LABYRINTH_SKIP replaces the list): Daedalus CAD, Icarus and disktree are
 /// only in the Marketplace (so is BoltTorrent), yara-x is for Limbo's analysis guest image, findutils and diffutils in Rust are swapped in by hand
 /// (docs/RUST_BASE.md). The publish builds them all.
-pub const NOT_ON_THE_ISO: &str = "daedalus-cad-git icarus-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
+pub const NOT_ON_THE_ISO: &str =
+    "daedalus-cad-git icarus-git boreas-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
 /// The folders where a program keeps its own files, by the XDG base directory specification, each with its name below `Folders`. HOME
 /// stays: cargo's store and rustup's compilers are found by it, and shared between the builds.
 const XDG: [(&str, &str); 4] =

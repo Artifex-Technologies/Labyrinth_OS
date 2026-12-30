@@ -75,7 +75,7 @@ scripts/release.sh system 1.1.0         # Labyrinth OS 1.1: this repository, Ygg
 ```
 
 PROJECT is `system` or one of the apps `scripts/release.sh` lists (`heimdall`, `limbo`, `sarina`, `kairos`, `daedalus`,
-`saga`, `icarus`, ...); the version is `patch`, `minor`, `major` or an exact `X.Y.Z`. The script checks the new version is newer and
+`saga`, `icarus`, `boreas`, ...); the version is `patch`, `minor`, `major` or an exact `X.Y.Z`. The script checks the new version is newer and
 that `VERSION` has no uncommitted change, writes `VERSION` (for the system also Yggdrasil's and `profile/airootfs/etc/os-release`;
 for Sarina also the version in `packaging/arch/PKGBUILD`, its recipe for a released tarball), commits only those files
 ("Release X.Y.Z"), tags the commit `vX.Y.Z` and prints the `git push` that publishes it. It pushes nothing and builds nothing:

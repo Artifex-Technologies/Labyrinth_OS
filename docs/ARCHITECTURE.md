@@ -103,5 +103,6 @@ snapshotted root; the rescue, the rollback and `labyrinth-selfcheck --fix-apparm
 | Kairos | `kairos-git` | frame generation for games (a Vulkan layer, a preview) |
 | Daedalus CAD | `daedalus-cad-git` (wgpu on Vulkan) | 3D modelling and CAD |
 | Icarus | `icarus-git` | vehicle diagnostics and tuning |
+| Boreas | `boreas-git` | the weather and the northern lights |
 
 Each is a component ([COMPONENTS.md](COMPONENTS.md)) and an entry in Agora ([AGORA_APPS.md](AGORA_APPS.md)).

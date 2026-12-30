@@ -167,6 +167,16 @@ pub fn for_steam(c: Chips, provider: &dyn Fn(&str) -> Option<String>) -> Vec<Str
     names
 }
 
+/// The graphics drivers among NAMES (what pacman has installed), whichever chips they are for, the 32-bit ones with BITS "lib32-" and
+/// the 64-bit ones with "": those that draw with OpenGL too (Mesa's own, NVIDIA's of any series), and those that are only for Vulkan.
+pub fn drivers_in(names: &[String], bits: &str) -> (Vec<String>, Vec<String>) {
+    let of = |is: &dyn Fn(&str) -> bool| names.iter().filter(|p| p.strip_prefix(bits).is_some_and(is)).cloned().collect();
+    let mesa = |n: &str| n == "mesa" || (n.starts_with("mesa-") && n.ends_with("-git"));
+    let nvidia = |n: &str| n.starts_with("nvidia-") && n.ends_with("-utils");
+    let vulkan = |n: &str| ["radeon", "intel", "nouveau", "swrast", "virtio"].iter().any(|v| n.strip_prefix("vulkan-") == Some(*v));
+    (of(&|n| mesa(n) || nvidia(n)), of(&vulkan))
+}
+
 /// What to install and what to remove: install first, then remove, so a program that needs a driver always has one.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -382,6 +392,18 @@ mod tests {
         let p = plan(Chips::default(), &kernels(), false, &|x| have.contains(&x));
         assert!(p.install.is_empty());
         assert_eq!(p.remove, ["nvidia-utils", "vulkan-intel", "vulkan-radeon"], "never mesa");
+    }
+
+    #[test]
+    fn the_drivers_among_what_is_installed() {
+        let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let gl = ["lib32-mesa", "lib32-mesa-git", "lib32-nvidia-utils", "lib32-nvidia-580xx-utils"];
+        let vulkan = ["lib32-vulkan-radeon", "lib32-vulkan-intel", "lib32-vulkan-nouveau", "lib32-vulkan-swrast", "lib32-vulkan-virtio"];
+        let others = ["mesa", "vulkan-radeon", "nvidia-utils", "lib32-mesa-utils", "lib32-vulkan-icd-loader", "lib32-opencl-nvidia"];
+        let more = ["lib32-vulkan-validation-layers", "lib32-vulkan-mesa-implicit-layers", "lib32-nvidia-cg-toolkit", "steam"];
+        let all = names(&[&gl[..], &others, &vulkan, &more].concat());
+        assert_eq!(drivers_in(&all, "lib32-"), (names(&gl), names(&vulkan)));
+        assert_eq!(drivers_in(&all, ""), (names(&["mesa", "nvidia-utils"]), names(&["vulkan-radeon"])));
     }
 
     #[test]

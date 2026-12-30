@@ -92,14 +92,14 @@
     {
       "id": "weather",
       "name": "Weather (forecast and rain alerts)",
-      "description": "Labyrinth's weather engine: GFS, ECMWF and ICON models plus a 30-member ensemble, with an honest uncertainty range, scored against measured airport temperatures over time, and a rain nowcast for the next two hours (Open-Meteo's 15-minute data). The temperature sits in the top bar with \"rain in 20 min\" when a shower is coming, and one notification arrives before it. Uses Open-Meteo and aviationweather.gov, which receive the coordinates of your place. The place comes from your time zone until you choose Automatic (your IP address only, looked up at beaconDB, an open non-profit database; nothing while a VPN is on) or search for one.",
+      "description": "Labyrinth's weather engine: GFS, ECMWF and ICON models plus a 30-member ensemble, with an honest uncertainty range, scored against measured airport temperatures over time, and a rain nowcast for the next two hours (Open-Meteo's 15-minute data). The temperature sits in the top bar with \"rain in 20 min\" when a shower is coming, and one notification arrives before it. Official severe weather warnings in the United States and Canada come the same way. Uses Open-Meteo, aviationweather.gov, and for warnings the National Weather Service or Environment Canada, which receive the coordinates of your place. The place comes from your time zone until you let it use your computer's location (your IP address only, looked up at beaconDB, an open non-profit database; nothing while a VPN is on) or search for one.",
       "proprietary": false,
       "pkgbuild": "yggdrasil-weather",
       "enable_global": [
         "yggdrasil-weather-record.timer",
         "yggdrasil-weather-nowcast.timer"
       ],
-      "notes": "Works right away for your time zone's main city. For your exact place, open the Weather card in the top bar, press Settings and choose Automatic (your IP address, through beaconDB) or search for a place."
+      "notes": "Works right away for your time zone's main city. For your own place, open Settings > General > Weather and turn on \"Use this computer's location\" (your IP address, through beaconDB) or search for a place."
     },
     {
       "id": "proton-pass",
@@ -233,6 +233,14 @@
       "proprietary": false,
       "pkgbuild": "icarus-git",
       "notes": "Early software. No emissions deletes, no immobilizer or odometer changes. Tuners without a Linux driver of their own are opened by the person at the computer (a udev rule comes with it): plug one in again after installing."
+    },
+    {
+      "id": "boreas",
+      "name": "Boreas (weather and northern lights)",
+      "description": "Boreas, the weather app: now, the next 36 hours and ten days, whether the northern or southern lights could be seen from your place tonight and why, and a map of the lights, the clouds and the night. From Labyrinth's package repository (signed), or built from its repository when that cannot be reached.",
+      "proprietary": false,
+      "pkgbuild": "boreas-git",
+      "notes": "The place and the units are the ones in Settings, under Weather. While it is open it asks Open-Meteo, aviationweather.gov and NOAA; no account, no key. The notification about the lights is off until you switch it on."
     },
     {
       "id": "heimdall",

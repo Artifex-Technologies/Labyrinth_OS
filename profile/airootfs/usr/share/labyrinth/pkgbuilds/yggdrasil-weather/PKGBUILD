@@ -13,7 +13,7 @@ arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Yggdrasil'
 license=('MPL-2.0')
 depends=('gcc-libs' 'ca-certificates' 'libnotify')
-optdepends=('yggdrasil-panel: the top bar pill' 'networkmanager: Wi-Fi networks for the automatic place (without it, beaconDB places the IP address)')
+optdepends=('yggdrasil-panel: the top bar pill' 'networkmanager: notices a VPN connection (IPsec has no tunnel interface of its own), so the automatic place is not looked up through it')
 replaces=('labyrinth-weather')
 makedepends=('cargo' 'git')
 provides=('labyrinth-weather')
@@ -90,8 +90,10 @@ check() {
 package() {
   cd "$srcdir/yggdrasil/packages/weather"
   install -Dm755 "$srcdir/target/release/yggdrasil-weather" "$pkgdir/usr/bin/yggdrasil-weather"
-  # hourly recording (accuracy weighting) and the 10-minute rain check; Labyrinth enables both timers for every user
-  for u in yggdrasil-weather-record.service yggdrasil-weather-record.timer yggdrasil-weather-nowcast.service yggdrasil-weather-nowcast.timer; do
+  # hourly recording (accuracy weighting) and the 10-minute rain check, which starts the look for severe weather warnings;
+  # Labyrinth enables both timers for every user
+  for u in yggdrasil-weather-record.service yggdrasil-weather-record.timer yggdrasil-weather-nowcast.service yggdrasil-weather-nowcast.timer \
+           yggdrasil-weather-warnings.service; do
     install -Dm644 "systemd/$u" "$pkgdir/usr/lib/systemd/user/$u"
   done
   install -Dm644 weather.conf "$pkgdir/usr/share/yggdrasil/integrations/weather.conf"

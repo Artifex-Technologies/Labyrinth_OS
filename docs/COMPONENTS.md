@@ -35,6 +35,7 @@ the machine only when that cannot be reached.
 | `heimdall` | Heimdall, with ClamAV (its malware scanning) and ClamAV's signature updates | Optional; the installer offers it. It analyses held malware inside Limbo's sealed guest, not on the host. The private microphone is not part of it: `heimdall-private-mic-git` is in the base system, on every install ([LOCATION_SOUNDS.md](LOCATION_SOUNDS.md)). So is `heimdall-multilink-git`, several internet connections at once, off until switched on in Settings > Wi-Fi & Network (Heimdall's `docs/MULTILINK.md`). `heimdall-yara-check-git` (YARA-X's check of rule drafts) is in the package repository only, not on the ISO: Heimdall works without it |
 | `daedalus-cad` | Daedalus CAD, Artifex's SketchUp-style modeler | From the package repository |
 | `icarus` | Icarus, Artifex's vehicle diagnostics and tuning app (OBD adapters, trouble codes, live data, ECU maps) | From the package repository; brings a udev rule (uaccess) for tuners with no Linux driver of their own. No emissions deletes, no immobilizer or odometer changes |
+| `boreas` | Boreas, Artifex's weather app: the forecast, the northern lights tonight, and a map of them with the clouds | From the package repository. The weather pill in the top bar (`weather`) works without it |
 | Top bar: `agent-usage`, `timer`, `health-mode`, `controllers`; also `browser-warm` | Yggdrasil add-ons: AI agents' usage and limits, countdown timers, rest reminders, a game controller's battery and lights; a default browser kept started in the background | Built from Yggdrasil's repository |
 | Games: `game-2048`, `sudoku` | Yggdrasil's 2048 and Sudoku | Built from Yggdrasil's repository |
 | Hardware: `coolercontrol`, `openrgb`, `thunderbolt` | CoolerControl (fan and pump curves, with liquidctl); OpenRGB (RGB lighting across makers); bolt (approving Thunderbolt and USB4 devices) | Agora or `labyrinth-apps`; the installer does not offer them |
@@ -118,6 +119,13 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   asked once, in a notification, whether the stable driver shall take its place (`labyrinth-stable-driver`). After a yes and the
   password the system is updated and the driver changed, in one transaction of pacman's. Nobody is asked where `mesa-git` is the
   64-bit driver too, or where `lib32-mesa-git` was installed by its name.
+- **And that driver gone with it.** Removing Steam takes the 32-bit graphics drivers along, whichever chips they are for: they were
+  installed by their names, and pacman would refuse the whole removal, since most of them need the Vulkan loader that goes with
+  Steam. `labyrinth-apps` first asks pacman what would go. All the 32-bit graphics stay when another program needs 32-bit Vulkan
+  or lists any of them as optional (Lutris); with one that needs only 32-bit OpenGL, the parts for Vulkan alone go. The 64-bit
+  drivers always stay. What stays of the component is named (`kept: lib32-vulkan-icd-loader (other software here uses it)`).
+  Where pacman would take something that is to stay, as a dependency nobody needs any more, it is told each package that goes
+  (`pacman -R` in place of `-Rs`). When something needs Steam itself, nothing is removed and pacman says what it is.
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or

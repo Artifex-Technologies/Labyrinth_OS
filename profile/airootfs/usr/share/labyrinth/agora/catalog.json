@@ -2090,7 +2090,7 @@
    "name": "Weather",
    "publisher": "Artifex Technologies",
    "subtitle": "Forecast and rain alerts in the top bar",
-   "description": "The temperature in the top bar from three forecast models and an ensemble, weighted by how well each has matched measured temperatures near you; click it for the details. When rain is coming in the next two hours the pill says \"rain in 20 min\" and one notification arrives before it starts. It starts with your time zone's main city; in its settings (the card's Settings button) choose Automatic to find your place from nearby Wi-Fi through beaconDB, or search for a city. Open-Meteo and aviationweather.gov receive only the coordinates of your place. The rain view follows Omarchy's weather-nowcast plugin.",
+   "description": "The temperature in the top bar from three forecast models and an ensemble, weighted by how well each has matched measured temperatures near you; click it for the details. When rain is coming in the next two hours the pill says \"rain in 20 min\" and one notification arrives before it starts. In the United States and Canada, official severe weather warnings are on the card, and a new one comes as a notification. It starts with your time zone's main city; in Settings > General > Weather, let it use your computer's location (from your IP address only, looked up at beaconDB) or search for a city. Open-Meteo, aviationweather.gov, and for warnings the National Weather Service or Environment Canada receive only the coordinates of your place. The rain view follows Omarchy's weather-nowcast plugin.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {
@@ -2153,6 +2153,33 @@
     "check engine"
    ],
    "repo": "https://github.com/Artifex-Technologies/Icarus"
+  },
+  {
+   "id": "boreas",
+   "name": "Boreas",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Weather and the northern lights",
+   "description": "Can you see the northern lights tonight, and if not, why? Boreas looks at how dark and how clear your night is and how near the lights come, and says it in one sentence. A map shows the lights and the clouds for the next 24 hours. The weather is there too: now, the next 36 hours and ten days, from three models. Called Weather in the menus. Made by Artifex, in Rust.",
+   "category": "Utilities",
+   "subcategory": "Weather",
+   "source": {
+    "type": "component",
+    "id": "boreas"
+   },
+   "icon": "boreas",
+   "reviewed": true,
+   "note": "Made by Artifex. No account and no key: your place goes to Open-Meteo and aviationweather.gov, rounded to about a kilometer; NOAA does not learn it. Your place and units are set in Settings, under Weather.",
+   "tags": [
+    "artifex",
+    "weather",
+    "forecast",
+    "aurora",
+    "northern lights",
+    "southern lights",
+    "kp index",
+    "clouds"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Boreas"
   },
   {
    "id": "coolercontrol",
@@ -2654,6 +2681,7 @@
   "disktree",
   "bolttorrent",
   "icarus-git",
+  "boreas-git",
   "heimdall-git",
   "yggdrasil-calculator",
   "saga-git",
