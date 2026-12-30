@@ -1,0 +1,16 @@
+[Unit]
+Description=A root shell for the daily update check, on a virtio port
+ConditionPathExists=!/etc/initrd-release
+DefaultDependencies=no
+After=basic.target
+Conflicts=shutdown.target
+Before=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+# The port stays open. Closing it when the other side hangs up can take 90 ms, and a question that comes in that moment is thrown away.
+ExecStart=/bin/bash -c 'P=/dev/virtio-ports/daily-check.shell; while [ ! -e "$P" ]; do sleep 1; done; exec 3<>"$P"; while :; do IFS= read -r -u 3 line || { sleep 0.3; continue; }; s=$(mktemp); t=$(mktemp); printf %%s "$line" | base64 -d >"$s"; bash "$s" >"$t" 2>&1 </dev/null 3>&-; rc=$?; { base64 -w0 "$t"; printf " %%s\\n" "$rc"; } >&3; rm -f "$s" "$t"; done'
+Restart=always
+RestartSec=1
+KillMode=process
+OOMScoreAdjust=-900
