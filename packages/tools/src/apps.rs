@@ -18,6 +18,7 @@
 //! (exit code 1).
 
 use crate::first_components;
+use crate::hardware;
 use crate::py::{self, Crash, Map, Value, R};
 
 pub const DOC: &str = include_str!("doc/labyrinth-apps.txt");
@@ -269,7 +270,16 @@ fn twin_installed(c: &Comp, p: &str, installed: &[String]) -> R<bool> {
     Ok(twins(c, p)?.iter().any(|t| installed.contains(t)))
 }
 
-pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_repos: &dyn Fn(&str) -> bool, fresh: bool) -> R<Vec<Step>> {
+/// `drivers`: the Vulkan drivers for a package that asks pacman for any (`vulkan_driver_for`: Steam's). Named beside it, the right
+/// ones come and not the first that pacman finds.
+pub fn plan_install(
+    chosen: &[String],
+    m: &Manifest,
+    installed: &[String],
+    in_repos: &dyn Fn(&str) -> bool,
+    drivers: &dyn Fn() -> Vec<String>,
+    fresh: bool,
+) -> R<Vec<Step>> {
     let comp = |i: &str| m.get(i).ok_or_else(|| Crash(format!("KeyError: {}", py::repr(i))));
     let mut steps: Vec<Step> = vec![];
     let mut repo: Vec<String> = vec![];
@@ -277,6 +287,15 @@ pub fn plan_install(chosen: &[String], m: &Manifest, installed: &[String], in_re
         for p in texts(comp(i)?.get("packages"))? {
             if !installed.contains(&p) && !repo.contains(&p) && !twin_installed(comp(i)?, &p, installed)? {
                 repo.push(p);
+            }
+        }
+    }
+    for i in chosen {
+        if comp(i)?.get("vulkan_driver_for").and_then(Value::as_str).is_some_and(|p| repo.iter().any(|r| r == p)) {
+            for p in drivers() {
+                if !repo.contains(&p) {
+                    repo.push(p);
+                }
             }
         }
     }
@@ -519,6 +538,13 @@ fn temp_dir(prefix: &str) -> R<String> {
     Err(Crash("FileExistsError: no usable temporary folder name".into()))
 }
 
+/// The exit code of a step whose program could not be started: it has failed like any other, and what does not depend on it goes on.
+/// (Not a shell's 127: from a password box that is a refused password, and Agora would call it one.)
+fn not_started(why: &str) -> i32 {
+    eprintln!("error: {why}");
+    1
+}
+
 pub fn run_steps(steps: &[Step], dry_run: bool) -> R<i32> {
     for (desc, argv, pkgbuild) in steps {
         let shown: Vec<String> = argv.iter().map(|a| py::shlex_quote(a)).collect();
@@ -539,11 +565,11 @@ pub fn run_steps(steps: &[Step], dry_run: bool) -> R<i32> {
                 copytree(&src, &work)?;
                 let mut full = argv.clone();
                 full.extend(makepkg_gui_args(&tmp)?);
-                let st = std::process::Command::new(&full[0])
-                    .args(&full[1..])
-                    .current_dir(&work)
-                    .status()
-                    .map_err(|e| Crash(py::oserror(&e, Some(&full[0]))))?;
+                let started = std::process::Command::new(&full[0]).args(&full[1..]).current_dir(&work).status();
+                let st = match started {
+                    Ok(st) => st,
+                    Err(e) => return Ok(not_started(&py::oserror(&e, Some(&full[0])))),
+                };
                 Ok(st.code().unwrap_or_else(|| {
                     use std::os::unix::process::ExitStatusExt;
                     -st.signal().unwrap_or(1)
@@ -552,7 +578,7 @@ pub fn run_steps(steps: &[Step], dry_run: bool) -> R<i32> {
             py::rmtree_quiet(&tmp);
             result?
         } else {
-            py::call(argv)?
+            py::call(argv).unwrap_or_else(|e| not_started(&e.0))
         };
         if rc != 0 {
             eprintln!("error: step failed (exit {rc}); stopping");
@@ -728,7 +754,9 @@ fn run(argv: &[String], installed: Option<Vec<String>>) -> R<i32> {
             }
         }
         let steps = if cmd == "install" {
-            plan_install(&chosen, &m, &installed, &in_repos, never_synced(None))?
+            let fresh = never_synced(None);
+            let drivers = || hardware::for_steam(&|p| fresh || in_repos(p));
+            plan_install(&chosen, &m, &installed, &in_repos, &drivers, fresh)?
         } else {
             let (steps, kept) = plan_remove(&chosen, &m, &installed, &base_packages(&base_list()))?;
             if !kept.is_empty() {

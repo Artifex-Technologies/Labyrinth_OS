@@ -44,7 +44,7 @@ fn unknown_preset_member_is_rejected() {
 fn pkgbuild_component_uses_makepkg_when_no_repository_has_it() {
     let _g = env_lock();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&["kairos".to_string()], &m, &[], &|_| false, false).unwrap();
+    let steps = plan_install(&["kairos".to_string()], &m, &[], &|_| false, &Vec::new, false).unwrap();
     let built: Vec<&Vec<String>> = steps.iter().filter(|s| s.2.is_some()).map(|s| &s.1).collect();
     assert_eq!(built, vec![&vec!["makepkg".to_string(), "-si".to_string()]]);
     assert_eq!(steps[1].2.as_deref(), Some("kairos-git"));
@@ -55,7 +55,7 @@ fn pkgbuild_component_uses_makepkg_when_no_repository_has_it() {
 fn pkgbuild_component_comes_from_the_repository_and_updates_there() {
     let _g = env_lock();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&["kairos".to_string()], &m, &["kairos-git".to_string()], &|n| n == "kairos-git", false).unwrap();
+    let steps = plan_install(&["kairos".to_string()], &m, &["kairos-git".to_string()], &|n| n == "kairos-git", &Vec::new, false).unwrap();
     assert!(!steps.iter().any(|s| s.2.is_some()), "nothing is built on this machine");
     let pacman: Vec<&Vec<String>> = steps.iter().map(|s| &s.1).filter(|a| a.contains(&"pacman".to_string())).collect();
     assert_eq!(pacman.len(), 1);
@@ -67,7 +67,7 @@ fn pkgbuild_component_comes_from_the_repository_and_updates_there() {
 fn a_fresh_install_fetches_the_package_lists_and_takes_builds_from_the_repository() {
     let _g = env_lock();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&["kairos".to_string(), "obsidian".to_string()], &m, &[], &|_| false, true).unwrap();
+    let steps = plan_install(&["kairos".to_string(), "obsidian".to_string()], &m, &[], &|_| false, &Vec::new, true).unwrap();
     assert!(!steps.iter().any(|s| s.2.is_some()));
     let pacman: Vec<&Vec<String>> = steps.iter().map(|s| &s.1).filter(|a| a.contains(&"pacman".to_string())).collect();
     assert_eq!(pacman.len(), 1);
@@ -87,7 +87,7 @@ fn a_part_from_the_aur_alone_fetches_the_lists_and_updates_first_too() {
     let part = serde_json::from_str(r#"{"id": "x", "name": "X", "aur": ["x-bin"]}"#).unwrap();
     let m = Manifest { comps: vec![("x".into(), part)], presets: vec![] };
     let plan = |have: &[&str], fresh| -> Vec<Vec<String>> {
-        plan_install(&ids(&["x"]), &m, &ids(have), &|_| true, fresh).unwrap().into_iter().map(|s| s.1).collect()
+        plan_install(&ids(&["x"]), &m, &ids(have), &|_| true, &Vec::new, fresh).unwrap().into_iter().map(|s| s.1).collect()
     };
     let (update, yay) = (["pacman", "-Syu", "--needed"], ids(&["yay", "-S", "--needed", "x-bin"]));
     assert_eq!(plan(&["base-devel"], true), [root_step("sudo", &update), yay.clone()]);
@@ -144,13 +144,13 @@ fn root_step(password_box: &str, v: &[&str]) -> Vec<String> {
 fn a_components_root_steps_are_one_setup_step_so_the_password_is_asked_once() {
     let _g = plain_env();
     let m = load_ok(&manifest_path());
-    let steps = plan_install(&ids(&["waydroid"]), &m, &[], &|_| true, false).unwrap();
+    let steps = plan_install(&ids(&["waydroid"]), &m, &[], &|_| true, &Vec::new, false).unwrap();
     assert_eq!(steps.len(), 2, "the packages, then one setup step: {steps:?}");
     assert_eq!(steps[1].1, root_step("sudo", &["/usr/bin/labyrinth-apps", "setup", "waydroid"]));
     let what = &steps[1].0;
     assert!(what.contains("waydroid init") && what.contains("systemctl enable --now waydroid-container.service"), "{what}");
     // a component with nothing to set up has no setup step
-    let steps = plan_install(&ids(&["obsidian"]), &m, &[], &|_| true, false).unwrap();
+    let steps = plan_install(&ids(&["obsidian"]), &m, &[], &|_| true, &Vec::new, false).unwrap();
     assert!(!steps.iter().any(|s| s.1.contains(&"setup".to_string())), "{steps:?}");
 }
 
@@ -222,7 +222,7 @@ fn the_setup_step_names_this_program_where_a_test_puts_it() {
     let m = load_ok(&manifest_path());
     std::env::set_var("LABYRINTH_APPS", "/x/labyrinth-apps");
     std::env::set_var("AGORA_SUDO", "/usr/lib/agora/sudo");
-    let steps = plan_install(&ids(&["waydroid"]), &m, &ids(&["waydroid"]), &|_| true, false).unwrap();
+    let steps = plan_install(&ids(&["waydroid"]), &m, &ids(&["waydroid"]), &|_| true, &Vec::new, false).unwrap();
     std::env::remove_var("LABYRINTH_APPS");
     std::env::remove_var("AGORA_SUDO");
     assert_eq!(steps.len(), 1, "the package is there; only the setup is left: {steps:?}");
@@ -256,7 +256,7 @@ fn an_installed_twin_counts_as_the_package() {
     let none: Vec<String> = vec![];
     assert_eq!(state(c, &none).unwrap(), "not installed");
     assert_eq!(effective_packages(c, &none).unwrap(), ["proton-pass-bin"], "nothing there: the component's own name");
-    assert!(plan_install(&["proton-pass".into()], &m, &have, &|_| false, false).unwrap().is_empty(), "nothing to install");
+    assert!(plan_install(&["proton-pass".into()], &m, &have, &|_| false, &Vec::new, false).unwrap().is_empty(), "nothing to install");
     let (rm, _) = plan_remove(&["proton-pass".into()], &m, &have, &[]).unwrap();
     assert_eq!(rm.last().unwrap().1.last().unwrap(), "proton-pass", "{rm:?}");
     // the component's own package wins when both somehow are

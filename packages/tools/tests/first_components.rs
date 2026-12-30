@@ -35,12 +35,12 @@ impl Session {
         stub(&bin, "nmcli", "echo full");
         stub(&bin, "pacman", &format!("[ \"$1\" = -Qq ] || exit 0; while read -r l; do echo \"$l\"; done < {root}installed"));
         write(&d.p("installed"), "base\n");
-        // at its end it leaves the list as the file `left` says (empty: all is in); with the file `away` there it goes away itself,
+        // at its end it leaves the list as the file `left` says (empty: all is in, and the list is removed); with the file `away` there it goes away itself,
         // as when the update replaces it
         let show = format!(
             "read -r s < {root}state; echo \"ActiveState=$s\"\n\
              [ \"$s\" = active ] || exit 0\n[ -e {root}away ] && exec /usr/bin/mv {root}bin/systemctl {root}kept\necho inactive > {root}state\n\
-             while read -r l; do echo \"$l\"; done < {root}left > {root}list.json"
+             if [ -s {root}left ]; then while read -r l; do echo \"$l\"; done < {root}left > {root}list.json; else /usr/bin/rm -f {root}list.json; fi"
         );
         let runs = format!("[ \"$1\" != is-system-running ] || {{ [ -e {root}down ] && echo stopping || echo running; exit; }}");
         stub(&bin, "systemctl", &format!("{runs}\n{show}"));
@@ -110,7 +110,7 @@ const STEAM_LOG: &str = "==> install 6 package(s) with pacman\n    /usr/lib/agor
     ==> set up Steam and Proton: labyrinth-hardware-setup\n    labyrinth-hardware-setup\n==> NVIDIA graphics found: keeping its driver\n";
 const STEAM_OPEN: &str = "SAID The set-up of Steam and Proton is not finished: \
     In a terminal: run0 labyrinth-apps setup steam (not tried again at sign-in)";
-const ASK: &str = "PASSWORD /usr/bin/labyrinth-first-components start";
+const ASK: &str = "PASSWORD --disable-internal-agent /usr/bin/labyrinth-first-components start";
 
 #[test]
 fn it_says_what_is_coming_asks_once_and_says_when_it_is_done() {
@@ -457,8 +457,87 @@ fn nobody_is_asked_when_it_cannot_be_counted() {
     // no folder can be made in this home
     write(&s.d.p("home"), "");
     assert_eq!(s.start().status.code(), Some(0));
-    assert_eq!(read(&s.d.p("said")).trim_end(), "SAID Could not install Alpha: Not tried again. Agora can install it at any time.");
+    let why = "The number of tries cannot be written to ~/.local/state/labyrinth.";
+    let said = format!("SAID Could not install Alpha: Not tried again. Agora can install it at any time. {why}");
+    assert_eq!(read(&s.d.p("said")).trim_end(), said);
     assert!(!exists(&s.d.p("list.json")));
+    // what is there and not set up is named with it too
+    let s = Session::new(STEAM);
+    write(&s.d.p("installed"), "steam\n");
+    write(&s.d.p("home"), "");
+    s.start();
+    assert_eq!(read(&s.d.p("said")).trim_end(), format!("{STEAM_OPEN} {why}"));
+}
+
+/// The user, or a program of theirs, can empty the list, and only root can take it away.
+#[test]
+fn a_list_that_somebody_emptied_is_not_called_ready() {
+    let s = Session::new(r#"{"user": "ada", "components": ["steam", "alpha", "beta"]}"#);
+    let root = s.d.p("");
+    stub(&s.d.p("bin"), "pkexec", &format!("echo \"PASSWORD $*\" >> {root}said; : > {root}list.json"));
+    write(&s.d.p("installed"), "steam\nalpha-pkg\n");
+    let said = s.sign_in();
+    let beta =
+        "SAID Could not install Beta: Not tried again. Agora can install it at any time. Details: journalctl -u labyrinth-first-install.";
+    assert_eq!(said[2..], [beta, STEAM_OPEN]);
+    assert_eq!((s.sign_in(), exists(&s.d.p("list.json"))), (vec![], false));
+    // what is there and has no set-up is ready all the same
+    write(&s.d.p("list.json"), ALPHA);
+    write(&s.d.p("installed"), "base\n");
+    stub(&s.d.p("bin"), "pkexec", &format!("echo \"PASSWORD $*\" >> {root}said; : > {root}list.json; echo alpha-pkg >> {root}installed"));
+    assert_eq!(s.sign_in()[2], "SAID Installed: Alpha is ready.");
+}
+
+/// pkexec ends then as it does for a refused password, and says why.
+#[test]
+fn a_session_in_which_nothing_can_ask_for_a_password_is_no_try() {
+    let no_agent = "[ \"$1\" = --disable-internal-agent ] && why='executing command as another user: No authentication agent found.'\n\
+                    echo \"Error ${why:-creating textual authentication agent: no /dev/tty}\" >&2; exit 127";
+    let how = "(no password box came up; asked again at the next sign-in)";
+    let s = Session::new(BOTH);
+    let (root, pkexec) = (s.d.p(""), read(&s.d.p("bin/pkexec")));
+    let sign_in = |s: &Session| {
+        for f in ["said", "run/labyrinth-first-components.failed"] {
+            let _ = std::fs::remove_file(s.d.p(f));
+        }
+        assert_eq!(s.start().status.code(), Some(0));
+        read(&s.d.p("said")).lines().map(String::from).collect::<Vec<_>>()
+    };
+    stub(&s.d.p("bin"), "pkexec", no_agent);
+    for _ in 0..4 {
+        assert_eq!(
+            sign_in(&s)[1..],
+            [format!("SAID Could not install Alpha, Beta: In a terminal: labyrinth-apps install alpha beta {how}")]
+        );
+        assert!(s.start().stdout.is_empty(), "said once in a session");
+    }
+    // one that comes up a little later is waited for
+    stub(&s.d.p("bin"), "pkexec", &format!("[ -e {root}up ] || {{ : > {root}up\n{no_agent}; }}\n{}", pkexec.split_once('\n').unwrap().1));
+    assert_eq!(sign_in(&s)[1..], [ASK, "SAID Installed: Alpha, Beta are ready."]);
+    let s = Session::new(STEAM);
+    write(&s.d.p("installed"), "steam\n");
+    stub(&s.d.p("bin"), "pkexec", no_agent);
+    let open = format!("SAID The set-up of Steam and Proton is not finished: In a terminal: run0 labyrinth-apps setup steam {how}");
+    assert_eq!(sign_in(&s)[1..], [open]);
+}
+
+/// The password was right, but systemd starts nothing any more.
+#[test]
+fn a_password_given_when_the_shutdown_has_begun_is_no_try() {
+    let s = Session::new(ALPHA);
+    let root = s.d.p("");
+    let pkexec = read(&s.d.p("bin/pkexec"));
+    stub(&s.d.p("bin"), "pkexec", &format!("echo \"PASSWORD $*\" >> {root}said; : > {root}down; exit 1"));
+    for _ in 0..4 {
+        let _ = std::fs::remove_file(s.d.p("down"));
+        assert_eq!(s.sign_in()[1..], [ASK]);
+    }
+    std::fs::remove_file(s.d.p("down")).unwrap();
+    // the same end without a shutdown is one
+    stub(&s.d.p("bin"), "pkexec", "exit 1");
+    assert!(s.sign_in()[1].contains("It is tried again at the next two sign-ins"));
+    stub(&s.d.p("bin"), "pkexec", pkexec.split_once('\n').unwrap().1);
+    assert_eq!(s.sign_in()[1..], [ASK, "SAID Installed: Alpha is ready."]);
 }
 
 #[test]
@@ -644,7 +723,7 @@ fn a_part_that_the_update_does_not_know_any_more_is_not_called_ready() {
     stub(
         &s.d.p("bin"),
         "pkexec",
-        &format!("echo \"PASSWORD $*\" >> {root}said; /usr/bin/cp {root}new.json {root}components.json; : > {root}list.json"),
+        &format!("echo \"PASSWORD $*\" >> {root}said; /usr/bin/cp {root}new.json {root}components.json; /usr/bin/rm {root}list.json"),
     );
     assert_eq!(s.sign_in()[2], "SAID Installed: Alpha is ready.");
 }

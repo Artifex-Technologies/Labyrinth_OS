@@ -8,7 +8,7 @@ the machine only when that cannot be reached.
 
 | Component | What it is | Notes |
 | --- | --- | --- |
-| `steam` | Steam, Valve's Proton, Proton-CachyOS, umu, GameMode, MangoHud, and the 32-bit Vulkan driver for this computer's graphics chips (`labyrinth-hardware-setup` after the install; no system Wine: Proton has its own) | `proton-cachyos` is not in Arch's repos (CachyOS's) and not on the ISO: the installer offers Steam (ticked when the medium carries it) and Proton-CachyOS is downloaded at the first login. ProtonUp-Qt and Protontricks are Agora apps (Play > Games): Protontricks brings winetricks and Wine (about 600 MB), which most players never need. See [PROTON_GAMES.md](PROTON_GAMES.md) |
+| `steam` | Steam, Valve's Proton, Proton-CachyOS, umu, GameMode, MangoHud, and the 32-bit Vulkan driver for this computer's graphics chips (named with Steam in the same pacman, and `labyrinth-hardware-setup` after it; no system Wine: Proton has its own) | `proton-cachyos` is not in Arch's repos (CachyOS's) and not on the ISO: the installer offers Steam (ticked when the medium carries it) and Proton-CachyOS is downloaded at the first login. ProtonUp-Qt and Protontricks are Agora apps (Play > Games): Protontricks brings winetricks and Wine (about 600 MB), which most players never need. See [PROTON_GAMES.md](PROTON_GAMES.md) |
 | `kairos` | Kairos, Labyrinth's own frame generation (preview): a Vulkan layer for 64- and 32-bit games and its launcher | Settings > Games chooses games and 2x/3x/4x |
 | `frame-generation` | lsfg-vk (Lossless Scaling's frame generation), from its source in the AUR, and gamescope | Needs Lossless Scaling from Steam; CC BY-NC-ND, so not part of Labyrinth itself |
 | `spotify` | `spotify-launcher`, which downloads Spotify's own client | Spotify's [Linux page](https://www.spotify.com/us/download/linux/) offers only Snap and a Debian repo and says Linux is "not a platform that we actively support". `spotify-launcher` is Arch's way to run that same official client without Snap |
@@ -109,6 +109,12 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   nothing is installed over it, and removing the component removes the one that is there. Proton Pass uses it: CachyOS
   packages `proton-pass`, which conflicts with the AUR's `proton-pass-bin`. So does Steam: `proton-cachyos` is only a name now
   that `proton-cachyos-native` and `proton-cachyos-slr` provide, and pacman lists an installed package by its own name.
+- **The right graphics driver at once** (`vulkan_driver_for` in components.json: the package that needs one). Steam asks pacman
+  for any 32-bit Vulkan driver, and pacman takes the first in its lists, `lib32-mesa-git`, a development version. So
+  `labyrinth-apps` names the drivers for this computer's chips with it: `lib32-nvidia-utils`, `lib32-vulkan-radeon`,
+  `lib32-vulkan-intel`; nouveau's where NVIDIA's own driver is not installed; `vulkan-swrast`, where the processor draws, without
+  such a chip, as in a virtual machine. Where another package stands in for the 64-bit driver (`mesa-git`,
+  `nvidia-580xx-utils`), it is that one's own 32-bit part.
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
@@ -152,9 +158,11 @@ there and whose set-up may be missing (the update was cut, or the set-up failed)
 setup` has finished meanwhile, for instance through Agora, goes off the list. Nobody is asked without end, though: at the
 third sign-in that ends without a password or with a failure, also one that comes after the sign-out (a sign-out with a
 password box still open is one too, and a restart while a part is being built; a sign-out or a restart while the others are
-being installed is not), the last notifications name what is missing: Agora for
+being installed is not, nor is a password given when the shutdown has begun), the last notifications name what is missing: Agora for
 what is not installed, and `run0 labyrinth-apps setup ID` for each set-up. Then the list goes as well. When nobody can have
-seen them, because the desktop ended first or did not show them, they come at the next sign-in instead. The set-up is never
+seen them, because the desktop ended first or did not show them, they come at the next sign-in instead. A session in which
+nothing can ask for a password (no polkit agent runs, also not a little later) is none of the three: a notification names the
+command for a terminal, and the next sign-in asks again. When the number of sign-ins cannot be written down, nobody is asked, and the last notifications say that too. The set-up is never
 finished without the password: the list is the user's own file, which any of their programs can write.
 
 ## Device software later, by itself
