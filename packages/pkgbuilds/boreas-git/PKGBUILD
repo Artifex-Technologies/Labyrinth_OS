@@ -1,0 +1,61 @@
+# Maintainer: Labyrinth OS
+#
+# Boreas, the weather app ("Weather" in the menus): now, the next hours and ten days, whether the northern lights could be seen
+# tonight, and a map of them with the clouds. Built from its public repository. Only in Agora, not on the ISO (the ISO's local build
+# leaves it out); the publish puts it in [labyrinth]. The pill in the top bar is yggdrasil-weather, on every install.
+# To build a local checkout instead: BOREAS_SRC=file://$HOME/Documents/Github/Boreas makepkg -si
+pkgname=boreas-git
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Boreas: the weather, and whether the northern lights could be seen tonight, with a map of the lights and the clouds'
+arch=('x86_64')
+url='https://github.com/Artifex-Technologies/Boreas'
+license=('MPL-2.0')
+depends=('gcc-libs' 'glibc' 'libglvnd' 'vulkan-icd-loader' 'wayland' 'libxkbcommon' 'fontconfig' 'tzdata' 'hicolor-icon-theme')
+optdepends=('libnotify: the notification on a night when the lights could be seen'
+            'yggdrasil-settings: choose the place and the units')
+makedepends=('cargo' 'git')
+provides=('boreas')
+conflicts=('boreas')
+options=('!lto')
+source=("boreas::git+${BOREAS_SRC:-https://github.com/Artifex-Technologies/Boreas.git}")
+sha256sums=('SKIP')
+
+# The version is Boreas' own (the VERSION file in its repository); the build number counts its commits since that release and
+# this recipe's (Labyrinth_OS docs/VERSIONING.md). Both come from makepkg's clone: worked out here for the packaging step
+# (makepkg reads this file again for it), and in pkgver() and prepare() for the rest of the build, once the clone is up to date.
+. "$startdir/../../../scripts/package-version.sh"
+_version "$(_srcdir)/boreas"
+
+pkgver() {
+  _version "$srcdir/boreas"
+  echo "$pkgver"
+}
+
+prepare() {
+  _version "$srcdir/boreas"
+  # everything the build and the tests need, fetched here: build() and check() then work without a network
+  cd "$srcdir/boreas"
+  cargo fetch --locked
+}
+
+build() {
+  cd "$srcdir/boreas"
+  cargo build --frozen --release -p boreas --target-dir "$srcdir/target"
+}
+
+check() {
+  cd "$srcdir/boreas"
+  cargo test --frozen --release --workspace --target-dir "$srcdir/target"
+}
+
+package() {
+  cd "$srcdir/boreas"
+  install -Dm755 "$srcdir/target/release/boreas" "$pkgdir/usr/bin/boreas"
+  install -Dm644 boreas.desktop "$pkgdir/usr/share/applications/boreas.desktop"
+  install -Dm644 boreas.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/boreas.svg"
+  # the look at the northern lights: off until it is switched on in the app
+  install -Dm644 systemd/boreas-watch.service "$pkgdir/usr/lib/systemd/user/boreas-watch.service"
+  install -Dm644 systemd/boreas-watch.timer "$pkgdir/usr/lib/systemd/user/boreas-watch.timer"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
