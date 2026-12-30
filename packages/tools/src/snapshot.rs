@@ -70,10 +70,13 @@ fn skips(value: Option<&str>) -> bool {
     value.is_some_and(|v| ["y", "yes", "true", "1"].contains(&v.to_lowercase().as_str()))
 }
 
-/// WORDS as one line of 72 characters at most, for a snapshot's description.
+/// The longest that a snapshot's description is (characters).
+pub const DESCRIPTION_LEN: usize = 72;
+
+/// WORDS as one line of `DESCRIPTION_LEN` at most, for a snapshot's description.
 fn description(words: &[u8]) -> String {
     let line: String = String::from_utf8_lossy(words).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    line.trim().chars().take(72).collect()
+    line.trim().chars().take(DESCRIPTION_LEN).collect()
 }
 
 /// Whether snapper has the configuration `root` at ROOT, or half of it: then it fails, and that is said.

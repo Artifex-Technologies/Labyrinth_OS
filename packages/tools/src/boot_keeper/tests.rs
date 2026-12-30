@@ -7,6 +7,7 @@ use crate::sbctl::tests::keys;
 use crate::testutil::{efi_variable, script, TempDir};
 use std::cell::RefCell;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -21,7 +22,15 @@ fn put(root: &str, rel: &str, text: &[u8]) {
 }
 
 fn snap(n: u64, kind: &str, description: &str) -> Snap {
-    Snap { n, kind: kind.into(), date: "2026-12-01 10:00:00".into(), description: description.into(), complete: true, young: false }
+    Snap {
+        n,
+        kind: kind.into(),
+        date: "2026-12-01 10:00:00".into(),
+        description: description.into(),
+        before: None,
+        complete: true,
+        young: false,
+    }
 }
 
 const LINE: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw resume=UUID=1 resume_offset=533760\n";
@@ -171,17 +180,82 @@ fn the_policy_keeps_the_two_newest_from_before_an_update() {
 
 #[test]
 fn an_entry_s_words() {
+    let title = |s: &Snap, base: &str| super::title(s, None, base);
     let s = snap(7, "pre", "pacman\n-Syu   linux-cachyos");
     let t = title(&s, "linux-cachyos");
-    assert!(t.starts_with("Older version: 2026-12-0") && t.ends_with(", pacman -Syu linux-cachyos (linux-cachyos)"), "{t}");
+    assert!(t.starts_with("Older version: 2026-12-0") && t.ends_with(", before an update (linux-cachyos)"), "{t}");
     assert_eq!(title(&Snap { date: "?".into(), ..snap(3, "pre", "") }, "linux"), "Older version: snapshot 3 (linux)");
+    let fresh = title(&snap(1, "single", boot::FRESH_INSTALL), "linux");
+    assert!(fresh.ends_with(", Fresh Labyrinth OS install (linux)"), "{fresh}");
+    let mine = title(&snap(3, "pre", "before I try  something"), "linux");
+    assert!(mine.ends_with(", before I try something (linux)"), "{mine}");
     let long = title(&snap(3, "pre", &"x".repeat(100)), "linux");
     assert!(long.contains(&format!("{}... (linux)", "x".repeat(57))), "{long}");
     assert_eq!(
-        entry_text("labyrinth", 7, "linux-cachyos", "T"),
+        entry_text("labyrinth", 7, "linux-cachyos", None, "T"),
         "title T\nsort-key labyrinth-snapshot-7\nuki /snapshots/7-linux-cachyos.efi\n"
     );
+    assert_eq!(
+        entry_text("labyrinth", 7, "linux-lts", Some("~6.18.3-1-lts"), "T"),
+        "title T\nsort-key labyrinth-snapshot-7\nversion ~6.18.3-1-lts\nuki /snapshots/7-linux-lts.efi\n"
+    );
     assert_eq!(entry_name(7, "linux-cachyos"), "snapshot-7-linux-cachyos.conf");
+}
+
+/// LAB-163: a title says what the change after the snapshot was, in whole words, and never pacman's cut command.
+#[test]
+fn an_older_version_says_what_changed() {
+    let url = "pacman -U --noconfirm http://mirror.example.org/repo/x86_64/linux-cachyos";
+    let long = "acl alsa-lib attr audit bash linux-cachyos linux-cachyos-headers mesa sys";
+    let ignores = "pacman -S --ignore linux-cachyos --ignore linux-cachyos-headers --ignore";
+    for (command, changed, words) in [
+        ("pacman -Syu --noconfirm", None, "before an update"),
+        ("/usr/bin/pacman -S -y -u", Some("mesa"), "before an update of mesa"),
+        ("pacman -Syu", Some("mesa systemd"), "before an update of mesa and systemd"),
+        ("pacman -Syu", Some("bash mesa systemd"), "before an update of bash, mesa and systemd"),
+        ("pacman -Syu", Some(long), "before an update of acl, alsa-lib, attr, audit and more"),
+        // the last name of a cut list is no whole name
+        ("pacman -Syu", Some(&"x".repeat(72)), "before an update"),
+        ("pacman -Syu", Some("a-package-with-a-very-very-long-name b"), "before an update"),
+        (url, None, "before a change of the packages"),
+        (url, Some("linux-cachyos"), "before a change of linux-cachyos"),
+        ("pacman --config /etc/x.conf -S -- steam", Some("steam"), "before a change of steam"),
+        ("pacman -Rns steam", None, "before removing packages"),
+        ("pacman -Rns steam", Some("steam"), "before removing steam"),
+        // whether it is an update of all is in what was cut off
+        (ignores, None, "before a change of the packages"),
+        (ignores, Some("mesa"), "before a change of mesa"),
+        ("/usr/lib/packagekitd --verbose", Some("mesa"), "before a change of mesa"),
+        ("pacman and what I did", Some("mesa"), "pacman and what I did"),
+    ] {
+        let t = title(&snap(7, "pre", command), changed, "linux-cachyos");
+        assert!(t.ends_with(&format!(", {words} (linux-cachyos)")), "{command} {changed:?}: {t}");
+        assert!(t.chars().count() <= 110, "{t}");
+    }
+}
+
+/// An update's snapshot has its entry at once, and that says which packages changed as soon as the one from after it is there.
+#[test]
+fn a_title_follows_the_snapshot_from_after_the_change() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu"), (4, "post", "other")]);
+    let entry = |base: &str| fs::read_to_string(at(&root, &format!("/boot/loader/entries/snapshot-3-{base}.conf"))).unwrap();
+    keeper(&root, None, &plenty, &none).sync();
+    assert!(entry("linux-cachyos").contains(", before an update (linux-cachyos)\nsort-key labyrinth-snapshot-3\nuki "));
+    // (the main kernel comes before the others)
+    assert!(entry("linux-cachyos-lts").contains("\nsort-key labyrinth-snapshot-3\nversion ~6.12.3-1-lts\nuki "));
+    let image = fs::metadata(at(&root, "/boot/snapshots/3-linux-cachyos.efi")).unwrap().ino();
+    let info = at(&root, "/.snapshots/4/info.xml");
+    let text = fs::read_to_string(&info)
+        .unwrap()
+        .replace("other<", "linux-cachyos mesa<")
+        .replace("  <cleanup>", "  <pre_num>3</pre_num>\n  <cleanup>");
+    fs::write(&info, text).unwrap();
+    keeper(&root, None, &plenty, &none).sync();
+    for base in ["linux-cachyos", "linux-cachyos-lts"] {
+        assert!(entry(base).contains(&format!(", before an update of linux-cachyos and mesa ({base})\n")), "{}", entry(base));
+    }
+    assert_eq!(fs::metadata(at(&root, "/boot/snapshots/3-linux-cachyos.efi")).unwrap().ino(), image, "its image stays");
 }
 
 #[test]
@@ -236,8 +310,16 @@ fn entries_follow_the_snapshots() {
     assert_eq!(tree(&at(&root, "/boot/EFI")), main_ukis, "nothing under EFI/Linux");
     let entry = fs::read_to_string(at(&root, "/boot/loader/entries/snapshot-5-linux-cachyos.conf")).unwrap();
     let info = format!("{}/.snapshots/5/info.xml", at(&root, ""));
-    let s = Snap { n: 5, kind: "pre".into(), date: xml(&info, "date"), description: "pacman -S x".into(), complete: true, young: false };
-    assert_eq!(entry, entry_text("labyrinth", 5, "linux-cachyos", &title(&s, "linux-cachyos")));
+    let s = Snap {
+        n: 5,
+        kind: "pre".into(),
+        date: xml(&info, "date"),
+        description: "pacman -S x".into(),
+        before: None,
+        complete: true,
+        young: false,
+    };
+    assert_eq!(entry, entry_text("labyrinth", 5, "linux-cachyos", None, &title(&s, None, "linux-cachyos")));
     assert!(entry.contains("\nsort-key labyrinth-snapshot-5\nuki /snapshots/5-linux-cachyos.efi\n"));
     // the snapshot's own kernel, image and line, its root on the snapshot, an overlay, no resume
     let uki = fs::read(at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap();

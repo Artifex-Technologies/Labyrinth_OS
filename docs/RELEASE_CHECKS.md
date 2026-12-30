@@ -114,7 +114,8 @@ These need root, a built ISO, a VM or real hardware:
      kernel lies on `/boot` (`sudo find /boot -maxdepth 1 -name 'vmlinuz-*'` prints nothing), and `/var/lib/labyrinth/boot`
      holds one for each kernel, its start-up image and `images.list`, which names both unified images.
   2. The first start shows the menu for 2 seconds, counting down; `bootctl list` marks `labyrinth-linux-cachyos.efi` as the
-     default, lists the older versions after both kernels, and memtest86+. On the desktop,
+     default and first, then the LTS kernel as "Labyrinth OS (linux-cachyos-lts)", the older versions, each with its date and what
+     changed after it, and memtest86+. On the desktop,
      `ls /sys/firmware/efi/efivars | grep LoaderConfigTimeout` lists nothing. The next start goes straight to the system, and
      so does a restart with nothing pressed; holding the space bar shows the menu. A start switched off before the login
      screen, once the start-up image has handed over, shows the menu for 2 seconds at the next start, once, and a start that

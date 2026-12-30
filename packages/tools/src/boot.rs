@@ -768,11 +768,29 @@ pub struct Uki {
     sections: Vec<(&'static str, pe::Source)>,
 }
 
-/// The .osrel section as mkinitcpio writes it: VERSION_ID is the kernel's version, then os-release without its own.
-pub fn osrel(os_release: &[u8], version: &str) -> Vec<u8> {
-    let mut out = format!("VERSION_ID={version}\n").into_bytes();
+/// The version by which the menu puts kernel BASE VERSION behind the main one (None: that is it), and a newer one of the others before an
+/// older one. systemd-boot lists the entries of one sort-key by their versions, the highest first, and takes one with a ~ for older than
+/// any other, or none. With the same version for all, the last name came first: linux-lts before linux-cachyos. (A sort-key of its own, from
+/// IMAGE_ID, is none for it: systemd-stub also derives a system's secret from that.)
+pub fn menu_version(base: &str, version: &str) -> Option<String> {
+    (base != MAIN_KERNEL).then(|| format!("~{version}"))
+}
+
+/// The .osrel section of kernel BASE VERSION, as mkinitcpio writes it: VERSION_ID is the kernel's version, then os-release without its own.
+/// It has the menu's words for the image too, and for any but the main kernel these say which one it is.
+pub fn osrel(os_release: &[u8], base: &str, version: &str) -> Vec<u8> {
     let text = os_release.strip_suffix(b"\n").unwrap_or(os_release);
-    for line in text.split(|&c| c == b'\n').filter(|l| !l.starts_with(b"VERSION_ID=")) {
+    let mut own = vec![("VERSION_ID", format!("VERSION_ID={version}\n"))];
+    if let Some(menu) = menu_version(base, version) {
+        own.push(("IMAGE_VERSION", format!("IMAGE_VERSION={menu}\n")));
+        let release = String::from_utf8_lossy(text);
+        if let Some(name) = ["PRETTY_NAME", "NAME"].iter().find_map(|key| os_field(&release, key)) {
+            own.push(("PRETTY_NAME", format!("PRETTY_NAME=\"{name} ({base})\"\n")));
+        }
+    }
+    let replaced = |line: &[u8]| own.iter().any(|(key, _)| line.strip_prefix(key.as_bytes()).is_some_and(|rest| rest.starts_with(b"=")));
+    let mut out: Vec<u8> = own.iter().flat_map(|(_, line)| line.bytes()).collect();
+    for line in text.split(|&c| c == b'\n').filter(|l| !replaced(l)) {
         out.extend_from_slice(line);
         out.push(b'\n');
     }
@@ -800,7 +818,7 @@ impl Uki {
         let stub = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
         let release = os_release(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
         let sections = vec![
-            (".osrel", pe::Source::Bytes(osrel(&release, &version))),
+            (".osrel", pe::Source::Bytes(osrel(&release, base, &version))),
             (".cmdline", pe::Source::Bytes(format!("{line}\n\0").into_bytes())),
             (".uname", pe::Source::Bytes(version.clone().into_bytes())),
             (".initrd", image),
@@ -1979,7 +1997,23 @@ pub(crate) mod tests {
         assert_eq!(os_id(&root).unwrap(), "arch");
         put(&t, "etc/os-release", "NAME=\"Labyrinth OS\"\nVERSION_ID=1.1.0\nID=\"labyrinth\"\n");
         assert_eq!(os_id(&root).unwrap(), "labyrinth", "/etc's first, as mkinitcpio reads it");
-        assert_eq!(osrel(b"A=1\nVERSION_ID=1\nB=2", "6.1"), b"VERSION_ID=6.1\nA=1\nB=2\n");
+        assert_eq!(osrel(b"A=1\nVERSION_ID=1\nB=2", MAIN_KERNEL, "6.1"), b"VERSION_ID=6.1\nA=1\nB=2\n");
+        // the main kernel's has the system's own words, another's says which kernel it is and comes after it (LAB-163)
+        let release = b"PRETTY_NAME=\"Labyrinth OS\"\nVERSION=\"1.1\"\nVERSION_ID=1.1.0\nID=labyrinth\nIMAGE_ID=labyrinth\nIMAGE_VERSION=2026.10.13\n";
+        let main = osrel(release, MAIN_KERNEL, "7.4.0-6-cachyos");
+        let text = "PRETTY_NAME=\"Labyrinth OS\"\nVERSION=\"1.1\"\nID=labyrinth\nIMAGE_ID=labyrinth\nIMAGE_VERSION=2026.10.13\n";
+        assert_eq!(String::from_utf8(main).unwrap(), format!("VERSION_ID=7.4.0-6-cachyos\n{text}"));
+        assert_eq!(
+            String::from_utf8(osrel(release, "linux-lts", "6.18.3-1-lts")).unwrap(),
+            "VERSION_ID=6.18.3-1-lts\nIMAGE_VERSION=~6.18.3-1-lts\nPRETTY_NAME=\"Labyrinth OS (linux-lts)\"\nVERSION=\"1.1\"\nID=labyrinth\n\
+             IMAGE_ID=labyrinth\n"
+        );
+        // (NAMES= is no NAME=)
+        assert_eq!(
+            osrel(b"NAMES=x\nNAME=Test", "linux", "6"),
+            b"VERSION_ID=6\nIMAGE_VERSION=~6\nPRETTY_NAME=\"Test (linux)\"\nNAMES=x\nNAME=Test\n"
+        );
+        assert_eq!(osrel(b"ID=x", "linux", "6"), b"VERSION_ID=6\nIMAGE_VERSION=~6\nID=x\n");
         assert_eq!(os_field("ID=a\nVERSION_ID=1\nID='b'\n", "ID").as_deref(), Some("b"), "the last one, whole keys only");
         assert_eq!((os_field("ID=\"\"\n", "ID"), os_field("IMAGE_ID=x\n", "ID")), (None, None));
         fs::remove_file(t.p("etc/os-release")).unwrap();
