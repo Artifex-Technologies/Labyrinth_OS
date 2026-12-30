@@ -139,9 +139,11 @@ These need root, a built ISO, a VM or real hardware:
      and the next start has the new kernel with its modules.
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
      and again after `labyrinth-rollback undo`, `/var/lib/labyrinth/boot/vmlinuz-<kernel>` is each time the running system's
-     kernel, and `undo` brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and
-     the restart, `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. After
-     each of them `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
+     kernel, and `undo` brings the newer system back. Between each of them and the restart, `swapon --show` lists zram
+     only, and the shutdown says nothing of a swap it cannot switch off or a file system that is busy (`journalctl` has no line of
+     that time: use a serial console); after the restart it lists the swap file too. After an `undo` with no restart since the
+     rollback it lists the file at once. Before that restart, `sudo pacman -Syu` stops at once with "restart first" and changes
+     nothing; after the restart it runs. After each of them `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
   6. Hibernate and hold the space bar: the menu lists no older version. Start the system: it comes back, and `bootctl list` has
      the older versions again. Hibernate once more, and switch the VM off hard while the memory is read back: the start after
      that is a normal one, and a minute later `bootctl list` has them. Then one that starts all the same: `sudo systemctl mask

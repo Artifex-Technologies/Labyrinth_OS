@@ -208,7 +208,8 @@ fi
 
 # a snapshot, a rollback to it and the undo while the swap file is on, as on the running system. The snapshot is taken as
 # snapper takes one, so it holds empty folders (inode 2) where .snapshots and swap are. The kernel renames a subvolume whose
-# swap file is on (it refuses only to snapshot or delete one), so the file moves with the subvolume and stays on.
+# swap file is on (it refuses only to snapshot or delete one), so the file moves with the subvolume. It stays on here: the tool
+# switches it off only when it moved out of the system that runs, and none of the image's does.
 sleep 1   # kept systems are named by the second
 SWAPTOP=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); SWAPTOP=${SWAPTOP%.}
 [[ -d $SWAPTOP/@ ]] || fail "could not mount the image's top level"

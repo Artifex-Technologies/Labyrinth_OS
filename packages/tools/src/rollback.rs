@@ -39,7 +39,7 @@
 //! Before the partition is mounted read-write, a hibernated system's image is looked for (hibernation.rs, LAB-146): while one
 //! waits, or when that cannot be checked, the command refuses and says what to do.
 //!
-//! mount, umount, btrfs, findmnt, lsblk, logger, cp and arch-chroot are still those programs (each started with its
+//! mount, umount, btrfs, findmnt, lsblk, logger, cp, arch-chroot, timeout, swapoff and systemctl are still those programs (each started with its
 //! arguments, never through a shell); the rest is done here: reading snapper's info.xml (the script's sed), the snapshot list's
 //! order (ls | grep | sort -n), comparing GRUB's modules (diff -rq), the renames (mv), the log lines (date) and sync.
 //!
@@ -72,6 +72,7 @@ use std::rc::Rc;
 
 mod boot_files;
 mod left;
+mod swap;
 use boot_files::Secure;
 pub use left::{is_other, lacks, FINISH};
 
@@ -174,6 +175,10 @@ trait Ops {
     fn misses(&self, root: &str, top: &str) -> Vec<String>;
     /// The note that an update left (`problem`), after a switch to NEXT, WELL when that one can start.
     fn problem(&mut self, next: &str, set_aside: &str, well: bool) -> Option<bool>;
+    /// The swap files that moved into the system at SYSTEM while they were on switched off (`swap::Swap::off`).
+    fn swap_off(&mut self, system: &str) -> Result<(), String>;
+    /// Those of the system at SYSTEM switched on again, when it is the one that runs (`swap::Swap::on`).
+    fn swap_on(&mut self, system: &str) -> Result<(), String>;
     /// Whether a Ctrl+C, a closed terminal or a kill came since the "yes" (`sh::catch_signals`).
     fn interrupted(&self) -> bool;
     /// A line in the log (on @log, so it survives the rollback) and the journal.
@@ -669,8 +674,8 @@ fn give_back(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), Stri
 }
 
 /// The swap subvolume from `from` (the system set aside as `kept`) into `to`. The kernel renames a subvolume whose
-/// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on and
-/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
+/// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on; it is
+/// switched off at the end (`swap_follows`). A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
 /// the file was made anew after the snapshot (docs/RESCUE.md). The
 /// swap file is not needed to start, so when it cannot move the command goes on: it says where the file stays and how to move it.
 /// A system that has one of its own keeps that: hibernation was set up again in it.
@@ -684,6 +689,21 @@ fn carry_swap(st: &mut St, from: &str, to: &str, kept: &str) {
         warn(&e);
         let _ = write!(std::io::stderr(), "{}", left::stays(SWAP, kept, to, &left::command(st)));
         st.ops.note(&format!("the swap subvolume stays in {kept}: {e}"));
+    }
+}
+
+/// The last step on the running system, once everything is on the disk: the swap file that moved out of it is switched off, and after an
+/// undo that made it @ again (BACK), on again (swap.rs). When that fails the command has done its work all the same: the log says it.
+fn swap_follows(st: &mut St, back: bool) {
+    let system = format!("{}/@", st.top);
+    if back {
+        if let Err(why) = st.ops.swap_on(&system) {
+            let why = format!("the swap file is off until the next start: {why}");
+            warn(&why);
+            st.ops.note(&why);
+        }
+    } else if let Err(why) = st.ops.swap_off(&system) {
+        st.ops.note(&format!("the swap file stays on until the restart: {why}"));
     }
 }
 
@@ -835,6 +855,10 @@ fn kept_files(running: &str, name: &str, here: bool) -> String {
     }
 }
 
+/// The swap of this computer, as `Real` looks at it.
+const SWAPS: swap::Swap =
+    swap::Swap { running: "/", swaps: "/proc/swaps", meminfo: "/proc/meminfo", was_on: "/run/labyrinth-rollback-swap" };
+
 /// The computer's own programs and files.
 #[derive(Default)]
 struct Real {
@@ -972,6 +996,14 @@ impl Ops for Real {
 
     fn waits(&mut self, next: &str) -> bool {
         waits(PENDING, "/", next)
+    }
+
+    fn swap_off(&mut self, system: &str) -> Result<(), String> {
+        SWAPS.off(system)
+    }
+
+    fn swap_on(&mut self, system: &str) -> Result<(), String> {
+        SWAPS.on(system)
     }
 
     fn interrupted(&self) -> bool {
@@ -1775,6 +1807,7 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
         st.ops.waits(&format!("{top}/@"))
     };
     unsafe { libc::sync() };
+    swap_follows(st, false);
     if let Some(why) = st.unfinished.take() {
         return die(&why);
     }
@@ -1879,6 +1912,7 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
         st.ops.waits(&format!("{top}/@"))
     };
     unsafe { libc::sync() };
+    swap_follows(st, runs.is_some());
     if let Some(why) = st.unfinished.take() {
         return die(&why);
     }
@@ -1914,6 +1948,7 @@ mod tests {
     use super::*;
 
     mod left;
+    mod swap;
 
     #[test]
     fn what_is_signed_is_made_where_the_chroot_sees_it() {
@@ -2296,6 +2331,8 @@ mod tests {
         secure: bool,
         /// what `refuses` says
         refuses: bool,
+        /// why the swap file is not switched off, or on
+        swap_stays: Option<&'static str>,
         /// which folders with keys are subvolumes
         keys: Rc<Folders>,
         /// @ had keys at the last step
@@ -2485,6 +2522,18 @@ mod tests {
 
         fn waits(&mut self, _next: &str) -> bool {
             self.seen.held()
+        }
+
+        fn swap_off(&mut self, system: &str) -> Result<(), String> {
+            assert!(self.is_subvol(system), "{system}");
+            self.log("swap off".into());
+            self.swap_stays.map_or(Ok(()), |why| Err(why.into()))
+        }
+
+        fn swap_on(&mut self, system: &str) -> Result<(), String> {
+            assert!(self.is_subvol(system), "{system}");
+            self.log("swap on".into());
+            self.swap_stays.map_or(Ok(()), |why| Err(why.into()))
         }
 
         fn interrupted(&self) -> bool {
@@ -3028,11 +3077,12 @@ mod tests {
         assert_eq!(fs::read(t.p("boot/vmlinuz-linux-cachyos")).unwrap(), boot::test_kernel("6.19.0-1-cachyos"));
     }
 
-    /// What the log says of the steps after the switch: the keeper, the hold on package transactions, the end.
+    /// What the log says of the steps after the switch: the keeper, the hold on package transactions, the swap file, the end.
     fn after_the_switch(seen: &Seen) -> Vec<String> {
         let log = seen.log.borrow();
         let first = |l: &String| l.split(" on /dev/test").next().unwrap().to_string();
-        let step = |l: &&String| *l == "keeper" || ["hold ", "note about"].iter().any(|s| l.starts_with(s)) || l.ends_with(" done");
+        let step =
+            |l: &&String| *l == "keeper" || ["hold ", "note about", "swap "].iter().any(|s| l.starts_with(s)) || l.ends_with(" done");
         log.iter().filter(step).map(first).collect()
     }
 
@@ -3047,22 +3097,43 @@ mod tests {
         let says = fs::read_to_string(&note).unwrap();
         assert!(says.starts_with(&format!("from {FROM} at ")) && says.ends_with(&format!("; previous system: {KEPT}\n")), "{says}");
         let well = "note about an update, it is well";
-        assert_eq!(after_the_switch(&seen), ["hold the rollback to snapshot 1", well, "keeper", "note rollback to snapshot 1 done"]);
+        assert_eq!(
+            after_the_switch(&seen),
+            ["hold the rollback to snapshot 1", well, "keeper", "swap off", "note rollback to snapshot 1 done"]
+        );
         unmount_root(&mut st);
         seen.log.borrow_mut().clear();
         let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
         assert_eq!(done[0], "Done. Restart to start the system that was set aside.");
         assert_eq!(done[1..], [format!("Its boot files are in place, {PREVIOUS_MADE} {UNSIGNED}."), RESTART_FIRST.into()]);
         assert!(!Path::new(&note).exists(), "no rollback made that one");
-        assert_eq!(after_the_switch(&seen), ["hold the undo", well, "keeper", "note undo done"]);
+        assert_eq!(after_the_switch(&seen), ["hold the undo", well, "keeper", "swap off", "note undo done"]);
         // an undo before the restart: the system put back is the one that runs, and an update may have left it unfinished
         for (well, says) in [(true, "no restart is needed."), (false, "repaired: run0 labyrinth-package-hold repair")] {
             let t = crate::testutil::TempDir::new();
-            let (mut st, _) = before(&t, false, Fake { runs: Some(well), ..Fake::default() });
+            let (mut st, seen) = before(&t, false, Fake { runs: Some(well), ..Fake::default() });
             roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap();
             unmount_root(&mut st);
             let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
             assert!(done[0].ends_with(says) && !done[0].contains("Restart to"), "{done:?}");
+            assert_eq!((seen.count("swap off"), seen.count("swap on")), (1, 1), "the running system has its swap file back");
+        }
+    }
+
+    /// The swap file is switched off, or on again, once everything is on the disk; when that fails, the work is done all the same.
+    #[test]
+    fn a_swap_file_that_stays_as_it_is_ends_in_the_log() {
+        for (runs, says) in [(None, "stays on until the restart: too much"), (Some(true), "is off until the next start: too much")] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, seen) = before(&t, false, Fake { runs, swap_stays: Some("too much"), ..Fake::default() });
+            assert!(roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap()[0].starts_with("Done. "));
+            unmount_root(&mut st);
+            assert!(undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap()[0].starts_with("Done. "));
+            let log = seen.log.borrow();
+            let last = |what: &str| log.iter().rposition(|l| l.starts_with(what)).unwrap();
+            let swap = last(if runs.is_some() { "swap on" } else { "swap off" });
+            assert!(last("flush") < swap && last("rename ") < swap, "{log:#?}");
+            assert_eq!(log[swap + 1], format!("note the swap file {says}"));
         }
     }
 
@@ -3107,7 +3178,7 @@ mod tests {
             let (aside, now, hold) =
                 if undo { (ASIDE, "previous", "hold the undo") } else { (KEPT, "copy", "hold the rollback to snapshot 1") };
             assert_eq!((names(&st.top), which(&format!("{}/@", st.top)).as_str()), (vec!["@".into(), aside.to_string()], now));
-            assert_eq!(after_the_switch(&seen), [hold, half], "no keeper, and it is not logged as done");
+            assert_eq!(after_the_switch(&seen), [hold, half, "swap off"], "no keeper, and it is not logged as done");
             assert!(unlocked(&t.p("boot")));
             let log = seen.log.borrow();
             let why = log.iter().find(|l| l.contains("/boot holds part of them")).unwrap();
