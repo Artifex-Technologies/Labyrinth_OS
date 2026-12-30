@@ -284,11 +284,14 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   profile in enforce mode that is not on its list of enforcing profiles (empty). On a system whose command line lacks the
   word (one installed before the installer put it there), it says AppArmor is off, and `run0 labyrinth-selfcheck
   --fix-apparmor` adds it and says to restart. On systemd-boot the word goes into a file of its own,
-  `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's alone), `mkinitcpio -P` builds the
+  `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's), `mkinitcpio -P` builds the
   images again with it (signed when the Secure Boot keys are there), and it checks that each image carries the system's whole
   line. On GRUB (a system installed before systemd-boot) it goes at the end of
-  `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. It changes nothing
-  when the line already names another `lsm=` list or `apparmor=0`.
+  `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. When the
+  command line has `apparmor=0` or another `lsm=` list (in `GRUB_CMDLINE_LINUX` or `GRUB_CMDLINE_LINUX_DEFAULT`; on
+  systemd-boot in `/etc/kernel/cmdline` or a drop-in), it names each such word and its place, and takes them out only after a
+  yes. A list with a module that Labyrinth's leaves out stays as it is: `apparmor` can be added to it by hand, except beside
+  SELinux or Smack, since the kernel runs only one of the three.
 - **Starting once without it:** on systemd-boot the menu has no editor (above), so a single start cannot leave the word out;
   every profile is in complain mode, so none refuses anything a start needs, and the stick's rescue shell
   ([RESCUE.md](RESCUE.md)) reaches a system that does not start. On GRUB press `e` on the entry in GRUB's menu, delete the
