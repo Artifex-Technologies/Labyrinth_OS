@@ -64,6 +64,7 @@ use crate::hibernation::{self, Found, Looked};
 use crate::own_disk;
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
+use crate::snapshot;
 use crate::update_end::{self, End, PROBLEM};
 use std::fs;
 use std::io::Write;
@@ -625,8 +626,8 @@ fn copied(ops: &mut dyn Ops, from: &str, to: &str) -> bool {
 /// pacman's lock file: while it is there, pacman refuses every transaction ("unable to lock database").
 pub(crate) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 
-/// pacman's lock removed from the copy of a snapshot at SYS before it becomes the system. snap-pac takes its snapshots inside
-/// a package transaction, while pacman holds the lock, so every pre and post snapshot holds the file; nothing runs in a copy
+/// pacman's lock removed from the copy of a snapshot at SYS before it becomes the system. labyrinth-snapshot takes
+/// them inside a package transaction, while pacman holds the lock, so every pre and post snapshot holds the file; nothing runs in a copy
 /// that has not started, so the lock is nobody's. The snapshot (read-only) keeps its own. Err: why not.
 fn unlock_pacman(sys: &str) -> Result<(), String> {
     let p = at(sys, PACMAN_LOCK);
@@ -1536,10 +1537,10 @@ fn numbers(dir: &str) -> Vec<String> {
 }
 
 /// Whether a command line is pacman's update of the whole system: -S with -u, in one word or several, or their long names (a prefix
-/// that names only them will do: pacman takes one too, and snap-pac cuts the line). None: the cut hides it. snap-pac keeps 72
+/// that names only them will do: pacman takes one too, and labyrinth-snapshot cuts the line). None: the cut hides it. It keeps 72
 /// characters, and yay writes its options in any order, `--ignore NAME` for each package that is held back, so "-u" can lie behind
 /// them.
-fn updates_all(command: &str) -> Option<bool> {
+pub(crate) fn updates_all(command: &str) -> Option<bool> {
     let is = |word: &str, long: &str, least: &str| word.starts_with(least) && long.starts_with(word);
     let mut words = command.split_whitespace().skip(1).peekable();
     let (mut sync, mut all, mut only_options) = (false, false, true);
@@ -1590,8 +1591,8 @@ impl Before {
     }
 }
 
-/// The snapshot in a collection to go back to for the last update, and what it is from before. snap-pac, snapper's
-/// pacman hook on every install, takes one of the kind "pre" before every package transaction and describes it with pacman's
+/// The snapshot in a collection to go back to for the last update, and what it is from before. labyrinth-snapshot,
+/// a pacman hook, takes one of the kind "pre" before every package transaction and describes it with pacman's
 /// command line: the newest one of an update of the whole system, or of what can be one as far as the line goes (going further back
 /// would undo more than asked), and only without any the newest of them all.
 pub fn last_pre(dir: &str) -> Option<(String, Before)> {
@@ -1610,12 +1611,36 @@ pub fn last_pre(dir: &str) -> Option<(String, Before)> {
 /// The partition is unmounted again: the rollback mounts it the way it needs.
 fn before_last_update(st: &mut St) -> Res<String> {
     mount_top(st, "ro")?;
-    let Some((n, before)) = last_pre(&format!("{}/@/.snapshots", st.top)) else {
-        return die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
+    let snapshots = format!("{}/@/.snapshots", st.top);
+    let found = last_pre(&snapshots);
+    let missing = missing(&format!("{}/@", st.top), found.as_ref());
+    let device = if st.ops.runs_beside(&format!("{}/@", st.top)) { String::new() } else { format!("--device {} ", st.device) };
+    let Some((n, before)) = found else {
+        let why = missing.map(|m| m.0).unwrap_or_else(|| "no snapshot from before an update".into());
+        return die(&format!("{why} on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
     };
+    let of = when(&format!("{snapshots}/{n}/info.xml"));
     unmount_top(st);
+    if let Some((missing, after)) = missing {
+        let what = if after { "that update stays" } else { "what has changed since then goes too" };
+        let missing = format!("{missing}. What there is to go back to is snapshot {n}, of {of}, and {what}");
+        // (nobody is asked then, and what was asked for is not what would be done)
+        if st.yes && !st.dry {
+            return die(&format!("{missing}: labyrinth-rollback {device}{n} --yes"));
+        }
+        warn(&format!("{missing}."));
+    }
     say(&before.words(&n));
     Ok(n)
+}
+
+/// Said when the last update of the system at ROOT has no snapshot from before it, and whether the one FOUND is from after that update: an
+/// app's, or one of an update that was stopped before it changed anything, or that this system has not had since a rollback.
+fn missing(root: &str, found: Option<&(String, Before)>) -> Option<(String, bool)> {
+    let update = snapshot::without(root)?;
+    let after = |n: &str| !update.is_empty() && xml(&format!("{root}/.snapshots/{n}/info.xml"), "date") > update;
+    let of = local_time(&update).map(|of| format!(", of {of},")).unwrap_or_default();
+    Some((format!("the last update of the whole system{of} has no snapshot from before it"), found.is_some_and(|(n, _)| after(n))))
 }
 
 fn list(st: &mut St) -> Res<()> {
@@ -1955,6 +1980,38 @@ mod tests {
         assert_eq!(last(&[]), None);
     }
 
+    #[test]
+    fn an_update_that_has_no_snapshot_is_named() {
+        let t = crate::testutil::TempDir::new();
+        let root = t.p("");
+        let record = |text: &str| {
+            fs::create_dir_all(t.p("var/lib/labyrinth")).unwrap();
+            fs::write(at(&root, snapshot::RECORD), text).unwrap();
+        };
+        fs::create_dir_all(t.p(".snapshots/7")).unwrap();
+        fs::write(t.p(".snapshots/7/info.xml"), "<snapshot>\n  <date>2026-12-20 18:00:01</date>\n</snapshot>\n").unwrap();
+        let of = |before: Before| missing(&root, Some(&("7".into(), before)));
+        assert_eq!(of(Before::Update), None);
+        record("{\"date\":\"2026-12-28 18:00:01\"}\n");
+        let day = local_time("2026-12-28 18:00:01").unwrap();
+        let said = format!("the last update of the whole system, of {day}, has no snapshot from before it");
+        // going back that far undoes more than was asked for
+        for before in [Before::Update, Before::PerhapsUpdate, Before::Change] {
+            assert_eq!(of(before), Some((said.clone(), false)), "{before:?}");
+        }
+        assert_eq!(missing(&root, None), Some((said, false)));
+        // one from after it: the update stays
+        record("{\"date\":\"2026-12-19 18:00:01\"}\n");
+        for before in [Before::Update, Before::PerhapsUpdate, Before::Change] {
+            assert!(of(before).unwrap().1, "{before:?}");
+        }
+        for text in ["", "{\"date\":\"\"}\n"] {
+            record(text);
+            let said = Some(("the last update of the whole system has no snapshot from before it".to_string(), false));
+            assert_eq!([missing(&root, None), of(Before::Update)], [said.clone(), said], "{text}");
+        }
+    }
+
     /// What it says is about what the snapshots say, so it holds also when an update left none, or one that does not tell.
     #[test]
     fn the_words_for_the_last_update_claim_no_more_than_the_snapshots_say() {
@@ -1968,7 +2025,7 @@ mod tests {
 
     #[test]
     fn an_update_of_the_whole_system_by_its_command_line() {
-        // snap-pac cuts the line to 72 characters
+        // labyrinth-snapshot cuts the line to 72 characters
         let cut = &"pacman --sync --refresh --noconfirm --config /etc/pacman.conf --sysupgrade --needed"[..72];
         assert!(cut.ends_with(" --sysupgra"), "{cut}");
         for yes in [
@@ -2843,7 +2900,7 @@ mod tests {
 
     #[test]
     fn the_new_system_never_carries_pacman_s_lock() {
-        // snap-pac takes its snapshots while pacman holds its lock, so snapshot 1 holds the lock file, as every pre and post
+        // the snapshots are taken while pacman holds its lock, so snapshot 1 holds the lock file, as every pre and post
         // snapshot does; @ holds one too (a transaction cut short). On both loaders the system made from the snapshot has none
         // and keeps the rest of pacman's database; the snapshot and the system set aside keep theirs.
         for sd in [true, false] {

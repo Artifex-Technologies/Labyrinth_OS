@@ -312,17 +312,14 @@ class TheHook(unittest.TestCase):
             self.assertEqual(any(fnmatch.fnmatchcase(path, t) for t in targets), stops, path)
 
     def test_no_package_transaction_runs_while_a_rollback_waits_for_the_restart(self):
-        """Every transaction, before snap-pac's snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
+        """Every transaction, before the snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
         hook = (TOOLS / "hooks" / HOLD).read_text(encoding="utf-8")
         for line in ("Type = Package", "Operation = Install", "Operation = Upgrade", "Operation = Remove", "Target = *",
                      "When = PreTransaction", "AbortOnFail",
                      # 75 is the program's own; a program that does not run must not block the update that repairs it
                      "Exec = /usr/bin/sh -c '/usr/bin/labyrinth-boot-keeper hold; test $? != 75'"):
             self.assertIn("\n" + line + "\n", hook, line)
-        self.assertLess(HOLD, "05-snap-pac-pre.hook")
-        stock = Path("/usr/share/libalpm/hooks/05-snap-pac-pre.hook")
-        if stock.exists():
-            self.assertIn("When = PreTransaction", stock.read_text(encoding="utf-8"))
+        self.assertLess(HOLD, "05-labyrinth-snapshot.hook")
 
 
 class ThePackage(unittest.TestCase):
@@ -368,7 +365,8 @@ class ThePackage(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as root:
                     programs = Path(root) / "usr" / "bin"
                     programs.mkdir(parents=True)
-                    for name in ("labyrinth-boot-keeper", "labyrinth-os-release", "labyrinth-bluetooth-privacy", "labyrinth-distress"):
+                    for name in ("labyrinth-boot-keeper", "labyrinth-os-release", "labyrinth-bluetooth-privacy", "labyrinth-distress",
+                                 "labyrinth-snapshot"):
                         (programs / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{root}/ran"\nexit {code}\n', encoding="utf-8")
                         (programs / name).chmod(0o755)
                     r = subprocess.run(["bash", "-c", f'. "{SCRIPTLET}"; sync() {{ :; }}; cd "{root}" && {function} {version}'],

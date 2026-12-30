@@ -99,15 +99,47 @@ tell the other side.
 ## Undo the last update (`labyrinth-rollback last-update`)
 
 - **What:** `labyrinth-recovery.conf` names it as `undo_update`. It goes back to the newest snapshot of snapper's kind `pre` whose
-  description is an update of the whole system: snap-pac writes pacman's command line there, cut to 72 characters, and it counts
+  description is an update of the whole system: `labyrinth-snapshot` writes pacman's command line there, cut to 72 characters, and it counts
   when that is `pacman -S` with `-u` in any spelling. yay writes its options in any order, one `--ignore NAME` for each package
   that is held back, so the cut can hide the `-u`: a cut `pacman -S` that has only options so far counts too, and is said to be
   uncertain. Only when there is none it takes the newest `pre` of any kind. It says which of the three it is, then the snapshot's
-  date and description, and asks.
-- **What it relies on:** whoever updates the system and then installs something that belongs to the same update keeps snap-pac
-  from taking snapshots for the second part (`SNAP_PAC_SKIP`), as Yggdrasil's Agora does (its `docs/CONTRACTS.md`).
+  date and description, and asks. When the last update has no snapshot, it says that first, with that update's date and the
+  date of the snapshot it found: an earlier one undoes more than was asked for, and with one from after that update the update
+  stays. With `--yes` it ends there with an error that names the command for that snapshot.
+- **What it relies on:** whoever updates the system and then installs something that belongs to the same update keeps
+  `labyrinth-snapshot` from taking snapshots for the second part (`SNAP_PAC_SKIP`), as Yggdrasil's Agora does (its
+  `docs/CONTRACTS.md`).
 - **Who uses it:** Yggdrasil's Safe Mode.
-- **Where:** `packages/tools/src/rollback.rs` (`last_pre`).
+- **Where:** `packages/tools/src/rollback.rs` (`last_pre`, `missing`).
+
+## A snapshot around each change (`labyrinth-snapshot`)
+
+- **What:** two pacman hooks of labyrinth-tools. `05-labyrinth-snapshot.hook` has snapper take one of the kind `pre` before
+  any package changes, described with pacman's command line, and `zz-snapshot-labyrinth.hook` one of the kind `post` that
+  belongs to it, described with the names of the packages, once the start-up images are built and signed. Each description is
+  one line of 72 characters at most, and the clean-up is snapper's by `number`. Only snapper's configuration `root` is taken;
+  a system without one gets none. `SNAP_PAC_SKIP` with `y`, `yes`, `true` or `1` in pacman's environment: none for this change.
+- **When none can be taken** the change goes on, for it can be what repairs snapper. The terminal says so, the note for the
+  desktop does (below, "How it ended": `may_restart`, with `run0 labyrinth-snapshot now` as its `command`), and for an update of
+  the whole system `/var/lib/labyrinth/update-without-snapshot.json` has its time, by which `labyrinth-rollback last-update`
+  knows. The end of the next update that has its snapshot takes that file away. The note goes with the next change that has
+  one, with `now`, which takes one of the system as it is, and with a restart. A pacman that ends before its first change
+  (Ctrl+C, another hook, a power cut) leaves neither, and what was to be said before it still is: `labyrinth-package-hold`
+  settles that when the pacman is over, or at the next start. What a pacman in a chroot does is never told on the running
+  system's desktop. A snapshot whose number snapper has said is there, also when snapper ends with an error, as it does after a plugin of somebody's fails.
+- **snap-pac**, which took these snapshots before, stays installed on a system that has it, switched off: a conflict would
+  stop every update that runs without questions. The package's scriptlet links its two hooks to `/dev/null` in
+  `/etc/pacman.d/hooks` (the last `HookDir` of pacman.conf, where that names others), once, and writes down in
+  `/var/lib/labyrinth/snap-pac-switched-off` which links it made. They go when labyrinth-tools is removed. snap-pac can be
+  removed (`run0 pacman -Rns snap-pac`), and what is left of the links does nothing. `/etc/snap-pac.ini` is not read: the
+  update that switches it off says so when somebody has settings there. Whoever wants snap-pac instead takes the two links
+  away, or installs it on a system that came without it; where its first hook runs, also from a file of one's own in
+  `/etc/pacman.d/hooks`, `labyrinth-snapshot` takes none.
+- **To have none at all:** links to `/dev/null` with the names of the two hooks above in `/etc/pacman.d/hooks`. Links that somebody
+  made for snap-pac's two do not count for these; the update that brings them says so.
+- **Before going back by hand** to a labyrinth-tools from before this program: `run0 labyrinth-snapshot leave`. That version knows
+  nothing of the links, and there would be no snapshots.
+- **Where:** `packages/tools/src/snapshot.rs`.
 
 ## Optional parts and component ids the desktop names
 
@@ -379,7 +411,8 @@ tell the other side.
 - **How it ended:** `/run/labyrinth-update-problem.json` is there, before the hold goes and again some seconds after each
   start (`labyrinth-update-look.service`; a desktop that looks at it once may be too early), when this computer may not start
   again, when pacman was cut short, when the update could not make a start-up file that this computer does not start with
-  by itself, or when the EFI partition beside `/boot` is not mounted. In the last two cases, and only then, it has the key
+  by itself, when the EFI partition beside `/boot` is not mounted, or when no snapshot could be taken from before the last
+  change. In the last three cases, and only then, it has the key
   `may_restart` with the value `true`: this computer starts all the same. It says nothing about what is left to repair.
   Nothing is held back for such a note, and a desktop only tells about
   it. In the others a desktop shows it, and asks before it restarts, shuts down,
@@ -387,7 +420,7 @@ tell the other side.
   start again too. A reader that does not know the key, that finds another value in it or that cannot read the file takes
   every note for one of those. A JSON object, always with these four: `title` and `text` are the words for the person, to be
   shown as they are and not to be read by a program, `command` is what repairs it in a terminal (`run0
-  labyrinth-package-hold repair`), and `packages`, a list that can be empty, is for that command: the packages of
+  labyrinth-package-hold repair`, or `run0 labyrinth-snapshot now` when only the snapshot is missing), and `packages`, a list that can be empty, is for that command: the packages of
   transactions that were cut short. The hooks for them have not run, or they have not come at all, and another update runs
   the hooks for its own packages only, so each stays named until a later transaction has had it. An ordinary update is not
   the repair, and its snapshot would be one of the unfinished system: no program starts one by itself beside a note without
@@ -424,6 +457,8 @@ tell the other side.
     that is good, whatever mkinitcpio warned of: some computers start with such an image all the time. A computer whose
     images another program makes, or with an own `90-mkinitcpio-install.hook` in `/etc/pacman.d/hooks`, is judged by the
     kernel and its modules' list only;
+  - `labyrinth-snapshot` could take no snapshot from before the last change of the packages (by itself a calm note, until the
+    restart at the latest);
   - `/etc/fstab` has the EFI partition at `/efi` or `/boot/efi`, mounted at a start, and it is not mounted (by itself a calm
     note);
   - no kernel is installed at all, where mkinitcpio makes the start-up images. It names the last one that pacman's log tells

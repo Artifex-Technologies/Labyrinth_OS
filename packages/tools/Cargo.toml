@@ -169,6 +169,11 @@ path = "src/bin/labyrinth-os-release.rs"
 name = "labyrinth-bluetooth-privacy"
 path = "src/bin/labyrinth-bluetooth-privacy.rs"
 
+# run as root by the package's pacman hooks (hooks/05-labyrinth-snapshot.hook, zz-snapshot-labyrinth.hook) and its scriptlet
+[[bin]]
+name = "labyrinth-snapshot"
+path = "src/bin/labyrinth-snapshot.rs"
+
 # run as root by the package's pacman hook (hooks/labyrinth-etc-refresh.hook): files in /etc that our image wrote and nobody changed
 [[bin]]
 name = "labyrinth-etc-refresh"

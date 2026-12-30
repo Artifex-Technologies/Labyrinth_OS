@@ -1,0 +1,14 @@
+# The snapshot from after each change of the packages, the second of the pair (labyrinth-snapshot, src/snapshot.rs). Named to run once the
+# start-up images are built and signed (90-mkinitcpio-install.hook, zz-sbctl.hook), where snap-pac's was.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Taking a snapshot of the system from after this...
+When = PostTransaction
+Exec = /usr/bin/labyrinth-snapshot post
+NeedsTargets

@@ -7,7 +7,6 @@ intel-ucode
 amd-ucode
 btrfs-progs
 snapper
-snap-pac
 pacman-contrib
 sbctl
 networkmanager

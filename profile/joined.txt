@@ -31,7 +31,6 @@
 2026-12-04 fuse3
 2026-12-04 apparmor: it does nothing without its service and a word on the kernel's command line, which the installer sets (docs/HARDENING.md)
 2026-12-04 ntfsprogs
-2026-12-05 snap-pac
 2026-12-05 saga-git yggdrasil-notes saga-md yggdrasil-reader
 2026-12-07 pacman-contrib
 2026-12-17 labyrinth-sudo-rs: it takes the place of sudo, by an install that names it (docs/RUST_BASE.md)

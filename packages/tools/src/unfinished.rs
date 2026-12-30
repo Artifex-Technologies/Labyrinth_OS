@@ -3,7 +3,7 @@
 //! be installed again are in `FILE` too, and those of a transaction are there before pacman changes the first of them.
 //!
 //! A snapshot of the system has the file inside, and a rollback makes a system of a snapshot. What was to be installed again there is so
-//! in the new system too. The transaction that was under way is another system's: snap-pac takes its snapshot after it was written down
+//! in the new system too. The transaction that was under way is another system's: the snapshot is taken after it was written down
 //! and before it changes anything. So that part says which btrfs subvolume it is about, and in any other it says nothing.
 
 use crate::boot::{at, sync_dir, write_synced};

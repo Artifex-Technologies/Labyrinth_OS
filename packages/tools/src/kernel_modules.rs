@@ -28,13 +28,13 @@
 //! Its hooks have the trigger of kmod's own (60-depmod.hook): every package with something in the folder of a version. pacman gives
 //! them those folders. `restore` needs them because only there a module that is gone was taken away on purpose.
 //!
-//! pacman runs its hooks in the order of their names. `save` (15) comes after snap-pac's snapshot (05) and before DKMS's hooks
+//! pacman runs its hooks in the order of their names. `save` (15) comes after the snapshot (05) and before DKMS's hooks
 //! (70, 71), which remove its modules of the old version before the transaction too. `restore` (15) comes after Arch's
 //! kernel-modules-hook (10, where it is installed: it puts the whole old folder of the running kernel back, and nothing is left to
 //! do here but for one that an image on /boot has, `lent`) and before systemd's (30 to 36), which start services again and load
 //! the modules that packages name. kmod's hook (60) then
 //! clears the index files out of the folder a kernel's package left, so `index` (65) links them there again, before DKMS (70),
-//! the presets (80), mkinitcpio (90) and snap-pac's second snapshot (zz). `sign` (zzz) comes after those: once it has run, the
+//! the presets (80), mkinitcpio (90) and the second snapshot (zz). `sign` (zzz) comes after those: once it has run, the
 //! new kernel's start-up images are built and signed. Whether they are all there is seen after it (update_end.rs).
 //!
 //! A transaction that fails or is cut short runs no hook after it. What was put aside then stays (`ASIDE`; `UNFINISHED` while
