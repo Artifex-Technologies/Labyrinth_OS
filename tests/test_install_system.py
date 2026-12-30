@@ -82,21 +82,11 @@ class TheIntegrationFile(unittest.TestCase):
         packages = open(os.path.join(ROOT, "profile", "packages.base")).read().split()
         self.assertIn("sbctl", packages)
 
-    def test_the_secure_boot_switch_is_off(self):
-        # YGG-509: one line, and exactly the `no` that Yggdrasil's tests/secure_boot.rs installs with
-        # (on_systemd_boot_the_os_s_one_line_decides_it: nothing set up, nothing said, no key; with yes everything)
+    def test_the_secure_boot_switch_is_on(self):
+        # YGG-509: one line, and exactly the `yes` that Yggdrasil's tests/secure_boot.rs installs with
+        # (on_systemd_boot_the_os_s_one_line_decides_it: with yes everything; nothing set up, nothing said, no key otherwise)
         with open(CONF, encoding="utf-8") as f:
-            self.assertEqual([l for l in f if re.match(r"\s*secure_boot\b", l)], ["secure_boot = no\n"])
-
-    def test_the_documented_command_switches_secure_boot_on_and_changes_nothing_else(self):
-        # the other state: what a test install runs in the live system (docs/RELEASE_CHECKS.md, "Secure Boot set-up")
-        with open(os.path.join(ROOT, "docs", "RELEASE_CHECKS.md"), encoding="utf-8") as f:
-            found = re.findall(r"^\s*sudo (sed -i '[^'\n]*secure_boot[^'\n]*') (/\S+)$", f.read(), re.M)
-        self.assertEqual([path for _, path in found], [CONF.removeprefix(AIROOTFS)])
-        with tempfile.TemporaryDirectory() as d:
-            copy = shutil.copy(CONF, d)
-            subprocess.run(shlex.split(found[0][0]) + [copy], check=True)
-            self.assertEqual(conf_values(copy), dict(conf_values(), secure_boot="yes"))
+            self.assertEqual([l for l in f if re.match(r"\s*secure_boot\b", l)], ["secure_boot = yes\n"])
 
     def test_the_first_login_list_is_where_labyrinth_first_components_reads_it(self):
         first = open(FIRST).read()
@@ -301,6 +291,8 @@ class Extras(unittest.TestCase):
             self.assertEqual(len(fp), len(set(fp)))
             self.assertIn("06cb:00fc", fp)
             self.assertNotIn("06cb:00a2", fp, "a Synaptics reader on libfprint's unsupported list")
+            # a finger is taken only with both (Yggdrasil's yggdrasil_conf::needs has the words: any other hides the entry everywhere)
+            self.assertEqual(e["needs"], ["secure-boot", "encryption"])
         # Agora has it either way, and says so while it cannot be used: it must not send anyone to switch Secure Boot on in the
         # firmware, where a system the installer did not set up for it would not start
         with open(os.path.join(AIROOTFS, "usr", "share", "labyrinth", "agora", "catalog.json"), encoding="utf-8") as f:

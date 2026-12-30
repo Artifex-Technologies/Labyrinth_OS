@@ -15,7 +15,7 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 | `cleanup` | `labyrinth-install-cleanup`, run inside the new system first (below) |
 | `finish` | `labyrinth-install-bootfinish`, the last checks (below) |
 | `kernel_options` | `quiet nvidia_drm.modeset=1 nvidia_drm.fbdev=1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.import_credentials=no systemd.imds=no systemd.gpt_auto=no`: the kernel's messages kept off the screen, what NVIDIA's Wayland support needs, AppArmor on, and no credentials or partitions taken from beside the start-up image ([HARDENING.md](HARDENING.md#the-kernel-command-line)). No `splash`: the boot screen owns that word and puts it in its own drop-in ([The installed system](#the-installed-system), "Kernel command line"), since a drop-in cannot take a word out of this line |
-| `secure_boot` | `no`: the install does not set Secure Boot up ([Secure Boot](#secure-boot), below) |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it ([Secure Boot](#secure-boot), below) |
 | `groups` | the new account's groups, `kvm` among them, so virtual machines work |
 | `reserved_logins` | `heimdall` and `sarina`, which cannot be chosen as account names |
 | `browsers` | `installer-browsers.json`: the Browsers page |
@@ -218,22 +218,21 @@ the drop-in and the rule) and `tests/test_install_system.py`.
 
 ## Secure Boot
 
-**The install does not set Secure Boot up for now.** Leave the firmware's Secure Boot off, for the stick and for the installed
-system: the firmware's factory keys refuse this systemd-boot. The set-up is written and has run in virtual machines, but a
-signed start could still be got past from the boot partition or another disk, so I switched it off until that is closed
-instead of installing keys and images that would have to be replaced. Encryption works the same without it: a computer that is
-lost or stolen while switched off keeps its data. What stays open is somebody who changes the boot partition and gives the
-computer back, and so catches the password at the next start ([HARDENING.md](HARDENING.md#known-limitations)).
+**To have it set up**, clear the firmware's Secure Boot keys before the install ("clear the Secure Boot keys", "reset to setup
+mode" or the like in its settings; with Windows on the computer, save its BitLocker recovery key first). After the install,
+let the new system start once, then switch Secure Boot on in the firmware's settings if it is not on already. Without cleared
+keys the system installs and starts as before: leave Secure Boot off then, since the firmware's factory keys refuse this
+systemd-boot. Encryption works the same without it: a computer that is lost or stolen while switched off keeps its data.
+What Secure Boot adds is against somebody who changes the boot partition and gives the computer back, and so would catch the
+password at the next start ([HARDENING.md](HARDENING.md#known-limitations)).
 
-The switch is one line in `labyrinth-installer.conf`, `secure_boot = no`: the installer's window and its log then say nothing
-of a set-up, and no key is made. The Optional software page has no fingerprint reader either: its entry is out of
-`installer-extras.json` until the line here says `yes` for good. The rest of this section is what `yes` does, which today only a
-test install uses ([RELEASE_CHECKS.md](RELEASE_CHECKS.md), "Secure Boot set-up").
+The switch is one line in `labyrinth-installer.conf`, `secure_boot = yes`. With `no` the installer's window and its log say
+nothing of a set-up, and no key is made; the fingerprint reader's entry leaves `installer-extras.json` with it.
 
-With `yes`, the install sets Secure Boot up where the computer allows it (what the install program does is in Yggdrasil's
-INSTALLER.md, "Secure Boot"): its own keys made with sbctl, Microsoft's kept in the firmware, and everything the firmware
-starts signed with those keys: systemd-boot's program on the EFI partition (and the firmware's fallback copy,
-`EFI/BOOT/BOOTX64.EFI`, on an EFI partition the install formatted), the system's own signed copy of it
+The install sets Secure Boot up where the computer allows it (what the install program does is in Yggdrasil's INSTALLER.md,
+"Secure Boot"): its own keys made with sbctl, Microsoft's kept in the firmware, and everything the firmware starts signed with
+those keys: systemd-boot's program on the EFI partition (and the firmware's fallback copy, `EFI/BOOT/BOOTX64.EFI`, on an EFI
+partition the install formatted), the system's own signed copy of it
 (`/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`, which bootctl copies at systemd's updates), every unified kernel
 image and memtest. A bare kernel is never signed, and none lies on `/boot`: it would start with any start-up image and command
 line. The keys are enrolled at the new system's first start, and Secure Boot checks from the start after that, once the
@@ -289,15 +288,14 @@ The image carries `sbctl` and no keys of its own: every install makes its own. `
 
 ## Known limitations
 
-- Secure Boot is not set up, and has to stay off ([above](#secure-boot)).
+- The stick itself starts only with Secure Boot off or with the firmware's keys cleared ([above](#secure-boot)).
 - systemd-boot lists Windows only when Windows' boot manager is on its EFI partition. A Windows on another disk starts from
   the firmware's own boot menu (F12 on Dell, F11 or F8 on many others).
 - When the firmware has lost Windows' own boot entry (after a reset of its settings, for one), Windows makes it again the next
   time it runs and puts itself first: from then on the computer starts Windows. Choose `Labyrinth` in the firmware's boot menu
   once, and put it first again in its settings or with `efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -o
   0003,0000` sets their order). While its entry is there, Windows leaves the order as it is.
-- The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([HARDWARE.md](HARDWARE.md)), so
-  for now it cannot be used, and the Optional software page does not offer it.
+- The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([HARDWARE.md](HARDWARE.md)).
 - After an install from the stick's "run from memory" entry the boot menu has no memory tester: that medium is not mounted,
   so memtest86+'s files are not copied from it, and only the install writes the menu's entry for them. The package's next
   update (or `sudo pacman -S memtest86+-efi`) brings the files, but no entry.

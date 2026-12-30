@@ -28,7 +28,7 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Secure Boot | **Off** | Neither the stick nor the installed system is signed with a key the firmware knows; the installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)). |
+| Secure Boot | **Off** for the stick, its keys cleared (setup mode); on after the first start | The stick is not signed with a key the firmware knows. With the keys cleared the installer sets Secure Boot up with its own ([INSTALLER.md](INSTALLER.md#secure-boot)); the fingerprint reader needs it. |
 | Intel AMT | **Disabled** | Remote management in the chipset that works below the operating system; nothing here uses it, and it is attack surface. |
 | Sleep state | Linux / s2idle (the default on this generation) | `cat /sys/power/mem_sleep` shows `[s2idle]`. |
 
@@ -49,19 +49,20 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 | Touchscreen and pen | Mapped to the built-in screen (Wacom HID digitiser), so an external monitor does not stretch them | Yggdrasil (compositor) |
 | Tablet mode and rotation | Folding the screen back flips the tablet-mode switch (thinkpad_acpi's "ThinkPad Extra Buttons"); `/usr/lib/yggdrasil/tablet` then turns the screen with the accelerometer (iio-sensor-proxy, on the ISO), the touchscreen and pen with it, and shows the on-screen keyboard while no keyboard is plugged in. Settings > Displays > Tablet mode: Lock rotation, On-screen keyboard. | Yggdrasil |
 | On-screen keyboard | wvkbd from the AUR | component `on-screen-keyboard`, ticked when the computer has a tablet-mode switch |
-| Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (below) | component `fingerprint`, from Agora |
+| Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (below) | component `fingerprint`, ticked when a reader libfprint supports is plugged in; offered only with an encrypted disk and Secure Boot set up |
 | Firmware updates | fwupd, not on the ISO: the installer offers it under Devices, ticked on a laptop, with a Thunderbolt controller, or with a fingerprint reader fwupd updates; Agora has it too. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. Settings > General > Software Update > Firmware lists the updates and installs one at a time (no restart by itself); Refresh fetches LVFS's list, only when pressed. | component `firmware-updates` |
 
 ### The fingerprint reader
 
 The X1 Yoga Gen 8's reader is a USB device from Synaptics (`06cb`) or Goodix (`27c6`). Both vendors also make readers
-libfprint cannot drive.
+libfprint cannot drive, so the installer ticks the component by the exact device: the list in `installer-extras.json` is
+every USB reader libfprint 1.94.100 supports (its udev hwdb, the "Known unsupported devices" section left out). Readers on
+SPI (some Elan ones) are not in that list; they are added from Agora.
 
 A fingerprint is only as safe as the system that checks it, so Settings > Users > Fingerprint lets a finger be added, and
 sudo take one, only while Secure Boot is on and the system disk is encrypted; until then the row says which is missing. The
-installer does not set Secure Boot up for now, so the reader cannot be used yet: Settings says that instead, and the installer
-does not offer the component, which stays in Agora (`tests/test_install_system.py` keeps the two together). Removing fingers
-and turning sudo's use off always work.
+installer sets both up ([INSTALLER.md](INSTALLER.md#secure-boot)); `tests/test_install_system.py` keeps its offer of the
+component together with its Secure Boot switch. Removing fingers and turning sudo's use off always work.
 
 Installing fprintd changes nothing in PAM. **Use for sudo** (off until I turn it on, an administrator's password to change)
 adds exactly two lines at the top of `/etc/pam.d/sudo` (a marker and `auth sufficient pam_fprintd.so`) through a root
@@ -112,8 +113,7 @@ next normal start. `tests/test_hibernate_rng.py` checks the unit, its order and 
 
 ## Known limitations
 
-- The laptop's fingerprint reader cannot be used yet: a finger can be added only with Secure Boot on and the system disk
-  encrypted, and the installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)).
+- The laptop's fingerprint reader can be used only on a system installed with an encrypted disk and Secure Boot set up.
 - The lock screen and password dialogs take the password only; a fingerprint works for sudo.
 - After a resume with the TPM reset in between, anything else that has the kernel itself talk to the chip still ends its use
   until the next normal start. A key of the kernel's `trusted` type that the TPM seals does that (the `trusted` module). Nothing

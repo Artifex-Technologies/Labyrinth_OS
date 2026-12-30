@@ -14,6 +14,9 @@ pkgdesc="Labyrinth OS's own system files: store catalog, components, desktop int
 arch=('any')
 url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')
+# installer-extras.json has entries with `needs` (the fingerprint reader): an installer or an Agora from before Yggdrasil's 2026-12-30
+# does not know the key and would offer them on every computer. The two come with the same update; without them pacman refuses this one.
+conflicts=('yggdrasil-agora<1.1.0-170' 'yggdrasil-installer<1.1.0-243')
 options=('!strip' '!debug')
 _src="$startdir/../../../profile/airootfs"
 _base="$startdir/../../../profile/packages.base"

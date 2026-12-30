@@ -61,8 +61,8 @@ tell the other side.
   against its record), which needs Yggdrasil `803a087` or later. It says `boot_loader = systemd-boot`:
   the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
   installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
-  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = no`, so the install sets no
-  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
+  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = yes`, so the install sets
+  Secure Boot up where the computer allows it ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
   `labyrinth-tools.conf` (`packages/tools/integrations`): a second file of kind `packages` with the one key `joined` (below),
   named to sort after `labyrinth-packages.conf`, from which Yggdrasil reads the other keys of that kind.
 
@@ -117,7 +117,10 @@ tell the other side.
   uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller; Yggdrasil `be69006` or
   later). The `accessibility` entry (the screen reader) uses `chosen_if_cmdline` with `accessibility=on`, the word the live
   medium's boot entry with speech puts on the kernel command line (Yggdrasil `19a37bc` or later). The `east-asian-fonts` entry uses `chosen_if_language`, language codes
-  that tick it with the language or the keyboard chosen (YGG-678; an older Yggdrasil lists it and ticks nothing). And the component and Agora
+  that tick it with the language or the keyboard chosen (YGG-678; an older Yggdrasil lists it and ticks nothing). The `fingerprint` entry
+  `needs` `secure-boot` and `encryption` (YGG-724): an older Yggdrasil does not know the key and would offer the reader on every
+  computer that has one, so `labyrinth-system-files` conflicts with
+  `yggdrasil-agora` before 1.1.0-170 and `yggdrasil-installer` before 1.1.0-243. And the component and Agora
   entry ids that Yggdrasil's
   Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
   when this computer's offers list it), `kairos` and `frame-generation` (Games), `east-asian-fonts` (Appearance > Fonts installs it with the component
