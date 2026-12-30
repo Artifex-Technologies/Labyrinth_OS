@@ -54,10 +54,12 @@ for n in 1 2; do
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
 echo grub-old >"$R/@/.snapshots/2/snapshot/boot/grub/x86_64-efi/normal.mod"   # grub-install ran after snapshot 2
-# snap-pac takes a pre snapshot while pacman holds its lock, so snapshot 2 holds the lock file
+# a pre snapshot is taken while pacman holds its lock, so snapshot 2 holds the lock file
 mkdir -p "$R/@/.snapshots/2/snapshot/var/lib/pacman" && : >"$R/@/.snapshots/2/snapshot/var/lib/pacman/db.lck"
 info 1 "2026-10-26 22:00:01" "timeline" >"$R/@/.snapshots/1/info.xml"
 info 2 "2026-10-26 23:30:00" "before NVIDIA drivers" pre >"$R/@/.snapshots/2/info.xml"
+mkdir -p "$R/@/var/lib/labyrinth"   # an update after both had none (labyrinth-snapshot)
+echo '{"date":"2026-10-28 12:00:00"}' >"$R/@/var/lib/labyrinth/update-without-snapshot.json"
 truncate -s 400M "$W/disk.img"
 mkfs.btrfs -q -L RBTEST --rootdir "$R" -u rw:@ -u rw:@home -u rw:@/.snapshots -u rw:@/swap -u ro:@/.snapshots/1/snapshot \
   -u ro:@/.snapshots/2/snapshot "$W/disk.img" >/dev/null
@@ -105,12 +107,16 @@ pass "refuses without --yes when there is no terminal"
 if T 9 --yes >/dev/null 2>&1; then fail "accepted a snapshot that does not exist"; fi
 pass "refuses a snapshot that does not exist"
 
-out=$(T last-update --dry-run) || fail "last-update --dry-run: $out"
+out=$(T last-update --dry-run 2>&1) || fail "last-update --dry-run: $out"
+grep -q "the last update of the whole system, of 2026-10-2[789] ..:.., has no snapshot from before it" <<<"$out" || fail "last-update says that the last one has none: $out"
 grep -q "Dry run: nothing was changed" <<<"$out" || fail "last-update --dry-run: $out"
 grep -q "Snapshot 2 is the newest one from before a change of the packages" <<<"$out" || fail "last-update says which one: $out"
 left=$(findmnt -rn -S "$LOOP" -o TARGET || true)
 if [[ -n $left ]]; then xargs -r -d '\n' $SUDO umount <<<"$left"; fail "last-update left the partition mounted at $left"; fi
 pass "last-update finds the snapshot from before the update and leaves nothing mounted"
+if out=$(T last-update --yes 2>&1); then fail "last-update --yes went back further than to before the last update"; fi
+grep -q "labyrinth-rollback --device $LOOP 2 --yes" <<<"$out" || fail "last-update --yes names the way: $out"
+pass "last-update --yes does not go back further than it was asked to"
 
 T 2 --yes >/dev/null || fail "rollback to 2"
 check_rolled() {
@@ -392,7 +398,7 @@ for n in 1 2 3; do
     'default_image="/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"' \
     'default_uki="/boot/EFI/Linux/labyrinth-linux-cachyos.efi"' >"$s/etc/mkinitcpio.d/linux-cachyos.preset"
   echo "snap$n" >"$s/etc/marker"
-  mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as snap-pac takes them
+  mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as those around a change are
   info "$n" "2026-12-1$n 10:00:00" "pacman -Syu" >"$R2/@/.snapshots/$n/info.xml"
 done
 mkdir -p "$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys/db"   # Secure Boot keys of its own, from before they were in no snapshot

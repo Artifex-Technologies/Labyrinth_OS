@@ -3,7 +3,7 @@
 # then, and what this computer starts with would stay as it is. The first two targets are the kernels, also those that go; the last one
 # is what packages have on /boot themselves (memtest86+; not the folder, which `filesystem` has). Every other update goes on. Named to
 # run before the other two that can stop pacman, the second of which holds back a restart until a transaction's end, and before
-# snap-pac's snapshot (05-snap-pac-pre.hook). The program ends with 75 to stop pacman; whatever else is wrong with it, also when it does
+# the snapshot (05-labyrinth-snapshot.hook). The program ends with 75 to stop pacman; whatever else is wrong with it, also when it does
 # not run at all, pacman goes on, so that an update can repair it: hence the shell.
 [Trigger]
 Operation = Install

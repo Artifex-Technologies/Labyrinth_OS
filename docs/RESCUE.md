@@ -219,7 +219,7 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
    `--device` from the stick) puts the previous one back, keeping the copy as `@rolled-back-DATE`. Home folders,
    `/var/cache` and `/var/log` are not touched.
-   The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): snap-pac takes its snapshots while pacman holds it, so a
+   The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): the snapshots around an update are taken while pacman holds it, so a
    system made from one would refuse every package install and update. The snapshot keeps its lock; when the copy's cannot be
    removed, nothing changes.
    A snapshot leaves out the subvolumes nested in the system: the snapshot collection, `/swap`, which holds the swap file
@@ -507,9 +507,9 @@ for the restart, and `01-labyrinth-package-hold.hook` when the computer is alrea
 with `failed to run transaction hooks` right after `Checking that no rollback waits for a restart...` or `Holding back a restart
 until this is done...` and neither of them gave a reason, the shell they run in is broken: `/usr/bin/bash` or a library of its
 was cut short by a power cut, for instance. The line before says `command terminated by signal 11` then, `command failed to
-execute correctly`, or `error while loading shared libraries`. (Any other hook that stops pacman, like snap-pac's, has a reason
-of its own.) The shell and its libraries have to be installed again without the two and without snap-pac's, which starts a shell
-too. From the stick, with the system's partition (an encrypted one opened first, step 2) mounted:
+execute correctly`, or `error while loading shared libraries`. (Any other hook that stops pacman has a reason
+of its own.) The shell and its libraries have to be installed again without the two and without a snapshot, for which older
+versions start a shell too. From the stick, with the system's partition (an encrypted one opened first, step 2) mounted:
 
     run0 mount -o subvol=@ PARTITION /mnt
     run0 ln -s /dev/null /mnt/etc/pacman.d/hooks/00-labyrinth-rollback-hold.hook

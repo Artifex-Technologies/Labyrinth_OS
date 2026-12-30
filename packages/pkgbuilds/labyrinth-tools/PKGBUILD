@@ -16,7 +16,8 @@
 # pacman changes packages, and whether the kernels can start afterwards; two pacman hooks and two system units), and
 # labyrinth-etc-refresh (files in /etc that the image wrote over another package's and nobody changed, brought up to date; run by a
 # pacman hook), and labyrinth-hibernated (whether writing to a disk would damage a hibernated system; run by the desktop through
-# pkexec, with a polkit action). Their units come with them, and labyrinth-boot-menu.service
+# pkexec, with a polkit action), and labyrinth-snapshot (the snapshots from before and after each change of the packages; run by two
+# pacman hooks, and by the scriptlet, which switches snap-pac's off with it). Their units come with them, and labyrinth-boot-menu.service
 # (systemd-boot's one-shot timeout removed by each start that reaches the login screen, so the next start hides the menu as
 # loader.conf says; labyrinth-install-bootfinish enables it; the unit that sets that timeout to 2 s early in every start is
 # labyrinth-system-files', beside the mkinitcpio hook that puts it in the start-up image). labyrinth-hibernate-rng.service runs
@@ -28,12 +29,14 @@ pkgdesc="Labyrinth OS's own programs in Rust: malware scan and quarantine, per-a
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')
-# snapper and snap-pac, its pacman hook: the snapshot before every update that labyrinth-rollback last-update and Settings >
-# Restore points go back to, and the root configuration labyrinth-install-bootfinish makes. Both are in every install's base
-# list; as dependencies here they also reach systems installed before snap-pac joined that list, with an ordinary update.
+# snapper: the snapshot before every update (labyrinth-snapshot) that labyrinth-rollback last-update and Settings > Restore points
+# go back to, and the root configuration labyrinth-install-bootfinish makes.
+# snap-pac, which took those snapshots before, gets no conflicts and no replaces. pacman never looks at a replaces here, since
+# [labyrinth] is the last repository, and at a conflict it asks whether to remove snap-pac: with --noconfirm that is a no, and the
+# whole update fails. The scriptlet switches its hooks off.
 # labyrinth-boot-stub joins them in package()
 # (dosfstools: fsck.fat, without which labyrinth-boot-keeper does not write to /boot)
-depends=('dosfstools' 'gcc-libs' 'glibc' 'nftables' 'systemd' 'snapper' 'snap-pac')
+depends=('dosfstools' 'gcc-libs' 'glibc' 'nftables' 'systemd' 'snapper')
 optdepends=('heimdall-git: the malware scanner (heimdalld scan-files) the scan uses'
             'clamav: the signatures behind that scanner'
             'bubblewrap: the per-app sandbox of labyrinth-launch'
@@ -89,7 +92,7 @@ package() {
            labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm labyrinth-sarina-rest \
            labyrinth-rea labyrinth-rea-setup labyrinth-claude-code labyrinth-install labyrinth-notify-activate \
            labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy labyrinth-fwupd-secure-boot \
-           labyrinth-boot-keeper labyrinth-kernel-modules labyrinth-package-hold labyrinth-hibernated labyrinth-etc-refresh; do
+           labyrinth-boot-keeper labyrinth-kernel-modules labyrinth-package-hold labyrinth-hibernated labyrinth-snapshot labyrinth-etc-refresh; do
     install -Dm755 "$srcdir/target/release/$b" "$pkgdir/usr/bin/$b"
   done
   install -Dm755 "$srcdir/static/$CARCH-unknown-linux-gnu/release/labyrinth-own-disk" "$pkgdir/usr/lib/labyrinth/own-disk"
@@ -161,6 +164,8 @@ package() {
   install -Dm644 "$_src/hooks/00-labyrinth-rollback-hold.hook" "$pkgdir/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook"
   install -Dm644 "$_src/hooks/01-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/01-labyrinth-package-hold.hook"
   install -Dm644 "$_src/hooks/zzzz-labyrinth-package-hold.hook" "$pkgdir/usr/share/libalpm/hooks/zzzz-labyrinth-package-hold.hook"
+  install -Dm644 "$_src/hooks/05-labyrinth-snapshot.hook" "$pkgdir/usr/share/libalpm/hooks/05-labyrinth-snapshot.hook"
+  install -Dm644 "$_src/hooks/zz-snapshot-labyrinth.hook" "$pkgdir/usr/share/libalpm/hooks/zz-snapshot-labyrinth.hook"
   for h in 15-labyrinth-kernel-modules-save.hook 15-labyrinth-kernel-modules-restore.hook 65-labyrinth-kernel-modules-index.hook \
            zzz-labyrinth-kernel-modules-sign.hook; do
     install -Dm644 "$_src/hooks/$h" "$pkgdir/usr/share/libalpm/hooks/$h"

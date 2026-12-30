@@ -1,0 +1,14 @@
+# The snapshot from before each change of the packages (labyrinth-snapshot, src/snapshot.rs), which `labyrinth-rollback last-update` and the
+# boot menu's older versions go back to. After the hooks that may stop pacman (00, 01) and before the first that changes anything (15).
+# It never stops pacman: an update can be what repairs snapper.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Taking a snapshot of the system from before this...
+When = PreTransaction
+Exec = /usr/bin/labyrinth-snapshot pre

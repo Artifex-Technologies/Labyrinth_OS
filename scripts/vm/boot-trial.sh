@@ -401,7 +401,7 @@ oneshot() {
   esac
 }
 
-# a snapshot S1 (mark S1), then the post mark and kernel B, installed as an update (snap-pac makes its pre and post snapshots)
+# a snapshot S1 (mark S1), then the post mark and kernel B, installed as an update (which has its pre and post snapshots)
 cmd_snapshots() {
   local v=${1:?usage: snapshots G|L|S}
   . "$HERE/boot-trial/kernels.conf"

@@ -28,7 +28,7 @@ use crate::boot::fat::Disk;
 use crate::boot::{self, at, initramfs, pe, placed, Loader};
 use crate::rollback::PACMAN_LOCK;
 use crate::unfinished::{self, Unfinished};
-use crate::{boot_keeper, kernel_modules, own_disk, sh};
+use crate::{boot_keeper, kernel_modules, own_disk, sh, snapshot};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -741,7 +741,7 @@ fn starts(bad: &[&Bad]) -> &'static str {
 
 /// The words for the desktop: BAD and HALF are what is wrong, LEFT the packages that `repair` has to install again besides, and AWAY the
 /// partitions that this computer starts from and that are not mounted.
-fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str]) -> Value {
+fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str], unsaved: Option<&str>) -> Value {
     let mut kernels: Vec<&str> = bad.iter().filter(|b| !b.spare).map(|b| b.kernel.as_str()).collect();
     kernels.dedup();
     let half: Vec<&str> = half.iter().map(String::as_str).collect();
@@ -756,7 +756,7 @@ fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str]) -> Value 
     if !half.is_empty() {
         why.push(format!("An update was cut short in the middle of {}.", in_words(&half)));
     }
-    let mut title = "This computer may not start again";
+    let (mut title, mut repair) = ("This computer may not start again", command());
     let mild = why.is_empty() && left.is_empty();
     let gone = away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)).map(|dir| {
         format!("The partition for {dir}, which this computer starts from, is not mounted. Updates do not get there before it is.")
@@ -767,6 +767,9 @@ fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str]) -> Value 
             let files: Vec<&str> = bad.iter().map(|b| b.file.as_str()).collect();
             title = "Some start-up files are not finished";
             why.push(format!("The update could not finish {}. {}", in_words(&files), starts(bad)));
+        } else if away.is_empty() {
+            title = "This update has no snapshot";
+            repair = snapshot::COMMAND.into();
         }
         why.extend(gone);
     } else {
@@ -777,7 +780,12 @@ fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str]) -> Value 
         why.extend(gone);
         why.push("Please do not restart, switch off or hibernate before that is repaired.".into());
     }
-    let mut note = json!({ "title": title, "text": why.join(" "), "command": command(), "packages": left });
+    if let Some(reason) = unsaved {
+        why.push(format!(
+            "No snapshot could be taken from before the last change of the programs, so there is no way back to before it: {reason}"
+        ));
+    }
+    let mut note = json!({ "title": title, "text": why.join(" "), "command": repair, "packages": left });
     // (never there with another value: a reader that finds none takes every note for a serious one)
     if mild {
         note["may_restart"] = true.into();
@@ -864,8 +872,9 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
     let away = boot::away(root);
     if let Some(path) = path {
         let bad: Vec<&Bad> = bad.iter().filter(|b| of_now(b) && !(b.spare && !b.before && end == End::Repaired)).collect();
-        let text = format!("{}\n", note(&bad, &half, &left, &away));
-        let nothing = well && bad.is_empty() && away.is_empty();
+        let unsaved = snapshot::failed(root);
+        let text = format!("{}\n", note(&bad, &half, &left, &away, unsaved.as_deref()));
+        let nothing = well && bad.is_empty() && away.is_empty() && unsaved.is_none();
         let done = if nothing { sh::rm_f(path) } else { sh::replace_file(path, text.as_bytes(), 0o644, None) };
         if let Err(e) = done {
             say(&format!("{path}: {e}"));
@@ -2665,7 +2674,7 @@ pub(crate) mod tests {
             Bad { kernel: kernel.into(), file, how: "".into(), spare, before: false, now: true }
         };
         let text = |bad: &[&Bad], left: &[&str]| {
-            let v = note(bad, &[], &names(left), &[]);
+            let v = note(bad, &[], &names(left), &[], None);
             format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap())
         };
         let (one, two, three) = (&bad("one", false), &bad("two", false), &bad("three", true));
@@ -2686,7 +2695,7 @@ pub(crate) mod tests {
         assert_eq!(text(&[three], &["a"]), format!("An update was cut short: Some programs may be only half updated. {stay}"));
         // a partition that is not mounted: by itself no reason against a restart, and /boot is not said twice
         let with = |bad: &[&Bad], left: &[&str], dirs: &[&str]| {
-            let v = note(bad, &[], &names(left), dirs);
+            let v = note(bad, &[], &names(left), dirs, None);
             (format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap()), v["may_restart"] == true)
         };
         let efi = "The partition for /efi, which this computer starts from, is not mounted. Updates do not get there before it is.";
@@ -2694,6 +2703,17 @@ pub(crate) mod tests {
         assert_eq!(with(&[three], &[], &["/efi"]), (format!("{calm} {efi}"), true));
         assert_eq!(with(&[away], &[], &["/boot"]), (text_of_it.clone(), false));
         assert_eq!(with(&[away], &[], &["/boot", "/efi"]), (text_of_it.replace(stay, &format!("{efi} {stay}")), false));
+        // no snapshot: by itself its own title and command, and never what makes another one mild or serious
+        let unsaved = |bad: &[&Bad], dirs: &[&str]| {
+            let v = note(bad, &[], &[], dirs, Some("full"));
+            assert!(v["text"].as_str().unwrap().ends_with(" there is no way back to before it: full"), "{v}");
+            (v["title"].as_str().unwrap().to_string(), v["command"].as_str().unwrap().to_string(), v["may_restart"] == true)
+        };
+        let it = |title: &str, command: &str, mild| (title.to_string(), command.to_string(), mild);
+        assert_eq!(unsaved(&[], &[]), it("This update has no snapshot", snapshot::COMMAND, true));
+        assert_eq!(unsaved(&[three], &[]), it("Some start-up files are not finished", &command(), true));
+        assert_eq!(unsaved(&[], &["/efi"]), it("A partition to start from is not mounted", &command(), true));
+        assert_eq!(unsaved(&[one], &[]), it("This computer may not start again", &command(), false));
     }
 
     /// Package NAME 2-1 as pacman leaves it when it is killed while it unpacks it.

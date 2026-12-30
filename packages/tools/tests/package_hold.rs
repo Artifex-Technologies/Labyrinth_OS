@@ -209,7 +209,7 @@ fn kernel_update(killed: &str, older: bool) -> Option<(Left, Left)> {
         std::fs::copy(format!("{}/hooks/{hook}", env!("CARGO_MANIFEST_DIR")), d.p(&format!("hooks/{hook}"))).unwrap();
     }
     let trigger = "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Path\nTarget = usr/lib/modules/*/vmlinuz\n";
-    // where snap-pac takes its snapshot
+    // where the snapshot is taken
     let snapshot = "sh -c 'echo \"snapshot: ${SNAP_PAC_SKIP:-taken}\" >> /out/said'";
     let first = "[Trigger]\nOperation = Install\nOperation = Upgrade\nOperation = Remove\nType = Package\nTarget = *\n";
     write(&d.p("hooks/05-snapshot.hook"), &format!("{first}[Action]\nWhen = PreTransaction\nExec = /usr/bin/{snapshot}\n"));

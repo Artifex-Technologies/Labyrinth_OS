@@ -4,7 +4,7 @@
 //! src/boot_keeper/images.rs, systemd-boot and the memory tester (`loader` and `programs`) in src/boot_keeper/programs.rs.
 //! `check` also looks after the keys for Secure Boot (src/sbctl/keys.rs) and the memory tester.
 //!
-//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every
+//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which labyrinth-snapshot takes before every
 //! package transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds;
 //! the fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get
 //! none, nor does a kernel whose start-up image could not start (`boot::Uki::starts`).
@@ -1442,7 +1442,7 @@ fn stop((said, code): (Option<String>, i32)) -> i32 {
 
 /// Where the package links this program for snapper (0.13.2), which runs every program in that folder whose name starts with
 /// a digit, in the order of their names, before and after each change it makes, and waits for each. It does so in snapperd
-/// for its D-Bus clients (the snapper command, snap-pac, the hourly snapshot and the clean-up) and in snapper itself with
+/// for its D-Bus clients (the snapper command, the hourly snapshot and the clean-up) and in snapper itself with
 /// `--no-dbus`. Under this name the program is `plugin`.
 pub const PLUGIN: &str = "/usr/lib/snapper/plugins/50-labyrinth-boot-keeper";
 /// The service that runs `sync`

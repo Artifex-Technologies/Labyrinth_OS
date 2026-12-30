@@ -55,7 +55,7 @@ through integration files in `/usr/share/yggdrasil/integrations` ([YGGDRASIL.md]
 ## 4. Disk, boot and snapshots
 
 Btrfs with zstd compression and the subvolumes `@`, `@home`, `@cache` and `@log`, so a snapshot of the system leaves logs and
-caches out; snapper takes snapshots of `@`, hourly and, through its pacman hook snap-pac, before and after every update. The
+caches out; snapper takes snapshots of `@`, hourly and, through `labyrinth-snapshot`'s pacman hooks, before and after every update. The
 system partition is encrypted with LUKS2 by default. Swap is zram, plus a swap file on its own subvolume (`/swap`) for
 hibernation.
 
