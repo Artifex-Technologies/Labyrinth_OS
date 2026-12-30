@@ -270,8 +270,10 @@ firmware's Secure Boot option is on.
   nothing enrolled trusts ([GPU_UNLOCK.md](GPU_UNLOCK.md)).
 - **fwupd.** A UEFI capsule update (the computer's own firmware) starts fwupd's EFI program once, at the next start. When the
   keys are there, that program is signed with them (`labyrinth-fwupd-secure-boot`, run by a pacman hook once
-  fwupd-efi's program is installed, so a plain `pacman -S fwupd` is covered too) and fwupd is told to start it without shim; sbctl's
-  own hook signs it again at an upgrade, and removing fwupd-efi takes it out of sbctl's list (a second hook).
+  fwupd-efi's program is installed, so a plain `pacman -S fwupd` is covered too) and fwupd is told to start it without shim.
+  Removing fwupd-efi takes it out of sbctl's list (a second hook). A third one makes the signed copy anew, at an upgrade of
+  fwupd-efi and right before every other run of sbctl's hook: sbctl reads the copy that is there first, and one that a power cut has
+  damaged made it fail at every update, or crash before it had signed the rest of its list.
 - **Rescue and rollback.** The stick needs Secure Boot off, and the keys stay in the firmware. A repair from it, and a rollback
   from it or from the installed system, sign inside the installed system with its own keys ([RESCUE.md](RESCUE.md)), so it
   starts again once Secure Boot is back on. Switch Secure Boot back on after using the stick only if the install set it up
