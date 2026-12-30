@@ -161,7 +161,7 @@ through the **labyrinth-keyring** package (on the ISO; `pacman-init.service` pop
   elsewhere), so no other key is ever used and my own GnuPG is not touched. No passphrase, so the daily publish can run
   unattended.
 - It also signs the ISO images I release (`labyrinth-publish-repo sign`, [RELEASE_CHECKS.md](RELEASE_CHECKS.md#what-it-cannot-check));
-  how to check one is in the [README](../README.md#the-signature).
+  how to check one is in the [Downloading](DOWNLOAD.md#the-signature).
 - Backup: off the machine, encrypted (the secret key, the public key, the revocation certificate and how to restore). Never in
   a git repository.
 - If it is ever stolen: publish a new labyrinth-keyring with a new key and the old one listed in `labyrinth-revoked`, sign
