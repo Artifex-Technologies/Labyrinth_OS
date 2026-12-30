@@ -5,5 +5,7 @@ find /var/cache/pacman/pkg -mindepth 1 -delete
 rm -f /var/log/daily-check-update /run/daily-check-download
 journalctl --rotate --vacuum-size=20M >/dev/null 2>&1
 rm -rf /home/test/.cache/* 2>/dev/null
+# (btrfs gives the room of what was deleted back only once that is written)
+sync
 fstrim -a
 exit 0

@@ -74,10 +74,21 @@ words! {
     }
 }
 
+words! {
+    /// The install that was checked.
+    Source {
+        /// One that was there before today and takes the updates as they come.
+        Kept = "kept",
+        /// One made today, from an image. An image built today brings most of the day's packages along: then little was updated.
+        NewImage = "new-image",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     /// Seconds since 1970, UTC.
     pub checked: u64,
+    pub from: Source,
     pub outcome: Outcome,
     /// Every installed package after the updates, with its version.
     pub packages: BTreeMap<String, String>,
@@ -128,6 +139,7 @@ impl Report {
         let mut o = Map::new();
         o.insert("format".into(), json!(1));
         o.insert("checked".into(), json!(utc(self.checked)));
+        o.insert("from".into(), json!(self.from.word()));
         o.insert("result".into(), json!(result));
         if let Some(step) = step {
             o.insert("step".into(), json!(step));
@@ -144,7 +156,7 @@ impl Report {
         }
         let v: Value = serde_json::from_str(text).map_err(|e| format!("the result is not JSON: {e}"))?;
         let o = v.as_object().ok_or("the result is not an object")?;
-        if let Some(k) = o.keys().find(|k| !["format", "checked", "result", "step", "packages", "new"].contains(&k.as_str())) {
+        if let Some(k) = o.keys().find(|k| !["format", "checked", "from", "result", "step", "packages", "new"].contains(&k.as_str())) {
             return Err(format!("the result has a field it should not have: {k:?}"));
         }
         if o.get("format") != Some(&json!(1)) {
@@ -158,6 +170,7 @@ impl Report {
             _ => return Err("no result in it".into()),
         };
         let checked = word("checked").and_then(from_utc).ok_or("no time in it")?;
+        let from = word("from").and_then(Source::of).ok_or("not said from which install")?;
         let mut packages = BTreeMap::new();
         for (name, version) in o.get("packages").and_then(Value::as_object).ok_or("no packages in it")? {
             match version.as_str() {
@@ -178,7 +191,7 @@ impl Report {
         if packages.is_empty() && !matches!(outcome, Outcome::NotChecked(_)) {
             return Err("a result about no package".into());
         }
-        Ok(Report { checked, outcome, packages, new })
+        Ok(Report { checked, from, outcome, packages, new })
     }
 }
 
@@ -222,7 +235,7 @@ mod tests {
     fn report(outcome: Outcome) -> Report {
         let packages = set(&[("greetd", "0.10.3-3"), ("mesa", "3:26.3.1-1"), ("zlib", "1:1.3.1-2")]);
         let new = differing(&packages, &set(&[("greetd", "0.10.3-2"), ("zlib", "1:1.3.1-2"), ("gone", "1-1")]));
-        Report { checked: 1_798_641_600, outcome, packages, new }
+        Report { checked: 1_798_641_600, from: Source::Kept, outcome, packages, new }
     }
 
     #[test]
@@ -240,6 +253,9 @@ mod tests {
         let j = r.to_json();
         assert!(j.contains("\"checked\": \"2026-12-30T14:40:00Z\"") && j.contains("\"step\": \"login-screen\""), "{j}");
         assert!(!report(Outcome::Passed).to_json().contains("step"));
+        let r = Report { from: Source::NewImage, ..report(Outcome::Passed) };
+        assert!(r.to_json().contains("\"from\": \"new-image\""));
+        assert_eq!(Report::from_json(&r.to_json()).unwrap(), r);
     }
 
     #[test]
@@ -250,6 +266,8 @@ mod tests {
             ("\"format\": 1", "\"format\": 1, \"note\": \"<b>hello</b>\""),
             ("\"failed\"", "\"passed\""),
             ("\"failed\"", "\"broken\""),
+            ("\"from\": \"kept\",", ""),
+            ("\"kept\"", "\"the released image\""),
             ("\"update\"", "\"call this number\""),
             ("\"update\"", "\"download\""),
             ("2026-12-30T14:40:00Z", "2026-13-30T14:40:00Z"),
