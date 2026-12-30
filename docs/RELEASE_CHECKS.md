@@ -33,7 +33,7 @@ What it checks:
 - **pins** (weekly and by hand only): `labyrinth-publish-repo pins`, which fails when a recipe built from a pinned upstream
   release is behind that project's newest release ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
 
-`.github/workflows/daily-check.yml` (by hand) takes an ordinary install in a VM through the day's updates and looks at it: login screen,
+`.github/workflows/daily-check.yml` (every day, and by hand) takes an ordinary install in a VM through the day's updates and looks at it: login screen,
 desktop, a window, network, sound, services, and the version from before the updates ([daily-check](../packages/daily-check/README.md)).
 
 ## Known warnings (not vulnerabilities)
