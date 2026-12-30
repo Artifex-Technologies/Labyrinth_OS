@@ -3,7 +3,7 @@
 so systemd applies its presets, and its own list enables networkd beside NetworkManager: networkd manages nothing there, and
 network-online.target came only when its wait had given up, two minutes in. Here: scripts/build.sh's links and the presets, put
 together as that start does it (systemctl on a made-up system), leave NetworkManager and its wait alone in charge.
-And on an installed system the clock is set over the network.
+And on an installed system the clock is set over the network, and a crash's records leave the firmware's memory.
 Run: python tests/test_network_services.py"""
 
 import re
@@ -104,6 +104,20 @@ class AnInstalledSystem(unittest.TestCase):
             etc = Path(root) / "etc/systemd/system"
             self.assertTrue((etc / "sysinit.target.wants/systemd-timesyncd.service").is_symlink(), services)
             self.assertTrue((etc / "dbus-org.freedesktop.timesync1.service").is_symlink(), "timedated finds it by this name")
+
+    def test_a_crash_s_records_are_taken_out_of_the_firmware(self):
+        """systemd-pstore saves and deletes what a kernel wrote into the firmware as it crashed. The link that starts it is a file of
+        labyrinth-system-files, not one in /etc: new installs have it from the image, older ones from an update (LAB-259)."""
+        link = "/usr/lib/systemd/system/sysinit.target.wants/systemd-pstore.service"
+        files = subprocess.run([str(ROOT / "scripts" / "system-files.sh")], check=True, capture_output=True, encoding="utf-8").stdout
+        self.assertIn(link, files.split())
+        with tempfile.TemporaryDirectory() as root:
+            units = Path(root) / "usr/lib/systemd/system"
+            (units / "sysinit.target.wants").mkdir(parents=True)
+            (units / "systemd-pstore.service").write_text(
+                "[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=sysinit.target\n", encoding="utf-8")
+            shutil.copy(ROOT / "profile" / "airootfs" / link[1:], Path(root) / link[1:], follow_symlinks=False)
+            self.assertTrue((Path(root) / link[1:]).samefile(units / "systemd-pstore.service"))
 
 
 if __name__ == "__main__":
