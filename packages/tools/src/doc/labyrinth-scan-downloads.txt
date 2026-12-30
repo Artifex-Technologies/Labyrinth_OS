@@ -9,6 +9,8 @@ What happens to a find (set `action` in ~/.config/labyrinth/scan.conf):
                         is yours, in one of the places above: it is MOVED to quarantine (labyrinth-quarantine) and you get a
                         notification with Restore / Delete. Anything less certain, or not yours: a warning, nothing is moved.
   action = notify       never move anything; always a warning
+Where Limbo is installed, the warning about a file of yours has a button "Examine in Limbo": it asks for your password, has the file
+taken apart in a sealed machine without opening it here (up to 25 minutes) and keeps the report in ~/.local/state/labyrinth/examined.
 Nothing is ever deleted without you. "Restore" puts the file back and remembers it, so the same file is not caught again.
 
 To stop it looking at something, add it under Settings > Security > Not scanned, or put a folder, file or pattern (one

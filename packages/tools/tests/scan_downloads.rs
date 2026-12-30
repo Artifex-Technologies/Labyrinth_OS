@@ -177,3 +177,101 @@ fn the_watcher_scans_a_folder_after_new_files_stop_arriving() {
     let log = read(&format!("{}/.local/state/labyrinth/scan.log", s.home));
     assert!(log.contains("watching 1 folder(s) for new files"), "{log}");
 }
+
+/// A scan that finds one file of ours it is not certain of, with Limbo, polkit's file for the command and a pkexec that does `asked`
+/// there; the notices are answered with the first button whose word is in `answers`. The file, and the environment.
+fn unsure(s: &Scan, name: &str, answers: &str, asked: &str) -> (String, Vec<(String, String)>) {
+    let dp = s.d.p("").trim_end_matches('/').to_string();
+    let file = format!("{}/Downloads/{name}", s.home);
+    write(&file, "not known to anybody");
+    let heim = stub(&dp, "heimdalld-unsure", &format!("echo \"INFECTED {file}: PUA.Test.Odd-1\"\nexit 1"));
+    stub(&dp, "limbo", "exit 0");
+    stub(&dp, "pkexec", &format!("echo \"pkexec $*\" >> {}\n{asked}", s.log));
+    stub(&dp, "xdg-open", &format!("echo \"open $*\" >> {}", s.log));
+    let answer = format!("for a in {answers}; do case \"$*\" in *\"-A $a=\"*) echo $a; exit;; esac; done");
+    stub(&dp, "notify-send", &format!("echo \"notify $*\" | tr '\\n' ' ' >> {0}; echo >> {0}\n{answer}", s.log));
+    let policy = s.d.p("examine.policy");
+    write(&policy, "");
+    (file, with(&with(&s.env, "HEIMDALLD", &heim), "LABYRINTH_EXAMINE_POLICY", &policy))
+}
+
+fn reports(s: &Scan) -> Vec<String> {
+    let dir = format!("{}/.local/state/labyrinth/examined", s.home);
+    std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+}
+
+#[test]
+fn a_find_it_is_not_certain_of_is_taken_apart_in_limbo_when_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scan::new();
+    let (file, env) = unsure(&s, "odd one.exe", "examine open", "echo \"$3\"; echo 'strings: hello'");
+    assert_eq!(code(&run(SCAN, &[], &env)), 1);
+    assert!(s.notes()[0].contains("-A examine=Examine in Limbo -- Possible malware found odd one.exe"), "{:?}", s.notes());
+    assert_eq!(
+        s.calls().iter().filter(|c| c.starts_with("pkexec")).collect::<Vec<_>>(),
+        [&format!("pkexec /usr/bin/heimdalld examine {file}")]
+    );
+    let kept = reports(&s);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].ends_with(" odd_one.exe.txt"), "{kept:?}");
+    assert_eq!(read(&kept[0]), format!("{file}\nstrings: hello\n"));
+    assert_eq!(std::fs::metadata(&kept[0]).unwrap().permissions().mode() & 0o777, 0o600, "only its owner reads it");
+    assert!(s.notes()[1].contains("Report ready"), "{:?}", s.notes());
+    for _ in 0..50 {
+        if s.calls().iter().any(|c| c.starts_with("open")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(s.calls().contains(&format!("open {}", kept[0])), "{:?}", s.calls());
+    assert!(exists(&file), "the file stays where it is");
+    run(SCAN, &[], &env);
+    assert_eq!(s.notes().len(), 2, "the same file again: not asked twice");
+}
+
+#[test]
+fn nothing_is_examined_without_the_button_or_the_password() {
+    let s = Scan::new();
+    let (_, env) = unsure(&s, "a.exe", "none", "exit 0");
+    run(SCAN, &[], &env);
+    assert!(!s.calls().iter().any(|c| c.starts_with("pkexec")), "{:?}", s.calls());
+
+    let s = Scan::new();
+    let (file, env) = unsure(&s, "a.exe", "examine", "exit 126");
+    run(SCAN, &[], &env);
+    assert_eq!((s.notes().len(), reports(&s).len()), (1, 0), "closing the password box is an answer, not a failure");
+    let log = read(&format!("{}/.local/state/labyrinth/scan.log", s.home));
+    assert!(log.contains(&format!("not examined {file}: the password was not given")), "{log}");
+}
+
+#[test]
+fn a_file_limbo_did_not_take_is_said_with_heimdalls_reason() {
+    let s = Scan::new();
+    let (_, env) =
+        unsure(&s, "a.exe", "examine", "echo 'a line of pkexec' >&2; echo 'heimdalld examine: not examined: no image' >&2; exit 1");
+    run(SCAN, &[], &env);
+    assert!(s.notes()[1].contains("Not examined a.exe not examined: no image"), "{:?}", s.notes());
+    assert!(reports(&s).is_empty());
+}
+
+#[test]
+fn the_button_is_not_offered_where_it_could_not_work() {
+    let s = Scan::new();
+    let (_, env) = unsure(&s, "a.exe", "examine", "exit 0");
+    run(SCAN, &[], &with(&env, "LABYRINTH_EXAMINE_POLICY", "/no/such.policy"));
+    assert!(s.notes()[0].contains("Possible malware found") && !s.notes()[0].contains("examine="), "no Heimdall: {:?}", s.notes());
+
+    let s = Scan::new();
+    let (file, env) = unsure(&s, "a.exe", "examine", "exit 0");
+    std::fs::File::options().write(true).open(&file).unwrap().set_len((64 << 20) + 1).unwrap();
+    run(SCAN, &[], &env);
+    assert!(s.notes()[0].contains("Possible malware found") && !s.notes()[0].contains("examine="), "too big: {:?}", s.notes());
+}
+
+#[test]
+fn a_name_that_looks_like_an_option_is_warned_about() {
+    let s = Scan::new();
+    let (_, env) = unsure(&s, "--version", "none", "exit 0");
+    run(SCAN, &[], &with(&env, "LABYRINTH_EXAMINE_POLICY", "/no/such.policy"));
+    assert!(s.notes()[0].contains(" -- Possible malware found --version"), "{:?}", s.notes());
+}

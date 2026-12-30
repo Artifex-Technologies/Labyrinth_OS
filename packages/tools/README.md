@@ -6,7 +6,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 
 | Program | What it does | Module |
 | --- | --- | --- |
-| `labyrinth-scan-downloads` | looks for malware where files arrive from outside (Heimdall's scanner, ClamAV) and deals with what is certain; user services `labyrinth-scan-watch`, `labyrinth-scan` and `labyrinth-scan-full`, in people's accounts only, not in system accounts such as the login screen's | `scan.rs` |
+| `labyrinth-scan-downloads` | looks for malware where files arrive from outside (Heimdall's scanner, ClamAV) and deals with what is certain; a file it is not certain of can be taken apart in Limbo from its notice; user services `labyrinth-scan-watch`, `labyrinth-scan` and `labyrinth-scan-full`, in people's accounts only, not in system accounts such as the login screen's | `scan.rs` |
 | `labyrinth-quarantine` | the quarantine of files the scan is confident about, and the way back; Settings > Security | `quarantine.rs` |
 | `labyrinth-appnet` | per-app network rules (nftables) for Settings > Apps > Network | `appnet.rs` |
 | `labyrinth-appnet-ask`, `labyrinth-appnet-ask-agent` | the "ask" mode of those rules: the root service that asks, and the user service that shows the questions as notifications (in people's accounts only) | `appnet_ask.rs`, `ask_agent.rs` |
