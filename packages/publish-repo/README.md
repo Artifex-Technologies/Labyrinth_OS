@@ -18,6 +18,7 @@ through a shell. It is not a package: it runs only on the PC that holds the sign
 labyrinth-publish-repo                      # the publish: builds what changed in the fresh copies, then publishes
 labyrinth-publish-repo build [--force] [NAME ...]   # the ISO's local repository, run inside a Labyrinth_OS checkout
 labyrinth-publish-repo pins                 # the recipes built from a pinned upstream release that are behind it
+labyrinth-publish-repo sign ISO...          # NAME.iso.sig beside an image that is released
 ```
 
 - Pinned upstream releases (`src/pins.rs`): every recipe whose source is a GitHub tag archive or release download
@@ -50,6 +51,10 @@ labyrinth-publish-repo pins                 # the recipes built from a pinned up
   (`${YGGDRASIL_SRC:-https://github.com/Artifex-Technologies/Yggdrasil.git}`, as the store's apps do) is built from the
   publish's own fresh copy of it (`YGGDRASIL_SRC=file://.../src/Yggdrasil`), so each repository is downloaded once a
   publish.
+- The security bulletins (`src/bulletins.rs`), the pages in `security/`, go up as one signed list, `security.json`. A page that
+  cannot be read leaves the last list online and stops nothing else.
+- `sign` (`src/iso.rs`) signs an ISO only when it still has the checksum in `NAME.iso.sha256`, which `scripts/build.sh` writes with
+  it, and checks the signature before the file gets its name. A good signature that is already there stays.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.
 - The ISO's build (`build`) leaves out what is not on the ISO unless named (`LABYRINTH_SKIP`, default
   `daedalus-cad-git icarus-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs`), and signs every package and the
@@ -85,7 +90,8 @@ again three times first; an old file GitHub does not remove is left for the next
 others, a network failure is built once more, the store's recipes, sources taken from the publish's own copies), the causes
 read from makepkg's logs (failed tests, compile and link errors, missing dependencies), the uploads with a stand-in gh, the pins,
 the notifications, package
-names and versions, what is held back for a missing dependency, the options and refusals, and the lock that refuses a second publish. CI runs it with
+names and versions, what is held back for a missing dependency, the options and refusals, an ISO's signature with made-up keys
+in a GnuPG home of their own, and the lock that refuses a second publish. CI runs it with
 `cargo fmt --check`, clippy and `cargo audit`.
 
 ## Known limitations

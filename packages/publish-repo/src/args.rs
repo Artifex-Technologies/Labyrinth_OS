@@ -1,8 +1,10 @@
 //! The command line, as the script's argparse read it: --force, --dry-run, -h/--help, a long option shortened as long as it
 //! stays unambiguous (--dry), anything else refused with exit code 2. `build [--force] [NAME...]` builds the ISO's local
-//! repository instead (src/build.rs); `pins` compares the pinned upstream releases with the newest (src/pins.rs).
+//! repository instead (src/build.rs); `pins` compares the pinned upstream releases with the newest (src/pins.rs); `sign ISO...`
+//! signs the image that is released (src/iso.rs).
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
@@ -17,6 +19,8 @@ pub enum Parsed {
     },
     /// The recipes built from a pinned upstream release, compared with the newest release.
     Pins,
+    /// The ISOs that get a signature beside them.
+    Sign(Vec<PathBuf>),
     Help(String),
     /// What goes to standard error; exit code 2.
     Refused(String),
@@ -59,6 +63,25 @@ fn parse_build(prog: &str, args: &[OsString]) -> Parsed {
     Parsed::Build { names, force }
 }
 
+fn sign_help(prog: &str) -> String {
+    format!(
+        "usage: {prog} sign [-h] ISO [ISO ...]\n\nWrite ISO.sig beside each ISO: its signature with Labyrinth's key. Only for an image that is released. The ISO must\n\
+         have the checksum in ISO.sha256, which scripts/build.sh writes with it.\n"
+    )
+}
+
+fn parse_sign(prog: &str, args: &[OsString]) -> Parsed {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        return Parsed::Help(sign_help(prog));
+    }
+    let wrong = |what: &str| Parsed::Refused(format!("usage: {prog} sign [-h] ISO [ISO ...]\n{prog} sign: error: {what}\n"));
+    match args.iter().find(|a| a.to_string_lossy().starts_with('-')) {
+        Some(a) => wrong(&format!("unrecognized arguments: {}", a.to_string_lossy())),
+        None if args.is_empty() => wrong("which ISO?"),
+        None => Parsed::Sign(args.iter().map(PathBuf::from).collect()),
+    }
+}
+
 pub fn help(prog: &str) -> String {
     format!(
         "{}\nBuild what changed in Labyrinth's sources on GitHub, sign it with Labyrinth's key and publish it in the\n\
@@ -67,7 +90,8 @@ pub fn help(prog: &str) -> String {
          --dry-run   build and sign, upload nothing\n\n\
          {prog} build [--force] [NAME ...] builds the ISO's local repository instead ({prog} build --help).\n\
          {prog} pins says which of this checkout's recipes built from a pinned upstream release on GitHub are behind its\n\
-         newest release (exit code 1; 2 when GitHub could not be asked). The publish asks too, and tells each new one once.\n",
+         newest release (exit code 1; 2 when GitHub could not be asked). The publish asks too, and tells each new one once.\n\
+         {prog} sign ISO... writes the signature of an image that is released beside it ({prog} sign --help).\n",
         usage(prog)
     )
 }
@@ -75,6 +99,9 @@ pub fn help(prog: &str) -> String {
 pub fn parse(prog: &str, args: &[OsString]) -> Parsed {
     if args.first().is_some_and(|a| a == "build") {
         return parse_build(prog, &args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "sign") {
+        return parse_sign(prog, &args[1..]);
     }
     if args.first().is_some_and(|a| a == "pins") {
         return match args.get(1).map(|a| a.to_string_lossy().into_owned()) {
@@ -161,6 +188,14 @@ mod tests {
         assert!(matches!(p(&["--force=1", "--help"]), Parsed::Refused(m) if m.contains("argument --force: ignored explicit argument '1'")));
         assert!(matches!(p(&["--", "--force"]), Parsed::Refused(m) if m.ends_with("unrecognized arguments: --force\n")));
         assert!(matches!(p(&["--forced"]), Parsed::Refused(_)));
+    }
+
+    #[test]
+    fn signing_an_iso() {
+        assert_eq!(p(&["sign", "out/a.iso", "b.iso"]), Parsed::Sign(vec!["out/a.iso".into(), "b.iso".into()]));
+        assert!(matches!(p(&["sign", "-h"]), Parsed::Help(h) if h.contains("ISO.sig")));
+        assert!(matches!(p(&["sign"]), Parsed::Refused(m) if m.ends_with("which ISO?\n")));
+        assert!(matches!(p(&["sign", "--force", "a.iso"]), Parsed::Refused(m) if m.contains("unrecognized arguments: --force")));
     }
 
     #[test]

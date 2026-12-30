@@ -20,6 +20,7 @@
 //! from the AUR, downloaded from Proton and Microsoft). See docs/PACKAGE_REPO.md.
 
 use crate::build::Failure;
+use crate::bulletins;
 use crate::cmd::{Cmd, R};
 use crate::pkg;
 use crate::py::{pathlib, state_json, strip};
@@ -581,6 +582,32 @@ fn stage(ctx: &Ctx, chosen: &BTreeMap<String, Chosen>, stage_dir: &Path) -> R<()
     Ok(())
 }
 
+/// The security bulletins as one signed list (src/bulletins.rs). A page that cannot be read stops the list, not the packages: the
+/// last one stays, and the log says why.
+fn stage_bulletins(ctx: &Ctx, key: &str, folder: &Path, published_dir: &Path, stage_dir: &Path) -> R<()> {
+    let (file, sig) = (bulletins::FILE.to_string(), format!("{}.sig", bulletins::FILE));
+    let staged = stage_dir.join(&file);
+    match bulletins::list(folder) {
+        Ok(list) => {
+            fs::write(&staged, list).map_err(|e| io("cannot write", &staged, e))?;
+            ctx.gpg(["--batch", "--yes", "--local-user", key, "--detach-sign", "--no-armor", "--output"])
+                .arg(stage_dir.join(&sig))
+                .arg(&staged)
+                .run()
+        }
+        Err(why) => {
+            say(&format!("{why}; the list of security bulletins stays as it was"));
+            for name in [&file, &sig] {
+                let old = published_dir.join(name);
+                if old.is_file() {
+                    copy2(&old, &stage_dir.join(name))?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 // --- 6: uploading --------------------------------------------------------------------------------------------------------
 
 fn release_notes() -> String {
@@ -695,7 +722,8 @@ fn upload(gh: &Gh, stage_dir: &Path) -> R<(Vec<String>, BTreeSet<String>)> {
             files.push(n.into_string().map_err(|n| format!("error: {} is not a name GitHub keeps", n.to_string_lossy()))?);
         }
     }
-    let is_db = |n: &str| n.starts_with(&format!("{REPO_NAME}.db")) || n.starts_with(&format!("{REPO_NAME}.files"));
+    // (these keep their names from publish to publish: they always go up again. The list of bulletins is one of them)
+    let is_db = |n: &str| [&format!("{REPO_NAME}.db"), &format!("{REPO_NAME}.files"), bulletins::FILE].iter().any(|s| n.starts_with(*s));
     let db_files: Vec<&String> = files.iter().filter(|n| is_db(n)).collect();
     let pkgs: Vec<&String> = files.iter().filter(|n| !is_db(n)).collect();
     let new: Vec<&&String> = pkgs.iter().filter(|n| !have.contains(n.as_str())).collect();
@@ -795,6 +823,7 @@ pub fn publish(opts: &Options, left: &mut Left) -> R<()> {
     left.held = held;
     let stage_dir = work.join("stage");
     stage(&ctx, &chosen, &stage_dir)?;
+    stage_bulletins(&ctx, KEY, &src.join("Labyrinth_OS").join("security"), &published_dir, &stage_dir)?;
     let changed: Vec<&str> = chosen.iter().filter(|(_, c)| !c.published).map(|(n, _)| n.as_str()).collect();
     let listed = if changed.is_empty() { "none".to_string() } else { changed.join(", ") };
     say(&format!("{} packages, {} new or changed: {listed}", chosen.len(), changed.len()));
@@ -976,11 +1005,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("publish-gh-test-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("stage")).unwrap();
-        for f in ["labyrinth.db", "new-2.pkg", "same-1.pkg"] {
+        for f in ["labyrinth.db", "new-2.pkg", "same-1.pkg", "security.json"] {
             fs::write(dir.join("stage").join(f), f).unwrap();
         }
         let program = dir.join("gh");
-        crate::cmd::stand_in(&program, &format!("cd '{}'; echo \"$2 $6 $7\" >> asked; n=$(grep -c \"^$2 \" asked)\n{body}", dir.display()));
+        crate::cmd::stand_in(
+            &program,
+            &format!("cd '{}'; echo \"$2 $6 $7\" >> asked; echo \"$*\" > args; n=$(grep -c \"^$2 \" asked)\n{body}", dir.display()),
+        );
         (Gh { program: program.into_os_string(), pauses: vec![Duration::ZERO; 2] }, dir)
     }
 
@@ -989,7 +1021,7 @@ mod tests {
     }
 
     const ONLINE: &str = r#"[ $2 != view ] || echo '{"assets": [{"name": "labyrinth.db"}, {"name": "same-1.pkg"}, {"name": "last-1.pkg"},
-        {"name": "old-1.pkg"}, {"name": "old-2.pkg"}]}'"#;
+        {"name": "old-1.pkg"}, {"name": "old-2.pkg"}, {"name": "security.json"}]}'"#;
     const TROUBLE: &str = "{ echo 'HTTP 502: Server Error (https://api.github.com/)' >&2; exit 1; }";
 
     /// LAB-226: one answer 502 ended a publish that was online already.
@@ -997,8 +1029,13 @@ mod tests {
     fn an_answer_that_passes_is_asked_for_again() {
         let (g, dir) = gh("again", &format!("[ $n -gt 2 ] || {TROUBLE}\n{ONLINE}"));
         let (files, have) = upload(&g, &dir.join("stage")).unwrap();
-        assert_eq!((files.len(), have.len()), (3, 5));
+        assert_eq!((files.len(), have.len()), (4, 6));
         assert_eq!((asked(&dir, "view"), asked(&dir, "upload"), asked(&dir, "create")), (3, 4, 0), "the third answer counts");
+        let last = fs::read_to_string(dir.join("args")).unwrap();
+        assert!(
+            last.contains("/labyrinth.db") && last.contains("/security.json"),
+            "online under these names already, and still sent: {last}"
+        );
         fs::remove_dir_all(&dir).unwrap();
         // one that does not pass counts at once, and so does the last
         let (g, dir) = gh("refused", "echo 'HTTP 401: Bad credentials' >&2; exit 1");
@@ -1026,6 +1063,38 @@ mod tests {
         }
     }
 
+    /// The list is signed anew each time; a page that cannot be read leaves the last one, with its signature.
+    #[test]
+    fn a_bad_bulletin_keeps_the_list_from_before() {
+        let d = std::env::temp_dir().join(format!("lpr-st-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for f in ["g", "security", "published", "stage"] {
+            fs::create_dir_all(d.join(f)).unwrap();
+        }
+        fs::set_permissions(d.join("g"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let ctx = Ctx { work: d.clone(), gnupg: d.join("g").into_os_string() };
+        ctx.gpg(["--batch", "--passphrase", "", "--quick-generate-key", "Made up", "ed25519", "sign", "never"]).quiet().unwrap();
+        let run = || stage_bulletins(&ctx, "Made up", &d.join("security"), &d.join("published"), &d.join("stage"));
+        run().unwrap();
+        let (list, sig) = (d.join("stage/security.json"), d.join("stage/security.json.sig"));
+        let good = || ctx.gpg([OsStr::new("--batch"), OsStr::new("--verify"), sig.as_os_str(), list.as_os_str()]).quiet_ok().unwrap();
+        assert!(good() && fs::read_to_string(&list).unwrap() == "[]\n");
+
+        for f in [&list, &sig] {
+            fs::rename(f, d.join("published").join(f.file_name().unwrap())).unwrap();
+        }
+        fs::write(d.join("security/LSB-2027-001.md"), "no title").unwrap();
+        run().unwrap();
+        assert!(good(), "the last list, with its signature");
+        for f in ["published/security.json", "published/security.json.sig", "stage/security.json", "stage/security.json.sig"] {
+            fs::remove_file(d.join(f)).unwrap();
+        }
+        run().unwrap();
+        assert!(!list.exists(), "there was none before");
+        let _ = Cmd::new(["gpgconf", "--kill", "all"]).env("GNUPGHOME", d.join("g")).quiet();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn what_is_online_is_written_down_for_the_next_publish() {
         let (_, dir) = gh("down-state", "");
@@ -1034,7 +1103,7 @@ mod tests {
         // (left by one that was ended while it copied)
         fs::create_dir_all(dir.join("published.new/half")).unwrap();
         write_down(&dir, &dir.join("stage"), &[("Limbo".into(), "abc".into())], &["new-2.pkg".into()]).unwrap();
-        assert_eq!(names_in(&dir.join("published")).unwrap().len(), 3);
+        assert_eq!(names_in(&dir.join("published")).unwrap().len(), 4);
         assert!(!dir.join("published.new").exists() && !dir.join("published/last-1.pkg").exists());
         assert_eq!(previous_files(&dir.join("published.json")), Ok(BTreeSet::from(["new-2.pkg".to_string()])));
         fs::remove_dir_all(&dir).unwrap();

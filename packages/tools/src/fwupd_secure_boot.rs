@@ -9,7 +9,7 @@
 //! keys, Microsoft's kept), so when the keys are there this program
 //!
 //!   1. signs the program with them: `sbctl sign -s -o /usr/lib/fwupd/efi/fwupdx64.efi.signed /usr/lib/fwupd/efi/fwupdx64.efi`
-//!      (`-s` saves it to sbctl's list, so sbctl's pacman hook signs it again when fwupd-efi is updated), and
+//!      (`-s` saves it to sbctl's list, so that it is signed again when fwupd-efi is updated: `--again`, below), and
 //!   2. tells fwupd it starts without shim: `fwupdtool modify-config uefi_capsule DisableShimForSecureBoot true`, the same
 //!      command form the firmware-updates part already uses for `P2pPolicy`.
 //!
@@ -19,17 +19,22 @@
 //! the package's pacman hook after fwupd-efi's program or fwupdtool is installed (hooks/labyrinth-fwupd-secure-boot.hook,
 //! Operation = Install, PostTransaction; fwupd-efi may come without fwupd, and the second target runs it again when fwupd
 //! follows), which covers the firmware-updates part and a plain `pacman -S fwupd` alike; by hand it does the same after
-//! fwupd was installed before the keys existed. An update of fwupd-efi needs no run: sbctl's own hook (zz-sbctl.hook, whose
-//! Target list has `usr/lib/**/efi/*.efi*`) signs a listed file again. Without sbctl's keys (Secure Boot not set up here) or
-//! without fwupd's EFI program it does nothing and exits 0: fwupd works as it did. Exit 1 when a step failed, with its reason.
+//! fwupd was installed before the keys existed. An update of fwupd-efi is `--again`'s. Without sbctl's keys (Secure Boot not set up
+//! here) or without fwupd's EFI program it does nothing and exits 0: fwupd works as it did. Exit 1 when a step failed, with its reason.
 //! It never enrolls keys and never turns Secure Boot on or off.
 //!
 //! `labyrinth-fwupd-secure-boot --remove` is run by hooks/labyrinth-fwupd-secure-boot-remove.hook (Operation = Remove,
 //! PreTransaction) before fwupd-efi's program is removed: sbctl's list would otherwise keep naming it, and every later
 //! `sbctl sign-all` (the zz-sbctl hook runs it at each kernel update) would exit 1 for the missing file. It takes the entry out of the list
 //! (`sbctl remove-file`, only when the list has it: sbctl 0.18 exits 1 for one that is absent) and deletes the signed copy.
+//!
+//! `labyrinth-fwupd-secure-boot --again` is run by hooks/97-labyrinth-fwupd-signed-copy.hook in each transaction in which sbctl's own hook
+//! runs, right before that one: the signed copy is made anew from the program (`sbctl::copy_anew`, which says why). A power cut can have
+//! damaged the one that is there, and then every update would say that sbctl failed; on a system that starts through GRUB the new kernel
+//! can be what is not signed any more. Without arguments the old copy is deleted before the signing.
 //! Any other argument is refused with the usage (exit 2), so that `--help` never runs the signing as root.
 
+use crate::boot::{self, at, pe, Signer};
 use crate::sbctl;
 use crate::sh;
 
@@ -37,6 +42,8 @@ use crate::sh;
 pub const EFI: &str = "/usr/lib/fwupd/efi/fwupdx64.efi";
 /// The signed copy fwupd looks for beside it
 pub const SIGNED: &str = "/usr/lib/fwupd/efi/fwupdx64.efi.signed";
+/// Where the copy is made; there only while that is done.
+const WORK: &str = "/var/cache/labyrinth-fwupd";
 
 /// What there is on this computer.
 pub struct State {
@@ -109,7 +116,33 @@ pub fn apply(plan: &Plan, run: &mut dyn FnMut(&[String]) -> i32) -> (i32, Vec<St
     }
 }
 
-const USAGE: &str = "usage: labyrinth-fwupd-secure-boot [--remove]";
+/// The signed copy of the system at ROOT made anew by SIGN. Err: why not; the one that is there is left as it is then.
+fn again(root: &str, sign: Signer) -> Result<(), String> {
+    let program = at(root, EFI);
+    // (sbctl signs a program that was cut short as well)
+    if !pe::whole(&program) {
+        return Err(format!("{EFI} is damaged: `{} pacman -S fwupd-efi` brings it again", sh::AS_ROOT));
+    }
+    sbctl::copy_anew(root, EFI, SIGNED, &at(root, WORK), sign)
+}
+
+/// FILE deleted, said when it could not be; the exit code.
+fn delete(file: &str) -> i32 {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            show(1, vec![format!("labyrinth-fwupd-secure-boot: {file}: {e}")]);
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// Whether sbctl's list names the program, so that its hook signs it.
+fn listed() -> bool {
+    sbctl::files_json_names(&sh::cat(sbctl::FILES_JSON).unwrap_or_default(), EFI)
+}
+
+const USAGE: &str = "usage: labyrinth-fwupd-secure-boot [--again | --remove]";
 
 /// Prints the lines of a result: to standard output when it went well, else to standard error.
 fn show(code: i32, lines: Vec<String>) {
@@ -124,23 +157,33 @@ fn show(code: i32, lines: Vec<String>) {
 
 pub fn main(args: &[String]) -> i32 {
     sh::set_prog("labyrinth-fwupd-secure-boot");
-    let mode = match args.get(1..).unwrap_or_default() {
+    let only_again = match args.get(1..).unwrap_or_default() {
         [] => false,
-        [a] if a == "--remove" => true,
+        [a] if a == "--again" => true,
+        [a] if a == "--remove" => return remove(),
         _ => {
             eprintln!("{USAGE}");
             return 2;
         }
     };
-    if mode {
-        return remove();
-    }
     let state = State {
         efi_program: sh::is_file(EFI),
         sbctl: sh::have("sbctl"),
         keys: sh::is_file(&format!("{}/db/db.key", sbctl::KEYS)),
         fwupdtool: sh::have("fwupdtool"),
     };
+    let signs = matches!(plan(&state), Plan::Run(_));
+    if only_again {
+        let done = if signs && listed() { again("", &boot::sign) } else { Ok(()) };
+        let said = done.map_err(|why| format!("labyrinth-fwupd-secure-boot: {SIGNED} was not made anew: {why}")).err();
+        let code = i32::from(said.is_some());
+        show(code, said.into_iter().collect());
+        return code;
+    }
+    // (sbctl reads the one that is there too, and leaves the program out of its list when it finds that one good)
+    if signs && delete(SIGNED) != 0 {
+        return 1;
+    }
     let (code, lines) = apply(&plan(&state), &mut |argv| sh::status(argv));
     show(code, lines);
     code
@@ -148,29 +191,23 @@ pub fn main(args: &[String]) -> i32 {
 
 /// `--remove`: the program out of sbctl's list, its signed copy deleted.
 fn remove() -> i32 {
-    let listed = sbctl::files_json_names(&sh::cat(sbctl::FILES_JSON).unwrap_or_default(), EFI);
     let mut code = 0;
-    for c in plan_remove(sh::have("sbctl"), listed) {
+    for c in plan_remove(sh::have("sbctl"), listed()) {
         let c_code = sh::status(&c);
         if c_code != 0 {
             show(1, vec![format!("labyrinth-fwupd-secure-boot: {} failed (exit code {c_code})", c.join(" "))]);
             code = 1;
         }
     }
-    match std::fs::remove_file(SIGNED) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            show(1, vec![format!("labyrinth-fwupd-secure-boot: {SIGNED}: {e}")]);
-            code = 1;
-        }
-    }
-    code
+    code.max(delete(SIGNED))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boot::pe::tests::{sign_with, stub};
+    use crate::testutil::TempDir;
+    use std::fs;
 
     const SIGN: [&str; 6] = ["sbctl", "sign", "-s", "-o", SIGNED, EFI];
     const CONFIG: [&str; 5] = ["fwupdtool", "modify-config", "uefi_capsule", "DisableShimForSecureBoot", "true"];
@@ -232,8 +269,44 @@ mod tests {
     }
 
     #[test]
-    fn anything_but_remove_is_refused_before_it_does_anything() {
-        for a in [&["p", "--help"][..], &["p", "-h"], &["p", "--remove", "x"], &["p", "remove"], &["p", ""]] {
+    fn whatever_the_signed_copy_has_become_it_is_made_anew() {
+        let t = TempDir::new();
+        let root = t.p("");
+        let cert = b"this computer's certificate";
+        sbctl::tests::keys(&root, cert);
+        let (program, copy) = (at(&root, EFI), at(&root, SIGNED));
+        fs::create_dir_all(at(&root, "/usr/lib/fwupd/efi")).unwrap();
+        fs::write(&program, stub()).unwrap();
+        let signs = |input: &str, out: &str| {
+            let mut b = fs::read(input).unwrap();
+            sign_with(&mut b, cert);
+            fs::write(out, b).map_err(|e| e.to_string())
+        };
+        let mut good = stub();
+        sign_with(&mut good, cert);
+        let mut holes = good.clone();
+        holes[0x500..0x540].fill(7);
+        let mut unsigned = good.clone();
+        let end = unsigned.len();
+        unsigned[end - 8..].fill(0);
+        for there in [None, Some(&good[..]), Some(b""), Some(&good[..100]), Some(&good[..end / 2]), Some(&holes), Some(&unsigned)] {
+            let _ = fs::remove_file(&copy);
+            there.inspect(|b| fs::write(&copy, b).unwrap());
+            assert_eq!(again(&root, &signs), Ok(()));
+            assert!(fs::read(&copy).unwrap() == good, "{:?}", there.map(<[u8]>::len));
+            assert!(!sh::exists(&at(&root, WORK)));
+        }
+        // what cannot be signed leaves the copy as it is: sbctl that fails, a program that is damaged itself
+        let fails = |_: &str, _: &str| Err("made up".to_string());
+        assert_eq!(again(&root, &fails), Err("made up".into()));
+        fs::write(&program, &stub()[..0x500]).unwrap();
+        assert!(again(&root, &|_, _| panic!("not signed")).unwrap_err().contains("pacman -S fwupd-efi"));
+        assert!(fs::read(&copy).unwrap() == good);
+    }
+
+    #[test]
+    fn anything_but_its_own_words_is_refused_before_it_does_anything() {
+        for a in [&["p", "--help"][..], &["p", "-h"], &["p", "--remove", "x"], &["p", "--again", "x"], &["p", "remove"], &["p", ""]] {
             let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
             assert_eq!(main(&args), 2, "{a:?}");
         }

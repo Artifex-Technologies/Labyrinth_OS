@@ -7,7 +7,6 @@ intel-ucode
 amd-ucode
 btrfs-progs
 snapper
-snap-pac
 pacman-contrib
 sbctl
 networkmanager
@@ -124,7 +123,7 @@ yggdrasil-safe
 yggdrasil-lock
 yggdrasil-installer
 yggdrasil-player
-loupe
+yggdrasil-pictures
 plymouth
 gnome-keyring
 power-profiles-daemon

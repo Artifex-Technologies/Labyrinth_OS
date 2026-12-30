@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Everything that can be checked before a release WITHOUT root, a VM or a network install. Prints PASS / WARN / FAIL per step and
-# exits 1 if anything FAILed. The two things it cannot do (build the ISO with mkarchiso; install it in a VM) are listed at the end.
+# exits 1 if anything FAILed. What it cannot do (build the ISO with mkarchiso; install it in a VM; sign it) is listed at the end.
 #
 #   scripts/release-check.sh          all checks
 #   scripts/release-check.sh quick    skip the Rust tests and the dependency audit
@@ -14,6 +14,20 @@ pass() { echo "PASS  $*"; }
 warn() { echo "WARN  $*"; warns=$((warns + 1)); }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 step() { local name=$1; shift; local out; if out=$("$@" 2>&1); then pass "$name"; else fail "$name"; echo "$out" | tail -15 | sed 's/^/      /'; fi; }
+
+# Whether the ISO $1 has its checksum and a good signature (NAME.iso.sig) beside it, made with the key whose fingerprint is $3. gpgv
+# knows only the keys in $2, the keyring people check with, and its status line names the key (tests/test_iso_signature.sh runs this
+# function on its own).
+iso_signed() {
+  local dir name said
+  dir=$(dirname -- "$1"); name=$(basename -- "$1")
+  [[ -f $1.sha256 ]] || { echo "$name.sha256 is missing: scripts/build.sh writes it"; return 1; }
+  [[ $(<"$1.sha256") == "$(cd -- "$dir" && sha256sum -- "$name")" ]] || { echo "$name does not have the checksum in $name.sha256"; return 1; }
+  [[ -f $1.sig ]] || { echo "$name has no signature: labyrinth-publish-repo sign $1 (or take a test image out of the folder)"; return 1; }
+  # both count: gpgv also names the key of a good signature when it refuses the file for something else in it
+  said=$(gpgv --status-fd 1 --keyring "$(realpath -- "$2")" "$1.sig" "$1") && grep -q "^\[GNUPG:\] VALIDSIG .* $3\$" <<<"$said" ||
+    { echo "$name.sig is not a good signature of it by $3"; return 1; }
+}
 
 step "package list is generated from packages.base + components" python3 scripts/gen-packages.py --check
 step "components.json is valid" python3 -c 'import json,sys; json.load(open("profile/airootfs/usr/share/labyrinth/components.json"))'
@@ -63,6 +77,15 @@ for t in tests/test_*.sh; do
   step "shell $t" bash "$t"
 done
 
+# the images of this version that were built here: none may go out without its signature
+keyring=packages/pkgbuilds/labyrinth-keyring
+isos=0
+for iso in "${LABYRINTH_OUT_DIR:-out}"/labyrinth-{,*-}"$(<VERSION)"-*.iso; do
+  [[ -f $iso ]] || continue
+  isos=$((isos + 1))
+  step "signature of $(basename "$iso")" iso_signed "$iso" "$keyring/labyrinth.gpg" "$(cut -d: -f1 "$keyring/labyrinth-trusted")"
+done
+
 if ((quick)); then warn "quick mode: Rust tests and the dependency audit were skipped"; else
   # (each such test ends well and says so in its output, which cargo does not show)
   bwrap --unshare-all --uid 0 --gid 0 --ro-bind / / --proc /proc true 2>/dev/null ||
@@ -90,5 +113,7 @@ fi
 echo
 echo "Not done here (need root or a VM): 1) labyrinth-publish-repo build && sudo scripts/build.sh  (builds the ISO)"
 echo "                                   2) boot the ISO in a VM (scripts/vm), run the installer, then run labyrinth-selfcheck"
+((isos)) ||
+  echo "                                   3) no ISO of this version here: sign the one to release, then run this again (docs/RELEASE_CHECKS.md)"
 echo "Result: $fails failed, $warns warning(s)."
 exit $((fails > 0))

@@ -82,21 +82,11 @@ class TheIntegrationFile(unittest.TestCase):
         packages = open(os.path.join(ROOT, "profile", "packages.base")).read().split()
         self.assertIn("sbctl", packages)
 
-    def test_the_secure_boot_switch_is_off(self):
-        # YGG-509: one line, and exactly the `no` that Yggdrasil's tests/secure_boot.rs installs with
-        # (on_systemd_boot_the_os_s_one_line_decides_it: nothing set up, nothing said, no key; with yes everything)
+    def test_the_secure_boot_switch_is_on(self):
+        # YGG-509: one line, and exactly the `yes` that Yggdrasil's tests/secure_boot.rs installs with
+        # (on_systemd_boot_the_os_s_one_line_decides_it: with yes everything; nothing set up, nothing said, no key otherwise)
         with open(CONF, encoding="utf-8") as f:
-            self.assertEqual([l for l in f if re.match(r"\s*secure_boot\b", l)], ["secure_boot = no\n"])
-
-    def test_the_documented_command_switches_secure_boot_on_and_changes_nothing_else(self):
-        # the other state: what a test install runs in the live system (docs/RELEASE_CHECKS.md, "Secure Boot set-up")
-        with open(os.path.join(ROOT, "docs", "RELEASE_CHECKS.md"), encoding="utf-8") as f:
-            found = re.findall(r"^\s*sudo (sed -i '[^'\n]*secure_boot[^'\n]*') (/\S+)$", f.read(), re.M)
-        self.assertEqual([path for _, path in found], [CONF.removeprefix(AIROOTFS)])
-        with tempfile.TemporaryDirectory() as d:
-            copy = shutil.copy(CONF, d)
-            subprocess.run(shlex.split(found[0][0]) + [copy], check=True)
-            self.assertEqual(conf_values(copy), dict(conf_values(), secure_boot="yes"))
+            self.assertEqual([l for l in f if re.match(r"\s*secure_boot\b", l)], ["secure_boot = yes\n"])
 
     def test_the_first_login_list_is_where_labyrinth_first_components_reads_it(self):
         first = open(FIRST).read()
@@ -114,6 +104,8 @@ class TheIntegrationFile(unittest.TestCase):
         self.assertEqual(packages["devices"], c["extras"])
         self.assertEqual(packages["first_login"], c["first_login"])
         self.assertEqual(packages["components"], c["components"])
+        # Agora's list of installed apps leaves out what every install has (LAB-243)
+        self.assertEqual(packages["base"], c["base_packages"])
 
     def test_the_install_program_finds_labyrinths_medium_and_names_it(self):
         """What the install program takes from this file and os-release (its test an_os_s_settings_make_its_install, run by
@@ -251,13 +243,20 @@ class Extras(unittest.TestCase):
         # a maker's id counts only for its kind of device where the maker makes other things too (Yggdrasil's device_offers)
         kinds = {e["id"]: e.get("usb_kind") for e in devices}
         self.assertEqual(kinds, {"logitech": "input", "gaming-mice": "mouse", "razer": None, "ckb-next": "input",
-                                 "xbox-controllers": "gamepad", "hp-printers": "printer", "firmware-updates": None},
+                                 "xbox-controllers": "gamepad", "xbox-wireless-adapter": None, "hp-printers": "printer", "firmware-updates": None},
                          "a Corsair fan controller is no keyboard, a HyperX mouse (HP's id) no printer, a webcam no mouse")
         mice = next(e for e in devices if e["id"] == "gaming-mice")["chosen_if_usb"]
         self.assertTrue({"046d", "1038", "1e7d", "0b05", "258a:0036"} <= set(mice), "libratbag's makers")
         # nothing of it is on the medium, so choosing it queues it for the first login (online)
         razer = self.comps["razer"]["packages"]
-        self.assertTrue({"dkms", "linux-cachyos-headers", "linux-cachyos-lts-headers"} <= set(razer), "a driver built on the machine brings what it needs")
+        built = {"dkms", "linux-cachyos-headers", "linux-cachyos-lts-headers"}
+        self.assertTrue(built <= set(razer), "a driver built on the machine brings what it needs")
+        # LAB-240: by the adapter itself, all four that xone knows: a controller or another thing of Microsoft's does not need it
+        stick = next(e for e in devices if e["id"] == "xbox-wireless-adapter")
+        self.assertEqual(stick["chosen_if_usb"], ["045e:02e6", "045e:02f9", "045e:02fe", "045e:091e"])
+        xone = self.comps["xbox-wireless-adapter"]
+        self.assertTrue(built | {"xone-dkms", "xone-dongle-firmware"} <= set(xone["packages"]))
+        self.assertTrue(xone["proprietary"] and "not free software" in stick["note"], "it says that the firmware is Microsoft's")
 
     def test_laptop_software_is_online_and_ticked_by_the_hardware(self):
         laptop = {e["id"]: e for e in self.cat if e.get("group") == "This laptop"}
@@ -292,6 +291,8 @@ class Extras(unittest.TestCase):
             self.assertEqual(len(fp), len(set(fp)))
             self.assertIn("06cb:00fc", fp)
             self.assertNotIn("06cb:00a2", fp, "a Synaptics reader on libfprint's unsupported list")
+            # a finger is taken only with both (Yggdrasil's yggdrasil_conf::needs has the words: any other hides the entry everywhere)
+            self.assertEqual(e["needs"], ["secure-boot", "encryption"])
         # Agora has it either way, and says so while it cannot be used: it must not send anyone to switch Secure Boot on in the
         # firmware, where a system the installer did not set up for it would not start
         with open(os.path.join(AIROOTFS, "usr", "share", "labyrinth", "agora", "catalog.json"), encoding="utf-8") as f:
@@ -354,7 +355,7 @@ class FirmwareUpdates(unittest.TestCase):
         self.assertEqual([b for b in bins if b not in words + generators + ["labyrinth-own-disk"]], [],
                          "every program of the crate is installed by the package")
         hooks = os.path.join(ROOT, "packages", "tools", "hooks")
-        # installed: signed and configured once the program is there (an upgrade is sbctl's own hook's: it signs listed files)
+        # installed: signed and configured once the program is there (an upgrade is another hook's, below)
         # removed: taken out of sbctl's list first, or every later `sbctl sign-all` exits 1 for the missing file
         for name, lines in (
             ("labyrinth-fwupd-secure-boot", ("Operation = Install", "Type = Path", "Target = usr/lib/fwupd/efi/fwupdx64.efi",
@@ -367,10 +368,19 @@ class FirmwareUpdates(unittest.TestCase):
                 self.assertIn("\n" + line + "\n", hook, name + ": " + line)
             self.assertNotIn("Operation = Upgrade", hook)
             self.assertIn(f'install -Dm644 "$_src/hooks/{name}.hook" "$pkgdir/usr/share/libalpm/hooks/{name}.hook"', pkgbuild)
-        # sbctl's own hook signs a listed file again when fwupd-efi is upgraded: the target list covers the program's folder
+        # sbctl's own hook runs when fwupd-efi is upgraded, and so does ours before it: the target list covers the program's folder
         sbctl_hook = "/usr/share/libalpm/hooks/zz-sbctl.hook"
         if os.path.exists(sbctl_hook):
             self.assertIn("Target = usr/lib/**/efi/*.efi*", open(sbctl_hook).read())
+        # its signed copy is made anew before that, whenever sbctl's hook runs: sbctl fails on a damaged one
+        name = "97-labyrinth-fwupd-signed-copy"
+        hook = open(os.path.join(hooks, name + ".hook")).read()
+        self.assertIn("\nExec = /usr/bin/labyrinth-fwupd-secure-boot --again\n", hook)
+        self.assertIn(f'install -Dm644 "$_src/hooks/{name}.hook" "$pkgdir/usr/share/libalpm/hooks/{name}.hook"', pkgbuild)
+        self.assertLess(name + ".hook", os.path.basename(sbctl_hook), "pacman runs them in the order of their names")
+        if os.path.exists(sbctl_hook):
+            when = lambda text: sorted(re.findall(r"^(?:Type|Operation|Target|When) = .*$", text, re.M))
+            self.assertEqual(when(hook), when(open(sbctl_hook).read()))
         self.assertFalse(c["proprietary"])
         self.assertFalse(any("firmware-updates" in p for p in self.comps["presets"].values()), "in no preset: never on an ISO")
         with open(os.path.join(ROOT, "profile", "packages.x86_64"), encoding="utf-8") as f:
@@ -721,7 +731,7 @@ class SystemdBoot(unittest.TestCase):
             for p in ("grub", "grub-btrfs", "os-prober"):
                 self.assertNotIn(p, listed, f"{name}: {p}")
             # what systemd-boot's installs still use: the firmware's entry, Secure Boot, snapshots, the memory tester
-            for p in ("efibootmgr", "sbctl", "snapper", "snap-pac", "memtest86+-efi", "mkinitcpio"):
+            for p in ("efibootmgr", "sbctl", "snapper", "memtest86+-efi", "mkinitcpio"):
                 self.assertIn(p, listed, f"{name}: {p}")
 
     def test_no_package_of_ours_in_the_image_brings_grubs_packages_back(self):
@@ -907,48 +917,66 @@ printf '%s\n' "$status" "${list[@]}"
 
 
 class SnapshotsBeforeUpdates(unittest.TestCase):
-    """LAB-109: snap-pac, snapper's pacman hook, is in every image and stays on the installed system, so each update has a
-    snapshot from before it: snapper's kind "pre", which `labyrinth-rollback last-update` and Settings' "Before a change" go
-    back to. Its hook takes them for the configurations snapper lists, and the installer's last step makes the "root" one.
-    LAB-116: labyrinth-tools depends on it, so systems installed before it joined the base list get it with an update.
-    Reads the files only."""
+    """LAB-109, LAB-212: each update has a snapshot from before it, snapper's kind "pre", which `labyrinth-rollback last-update` and
+    Settings' "Before a change" go back to. labyrinth-snapshot (labyrinth-tools, which every install has) takes it by a pacman hook, for
+    snapper's configuration "root", which the installer's last step makes. snap-pac did that before: it stays where it is installed,
+    with its hooks switched off, and new installs do not get it. Reads the files only."""
+
+    HOOKS = {"05-labyrinth-snapshot.hook": ("PreTransaction", "pre"), "zz-snapshot-labyrinth.hook": ("PostTransaction", "post")}
 
     def read(self, *parts):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
             return f.read()
 
-    def test_it_is_in_every_image(self):
-        base = self.read("profile", "packages.base").split("\n")
-        self.assertIn("snap-pac", base, "in the base list, so every preset's image has it")
-        self.assertIn("snapper", base)
-        self.assertIn("snap-pac", self.read("profile", "packages.x86_64").split())
+    def recipe(self):
+        return self.read("packages", "pkgbuilds", "labyrinth-tools", "PKGBUILD")
 
-    def test_nothing_the_install_runs_removes_it(self):
-        # the install's clean-up (the live medium's own packages), the drivers and ASUS tools labyrinth-hardware-setup takes
-        # away, and the optional parts (a part left off loses its packages) never name it
-        for parts in (("packages", "tools", "src", "install_cleanup.rs"), ("packages", "tools", "src", "hardware.rs"),
-                      ("packages", "tools", "src", "gpu.rs")):
-            self.assertNotIn("snap-pac", self.read(*parts), os.path.join(*parts))
-        with open(COMPONENTS, encoding="utf-8") as f:
-            for c in json.load(f)["components"]:
-                self.assertNotIn("snap-pac", json.dumps(c), c["id"])
+    def words(self, name):
+        """The words of an array in labyrinth-tools' recipe."""
+        recipe = self.recipe()
+        lex = shlex.shlex(recipe[re.search(rf"(?m)^{name}=\(", recipe).end():], posix=True, punctuation_chars="()")
+        return list(iter(lex.get_token, ")"))
+
+    def test_every_image_has_snapper_and_none_has_snap_pac(self):
+        for name in ("packages.base", "packages.x86_64"):
+            listed = self.read("profile", name).split("\n")
+            self.assertIn("snapper", listed, name)
+            self.assertNotIn("snap-pac", listed, name)
+        self.assertIn("labyrinth-tools", self.read("profile", "packages.base").split("\n"))
+        self.assertIn("snapper", self.words("depends"))
+
+    def test_the_package_says_nothing_about_snap_pac_to_pacman(self):
+        """[labyrinth] is the last repository, so a replaces of ours is never read, and a conflict is a question that --noconfirm
+        answers with no: every update of a system that has snap-pac would fail."""
+        self.assertNotIn("snap-pac", self.words("depends"))
+        self.assertNotRegex(self.recipe(), r"(?m)^\s*(conflicts|replaces|provides)\+?=")
+
+    def test_the_hooks_run_for_every_change_and_never_stop_pacman(self):
+        for name, (when, word) in self.HOOKS.items():
+            hook = self.read("packages", "tools", "hooks", name)
+            for line in ("Type = Package", "Operation = Install", "Operation = Upgrade", "Operation = Remove", "Target = *",
+                         f"When = {when}", f"Exec = /usr/bin/labyrinth-snapshot {word}"):
+                self.assertIn("\n" + line + "\n", hook, f"{name}: {line}")
+            self.assertNotIn("\nAbortOnFail", hook)
+            self.assertIn(f'install -Dm644 "$_src/hooks/{name}" "$pkgdir/usr/share/libalpm/hooks/{name}"\n', self.recipe())
+        self.assertIn("\nNeedsTargets", self.read("packages", "tools", "hooks", "zz-snapshot-labyrinth.hook"))
+        # after what may stop pacman; the second one once the start-up images are signed
+        self.assertEqual(sorted(["01-labyrinth-package-hold.hook", "05-labyrinth-snapshot.hook", "15-labyrinth-kernel-modules-save.hook"])[1],
+                         "05-labyrinth-snapshot.hook")
+        self.assertEqual(sorted(["zz-sbctl.hook", "zz-snapshot-labyrinth.hook", "zzz-labyrinth-kernel-modules-sign.hook"])[1],
+                         "zz-snapshot-labyrinth.hook")
+
+    def test_the_scriptlet_switches_snap_pac_off_and_on_again(self):
+        script = self.read("packages", "pkgbuilds", "labyrinth-tools", "labyrinth-tools.install")
+        parts = {name: script.partition(f"\n{name}() {{\n")[2].partition("\n}")[0] for name in ("post_install", "post_upgrade", "pre_remove")}
+        self.assertIn("  usr/bin/labyrinth-snapshot take-over || true", parts["post_install"])
+        self.assertIn("  post_install ", parts["post_upgrade"])
+        self.assertIn("  usr/bin/labyrinth-snapshot leave || true", parts["pre_remove"])
 
     def test_the_hook_has_the_config_it_snapshots_and_rollback_reads_its_kind(self):
-        # snap-pac's default configuration is "root" (and only "root"); bootfinish makes it for /
         self.assertRegex(self.read("packages", "tools", "src", "bootfinish.rs"),
                          r'"snapper",\s*"--no-dbus",\s*"-c",\s*"root",\s*"create-config",\s*"/"')
         self.assertIn('says(n, "type") == "pre"', self.read("packages", "tools", "src", "rollback.rs"))
-
-    def test_an_update_brings_it_to_systems_installed_without_it(self):
-        # the base list reaches only new installs; a dependency of labyrinth-tools, which every install has and keeps (its
-        # rollback reads these snapshots), reaches the older ones with their next update
-        self.assertIn("labyrinth-tools", self.read("profile", "packages.base").split("\n"))
-        recipe = self.read("packages", "pkgbuilds", "labyrinth-tools", "PKGBUILD")
-        lex = shlex.shlex(recipe[re.search(r"(?m)^depends=\(", recipe).end():], posix=True, punctuation_chars="()")
-        depends = list(iter(lex.get_token, ")"))
-        self.assertIn("snap-pac", depends, "labyrinth-tools' depends")
-        self.assertIn("snapper", depends, "labyrinth-tools' depends")
-
 
 
 class SudoOnEveryInstall(unittest.TestCase):

@@ -240,12 +240,23 @@ fn missing(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
+/// Where PATH of the system at ROOT is, with each link in it followed as that system follows it: none leads out of it.
+pub fn place(root: &str, path: &str) -> io::Result<String> {
+    let found = opened(&fs::File::open(at(root, "/"))?, path, libc::O_PATH, libc::RESOLVE_IN_ROOT)?;
+    fs::read_link(format!("/proc/self/fd/{}", found.as_raw_fd())).map(|p| p.to_string_lossy().into_owned())
+}
+
 /// openat2(2), which leaves the file system that DIR is on for nothing.
 fn openat2(dir: &fs::File, path: &str, flags: i32, resolve: u64) -> io::Result<fs::File> {
+    opened(dir, path, flags, resolve | libc::RESOLVE_NO_XDEV)
+}
+
+/// The same, also into what is mounted below DIR.
+fn opened(dir: &fs::File, path: &str, flags: i32, resolve: u64) -> io::Result<fs::File> {
     let path = std::ffi::CString::new(path)?;
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = (flags | libc::O_CLOEXEC) as u64;
-    how.resolve = resolve | libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_MAGICLINKS;
+    how.resolve = resolve | libc::RESOLVE_NO_MAGICLINKS;
     let size = std::mem::size_of::<libc::open_how>();
     loop {
         let fd = unsafe { libc::syscall(libc::SYS_openat2, dir.as_raw_fd(), path.as_ptr(), &how, size) };

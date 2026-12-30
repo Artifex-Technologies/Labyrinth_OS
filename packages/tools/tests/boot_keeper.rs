@@ -53,6 +53,29 @@ fn snapper_s_command_never_fails_for_the_plugin() {
     assert!(said.contains("systemctl: command not found"), "{said}");
 }
 
+/// What systemd asks before the file check of a start (LAB-244): 1 only when the check did not come to its end, here since it says more than
+/// any check that does. Whatever else is wrong is for systemd's own check.
+#[test]
+fn only_a_check_without_an_end_has_systemd_leave_its_own_out() {
+    let look = |fsck: Option<&str>| {
+        let d = TempDir::new();
+        let (bin, asked) = (d.p("bin"), d.p("asked"));
+        std::fs::create_dir_all(&bin).unwrap();
+        if let Some(does) = fsck {
+            stub(&bin, "fsck.fat", &format!("echo \"$*\" >> {asked}\n{does}"));
+        }
+        let o = run(KEEPER, &["look", "/dev/made-up"], &[("PATH".into(), bin)]);
+        (code(&o), read(&asked), err(&o))
+    };
+    let (exit, asked, said) = look(Some("while :; do printf '%0100000d' 0; done"));
+    assert_eq!((exit, asked.as_str()), (1, "-n /dev/made-up\n"), "{said}");
+    assert!(said.contains("/dev/made-up: it did not come to its end") && said.contains("USB stick"), "{said}");
+    for ends in ["exit 0", "exit 1", "exit 2", "kill -9 $$"] {
+        assert_eq!(look(Some(ends)), (0, "-n /dev/made-up\n".into(), String::new()), "{ends}");
+    }
+    assert_eq!(look(None).0, 0, "no fsck.fat");
+}
+
 /// mkinitcpio runs its post hooks after an image that somebody makes for himself too, and ends with an error when one of them does.
 #[test]
 fn an_image_that_a_person_makes_without_root_is_none_of_its_business() {

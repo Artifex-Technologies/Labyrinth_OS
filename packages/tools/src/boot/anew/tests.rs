@@ -107,7 +107,9 @@ pub struct Sim {
     /// steps until the power goes
     pub steps: Cell<usize>,
     pub done: Cell<usize>,
-    first: RefCell<Vec<u8>>,
+    pub first: RefCell<Vec<u8>>,
+    /// what stands in the place of its second copy; empty: that cannot be read
+    pub second: RefCell<Vec<u8>>,
     /// files whose content gives an error
     pub bad: Vec<&'static str>,
     /// folders that give an error, by the end of their path
@@ -129,6 +131,7 @@ pub struct Sim {
     pub used: usize,
     pub stop: Cell<bool>,
     pub log: RefCell<Vec<String>>,
+    said: RefCell<Vec<String>>,
 }
 
 fn first_sector() -> Vec<u8> {
@@ -137,6 +140,9 @@ fn first_sector() -> Vec<u8> {
     b[13] = 8;
     b[14] = 32;
     b[16] = 2;
+    b[21] = 0xf8;
+    b[44] = 2;
+    b[50] = 6;
     b[32..36].copy_from_slice(&600_000u32.to_le_bytes());
     b[36..40].copy_from_slice(&600u32.to_le_bytes());
     b[67..71].copy_from_slice(&0x00ab_12cdu32.to_le_bytes());
@@ -186,6 +192,7 @@ impl Sim {
             half: RefCell::new(None),
             steps: Cell::new(usize::MAX),
             done: Cell::new(0),
+            second: RefCell::new(first.clone()),
             first: RefCell::new(first),
             bad: vec![],
             unlisted: vec![],
@@ -200,6 +207,7 @@ impl Sim {
             used: 12,
             stop: Cell::new(false),
             log: RefCell::new(vec![]),
+            said: RefCell::new(vec![]),
         }
     }
 
@@ -321,7 +329,13 @@ impl World for Sim {
         let entry = |n: &Node| Entry {
             name: n.name.clone(),
             folder: n.data.is_none(),
-            len: n.data.as_ref().map_or(4096, |d| d.len() as u64),
+            // (~~: more than the partition has; ~: more than half of it)
+            len: match &n.data {
+                Some(_) if n.name.ends_with("~~") => 3 << 30,
+                Some(_) if n.name.ends_with('~') => 200 << 20,
+                Some(d) => d.len() as u64,
+                None => 4096,
+            },
             time: 7,
         };
         Ok(self.disks.borrow()[disk].now().values().filter(|n| n.up == id).map(entry).collect())
@@ -410,12 +424,20 @@ impl World for Sim {
         Ok(Partition { device: DEVICE.into(), size: 600_000 * 512 })
     }
     fn read(&self, _: &str, at: u64, len: u64) -> io::Result<Vec<u8>> {
-        if at == 0 {
-            return Ok(self.first.borrow().clone());
+        if at == 0 || at == 6 * 512 {
+            let sector = if at == 0 { &self.first } else { &self.second }.borrow().clone();
+            return if sector.is_empty() { Err(broken()) } else { Ok(sector) };
         }
         let mut table = vec![0; len as usize];
         table[..(2 + self.used) * 4].fill(1);
+        table[..4].copy_from_slice(&[0xf8, 0xff, 0xff, 0x0f]);
         Ok(table)
+    }
+    fn begin_with(&self, device: &str, data: &[u8]) -> io::Result<()> {
+        assert_eq!((device, self.mounted.get()), (DEVICE, None));
+        self.step("the first sector")?;
+        *self.first.borrow_mut() = data.to_vec();
+        Ok(())
     }
     fn mkfs(&self, argv: &[String]) -> Result<(), String> {
         assert_eq!((argv[0].as_str(), argv.last().unwrap().as_str()), ("mkfs.fat", DEVICE));
@@ -463,7 +485,9 @@ impl World for Sim {
     fn stop(&self) -> bool {
         self.stop.get()
     }
-    fn say(&self, _: &str) {}
+    fn say(&self, line: &str) {
+        self.said.borrow_mut().push(line.into());
+    }
 }
 
 fn which() -> Which<'static> {
@@ -734,6 +758,11 @@ fn a_tree_that_makes_no_sense_is_not_copied() {
     // nor is it taken for all that was there
     let w = Sim::new();
     let kept = copy_off(&w, "/top", "/boot", &which()).unwrap().kept;
+    // (damage hides whether they are: that is said, for what is there may be newer)
+    assert_eq!(
+        (is_back(&w, "/boot", &kept), w.said.borrow().join(" ").contains("nobody can say whether all files are back")),
+        (Ok(false), true)
+    );
     for w in [&w, &deep] {
         w.fault.set(false);
     }
@@ -759,6 +788,32 @@ fn what_is_copied_and_what_is_not() {
     assert_eq!(kept.files[5].sum, sum_of(b"kernel"));
     let w = Sim { unlisted: vec!["/boot"], ..Sim::new() };
     assert_eq!(copy_off(&w, "/top", "/boot", &which()).unwrap().kept.unread, ["/"]);
+}
+
+/// What stood on the disk before a folder is taken for names there.
+#[test]
+fn a_folder_that_names_what_cannot_be_is_one_that_cannot_be_read() {
+    let with = |names: &[&str]| {
+        let w = Sim::new();
+        names.iter().for_each(|n| w.put(&format!("/boot/EFI/Microsoft/{n}"), Some("x")));
+        w.put("/boot/EFI/Microsoft/folder", None);
+        w.put("/boot/EFI/Microsoft/folder/file", Some("x"));
+        w
+    };
+    // one file alone, and all that is beside it is copied
+    let kept = copy_off(&with(&["x~~"]), "/top", "/boot", &which()).unwrap().kept;
+    assert_eq!(kept.unread, ["EFI/Microsoft/x~~"]);
+    assert!(kept.files.iter().any(|f| f.name == "EFI/Microsoft/folder/file"), "{:?}", kept.files);
+    // each of them could be, and all together cannot
+    let kept = copy_off(&with(&["x~", "y~", "z~~"]), "/top", "/boot", &which()).unwrap().kept;
+    assert_eq!(kept.unread, ["EFI/Microsoft/"]);
+    assert!(!kept.files.iter().any(|f| f.name.contains("Microsoft")), "{:?}", kept.files);
+    let folders: Vec<&String> = kept.folders.iter().filter(|f| f.contains("Microsoft")).collect();
+    assert_eq!(folders, ["EFI/Microsoft"], "nothing in it is looked at");
+    // without its top folder there is nothing to copy
+    let w = Sim::new();
+    ["x~", "y~"].iter().for_each(|n| w.put(&format!("/boot/{n}"), Some("x")));
+    assert_eq!(copy_off(&w, "/top", "/boot", &which()).err().unwrap(), "what its folders name is more than it can hold");
 }
 
 #[test]

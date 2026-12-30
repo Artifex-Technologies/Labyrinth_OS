@@ -9,12 +9,14 @@
 //!
 //! memtest86+: its package puts the program onto /boot itself. The one there is the package's when it has the SHA-256 that pacman's
 //! database has of it. Then it is kept on the root (`KEPT`), signed there, and put in its place as boot/fat.rs does it. Anything else that
-//! lies there is never signed: the kept one comes back.
+//! lies there is never signed: the kept one comes back. Its entry in the menu is the installer's, when that copied the program from the
+//! medium, and otherwise written here once the package has brought the program (an install from the stick's "run from memory" entry has
+//! none, nor has one where somebody installs the package later). It goes when the package has gone.
 
 use super::*;
 use crate::boot::placed::Placed;
 use crate::boot::{pe, Signer, PROGRAM, PROGRAM_SIGNED};
-use crate::bootfinish::MEMTEST;
+use crate::bootfinish::{MEMTEST, MEMTEST_TEXT};
 use crate::{sbctl, update_end};
 use sha2::{Digest, Sha256};
 
@@ -113,14 +115,49 @@ impl Keeper<'_> {
         }
     }
 
-    /// The memory tester on /boot as this system has put it there. The exit code: 1 when it is not.
+    /// The memory tester on /boot as this system has put it there, and in the menu. The exit code: 1 when it is not.
     pub fn memory_tester(&mut self) -> i32 {
-        let done = self.memtest();
-        let code = i32::from(done.is_err());
-        if let Some(line) = done.unwrap_or_else(|why| Some(format!("the memory tester in the boot menu: {why}"))) {
-            self.say(line);
+        for look in [Keeper::memtest, Keeper::memtest_entry] {
+            match look(self) {
+                Ok(said) => said.into_iter().for_each(|line| self.say(line)),
+                Err(why) => {
+                    self.say(format!("the memory tester in the boot menu: {why}"));
+                    return 1;
+                }
+            }
         }
-        code
+        0
+    }
+
+    /// The memory tester's entry: there once its package has put the program onto /boot, unless somebody's own takes its place, and gone when
+    /// the package has. What there is to say of it; Err: why it is not so.
+    fn memtest_entry(&self) -> Result<Option<String>, String> {
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        if held(&self.p(PENDING)).1 != 0 {
+            return Ok(None);
+        }
+        let (program, entry) = (self.p(MEMTEST), self.p(MEMTEST_ENTRY));
+        if !update_end::installed(&self.root).iter().any(|name| name == PACKAGE) {
+            // (one that somebody has changed stays, and the menu leaves out what names no file)
+            if !sh::exists(&program) && fs::read(&entry).is_ok_and(|text| text == MEMTEST_TEXT.as_bytes()) {
+                gone(self.sound()?.remove(&entry, &[])).map_err(|e| format!("{entry} could not be removed: {e}"))?;
+                return Ok(Some("the boot menu has no memory tester any more: its package is gone".into()));
+            }
+            return Ok(None);
+        }
+        // (one that the firmware would refuse is no use in the menu)
+        if !sh::non_empty(&program) || self.cannot_sign().is_err() {
+            return Ok(None);
+        }
+        let named = self.named().map_err(|e| format!("{ENTRIES} cannot be read: {e}"))?;
+        // (an entry of that name with other words is somebody's own; one that a cut left empty is written again)
+        if sh::non_empty(&entry) || MEMTEST.strip_prefix(boot::BOOT).is_some_and(|name| named.contains(&path(name))) {
+            return Ok(None);
+        }
+        // (a file check without an end is not made a second time, and nothing goes into the folder below the mount point)
+        self.sound()?;
+        fat::write(self.disk, &self.root, &entry, MEMTEST_TEXT.as_bytes())?;
+        Ok(Some("the boot menu lists the memory tester (memtest86+) now".into()))
     }
 
     /// What there is to say of it. Err: why it is not as it should be.

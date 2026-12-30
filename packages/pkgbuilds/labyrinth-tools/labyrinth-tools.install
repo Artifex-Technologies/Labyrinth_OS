@@ -19,14 +19,20 @@
 #
 # An install from before 2026-11-20 has labyrinth-distress's polkit file without that package. pacman installs no package over a
 # file that no package owns, so the file goes while the package's program is not there; the package brings it again.
+#
+# labyrinth-snapshot takes the snapshots before and after each change of the packages. On a system that has snap-pac, which did that
+# before, its two hooks are switched off here (links to /dev/null in /etc/pacman.d/hooks, unless a person has own files there), and
+# on again before this package goes. pacman reads its hooks once more after the packages have changed, so in the update that brings
+# this, snap-pac takes the snapshot from before it and nobody the second one.
 
 post_install() {
-  sync -d usr/bin/labyrinth-{package-hold,kernel-modules} \
+  sync -d usr/bin/labyrinth-{package-hold,kernel-modules,snapshot} \
     usr/lib/systemd/system/labyrinth-{update-look,package-hold@,kernel-modules-restore}.service \
-    usr/share/libalpm/hooks/*-labyrinth-package-hold.hook usr/lib/systemd/system/{sysinit,multi-user}.target.wants || true
+    usr/share/libalpm/hooks/{*-labyrinth-package-hold,05-labyrinth-snapshot}.hook usr/lib/systemd/system/{sysinit,multi-user}.target.wants || true
   usr/bin/labyrinth-os-release "$1" || true
   usr/bin/labyrinth-bluetooth-privacy || true
   usr/bin/labyrinth-boot-keeper preset || true
+  usr/bin/labyrinth-snapshot take-over || true
   [ -e usr/bin/labyrinth-distress ] || rm -f usr/share/polkit-1/actions/org.labyrinth.distress.policy
 }
 
@@ -36,4 +42,5 @@ post_upgrade() {
 
 pre_remove() {
   usr/bin/labyrinth-boot-keeper leave || true
+  usr/bin/labyrinth-snapshot leave || true
 }

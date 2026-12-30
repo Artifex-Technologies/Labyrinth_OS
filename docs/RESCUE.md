@@ -1,7 +1,7 @@
 # Rescue from the USB stick
 
-When an installed Labyrinth OS no longer starts, the Labyrinth USB stick puts it right: it repairs the boot loader, rolls the
-system back to a snapshot, or opens a shell inside it. There is no second image: the stick that installs Labyrinth is the
+When an installed Labyrinth OS no longer starts, the Labyrinth USB stick puts it right: it repairs the boot loader, undoes the
+last rollback, rolls the system back to a snapshot, or opens a shell inside it. There is no second image: the stick that installs Labyrinth is the
 rescue medium. The boot loader is systemd-boot; systems installed before it (Labyrinth OS 1.0 and 1.1) start through GRUB,
 and the rescue repairs each the way it was installed.
 
@@ -12,11 +12,18 @@ and the rescue repairs each the way it was installed.
 - **The boot loader comes up but the system does not**, and none of the older versions in the boot menu helps either (hold the
   space bar while the computer starts; on GRUB, the snapshots submenu): roll back to a snapshot.
 - **A text screen says "Labyrinth OS could not finish starting"** (systemd's emergency mode: a disk that `/etc/fstab` names is
-  gone, `/boot` cannot be mounted, the root file system cannot be opened): it names what helps, in this order: put back the disk
-  that was taken out, the other kernel from the start menu, an older version from it, the stick. The root account is locked, so
+  gone, the root file system cannot be opened): it names what helps, in this order: put back the disk that was taken out, the
+  other kernel from the start menu, an older version from it, the stick. The root account is locked, so
   nobody can sign in there; Enter tries the same start once more. The words are in
   `/usr/lib/systemd/system/emergency.service.d/10-labyrinth.conf`, a part of `labyrinth-system-files`; a start-up image has them
   from the next time it is built.
+- **The desktop comes up and says that `/boot`, or the EFI partition beside it, is not mounted**: the start goes on without
+  them.
+  Without `/boot` no kernel can be updated (`00-labyrinth-boot-mounted.hook` stops pacman before it changes anything). Without
+  the
+  EFI partition beside it updates go on, but those of the boot loader do not get there. `run0 labyrinth-package-hold repair`
+  tries
+  to mount it. When it cannot be mounted: repair the boot loader.
 - **Anything else** inside the installed system (a package to remove, a setting to undo, a file to rescue): the shell.
 
 When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
@@ -122,8 +129,10 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). Before "Run them?" the rescue lists the steps, with
    what it found decided; which kernel's copy has to be written it finds out when it comes to that. Each of these partitions
    gets the file check of a start before it is mounted (`fsck.fat -a`), which repairs what a power cut left there. It runs again
-   while it finds something, three times at most. When damage is left that it cannot repair, the rescue offers to
-   [make the file system new](#a-boot-that-the-file-check-cannot-repair), and without a yes it does not repair the boot loader.
+   while it finds something, three times at most. Before each run the same check looks without changing anything (`fsck.fat -n`),
+   and when that has not come to its end after a minute, the one that repairs is not started. When damage is left that it cannot
+   repair, the rescue offers to [make the file system new](#a-boot-that-the-file-check-cannot-repair), and without a yes it does
+   not repair the boot loader.
 
    **On systemd-boot**, as the installer left it:
 
@@ -165,6 +174,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    - **The images.** `mkinitcpio -P` builds every start-up image again and has `labyrinth-boot-keeper` make its unified kernel
      image of it (by an earlier version's preset it makes that itself), signed when the system has its Secure Boot keys
      (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list again, fwupd's program for one.
+     Before that, each signed copy that sbctl keeps beside a program (`fwupdx64.efi.signed`) is made anew: a damaged one makes
+     sbctl fail, and one that is cut in half makes it crash before it has signed the rest. When a copy cannot be made anew, the
+     rescue says why and has the files of the list signed one by one.
      sbctl would also sign a file that is cut short: while one of the list is, the rescue names it and has `sbctl sign FILE` sign
      each of the others. `sbctl sign-all` exits 1 when a file in its list is gone (of a package that was removed): the rescue goes
      on, says that not every file was signed, and does not end with "systemd-boot is repaired"; `sbctl remove-file FILE` in the
@@ -194,19 +206,27 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    also writes GRUB's firmware boot entry again. GRUB is written for a start with Secure Boot off, as those systems were
    installed, and nothing is signed. When such a system has sbctl's keys all the same (Secure Boot set up on it by hand),
    the rescue says so before "Run them?": leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`,
-   after any grub-install options that set-up used) before switching it on. An encrypted disk needs nothing more:
-   grub-install finds the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
+   after any grub-install options that set-up used) before switching it on. When sbctl crashes there, a signed copy beside a
+   program is damaged: delete it (for fwupd `/usr/lib/fwupd/efi/fwupdx64.efi.signed`) and run `sbctl sign-all` again, which
+   makes it anew. An encrypted disk needs nothing more: grub-install finds the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
 
    **At the end**, with either loader, the rescue looks at what the system starts with, as the look after an update does: the
    installed kernel, the list of its modules, and the files that its preset names. When something is missing all the same, it
    says what, and does not call the system repaired: mkinitcpio makes nothing for a kernel that an update left half unpacked,
    and says nothing either. The next step can take the system back to a snapshot from before that update.
-5. **Roll back to a snapshot.** The list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
+5. **Undo the last rollback, or roll back to a snapshot.** When the system was rolled back and the one from before that is
+   still kept, the rescue names it and offers to undo the rollback: `labyrinth-rollback --device DEV --dry-run undo` shows what
+   it will do, and after a yes `labyrinth-rollback --device DEV --yes undo` does it. It needs no snapshot, so it is offered also
+   when the snapshots cannot be read. A rollback made in the same session is not offered: say no to the restart and start the
+   rescue again. When only an older system is kept, `labyrinth-rollback undo` by hand takes that one, and says so.
+
+   Then the rollback: the list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
    shows what it will do, and after a yes `labyrinth-rollback --device DEV --yes N` does it: the current system is kept as
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
    `--device` from the stick) puts the previous one back, keeping the copy as `@rolled-back-DATE`. Home folders,
-   `/var/cache` and `/var/log` are not touched.
-   The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): snap-pac takes its snapshots while pacman holds it, so a
+   `/var/cache` and `/var/log` are not touched, but for the lines about it in `/var/log/labyrinth-rollback.log`. From the stick
+   too they go into the log of the installed system, with the stick's time zone.
+   The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): the snapshots around an update are taken while pacman holds it, so a
    system made from one would refuse every package install and update. The snapshot keeps its lock; when the copy's cannot be
    removed, nothing changes.
    A snapshot leaves out the subvolumes nested in the system: the snapshot collection, `/swap`, which holds the swap file
@@ -217,6 +237,12 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    where the swap file stays, and `labyrinth-rollback status` says it again, with the
    [command that moves it](#the-swap-file-or-the-snapshots-in-another-system). Until it is moved, the system starts without it
    and cannot hibernate. Deleting the kept system before that would delete the swap file too.
+
+   The swap file is on while it moves, and the running system has no path to it any more. So that the shutdown can still end
+   cleanly, the rollback switches it off as its last step; the swap in memory (zram) stays on. Until the restart the computer
+   cannot hibernate. An `undo` before the restart switches it on again. When it holds more than the free memory has room for, or
+   reading it back takes longer than a minute, it stays on: `/var/log/labyrinth-rollback.log` says so, and the shutdown then says
+   that it cannot switch off a swap. The systems are not harmed by that.
 
    The copy of the snapshot is made as `@labyrinth-rollback-next` first and made ready under that name: pacman's lock out of
    it, and on GRUB the current GRUB modules into it when GRUB was reinstalled after the snapshot. When one of these steps
@@ -368,9 +394,12 @@ has started, `run0 mkinitcpio -P` makes the start-up images that it lacks.
 ## A /boot that the file check cannot repair
 
 `fsck.fat` gives up on some damage of a FAT file system: it says `Internal error: next_cluster on bad cluster`, for one, and
-changes nothing, at every start again. The computer may start all the same, but nothing can be written to `/boot` any more, so
-no update gives it a new kernel. The rescue then offers to make the file system new, in step 4, for `/boot` and for the EFI
-partition at `/efi` or `/boot/efi`:
+changes nothing, at every start again. On other damage it does not come to its end for hours: the name of a new folder is on the
+disk, its content is not, and what stood there before is taken for thousands of names. The rescue ends the check after a
+minute. With the first kind the computer may start all the same, but nothing can be written to `/boot` any more, so no update
+gives it a new kernel. The second kind is the same for updates, and each start takes a minute longer: it looks first, leaves the
+file check out, and says so in the journal (`journalctl -b -u 'systemd-fsck@*'`). In both cases the rescue offers to make the file system new,
+in step 4, for `/boot` and for the EFI partition at `/efi` or `/boot/efi`:
 
 1. It copies all files of the partition to the system's own disk, into the folder `labyrinth-boot-copy` at the top of the btrfs
    (outside `@`, so that no rollback takes it along; on an encrypted system it is encrypted), and reads the copy again.
@@ -389,21 +418,41 @@ help with a disk that loses what it has confirmed as written; such a disk may lo
 **Other systems' files** on the partition, Windows' for one, are copied and put back like all others. What is not kept: the
 date a file was made, its hidden, system and read-only marks, and its short name of the `NAME~1` kind.
 
-**Files that cannot be read** are named, and they are gone afterwards. The repair makes what Labyrinth OS itself starts with
-again; it cannot make another system's files. When a **folder** is damaged, nobody can say which files were in it: the rescue
-says that, and how much of the partition no file names any more. When that folder is Windows', answer no and first try
-Windows' own check: from Windows, or from the command prompt of its installation medium, `mountvol S: /S` and `chkdsk S: /F`.
-I have not tried that on a partition like this. Windows' installation medium can also make its boot files again.
+**Files that cannot be read**, or cannot be what they say, are named, and they are gone afterwards. The repair makes what
+Labyrinth OS itself starts with again; it cannot make another system's files. When a **folder** is damaged, nobody can say which
+files were in it: the rescue says that, and how much of the partition no file names any more. A file with a length that the
+partition has no room for is left out. A folder whose files are still more than it can hold is left out as a whole, and is empty
+afterwards. When that folder is Windows', answer no and first try Windows' own check: from Windows, or from the command prompt of
+its installation medium, `mountvol S: /S` and `chkdsk S: /F`. I have not tried that on a partition like this. Windows'
+installation medium can also make its boot files again.
 
 The rescue does not make a file system new
 
 - when the partition is in use, as it is on the installed system while `/boot` is mounted there. Start the stick for this;
-- when it cannot be mounted: then its files cannot be kept. In the live system `run0 fsck.fat -b PARTITION` shows whether the
-  copy of its first sector is still there;
+- when it cannot be mounted: then its files cannot be kept. For a damaged first sector see
+  [below](#a-boot-whose-first-sector-is-damaged);
 - when it is FAT12 or FAT16, has no PARTUUID, or has a name that `mkfs.fat` does not take;
 - when the system's disk has less room than the files need and 256 MiB more.
 
 It says which one it is, and nothing is changed.
+
+## A /boot whose first sector is damaged
+
+The first sector of a FAT32 says how the file system is laid out. Without it the partition cannot be mounted, and it has no ID
+any more by which `/etc/fstab` could name it, although all files are still there. The file system has a second copy of that
+sector. In step 4 the rescue looks for it, on the system's own disk only:
+
+1. A partition that `/etc/fstab` names by its ID or its name counts only when the copy has the same. The copy also has to name
+   its own place,
+   to fit into the partition, and to say truly where the file system's tables begin.
+2. The rescue says what differs between the two, and asks. Until then nothing has changed.
+3. It keeps the damaged sector as `/var/lib/labyrinth/boot-first-sector-` with the date and time in the installed system, writes
+   the copy in its place, and nothing else.
+4. The file check and the repair of the boot loader go on as with any other partition.
+
+A first sector that says by itself how the file system is laid out is never replaced: then the damage is somewhere else, or the
+copy is the rest of an earlier file system. When the copy is gone too, or the disk does not give the sector back, the
+rescue says so and changes nothing.
 
 ## When the previous system could not be put back
 
@@ -463,14 +512,17 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
 
 ## When pacman stops at every package
 
+(When it stops only at a kernel, `memtest86+` or another package with files for `/boot`, and says that `/boot` is not mounted:
+`run0 mount /boot`. When that fails, repair the boot loader from the stick.)
+
 Two hooks of Labyrinth's may stop pacman before it changes anything: `00-labyrinth-rollback-hold.hook` while a rollback waits
 for the restart, and `01-labyrinth-package-hold.hook` when the computer is already switching off. Both say so. When pacman ends
 with `failed to run transaction hooks` right after `Checking that no rollback waits for a restart...` or `Holding back a restart
 until this is done...` and neither of them gave a reason, the shell they run in is broken: `/usr/bin/bash` or a library of its
 was cut short by a power cut, for instance. The line before says `command terminated by signal 11` then, `command failed to
-execute correctly`, or `error while loading shared libraries`. (Any other hook that stops pacman, like snap-pac's, has a reason
-of its own.) The shell and its libraries have to be installed again without the two and without snap-pac's, which starts a shell
-too. From the stick, with the system's partition (an encrypted one opened first, step 2) mounted:
+execute correctly`, or `error while loading shared libraries`. (Any other hook that stops pacman has a reason
+of its own.) The shell and its libraries have to be installed again without the two and without a snapshot, for which older
+versions start a shell too. From the stick, with the system's partition (an encrypted one opened first, step 2) mounted:
 
     run0 mount -o subvol=@ PARTITION /mnt
     run0 ln -s /dev/null /mnt/etc/pacman.d/hooks/00-labyrinth-rollback-hold.hook

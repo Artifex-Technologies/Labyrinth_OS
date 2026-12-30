@@ -19,6 +19,7 @@ pub mod fat;
 pub mod initramfs;
 pub mod pe;
 pub mod placed;
+pub mod second;
 
 use crate::own_disk::Own;
 use crate::sh;
@@ -203,12 +204,10 @@ pub fn cmdline(root: &str) -> io::Result<String> {
     cmdline_without(root, "")
 }
 
-/// `cmdline` without /etc/cmdline.d/NAME: what every other file says.
-pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
-    let mut files = vec![];
-    if let Some(f) = [CMDLINE, CMDLINE_USR].iter().map(|f| at(root, f)).find(|f| Path::new(f).exists() && !Path::new(f).is_dir()) {
-        files.push(f);
-    }
+/// The files `cmdline` merges, in its order, as paths in the system at ROOT. NotFound when there is none.
+pub fn cmdline_files(root: &str) -> io::Result<Vec<String>> {
+    let is_file = |f: &&str| Path::new(&at(root, f)).exists() && !Path::new(&at(root, f)).is_dir();
+    let mut files: Vec<String> = [CMDLINE, CMDLINE_USR].into_iter().find(is_file).map(str::to_string).into_iter().collect();
     let base = at(root, "");
     let mut drop_ins = vec![];
     conf_files(Path::new(&at(root, CMDLINE_D)), &mut drop_ins);
@@ -217,14 +216,23 @@ pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
     drop_ins.sort();
     drop_ins.sort_by(|a, b| version_order(a, b));
     drop_ins.dedup_by(|a, b| version_order(a, b) == Ordering::Equal);
-    drop_ins.retain(|p| *p != format!("{CMDLINE_D}/{name}"));
-    files.extend(drop_ins.iter().map(|p| at(root, p)));
+    files.append(&mut drop_ins);
+    if files.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("no {CMDLINE}")));
+    }
+    Ok(files)
+}
+
+/// `cmdline` without /etc/cmdline.d/NAME: what every other file says.
+pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
+    let mut files = cmdline_files(root)?;
+    files.retain(|f| *f != format!("{CMDLINE_D}/{name}"));
     if files.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no {CMDLINE}")));
     }
     let mut text = vec![];
     for f in &files {
-        let b = fs::read(f)?;
+        let b = fs::read(at(root, f))?;
         for line in b.split(|&c| c == b'\n') {
             if line.first().is_some_and(|&c| c != b'#') {
                 text.extend_from_slice(line);
@@ -677,6 +685,37 @@ pub fn in_fstab(root: &str, dir: &str) -> bool {
     named
 }
 
+/// Where the partitions are mounted that the computer starts from.
+pub const STARTS_FROM: [&str; 3] = [BOOT, "/efi", "/boot/efi"];
+
+/// The lines of an fstab (its text) for `STARTS_FROM`, each with its folder and the options.
+fn starts_from(fstab: &str) -> impl Iterator<Item = (&'static str, Vec<String>)> + '_ {
+    fstab_fields(fstab).filter_map(|f| {
+        let dir = STARTS_FROM.into_iter().find(|dir| *dir == f[1].trim_end_matches('/'))?;
+        Some((dir, f.get(3).map_or("", |o| o).split(',').map(String::from).collect()))
+    })
+}
+
+/// Those of `STARTS_FROM` for which systemd would not come to the login when they cannot be mounted, as an fstab (its text) has them: not
+/// where it says that they are mounted later, by something else, or that the start goes on without them.
+pub fn needed(fstab: &str) -> Vec<&'static str> {
+    let later = |o: &String| {
+        ["noauto", "nofail", "_netdev", "x-systemd.automount"].contains(&o.as_str())
+            || ["x-systemd.wanted-by=", "x-systemd.required-by="].iter().any(|k| o.starts_with(k))
+    };
+    starts_from(fstab).filter(|(_, options)| !options.iter().any(later)).map(|(dir, _)| dir).collect()
+}
+
+/// Those of `STARTS_FROM` that the fstab of the system at ROOT mounts at a start and that are not mounted.
+pub fn away(root: &str) -> Vec<&'static str> {
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let by_hand = |o: &String| ["noauto", "x-systemd.automount"].contains(&o.as_str());
+    // (against the folder that it is in: /boot/efi can lie in a /boot that is mounted itself)
+    let folder = |dir: &str| at(root, dir.rsplit_once('/').map_or("", |(folder, _)| folder));
+    let there = |dir: &str| fat::Disk::mounted(&fat::Real, &folder(dir), &at(root, dir)).is_some();
+    starts_from(&fstab).filter(|(dir, o)| !o.iter().any(by_hand) && !there(dir)).map(|(dir, _)| dir).collect()
+}
+
 /// Where the EFI partition of the system at ROOT is mounted, by its fstab (`esp_in`). Its loader/loader.conf is the only one
 /// systemd-boot reads.
 pub fn esp(root: &str) -> &'static str {
@@ -729,11 +768,30 @@ pub struct Uki {
     sections: Vec<(&'static str, pe::Source)>,
 }
 
-/// The .osrel section as mkinitcpio writes it: VERSION_ID is the kernel's version, then os-release without its own.
-pub fn osrel(os_release: &[u8], version: &str) -> Vec<u8> {
-    let mut out = format!("VERSION_ID={version}\n").into_bytes();
+/// The version by which the menu puts kernel BASE VERSION behind the main one (None: that is it), and a newer one of the others before an
+/// older one. systemd-boot lists the entries of one sort-key by their versions, the highest first, and takes one that begins with a ~
+/// for older than any other, or none. With the same version for all, the last name came first: linux-lts before linux-cachyos. (A sort-key
+/// of its own, from IMAGE_ID, is none for it: systemd-stub also derives a system's secret from that.) An older version's entry has its
+/// snapshot's number before it, N~VERSION: older than N alone, newer than any lower number (`boot_keeper::entry_text`).
+pub fn menu_version(base: &str, version: &str) -> Option<String> {
+    (base != MAIN_KERNEL).then(|| format!("~{version}"))
+}
+
+/// The .osrel section of kernel BASE VERSION, as mkinitcpio writes it: VERSION_ID is the kernel's version, then os-release without its own.
+/// It has the menu's words for the image too, and for any but the main kernel these say which one it is.
+pub fn osrel(os_release: &[u8], base: &str, version: &str) -> Vec<u8> {
     let text = os_release.strip_suffix(b"\n").unwrap_or(os_release);
-    for line in text.split(|&c| c == b'\n').filter(|l| !l.starts_with(b"VERSION_ID=")) {
+    let mut own = vec![("VERSION_ID", format!("VERSION_ID={version}\n"))];
+    if let Some(menu) = menu_version(base, version) {
+        own.push(("IMAGE_VERSION", format!("IMAGE_VERSION={menu}\n")));
+        let release = String::from_utf8_lossy(text);
+        if let Some(name) = ["PRETTY_NAME", "NAME"].iter().find_map(|key| os_field(&release, key)) {
+            own.push(("PRETTY_NAME", format!("PRETTY_NAME=\"{name} ({base})\"\n")));
+        }
+    }
+    let replaced = |line: &[u8]| own.iter().any(|(key, _)| line.strip_prefix(key.as_bytes()).is_some_and(|rest| rest.starts_with(b"=")));
+    let mut out: Vec<u8> = own.iter().flat_map(|(_, line)| line.bytes()).collect();
+    for line in text.split(|&c| c == b'\n').filter(|l| !replaced(l)) {
         out.extend_from_slice(line);
         out.push(b'\n');
     }
@@ -761,7 +819,7 @@ impl Uki {
         let stub = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
         let release = os_release(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
         let sections = vec![
-            (".osrel", pe::Source::Bytes(osrel(&release, &version))),
+            (".osrel", pe::Source::Bytes(osrel(&release, base, &version))),
             (".cmdline", pe::Source::Bytes(format!("{line}\n\0").into_bytes())),
             (".uname", pe::Source::Bytes(version.clone().into_bytes())),
             (".initrd", image),
@@ -1940,7 +1998,23 @@ pub(crate) mod tests {
         assert_eq!(os_id(&root).unwrap(), "arch");
         put(&t, "etc/os-release", "NAME=\"Labyrinth OS\"\nVERSION_ID=1.1.0\nID=\"labyrinth\"\n");
         assert_eq!(os_id(&root).unwrap(), "labyrinth", "/etc's first, as mkinitcpio reads it");
-        assert_eq!(osrel(b"A=1\nVERSION_ID=1\nB=2", "6.1"), b"VERSION_ID=6.1\nA=1\nB=2\n");
+        assert_eq!(osrel(b"A=1\nVERSION_ID=1\nB=2", MAIN_KERNEL, "6.1"), b"VERSION_ID=6.1\nA=1\nB=2\n");
+        // the main kernel's has the system's own words, another's says which kernel it is and comes after it (LAB-163)
+        let release = b"PRETTY_NAME=\"Labyrinth OS\"\nVERSION=\"1.1\"\nVERSION_ID=1.1.0\nID=labyrinth\nIMAGE_ID=labyrinth\nIMAGE_VERSION=2026.10.13\n";
+        let main = osrel(release, MAIN_KERNEL, "7.4.0-6-cachyos");
+        let text = "PRETTY_NAME=\"Labyrinth OS\"\nVERSION=\"1.1\"\nID=labyrinth\nIMAGE_ID=labyrinth\nIMAGE_VERSION=2026.10.13\n";
+        assert_eq!(String::from_utf8(main).unwrap(), format!("VERSION_ID=7.4.0-6-cachyos\n{text}"));
+        assert_eq!(
+            String::from_utf8(osrel(release, "linux-lts", "6.18.3-1-lts")).unwrap(),
+            "VERSION_ID=6.18.3-1-lts\nIMAGE_VERSION=~6.18.3-1-lts\nPRETTY_NAME=\"Labyrinth OS (linux-lts)\"\nVERSION=\"1.1\"\nID=labyrinth\n\
+             IMAGE_ID=labyrinth\n"
+        );
+        // (NAMES= is no NAME=)
+        assert_eq!(
+            osrel(b"NAMES=x\nNAME=Test", "linux", "6"),
+            b"VERSION_ID=6\nIMAGE_VERSION=~6\nPRETTY_NAME=\"Test (linux)\"\nNAMES=x\nNAME=Test\n"
+        );
+        assert_eq!(osrel(b"ID=x", "linux", "6"), b"VERSION_ID=6\nIMAGE_VERSION=~6\nID=x\n");
         assert_eq!(os_field("ID=a\nVERSION_ID=1\nID='b'\n", "ID").as_deref(), Some("b"), "the last one, whole keys only");
         assert_eq!((os_field("ID=\"\"\n", "ID"), os_field("IMAGE_ID=x\n", "ID")), (None, None));
         fs::remove_file(t.p("etc/os-release")).unwrap();

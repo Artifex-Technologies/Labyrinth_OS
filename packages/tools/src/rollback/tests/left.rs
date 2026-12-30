@@ -297,7 +297,7 @@ fn the_command_moves_nothing_when_it_is_stopped_before_that() {
 fn the_command_moves_them_after_a_yes() {
     for names in [&[SWAP][..], &[".snapshots"], &[".snapshots", SWAP]] {
         let t = TempDir::new();
-        // (the swap file may be in use: the kernel moves it all the same)
+        // (the swap file may be on: the kernel moves it all the same, and then it is switched off)
         let (mut st, seen) = left_in_kept(&t, names, Fake::default());
         let there = contents(&st.top);
         st.dry = true;
@@ -306,7 +306,7 @@ fn the_command_moves_them_after_a_yes() {
         assert_eq!(move_all(&mut st), Ok(()));
         moved(&st, names);
         assert_eq!(seen.count("note finish: moved "), names.len());
-        assert_eq!(seen.log.borrow().last().unwrap(), "flush");
+        assert!(seen.log.borrow().ends_with(&["flush".into(), "swap off".into()]), "{:?}", seen.log.borrow());
         assert_eq!(move_all(&mut st), Ok(()), "nothing is left to move");
         assert_eq!(seen.count("rename "), names.len());
     }

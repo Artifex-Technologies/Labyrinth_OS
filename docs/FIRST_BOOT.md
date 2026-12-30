@@ -31,9 +31,10 @@ which.
 ## 2. Firmware (BIOS) settings
 
 - **Boot mode: UEFI** (not Legacy or CSM). The installer needs UEFI.
-- **Secure Boot: off**, for the stick and for the installed system. Neither is signed with a key the firmware knows, and the
-  installer does not set Secure Boot up for now ([INSTALLER.md](INSTALLER.md#secure-boot)). With Windows on the computer, save its
-  BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it.
+- **Secure Boot: off**, for the stick: it is not signed with a key the firmware knows. To have the installer set Secure Boot up
+  with keys of its own, clear the firmware's Secure Boot keys here as well ("setup mode"), and switch Secure Boot on after the
+  new system's first start. Otherwise leave it off ([INSTALLER.md](INSTALLER.md#secure-boot)). With Windows on the computer, save
+  its BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it.
 - **Storage: AHCI.** Some PCs (Dell's often) ship with "RAID On", under which Linux cannot see an M.2 drive. Changing it stops an
   existing Windows on that machine from booting, so only change it on a disk you will erase.
 
@@ -85,9 +86,10 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
    - **Your account:** your name, the account name, the computer's name, the password twice.
    - **Browsers:** Vivaldi is on the medium; tick others (Firefox, Brave, LibreWolf ...) and pick the default.
    - **Optional software:** Sarina and Heimdall, Steam, device software (Logitech, gaming mice, Razer, Corsair, Xbox
-     controllers, HP printers, firmware updates), a laptop's cooling and on-screen keyboard, and the screen reader. An entry is
-     ticked already when it fits this computer (such a device plugged in, a laptop, the medium carrying it); the screen reader is
-     ticked when the stick was started with speech. See [COMPONENTS.md](COMPONENTS.md).
+     controllers, HP printers, firmware updates), a laptop's fingerprint reader, cooling and on-screen keyboard, and the screen
+     reader. An entry is ticked already when it fits this computer (such a device plugged in, a laptop, the medium carrying it);
+     the screen reader is ticked when the stick was started with speech. The fingerprint reader is there only with the disk
+     encrypted and the firmware ready for Secure Boot, since it takes no finger without them. See [COMPONENTS.md](COMPONENTS.md).
    - **Summary:** every choice on one page; **Install** finishes the work.
 3. **Installing** shows each step. When it says it is done, press **Restart now** and remove the stick.
 
@@ -143,6 +145,8 @@ for hibernation, and the firewall on. Details: [INSTALLER.md](INSTALLER.md#the-i
   yet), and says which. The boot menu's older versions are the two newest snapshots from before an update (the fresh
   install until there are two): each starts the system as it was then, with its own kernel, read-only, and what it
   changes in the system is gone at the next start (home folders, `/var/log` and `/var/cache` are the real ones).
+  The menu lists the newer one first and names each by its date and the change that followed it ("before an update of mesa
+  and systemd").
   Settings > Restore points lists every snapshot. To make an older version the system, start normally and run `run0
   labyrinth-rollback N` ([RESCUE.md](RESCUE.md)).
 - **Boot:** `bootctl status` names systemd-boot and says Secure Boot is disabled; `bootctl list` marks

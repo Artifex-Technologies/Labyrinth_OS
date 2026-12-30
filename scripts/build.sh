@@ -6,7 +6,8 @@
 #   2. Copies profile/ (what git tracks) to a work directory, points [labyrinth] at the absolute repo path,
 #      and creates the service symlinks (they are not kept in git: Windows checkouts turn
 #      symlinks into text files).
-#   3. Runs mkarchiso, then writes each new ISO's checksum beside it.
+#   3. Runs mkarchiso, then writes each new ISO's checksum beside it. The signature of an image that is released is a step of
+#      its own, by the account that has the key: labyrinth-publish-repo sign ISO (docs/RELEASE_CHECKS.md).
 #
 # Output: out/labyrinth-VERSION-DATE-x86_64.iso (VERSION: the system version, docs/VERSIONING.md) and its SHA-256 checksum,
 # out/labyrinth-VERSION-DATE-x86_64.iso.sha256, in sha256sum's format with the bare file name, so `cd out && sha256sum -c
@@ -234,7 +235,11 @@ find "$lists/sync" -maxdepth 1 -type f \( -name '*.db' -o -name '*.db.sig' \) -e
 rm -rf --one-file-system "${lists:?}"
 
 echo "==> Running mkarchiso"
-mkdir -p "$out_dir"
+# a folder made here belongs to the checkout's owner: the signature is written into it with their key, not by root
+[[ -d $out_dir ]] || {
+  mkdir -p "$out_dir"
+  chown -- "$(stat -c %u:%g "$repo_root")" "$out_dir" || echo "note: $out_dir stays root's, and signing needs a folder you can write to" >&2
+}
 # the ISOs this run makes are the ones in out/ newer than this mark (mkarchiso names them; an older one of the same name is
 # overwritten, so it is new again)
 started="$work_dir/mkarchiso-started"
@@ -252,3 +257,4 @@ while IFS= read -r -d '' iso; do
 done < <(find "$out_dir" -maxdepth 1 -type f -name '*.iso' -newer "$started" -print0)
 ((made)) || { echo "error: mkarchiso made no ISO in $out_dir" >&2; exit 1; }
 echo "==> Done: $out_dir"
+echo "    An image to release also gets a signature, as the normal user who has the key: labyrinth-publish-repo sign ISO"

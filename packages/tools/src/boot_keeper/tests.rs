@@ -4,10 +4,12 @@ use crate::boot::pe::tests::{section, sections};
 use crate::boot::MORE;
 use crate::hibernation::Place;
 use crate::sbctl::tests::keys;
-use crate::testutil::{efi_variable, TempDir};
+use crate::testutil::{efi_variable, script, TempDir};
 use std::cell::RefCell;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::Stdio;
 
 mod hidden;
 mod images;
@@ -20,7 +22,15 @@ fn put(root: &str, rel: &str, text: &[u8]) {
 }
 
 fn snap(n: u64, kind: &str, description: &str) -> Snap {
-    Snap { n, kind: kind.into(), date: "2026-12-01 10:00:00".into(), description: description.into(), complete: true, young: false }
+    Snap {
+        n,
+        kind: kind.into(),
+        date: "2026-12-01 10:00:00".into(),
+        description: description.into(),
+        before: None,
+        complete: true,
+        young: false,
+    }
 }
 
 const LINE: &str = "quiet splash root=UUID=1 rootflags=subvol=@ rw resume=UUID=1 resume_offset=533760\n";
@@ -98,6 +108,7 @@ fn keeper<'a>(
         settle: Duration::ZERO,
         game: &|| false,
         said: vec![],
+        no_end: Default::default(),
     }
 }
 
@@ -169,17 +180,82 @@ fn the_policy_keeps_the_two_newest_from_before_an_update() {
 
 #[test]
 fn an_entry_s_words() {
+    let title = |s: &Snap, base: &str| super::title(s, None, base);
     let s = snap(7, "pre", "pacman\n-Syu   linux-cachyos");
     let t = title(&s, "linux-cachyos");
-    assert!(t.starts_with("Older version: 2026-12-0") && t.ends_with(", pacman -Syu linux-cachyos (linux-cachyos)"), "{t}");
+    assert!(t.starts_with("Older version: 2026-12-0") && t.ends_with(", before an update (linux-cachyos)"), "{t}");
     assert_eq!(title(&Snap { date: "?".into(), ..snap(3, "pre", "") }, "linux"), "Older version: snapshot 3 (linux)");
+    let fresh = title(&snap(1, "single", boot::FRESH_INSTALL), "linux");
+    assert!(fresh.ends_with(", Fresh Labyrinth OS install (linux)"), "{fresh}");
+    let mine = title(&snap(3, "pre", "before I try  something"), "linux");
+    assert!(mine.ends_with(", before I try something (linux)"), "{mine}");
     let long = title(&snap(3, "pre", &"x".repeat(100)), "linux");
     assert!(long.contains(&format!("{}... (linux)", "x".repeat(57))), "{long}");
     assert_eq!(
-        entry_text("labyrinth", 7, "linux-cachyos", "T"),
-        "title T\nsort-key labyrinth-snapshot-7\nuki /snapshots/7-linux-cachyos.efi\n"
+        entry_text("labyrinth", 7, "linux-cachyos", None, "T"),
+        "title T\nsort-key labyrinth-snapshot-older\nversion 7\nuki /snapshots/7-linux-cachyos.efi\n"
+    );
+    assert_eq!(
+        entry_text("labyrinth", 7, "linux-lts", Some("~6.18.3-1-lts"), "T"),
+        "title T\nsort-key labyrinth-snapshot-older\nversion 7~6.18.3-1-lts\nuki /snapshots/7-linux-lts.efi\n"
     );
     assert_eq!(entry_name(7, "linux-cachyos"), "snapshot-7-linux-cachyos.conf");
+}
+
+/// LAB-163: a title says what the change after the snapshot was, in whole words, and never pacman's cut command.
+#[test]
+fn an_older_version_says_what_changed() {
+    let url = "pacman -U --noconfirm http://mirror.example.org/repo/x86_64/linux-cachyos";
+    let long = "acl alsa-lib attr audit bash linux-cachyos linux-cachyos-headers mesa sys";
+    let ignores = "pacman -S --ignore linux-cachyos --ignore linux-cachyos-headers --ignore";
+    for (command, changed, words) in [
+        ("pacman -Syu --noconfirm", None, "before an update"),
+        ("/usr/bin/pacman -S -y -u", Some("mesa"), "before an update of mesa"),
+        ("pacman -Syu", Some("mesa systemd"), "before an update of mesa and systemd"),
+        ("pacman -Syu", Some("bash mesa systemd"), "before an update of bash, mesa and systemd"),
+        ("pacman -Syu", Some(long), "before an update of acl, alsa-lib, attr, audit and more"),
+        // the last name of a cut list is no whole name
+        ("pacman -Syu", Some(&"x".repeat(72)), "before an update"),
+        ("pacman -Syu", Some("a-package-with-a-very-very-long-name b"), "before an update"),
+        (url, None, "before a change of the packages"),
+        (url, Some("linux-cachyos"), "before a change of linux-cachyos"),
+        ("pacman --config /etc/x.conf -S -- steam", Some("steam"), "before a change of steam"),
+        ("pacman -Rns steam", None, "before removing packages"),
+        ("pacman -Rns steam", Some("steam"), "before removing steam"),
+        // whether it is an update of all is in what was cut off
+        (ignores, None, "before a change of the packages"),
+        (ignores, Some("mesa"), "before a change of mesa"),
+        ("/usr/lib/packagekitd --verbose", Some("mesa"), "before a change of mesa"),
+        ("pacman and what I did", Some("mesa"), "pacman and what I did"),
+    ] {
+        let t = title(&snap(7, "pre", command), changed, "linux-cachyos");
+        assert!(t.ends_with(&format!(", {words} (linux-cachyos)")), "{command} {changed:?}: {t}");
+        assert!(t.chars().count() <= 110, "{t}");
+    }
+}
+
+/// An update's snapshot has its entry at once, and that says which packages changed as soon as the one from after it is there.
+#[test]
+fn a_title_follows_the_snapshot_from_after_the_change() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu"), (4, "post", "other")]);
+    let entry = |base: &str| fs::read_to_string(at(&root, &format!("/boot/loader/entries/snapshot-3-{base}.conf"))).unwrap();
+    keeper(&root, None, &plenty, &none).sync();
+    assert!(entry("linux-cachyos").contains(", before an update (linux-cachyos)\nsort-key labyrinth-snapshot-older\nversion 3\nuki "));
+    // (the main kernel comes before the others)
+    assert!(entry("linux-cachyos-lts").contains("\nsort-key labyrinth-snapshot-older\nversion 3~6.12.3-1-lts\nuki "));
+    let image = fs::metadata(at(&root, "/boot/snapshots/3-linux-cachyos.efi")).unwrap().ino();
+    let info = at(&root, "/.snapshots/4/info.xml");
+    let text = fs::read_to_string(&info)
+        .unwrap()
+        .replace("other<", "linux-cachyos mesa<")
+        .replace("  <cleanup>", "  <pre_num>3</pre_num>\n  <cleanup>");
+    fs::write(&info, text).unwrap();
+    keeper(&root, None, &plenty, &none).sync();
+    for base in ["linux-cachyos", "linux-cachyos-lts"] {
+        assert!(entry(base).contains(&format!(", before an update of linux-cachyos and mesa ({base})\n")), "{}", entry(base));
+    }
+    assert_eq!(fs::metadata(at(&root, "/boot/snapshots/3-linux-cachyos.efi")).unwrap().ino(), image, "its image stays");
 }
 
 #[test]
@@ -234,9 +310,17 @@ fn entries_follow_the_snapshots() {
     assert_eq!(tree(&at(&root, "/boot/EFI")), main_ukis, "nothing under EFI/Linux");
     let entry = fs::read_to_string(at(&root, "/boot/loader/entries/snapshot-5-linux-cachyos.conf")).unwrap();
     let info = format!("{}/.snapshots/5/info.xml", at(&root, ""));
-    let s = Snap { n: 5, kind: "pre".into(), date: xml(&info, "date"), description: "pacman -S x".into(), complete: true, young: false };
-    assert_eq!(entry, entry_text("labyrinth", 5, "linux-cachyos", &title(&s, "linux-cachyos")));
-    assert!(entry.contains("\nsort-key labyrinth-snapshot-5\nuki /snapshots/5-linux-cachyos.efi\n"));
+    let s = Snap {
+        n: 5,
+        kind: "pre".into(),
+        date: xml(&info, "date"),
+        description: "pacman -S x".into(),
+        before: None,
+        complete: true,
+        young: false,
+    };
+    assert_eq!(entry, entry_text("labyrinth", 5, "linux-cachyos", None, &title(&s, None, "linux-cachyos")));
+    assert!(entry.contains("\nsort-key labyrinth-snapshot-older\nversion 5\nuki /snapshots/5-linux-cachyos.efi\n"));
     // the snapshot's own kernel, image and line, its root on the snapshot, an overlay, no resume
     let uki = fs::read(at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap();
     assert_eq!(sections(&uki).last().unwrap().0, ".linux");
@@ -426,6 +510,16 @@ fn nothing_is_changed_on_a_boot_partition_that_is_damaged_or_not_mounted() {
         assert_eq!((k.said, tree(&root)), (vec![format!("nothing was changed: {why}")], before.clone()));
     }
     assert!(DOC.contains("fsck.fat -a"), "the help says how");
+    // a check without an end is made once, whatever else this run would do on /boot
+    let endless = Fat::new();
+    endless.no_end.set(true);
+    let mut k = Keeper { disk: &endless, ..keeper(&root, None, &plenty, &|| Some(vec![])) };
+    assert!(!k.sync() && !k.sync());
+    assert_eq!(
+        (k.said[0].as_str(), endless.said().as_str()),
+        (&*format!("nothing was changed: {}", fat::not_ended("/boot")), "settle, check")
+    );
+    assert_eq!(tree(&root), before);
     // repaired: all three are gone, and the snapshot has its entries
     let mut k = Keeper { disk: &damaged, ..keeper(&root, None, &plenty, &|| Some(vec![])) };
     assert!(k.sync());
@@ -636,18 +730,40 @@ fn a_snapshot_made_again_under_its_number_gets_its_own_image() {
     assert!(fs::read_to_string(&lts).unwrap().starts_with("title Older version: 2026-11-1"));
 }
 
+/// LAB-254: until then each snapshot had a sort-key of its own, and the older one came first. Such an entry stays in the menu until the new
+/// words are in its place, and its image is not made again.
 #[test]
-fn an_entry_of_ours_with_another_sort_key_is_made_again() {
+fn an_entry_with_the_order_of_an_earlier_version_is_written_over() {
     let t = TempDir::new();
-    let root = system(&t, &[(1, "single", boot::FRESH_INSTALL)]);
+    let root = system(&t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -S x")]);
     keeper(&root, None, &plenty, &none).sync();
-    let entry = at(&root, "/boot/loader/entries/snapshot-1-linux-cachyos.conf");
-    let right = fs::read_to_string(&entry).unwrap();
-    fs::write(&entry, right.replace("sort-key labyrinth-snapshot-1\n", "sort-key labyrinth-snapshot-99\n")).unwrap();
+    let text = |name: &str| fs::read_to_string(at(&root, &format!("/boot/{name}"))).unwrap();
+    let all = entries(&root);
+    let (confs, images): (Vec<&String>, Vec<&String>) = all.iter().partition(|f| f.ends_with(".conf"));
+    assert_eq!((confs.len(), images.len()), (4, 4));
+    let right: Vec<String> = confs.iter().map(|f| text(f)).collect();
+    let made = || images.iter().map(|f| fs::metadata(at(&root, &format!("/boot/{f}"))).unwrap().ino()).collect::<Vec<_>>();
+    let before = made();
+    for (n, conf) in confs.iter().enumerate() {
+        let snapshot = if conf.contains("snapshot-3-") { "3" } else { "5" };
+        let old = right[n]
+            .replace("sort-key labyrinth-snapshot-older\n", &format!("sort-key labyrinth-snapshot-{snapshot}\n"))
+            .replace(&format!("version {snapshot}\n"), "")
+            .replace(&format!("version {snapshot}~"), "version ~");
+        assert_ne!(old, right[n]);
+        fs::write(at(&root, &format!("/boot/{conf}")), old).unwrap();
+    }
+    // while /boot takes no new file they stay as they are
+    let old: Vec<String> = confs.iter().map(|f| text(f)).collect();
+    let full = Fat::new();
+    full.fails.set("exchange snapshot-");
+    let mut k = Keeper { disk: &full, ..keeper(&root, None, &plenty, &none) };
+    k.sync();
+    assert_eq!((confs.iter().map(|f| text(f)).collect::<Vec<_>>(), made(), k.said.len()), (old, before.clone(), 4), "{:?}", k.said);
     let mut k = keeper(&root, None, &plenty, &none);
     k.sync();
-    assert_eq!(k.said.first().map(String::as_str), Some("removed the entry snapshot-1-linux-cachyos.conf"), "{:?}", k.said);
-    assert_eq!(fs::read_to_string(&entry).unwrap(), right);
+    assert_eq!((k.said, made()), (vec![], before));
+    assert_eq!(confs.iter().map(|f| text(f)).collect::<Vec<_>>(), right);
 }
 
 #[test]
@@ -1187,7 +1303,7 @@ fn a_preset_that_cannot_be_put_back_or_written_is_said() {
 }
 
 #[test]
-fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
+fn the_generator_makes_boot_read_only_only_in_an_older_version_on_systemd_boot() {
     let t = TempDir::new();
     let root = t.p("root");
     put(
@@ -1195,18 +1311,23 @@ fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
         "/etc/fstab",
         b"UUID=1 / btrfs rw,subvol=@ 0 0\nUUID=AB-CD /boot vfat rw,umask=0077 0 2\n/swap/swapfile none swap defaults 0 0\n",
     );
-    // GRUB (no /etc/kernel/cmdline): nothing, not even from a line with systemd.volatile
+    // GRUB (no /etc/kernel/cmdline): the file check is asked about there too, and nothing else, also with systemd.volatile on the line
     assert_eq!(session(&root, OLDER), Session::Grub);
-    assert_eq!(generator_drop_ins(&root, OLDER), Vec::<(String, String)>::new());
+    let check = [("systemd-fsck@dev-disk-by\\x2duuid-AB\\x2dCD.service.d/50-labyrinth-look.conf".to_string(), LOOK_FIRST.to_string())];
+    assert_eq!(generator_drop_ins(&root, OLDER), check);
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     // a normal start on systemd-boot: /boot stays writable
     assert_eq!(session(&root, NORMAL), Session::Main);
-    assert_eq!(generator_drop_ins(&root, NORMAL), Vec::<(String, String)>::new());
+    assert_eq!(generator_drop_ins(&root, NORMAL), check);
+    // a start without file checks, as systemd has it: the last word decides
+    assert_eq!(generator_drop_ins(&root, &format!("{NORMAL} fsck.mode=force fsck.mode=skip")), []);
+    assert_eq!(generator_drop_ins(&root, &format!("{NORMAL} fsck.mode=skip fsck.mode=auto")), check);
     assert_eq!(session(&root, "quiet systemd.volatile=overlay systemd.volatile=no"), Session::Main, "the last word decides");
     // an older version on systemd-boot
     assert_eq!(session(&root, OLDER), Session::Older);
     let older = generator_drop_ins(&root, OLDER);
-    assert_eq!(older[0], ("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro")));
+    assert_eq!(older[..1], check);
+    assert_eq!(older[1], ("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro")));
     // systemd's two services that cannot work there: one is left out, the other's failure on the overlay is none
     let lines = |unit: &str| -> Vec<&str> {
         let text = older.iter().find(|(file, _)| *file == format!("{unit}.d/50-labyrinth-older-version.conf")).unwrap().1.as_str();
@@ -1214,8 +1335,99 @@ fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
     };
     assert_eq!(lines("systemd-boot-random-seed.service"), ["[Unit]", "ConditionKernelCommandLine=!systemd.volatile"]);
     assert_eq!(lines("systemd-remount-fs.service"), ["[Service]", "SuccessExitStatus=1"]);
-    assert_eq!(older.len(), 3);
+    assert_eq!(older.len(), 4);
     assert_eq!(generator_main(&["labyrinth-boot-generator".to_string()]), 2, "not started by systemd: no output folder");
+}
+
+#[test]
+fn a_start_goes_on_without_a_partition_that_it_starts_from() {
+    let units = |fstab: &str| boot::needed(fstab).into_iter().map(|dir| escaped(dir) + ".mount").collect::<Vec<_>>();
+    let all = "UUID=1 / btrfs subvol=@ 0 1\nUUID=2 /boot/ vfat umask=0077 0 2\nUUID=3 /efi vfat defaults 0 2\nUUID=4 /boot/efi vfat\n\
+               UUID=1 /home btrfs subvol=@home 0 0\nUUID=5 /boot/other vfat defaults 0 2\n";
+    assert_eq!(units(all), ["boot.mount", "efi.mount", "boot-efi.mount"]);
+    // what is not required, or is mounted by something else, stays as it is
+    for option in ["noauto", "nofail", "x-systemd.automount", "_netdev", "x-systemd.wanted-by=a.target", "x-systemd.required-by=a.target"] {
+        assert_eq!(units(&format!("UUID=2 /boot vfat umask=0077,{option} 0 2\n")), Vec::<String>::new(), "{option}");
+    }
+    let t = TempDir::new();
+    let (normal, early) = (t.p("normal"), t.p("early"));
+    go_on_without(&["/boot", "/efi"], &normal, &early).unwrap();
+    let to = |path: String| fs::read_link(path).ok().map(|to| to.to_str().unwrap().to_string());
+    assert_eq!(to(format!("{normal}/local-fs.target.wants/boot.mount")).as_deref(), Some("../boot.mount"));
+    assert_eq!(to(format!("{early}/local-fs.target.requires/boot.mount")).as_deref(), Some("/dev/null"));
+    assert_eq!(to(format!("{early}/local-fs.target.requires/efi.mount")).as_deref(), Some("/dev/null"));
+    // the one try at Secure Boot's keys waits for a start with both
+    let enroll = fs::read_to_string(format!("{normal}/yggdrasil-secure-boot-enroll.service.d/50-labyrinth-mounted.conf")).unwrap();
+    assert!(enroll.ends_with("[Unit]\nConditionPathIsMountPoint=/boot\nConditionPathIsMountPoint=/efi\n"), "{enroll}");
+    let none = t.p("none");
+    go_on_without(&[], &none, &none).unwrap();
+    assert!(!std::path::Path::new(&none).exists());
+    // when the first link cannot be made, the second one is not made either: a mount that nothing asks for would be missing at every start
+    let (file, other) = (t.p("file"), t.p("other"));
+    fs::write(&file, "").unwrap();
+    assert!(go_on_without(&["/boot"], &file, &other).is_err());
+    assert!(!std::path::Path::new(&other).exists());
+}
+
+#[test]
+fn no_kernel_is_updated_while_boot_is_not_mounted() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    // no fstab at all, one without /boot (GRUB, a container, an install into another folder)
+    assert_eq!(mounted(&root, true), (None, 0));
+    put(&root, "/etc/fstab", b"UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot/efi vfat umask=0077 0 2\n");
+    assert_eq!(mounted(&root, true), (None, 0));
+    put(&root, "/etc/fstab", b"UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
+    let (shell, stops) = mounted(&root, false);
+    assert!(stops == crate::package_hold::STOP && shell.is_some_and(|s| s.contains("`mount /boot`") && s.contains("`exit`")));
+    let (said, code) = mounted(&root, true);
+    let said = said.unwrap();
+    assert_eq!(code, crate::package_hold::STOP);
+    assert!(said.starts_with("/boot is not mounted, so nothing is changed") && said.contains("`run0 mount /boot`"), "{said}");
+    assert!(!said.contains('\n'), "it is one line, which a program can show");
+}
+
+#[test]
+fn the_file_check_of_a_start_is_asked_about_for_what_the_computer_starts_from() {
+    let units =
+        |fstab: &str| checks(fstab).iter().map(|u| u["systemd-fsck@".len()..u.len() - ".service".len()].to_string()).collect::<Vec<_>>();
+    let all = "UUID=1 / btrfs subvol=@ 0 1\nUUID=AB-CD /boot vfat umask=0077 0 2\nPARTUUID=0A-1b /efi/ vfat umask=0077 0 2\n\
+               /dev/nvme0n1p1 /boot/efi vfat umask=0077 0 2\nUUID=EF-01 /mnt/stick vfat defaults 0 2\n";
+    assert_eq!(units(all), ["dev-disk-by\\x2duuid-AB\\x2dCD", "dev-disk-by\\x2dpartuuid-0a\\x2d1b", "dev-nvme0n1p1"]);
+    // the other two names under which systemd checks a FAT, and a value in quotes, as blkid prints it
+    let other = "UUID=\"AB-CD\" /boot auto umask=0077 0 2\nLABEL='A B' /efi msdos umask=0077 0 2\n".replace("A B", "A\\040B");
+    assert_eq!(units(&other), ["dev-disk-by\\x2duuid-AB\\x2dCD", "dev-disk-by\\x2dlabel-A\\x5cx20B"]);
+    // without a check at a start, on another file system, and what no device can be made of
+    assert!(
+        units("UUID=1 /boot vfat umask=0077 0 0\nUUID=1 /boot vfat\nUUID=1 /boot ext4 defaults 0 2\nnone /boot vfat x 0 2\n").is_empty()
+    );
+    // as systemd-escape --path writes them
+    assert_eq!(escaped("/dev/disk/by-label/My\\x20disk"), "dev-disk-by\\x2dlabel-My\\x5cx20disk");
+    assert_eq!((escaped("/.a//b.c/"), escaped("/dev/\u{e9}:_")), ("\\x2ea-b.c".into(), "dev-\\xc3\\xa9:_".into()));
+    // what is no file system at all is left to the check itself
+    assert_eq!(look("/dev/null"), 0);
+}
+
+#[test]
+fn only_a_file_check_without_an_end_is_left_out_at_a_start() {
+    let t = TempDir::new();
+    let (keeper, asked) = (t.p("keeper"), t.p("asked"));
+    // systemd's own reading of the line: $$ is one $, and the words in quotes are one
+    let line = LOOK_FIRST.lines().find_map(|l| l.strip_prefix("ExecCondition=/bin/sh -c '")).unwrap();
+    let (words, rest) = line.split_once("' ").unwrap();
+    assert_eq!(rest, "sh %f");
+    let line = words.replace("$$", "$").replace("/usr/bin/labyrinth-boot-keeper", &keeper);
+    let ends =
+        || std::process::Command::new("/bin/sh").args(["-c", &line, "sh", "/dev/a b"]).stderr(Stdio::null()).status().unwrap().code();
+    assert_eq!(ends(), Some(0), "no keeper");
+    fs::write(&keeper, "").unwrap();
+    assert_eq!(ends(), Some(0), "one that cannot be run");
+    // a usage error, a panic, a signal, and what systemd takes for a fault of the unit
+    for (does, left_out) in [("exit 1", 1), ("exit 0", 0), ("exit 2", 0), ("exit 101", 0), ("exit 255", 0), ("kill -9 $$", 0)] {
+        script(&keeper, &format!("echo \"$1|$2|$#\" > '{asked}'\n{does}"));
+        assert_eq!(ends(), Some(left_out), "{does}");
+        assert_eq!(fs::read_to_string(&asked).unwrap(), "look|/dev/a b|2\n");
+    }
 }
 
 #[test]

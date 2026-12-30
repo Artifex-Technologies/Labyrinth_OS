@@ -3,7 +3,7 @@
 //!
 //! A kernel's update takes the old kernel off /boot early and brings the new one late (four minutes in a system's first
 //! update), so a restart in between left a computer that did not start. The hold covers every transaction, whoever started
-//! pacman: a pacman hook (01-labyrinth-package-hold.hook, before any package changes and before snap-pac's snapshot) runs
+//! pacman: a pacman hook (01-labyrinth-package-hold.hook, before any package changes and before the snapshot) runs
 //! `begin`, which starts labyrinth-package-hold@PID-COUNT.service and returns once logind holds; COUNT packages are changed by
 //! the pacman with process number PID. The service is `wait`, which has logind hold (`Hold`: `WHAT`, `WHO`, `WHY`, mode block).
 //! A service of the system, not a child of pacman: it is there when pacman is killed, and it lets go by itself then. Mode block
@@ -49,10 +49,10 @@
 //! the update that installs this package: pacman reads its hooks before.
 
 use crate::boot::{self, at, placed};
-use crate::sh;
 use crate::unfinished::{self, Open, Unfinished};
-use crate::update_end::{self, End, Offer};
+use crate::update_end::{self, End, Listed, Offer};
 use crate::{first_components, kernel_modules};
+use crate::{sh, snapshot};
 use serde_json::json;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -393,15 +393,27 @@ fn judged() -> bool {
 
 /// The note for the desktop about a transaction with the packages TARGETS that ended so. It is under way no more then.
 fn look(end: End, targets: &[String]) {
-    if !judged() {
-        return;
+    if judged() {
+        look_at("", end, targets, update_end::PROBLEM);
     }
+}
+
+/// `look` at the system at ROOT, with the note at PATH.
+fn look_at(root: &str, end: End, targets: &[String], path: &str) {
     // The log can be elsewhere (`LogFile` in pacman.conf), or on a disk that was full: a pacman that was killed seems to have changed
     // nothing then.
-    let left = if end == End::Unbegun && changed("") { settle("") } else { vec![] };
+    let left = if end == End::Unbegun && changed(root) { settle(root) } else { vec![] };
     let (end, targets) = if left.is_empty() { (end, targets) } else { (End::Cut, &left[..]) };
-    update_end::look("", end, targets, Some(update_end::PROBLEM));
-    close("", end);
+    snapshot::over(root, end != End::Unbegun);
+    update_end::look(root, end, targets, Some(path));
+    close(root, end);
+}
+
+/// Asks pacman what the repositories say of the packages NAMES, in English whatever the person's language is: `offers` reads it.
+fn about(names: &[&str]) -> Command {
+    let mut pacman = Command::new("pacman");
+    pacman.arg("-Si").args(names).env("LC_ALL", "C");
+    pacman
 }
 
 /// Of each package that `pacman -Si` SAID something about, in English: what it replaces, and what it cannot be installed beside.
@@ -418,6 +430,29 @@ fn offers(said: &str) -> Vec<Offer> {
         }
     }
     all
+}
+
+/// The files of the packages NAMES in the versions that the lists have (`update_end::Around::files`). They are in the packages themselves,
+/// which come into pacman's cache for that, as they do for the update right after. Without what they need: that is the update's to find.
+fn brought(names: &[&str]) -> Option<Listed> {
+    println!("Fetching the packages first, to see which files they have...");
+    if sh::status(&[&["pacman", "-Swdd", "--noconfirm", "--"], names].concat()) != 0 {
+        return None;
+    }
+    let ask = |argv: &[&str]| {
+        let (code, said) = sh::capture(argv, sh::Io::Inherit);
+        (code == 0).then(|| String::from_utf8_lossy(&said).into_owned())
+    };
+    let places = ask(&[&["pacman", "-Spdd", "--noconfirm", "--"], names].concat())?;
+    // (one that is not in the cache has the address of its server)
+    let places: Option<Vec<&str>> = places.lines().map(|l| l.strip_prefix("file://")).collect();
+    let said = ask(&[&["pacman", "-Qlp", "--"], &places?[..]].concat())?;
+    Some(files_of(&said))
+}
+
+/// What `pacman -Ql` SAID: the files and folders, each with its package and without the first slash.
+fn files_of(said: &str) -> Listed {
+    said.lines().filter_map(|l| l.split_once(" /")).map(|(name, f)| (name.to_string(), f.to_string())).collect()
 }
 
 /// What is left of a transaction that was cut short, which was to change the packages BEFORE, each with whether it was installed then:
@@ -536,6 +571,7 @@ fn at_start(root: &str, path: &str, busy: bool) {
         // What is spare was said after the update that did not finish it.
         None => (End::Repaired, left),
     };
+    snapshot::ended(root, end != End::Unbegun);
     let there = |uki: &str| match &checked {
         Some(bad) => !bad.iter().any(|b| b == uki),
         None => placed::is_there(root, uki),
@@ -572,25 +608,26 @@ fn by_hand(repair: bool) -> i32 {
     if !repair {
         return i32::from(!look(if left.is_empty() { End::Unbegun } else { End::Cut }, &left));
     }
-    let known = || {
-        let (_, names) = sh::capture(&["pacman", "-Slq"], sh::Io::Inherit);
+    let names = |argv: &[&str]| {
+        let (_, names) = sh::capture(&[&["pacman"], argv].concat(), sh::Io::Inherit);
         String::from_utf8_lossy(&names).lines().map(String::from).collect()
     };
     // Ctrl+C ends pacman after the package it is at, unless this program ends before it: then pacman loses its terminal and is
     // killed in the middle of the package.
     sh::catch_signals();
     let around = update_end::Around {
-        known: &known,
+        known: &|| names(&["-Slq"]),
+        brings: &|of| names(&[&["-Su", "--print-format", "%n", "--noconfirm", "--"], of].concat()),
         offers: &|names| {
-            // its words in English, whatever the person's language is
-            let said = Command::new("pacman").arg("-Si").args(names).env("LC_ALL", "C").output().map(|o| o.stdout).unwrap_or_default();
+            let said = about(names).output().map(|o| o.stdout).unwrap_or_default();
             offers(&String::from_utf8_lossy(&said))
         },
+        files: &brought,
         run: &|argv, snapshot| sh::status_with(argv, if snapshot { &[] } else { &[("SNAP_PAC_SKIP", "y")] }),
         stopped: &sh::interrupted,
         again: &|| {
-            let answer = sh::ask("That did not work with the lists of packages as they are. Fetch new ones and try once more? [y/N] ");
-            matches!(answer.as_str(), "y" | "Y" | "yes")
+            eprint!("That did not work with the lists of packages as they are. Fetch new ones and try once more? [y/N] ");
+            matches!(sh::answer().as_deref(), Some("y" | "Y" | "yes"))
         },
         look: &look,
         say: &|line| println!("{line}"),
@@ -896,6 +933,11 @@ mod tests {
             "nothing is called None"
         );
         assert!(offers("").is_empty());
+        let asked = about(&["mesa", "zlib"]);
+        assert_eq!(asked.get_args().collect::<Vec<_>>(), ["-Si", "mesa", "zlib"]);
+        assert!(asked.get_envs().any(|e| e == ("LC_ALL".as_ref(), Some("C".as_ref()))), "a person can have pacman in German");
+        let listed = files_of("mesa /usr/\nmesa /usr/lib/a b, c /d\nzlib /opt/z\n");
+        assert_eq!(listed, [("mesa", "usr/"), ("mesa", "usr/lib/a b, c /d"), ("zlib", "opt/z")].map(|(n, f)| (n.into(), f.into())));
     }
 
     #[test]
@@ -1297,6 +1339,44 @@ mod tests {
         }
     }
 
+    /// An update without a snapshot, as labyrinth-snapshot writes it down before the first change: whether it is one is known here.
+    #[test]
+    fn an_update_without_a_snapshot_is_one_only_when_it_has_begun() {
+        let d = with_unified_images();
+        written_down(&d);
+        for dir in ["run", "var/lib/labyrinth", "var/log"] {
+            fs::create_dir_all(d.p(dir)).unwrap();
+        }
+        let (root, note) = (d.p(""), d.p("problem.json"));
+        let begins = |log: &str| {
+            fs::write(d.p("var/log/pacman.log"), "").unwrap();
+            open(&root, &["bash".into()]);
+            fs::write(d.p("var/log/pacman.log"), log).unwrap();
+            fs::write(
+                boot::at(&root, snapshot::RECORD),
+                "{\"date\":\"2026-12-30 01:02:03\",\"before\":{\"date\":\"2026-12-01 01:02:03\"}}\n",
+            )
+            .unwrap();
+        };
+        let has = || snapshot::without(&root).unwrap()[..10].to_string();
+        let state = "{\"pacman\":[7,\"100\"],\"failed\":\"no room\"}\n";
+        for (end, date, told) in [(End::Unbegun, "2026-12-01", false), (End::Whole, "2026-12-30", true)] {
+            begins("");
+            fs::write(d.p("run/labyrinth-snapshot.json"), state).unwrap();
+            look_at(&root, end, &["bash".into()], &note);
+            assert_eq!((has().as_str(), sh::exists(&note)), (date, told));
+        }
+        fs::remove_file(d.p("run/labyrinth-snapshot.json")).unwrap();
+        // after a power cut the start knows
+        for (log, date) in [("", "2026-12-01"), ("[2026-12-30T10:00:00-0700] [ALPM] transaction started\n", "2026-12-30")] {
+            begins(log);
+            at_start(&root, &note, false);
+            assert_eq!(has(), date, "{log}");
+            at_start(&root, &note, false);
+            assert_eq!(has(), date, "{log}");
+        }
+    }
+
     #[test]
     fn a_look_that_takes_long_leaves_the_next_pacman_what_it_wrote() {
         let d = TempDir::new();
@@ -1324,11 +1404,13 @@ mod tests {
         let before = unit.lines().find_map(|l| l.strip_prefix("Before=")).unwrap();
         assert_eq!(before, "labyrinth-hardware-setup.service labyrinth-first-install.service");
         // and after /boot, also where /etc/fstab says `nofail`: before it is mounted it counts as not mounted
-        assert!(unit.lines().any(|l| l == "WantsMountsFor=/boot"));
+        for line in ["WantsMountsFor=/boot", "After=efi.mount boot-efi.mount"] {
+            assert!(unit.lines().any(|l| l == line), "{line}");
+        }
         // and labyrinth-tools has the disk write both at once: a power cut in the same update would leave them empty
         let install = repo("packages/pkgbuilds/labyrinth-tools/labyrinth-tools.install");
         let flushed = install.split_once("post_install() {\n").unwrap().1.trim_start();
-        assert!(flushed.starts_with("sync -d usr/bin/labyrinth-{package-hold,kernel-modules} "), "{flushed}");
+        assert!(flushed.starts_with("sync -d usr/bin/labyrinth-{package-hold,kernel-modules,snapshot} "), "{flushed}");
     }
 
     #[test]

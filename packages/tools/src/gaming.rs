@@ -17,6 +17,7 @@
 //! laptops with two chips pass when their graphics work, and a computer with no graphics chip fails.
 
 use crate::gpu;
+use crate::hardware;
 use crate::sh::{self, Io};
 
 // the vendor's 32-bit Vulkan driver is added for this computer's chips (gpu::vulkan32): NVIDIA's only where NVIDIA is
@@ -33,7 +34,7 @@ fn pkg(p: &str) -> bool {
 /// What Steam's games need here: the fixed set and this computer's 32-bit Vulkan drivers.
 fn required() -> Vec<String> {
     let chips = gpu::chips(&gpu::controllers("/sys"));
-    REQUIRED.iter().map(|s| s.to_string()).chain(gpu::vulkan32(chips)).collect()
+    REQUIRED.iter().map(|s| s.to_string()).chain(gpu::vulkan32(chips, &hardware::provider)).collect()
 }
 
 /// A graphics vendor as the check names it: its PCI id, the kernel drivers that run its chips (NVIDIA's is asked through

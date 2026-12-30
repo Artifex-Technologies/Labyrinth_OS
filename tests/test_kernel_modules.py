@@ -34,10 +34,10 @@ HOOKS = {SAVE: ("PreTransaction", "save"), RESTORE: ("PostTransaction", "restore
          SIGN: ("PostTransaction", "sign")}
 STOCK = Path("/usr/share/libalpm/hooks")
 # the order counts on these (another package's, or Labyrinth's own): before the transaction and after it
-BEFORE = ["05-snap-pac-pre.hook", SAVE, "70-dkms-upgrade.hook", "71-dkms-remove.hook"]
+BEFORE = ["05-labyrinth-snapshot.hook", SAVE, "70-dkms-upgrade.hook", "71-dkms-remove.hook"]
 AFTER = ["10-linux-modules-post.hook", RESTORE, "35-systemd-enqueue-marked.hook", "36-systemd-modules-load.hook",
          "60-depmod.hook", INDEX, "70-dkms-install.hook", "80-labyrinth-uki-preset.hook", "90-mkinitcpio-install.hook",
-         "95-labyrinth-boot-removed.hook", "96-labyrinth-boot-programs.hook", "zz-sbctl.hook", "zz-snap-pac-post.hook", SIGN, LAST]
+         "95-labyrinth-boot-removed.hook", "96-labyrinth-boot-programs.hook", "zz-sbctl.hook", "zz-snapshot-labyrinth.hook", SIGN, LAST]
 
 
 def lines(text):

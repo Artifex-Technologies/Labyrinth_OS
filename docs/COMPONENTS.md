@@ -8,7 +8,7 @@ the machine only when that cannot be reached.
 
 | Component | What it is | Notes |
 | --- | --- | --- |
-| `steam` | Steam, Valve's Proton, Proton-CachyOS, umu, GameMode, MangoHud, and the 32-bit Vulkan driver for this computer's graphics chips (`labyrinth-hardware-setup` after the install; no system Wine: Proton has its own) | `proton-cachyos` is not in Arch's repos (CachyOS's) and not on the ISO: the installer offers Steam (ticked when the medium carries it) and Proton-CachyOS is downloaded at the first login. ProtonUp-Qt and Protontricks are Agora apps (Play > Games): Protontricks brings winetricks and Wine (about 600 MB), which most players never need. See [PROTON_GAMES.md](PROTON_GAMES.md) |
+| `steam` | Steam, Valve's Proton, Proton-CachyOS, umu, GameMode, MangoHud, and the 32-bit Vulkan driver for this computer's graphics chips (named with Steam in the same pacman, and `labyrinth-hardware-setup` after it; no system Wine: Proton has its own) | `proton-cachyos` is not in Arch's repos (CachyOS's) and not on the ISO: the installer offers Steam (ticked when the medium carries it) and Proton-CachyOS is downloaded at the first login. ProtonUp-Qt and Protontricks are Agora apps (Play > Games): Protontricks brings winetricks and Wine (about 600 MB), which most players never need. See [PROTON_GAMES.md](PROTON_GAMES.md) |
 | `kairos` | Kairos, Labyrinth's own frame generation (preview): a Vulkan layer for 64- and 32-bit games and its launcher | Settings > Games chooses games and 2x/3x/4x |
 | `frame-generation` | lsfg-vk (Lossless Scaling's frame generation), from its source in the AUR, and gamescope | Needs Lossless Scaling from Steam; CC BY-NC-ND, so not part of Labyrinth itself |
 | `spotify` | `spotify-launcher`, which downloads Spotify's own client | Spotify's [Linux page](https://www.spotify.com/us/download/linux/) offers only Snap and a Debian repo and says Linux is "not a platform that we actively support". `spotify-launcher` is Arch's way to run that same official client without Snap |
@@ -38,11 +38,11 @@ the machine only when that cannot be reached.
 | Top bar: `agent-usage`, `timer`, `health-mode`, `controllers`; also `browser-warm` | Yggdrasil add-ons: AI agents' usage and limits, countdown timers, rest reminders, a game controller's battery and lights; a default browser kept started in the background | Built from Yggdrasil's repository |
 | Games: `game-2048`, `sudoku` | Yggdrasil's 2048 and Sudoku | Built from Yggdrasil's repository |
 | Hardware: `coolercontrol`, `openrgb`, `thunderbolt` | CoolerControl (fan and pump curves, with liquidctl); OpenRGB (RGB lighting across makers); bolt (approving Thunderbolt and USB4 devices) | Agora or `labyrinth-apps`; the installer does not offer them |
-| Devices: `logitech`, `gaming-mice`, `razer`, `ckb-next`, `xbox-controllers`, `hp-printers` | Solaar; Piper + libratbag; OpenRazer and Input Remapper; ckb-next (Corsair); xpadneo; HPLIP | Not on the ISO: the installer offers them (ticked when such a USB device is plugged in) and installs them at the first login. Razer and xpadneo bring dkms and both kernels' headers, which only drivers built on the machine need |
-| Devices: `firmware-updates` | fwupd, from Arch's `extra` repository (CachyOS's rebuild of it where that comes first): firmware for the BIOS, Thunderbolt, docks, fingerprint readers, disks and more from the Linux Vendor Firmware Service (LVFS, no account) | Not on the ISO. Ticked on a laptop, with a Thunderbolt or USB4 controller (`/sys/bus/thunderbolt/devices/domain0`), or with a fingerprint reader fwupd 2.1.10 updates (by exact USB id). Set after the install to share no firmware with other computers on the network (`P2pPolicy=nothing`; passim, which fwupd brings, would offer it). Where the install set Secure Boot up (sbctl (`/usr/bin/sbctl`) and its keys, `/var/lib/sbctl/keys`, which the installer makes), `labyrinth-fwupd-secure-boot` signs fwupd's EFI program with them (`sbctl sign -s -o /usr/lib/fwupd/efi/fwupdx64.efi.signed ...`) and sets `DisableShimForSecureBoot` under `[uefi_capsule]` in fwupd's config, as there is no shim; a pacman hook runs it once fwupd-efi's program is installed (so a plain `pacman -S fwupd` is covered too), and a second hook takes the program out of sbctl's list when fwupd-efi is removed. Settings > General > Software Update > Firmware lists and installs the updates (Yggdrasil's docs/APPS_SETTINGS.md) |
+| Devices: `logitech`, `gaming-mice`, `razer`, `ckb-next`, `xbox-controllers`, `xbox-wireless-adapter`, `hp-printers` | Solaar; Piper + libratbag; OpenRazer and Input Remapper; ckb-next (Corsair); xpadneo; xone; HPLIP | Not on the ISO: the installer offers them (ticked when such a USB device is plugged in) and installs them at the first login. Razer, xpadneo and xone bring dkms and both kernels' headers, which only drivers built on the machine need |
+| Devices: `firmware-updates` | fwupd, from Arch's `extra` repository (CachyOS's rebuild of it where that comes first): firmware for the BIOS, Thunderbolt, docks, fingerprint readers, disks and more from the Linux Vendor Firmware Service (LVFS, no account) | Not on the ISO. Ticked on a laptop, with a Thunderbolt or USB4 controller (`/sys/bus/thunderbolt/devices/domain0`), or with a fingerprint reader fwupd 2.1.10 updates (by exact USB id). Set after the install to share no firmware with other computers on the network (`P2pPolicy=nothing`; passim, which fwupd brings, would offer it). Where the install set Secure Boot up (sbctl (`/usr/bin/sbctl`) and its keys, `/var/lib/sbctl/keys`, which the installer makes), `labyrinth-fwupd-secure-boot` signs fwupd's EFI program with them (`sbctl sign -s -o /usr/lib/fwupd/efi/fwupdx64.efi.signed ...`) and sets `DisableShimForSecureBoot` under `[uefi_capsule]` in fwupd's config, as there is no shim; a pacman hook runs it once fwupd-efi's program is installed (so a plain `pacman -S fwupd` is covered too), a second hook makes the signed copy anew before each run of sbctl's own hook, and a third takes the program out of sbctl's list when fwupd-efi is removed. Settings > General > Software Update > Firmware lists and installs the updates (Yggdrasil's docs/APPS_SETTINGS.md) |
 | Accessibility: `accessibility` | Orca (screen reader), Speech Dispatcher with eSpeak NG, brltty (braille displays) | On the ISO (the `everything` and `full` presets) but not in the base system: the installer offers it under "Accessibility", ticked by itself when the stick was started with its boot entry with speech (`accessibility=on` on the kernel command line, `chosen_if_cmdline`); unticked, the install removes it (eSpeak NG stays when Sarina is ticked). Super+Alt+S starts Orca; after the boot entry with speech the live desktop starts it by itself |
 | Languages: `east-asian-fonts` | noto-fonts-cjk: a font for Japanese, Chinese and Korean | Not on the ISO, for its size (190 MB to download). The installer ticks it with one of these languages or keyboards (`chosen_if_language`) and it is installed at the first login; Settings > Appearance > Fonts and Agora offer it on every computer |
-| This laptop: `fingerprint`, `thermald`, `on-screen-keyboard` | fprintd + libfprint; thermald; wvkbd (AUR) | Not on the ISO. `thermald` and `on-screen-keyboard` are ticked by the hardware: an Intel laptop whose firmware does not run the cooling itself (not a ThinkPad with DYTC: thermald stops there), a tablet-mode switch. `fingerprint` is in Agora only: the installer leaves it out while it sets no Secure Boot up, which adding a finger needs. Installing fprintd changes nothing in PAM; fingerprint for sudo is a switch in Settings > Users, off until I turn it on. See [HARDWARE.md](HARDWARE.md) |
+| This laptop: `fingerprint`, `thermald`, `on-screen-keyboard` | fprintd + libfprint; thermald; wvkbd (AUR) | Not on the ISO. Ticked by the hardware: a fingerprint reader libfprint supports (by exact USB id; offered only where the system disk is encrypted and Secure Boot set up, without which it takes no finger), an Intel laptop whose firmware does not run the cooling itself (not a ThinkPad with DYTC: thermald stops there), a tablet-mode switch. Installing fprintd changes nothing in PAM; fingerprint for sudo is a switch in Settings > Users, off until I turn it on. See [HARDWARE.md](HARDWARE.md) |
 
 **Not a component: the reading fonts.** Atkinson Hyperlegible, Atkinson Hyperlegible Next and Mono, Lexend, OpenDyslexic and
 OpenDyslexic Mono are in the base system on every install (about 1.5 MB together), so the installer's Font page and Settings >
@@ -109,6 +109,12 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
   nothing is installed over it, and removing the component removes the one that is there. Proton Pass uses it: CachyOS
   packages `proton-pass`, which conflicts with the AUR's `proton-pass-bin`. So does Steam: `proton-cachyos` is only a name now
   that `proton-cachyos-native` and `proton-cachyos-slr` provide, and pacman lists an installed package by its own name.
+- **The right graphics driver at once** (`vulkan_driver_for` in components.json: the package that needs one). Steam asks pacman
+  for any 32-bit Vulkan driver, and pacman takes the first in its lists, `lib32-mesa-git`, a development version. So
+  `labyrinth-apps` names the drivers for this computer's chips with it: `lib32-nvidia-utils`, `lib32-vulkan-radeon`,
+  `lib32-vulkan-intel`; nouveau's where NVIDIA's own driver is not installed; `vulkan-swrast`, where the processor draws, without
+  such a chip, as in a virtual machine. Where another package stands in for the 64-bit driver (`mesa-git`,
+  `nvidia-580xx-utils`), it is that one's own 32-bit part.
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
@@ -123,9 +129,9 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
 The installer's **Optional software** page (`/usr/share/labyrinth/installer-extras.json`) offers Sarina and Heimdall under "AI
 and security", Steam under "Games", the device components under "Devices", each ticked when such a USB device is plugged in,
 and a laptop's under "This laptop", ticked by what the computer is (`chosen_if_machine`: processor maker, battery, tablet-mode
-switch, a path that must not or must exist). `chosen_if_machine` may be a list of rules of which any one will do: Firmware
-updates (fwupd) is ticked on a laptop or with a Thunderbolt controller, and by the fingerprint readers whose firmware fwupd
-updates, by the exact reader (`chosen_if_usb` with vendor:product). The screen reader, under "Accessibility", is ticked
+switch, a path that must not or must exist) or by the exact reader (`chosen_if_usb` with vendor:product). `chosen_if_machine`
+may be a list of rules of which any one will do: Firmware updates (fwupd) is ticked on a laptop or with a Thunderbolt
+controller, and by the fingerprint readers whose firmware fwupd updates. The screen reader, under "Accessibility", is ticked
 when the stick was started with its boot entry with speech (`chosen_if_cmdline`: `accessibility=on` on the live system's
 kernel command line). The font for Japanese, Chinese and Korean, under "Languages", is ticked while the language or the
 keyboard chosen in the installer is one of theirs (`chosen_if_language`). Where a maker also makes other things, its id counts only for its kind of device (`usb_kind`, read from
@@ -152,9 +158,11 @@ there and whose set-up may be missing (the update was cut, or the set-up failed)
 setup` has finished meanwhile, for instance through Agora, goes off the list. Nobody is asked without end, though: at the
 third sign-in that ends without a password or with a failure, also one that comes after the sign-out (a sign-out with a
 password box still open is one too, and a restart while a part is being built; a sign-out or a restart while the others are
-being installed is not), the last notifications name what is missing: Agora for
+being installed is not, nor is a password given when the shutdown has begun), the last notifications name what is missing: Agora for
 what is not installed, and `run0 labyrinth-apps setup ID` for each set-up. Then the list goes as well. When nobody can have
-seen them, because the desktop ended first or did not show them, they come at the next sign-in instead. The set-up is never
+seen them, because the desktop ended first or did not show them, they come at the next sign-in instead. A session in which
+nothing can ask for a password (no polkit agent runs, also not a little later) is none of the three: a notification names the
+command for a terminal, and the next sign-in asks again. When the number of sign-ins cannot be written down, nobody is asked, and the last notifications say that too. The set-up is never
 finished without the password: the list is the user's own file, which any of their programs can write.
 
 ## Device software later, by itself
@@ -232,6 +240,7 @@ size once it is built.
 | `browser-warm` | 463 KiB | 1 |
 | `controllers` | 524 KiB | 1 |
 | `xbox-controllers` | 1.3 GiB | 18 |
+| `xbox-wireless-adapter` | 1.3 GiB | 19 |
 | `game-2048` | 20 MiB | 1 |
 | `sudoku` | 19 MiB | 1 |
 

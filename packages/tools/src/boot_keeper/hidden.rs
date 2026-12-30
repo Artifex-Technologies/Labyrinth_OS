@@ -85,7 +85,7 @@ impl Keeper<'_> {
         // (one without content is of a run that was cut short, and the next `sync` takes it away)
         let own: Vec<_> = self.own(&id, false).into_iter().filter(|(_, text)| !text.is_empty()).collect();
         if !own.is_empty() {
-            self.renamed(&fat::sound(self.disk, &self.root, boot::BOOT)?, &own, "", HIDDEN)?;
+            self.renamed(&self.sound()?, &own, "", HIDDEN)?;
         }
         Ok(own.len())
     }
@@ -119,7 +119,7 @@ impl Keeper<'_> {
             return;
         }
         let old: Vec<String> = old.iter().map(|(name, _)| self.p(&format!("{ENTRIES}/{name}{HIDDEN}"))).collect();
-        let done = fat::sound(self.disk, &self.root, boot::BOOT).and_then(|sound| {
+        let done = self.sound().and_then(|sound| {
             self.renamed(&sound, &back, HIDDEN, "")?;
             sound.retire(&old).map_err(|e| format!("{ENTRIES}: {e}"))
         });

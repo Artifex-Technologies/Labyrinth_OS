@@ -18,6 +18,17 @@ tell the other side.
 - **Where:** `docs/PACKAGE_REPO.md`; `packages/publish-repo` (`labyrinth-publish-repo`); `packages/pkgbuilds/labyrinth-keyring`;
   `profile/pacman.conf`.
 
+## The security bulletins (`security.json`)
+
+- **What:** holes in our own packages that are fixed, as one list beside the package lists in the release `packages`:
+  `security.json`, and `security.json.sig`, a detached signature by the Labyrinth key that is made anew at each publish. The
+  list has the format of Arch's security tracker (`name`, `packages`, `status`, `severity`, `type`, `affected`, `fixed`,
+  `issues`), with `published` (a day) added. `name` is the bulletin's (`LSB-2027-001`), `type` its sentence, `status` always
+  `Fixed`, and `fixed` the first version with the fix as `pacman -Q` shows it. `[]` when there is no bulletin. A reader checks the signature first, and does
+  not take a list whose signature is older than the one it has.
+- **Who uses it:** Heimdall's package audit; Agora, for updates that close a hole.
+- **Where:** `security/` (the pages, and how to write one), `packages/publish-repo/src/bulletins.rs`.
+
 ## The reading fonts (`ttf-atkinson-hyperlegible-next`, `-mono`, `ttf-lexend`, `otf-opendyslexic`, `-mono`)
 
 - **What:** five font packages built in this repository and published in `[labyrinth]`, by these names, with their files where
@@ -61,18 +72,19 @@ tell the other side.
   against its record), which needs Yggdrasil `803a087` or later. It says `boot_loader = systemd-boot`:
   the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
   installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
-  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = no`, so the install sets no
-  Secure Boot up; `yes` does ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
+  `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = yes`, so the install sets
+  Secure Boot up where the computer allows it ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
   `labyrinth-tools.conf` (`packages/tools/integrations`): a second file of kind `packages` with the one key `joined` (below),
   named to sort after `labyrinth-packages.conf`, from which Yggdrasil reads the other keys of that kind.
 
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
 - **What:** `profile/packages.base` as it is in the repository (one package name a line, `#` comment lines), installed by
-  `labyrinth-system-files` as `/usr/share/labyrinth/packages.base`; `labyrinth-installer.conf` names it in `base_packages`.
+  `labyrinth-system-files` as `/usr/share/labyrinth/packages.base`; `labyrinth-installer.conf` names it in `base_packages`,
+  `labyrinth-packages.conf` in `base`.
   An optional part or component that is not chosen or is removed never takes one of these packages away.
 - **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts); Labyrinth's own
-  `labyrinth-apps remove`.
+  `labyrinth-apps remove`; Yggdrasil's Agora, whose list of installed apps for another computer leaves these packages out.
 - **Where:** `profile/packages.base`; the recipe `packages/pkgbuilds/labyrinth-system-files`.
 
 ## What joined the base system (`labyrinth-apps joined`)
@@ -98,15 +110,47 @@ tell the other side.
 ## Undo the last update (`labyrinth-rollback last-update`)
 
 - **What:** `labyrinth-recovery.conf` names it as `undo_update`. It goes back to the newest snapshot of snapper's kind `pre` whose
-  description is an update of the whole system: snap-pac writes pacman's command line there, cut to 72 characters, and it counts
+  description is an update of the whole system: `labyrinth-snapshot` writes pacman's command line there, cut to 72 characters, and it counts
   when that is `pacman -S` with `-u` in any spelling. yay writes its options in any order, one `--ignore NAME` for each package
   that is held back, so the cut can hide the `-u`: a cut `pacman -S` that has only options so far counts too, and is said to be
   uncertain. Only when there is none it takes the newest `pre` of any kind. It says which of the three it is, then the snapshot's
-  date and description, and asks.
-- **What it relies on:** whoever updates the system and then installs something that belongs to the same update keeps snap-pac
-  from taking snapshots for the second part (`SNAP_PAC_SKIP`), as Yggdrasil's Agora does (its `docs/CONTRACTS.md`).
+  date and description, and asks. When the last update has no snapshot, it says that first, with that update's date and the
+  date of the snapshot it found: an earlier one undoes more than was asked for, and with one from after that update the update
+  stays. With `--yes` it ends there with an error that names the command for that snapshot.
+- **What it relies on:** whoever updates the system and then installs something that belongs to the same update keeps
+  `labyrinth-snapshot` from taking snapshots for the second part (`SNAP_PAC_SKIP`), as Yggdrasil's Agora does (its
+  `docs/CONTRACTS.md`).
 - **Who uses it:** Yggdrasil's Safe Mode.
-- **Where:** `packages/tools/src/rollback.rs` (`last_pre`).
+- **Where:** `packages/tools/src/rollback.rs` (`last_pre`, `missing`).
+
+## A snapshot around each change (`labyrinth-snapshot`)
+
+- **What:** two pacman hooks of labyrinth-tools. `05-labyrinth-snapshot.hook` has snapper take one of the kind `pre` before
+  any package changes, described with pacman's command line, and `zz-snapshot-labyrinth.hook` one of the kind `post` that
+  belongs to it, described with the names of the packages, once the start-up images are built and signed. Each description is
+  one line of 72 characters at most, and the clean-up is snapper's by `number`. Only snapper's configuration `root` is taken;
+  a system without one gets none. `SNAP_PAC_SKIP` with `y`, `yes`, `true` or `1` in pacman's environment: none for this change.
+- **When none can be taken** the change goes on, for it can be what repairs snapper. The terminal says so, the note for the
+  desktop does (below, "How it ended": `may_restart`, with `run0 labyrinth-snapshot now` as its `command`), and for an update of
+  the whole system `/var/lib/labyrinth/update-without-snapshot.json` has its time, by which `labyrinth-rollback last-update`
+  knows. The end of the next update that has its snapshot takes that file away. The note goes with the next change that has
+  one, with `now`, which takes one of the system as it is, and with a restart. A pacman that ends before its first change
+  (Ctrl+C, another hook, a power cut) leaves neither, and what was to be said before it still is: `labyrinth-package-hold`
+  settles that when the pacman is over, or at the next start. What a pacman in a chroot does is never told on the running
+  system's desktop. A snapshot whose number snapper has said is there, also when snapper ends with an error, as it does after a plugin of somebody's fails.
+- **snap-pac**, which took these snapshots before, stays installed on a system that has it, switched off: a conflict would
+  stop every update that runs without questions. The package's scriptlet links its two hooks to `/dev/null` in
+  `/etc/pacman.d/hooks` (the last `HookDir` of pacman.conf, where that names others), once, and writes down in
+  `/var/lib/labyrinth/snap-pac-switched-off` which links it made. They go when labyrinth-tools is removed. snap-pac can be
+  removed (`run0 pacman -Rns snap-pac`), and what is left of the links does nothing. `/etc/snap-pac.ini` is not read: the
+  update that switches it off says so when somebody has settings there. Whoever wants snap-pac instead takes the two links
+  away, or installs it on a system that came without it; where its first hook runs, also from a file of one's own in
+  `/etc/pacman.d/hooks`, `labyrinth-snapshot` takes none.
+- **To have none at all:** links to `/dev/null` with the names of the two hooks above in `/etc/pacman.d/hooks`. Links that somebody
+  made for snap-pac's two do not count for these; the update that brings them says so.
+- **Before going back by hand** to a labyrinth-tools from before this program: `run0 labyrinth-snapshot leave`. That version knows
+  nothing of the links, and there would be no snapshots.
+- **Where:** `packages/tools/src/snapshot.rs`.
 
 ## Optional parts and component ids the desktop names
 
@@ -116,7 +160,10 @@ tell the other side.
   uses a list of `chosen_if_machine` rules and `present` (a laptop, or a Thunderbolt controller; Yggdrasil `be69006` or
   later). The `accessibility` entry (the screen reader) uses `chosen_if_cmdline` with `accessibility=on`, the word the live
   medium's boot entry with speech puts on the kernel command line (Yggdrasil `19a37bc` or later). The `east-asian-fonts` entry uses `chosen_if_language`, language codes
-  that tick it with the language or the keyboard chosen (YGG-678; an older Yggdrasil lists it and ticks nothing). And the component and Agora
+  that tick it with the language or the keyboard chosen (YGG-678; an older Yggdrasil lists it and ticks nothing). The `fingerprint` entry
+  `needs` `secure-boot` and `encryption` (YGG-724): an older Yggdrasil does not know the key and would offer the reader on every
+  computer that has one, so `labyrinth-system-files` conflicts with
+  `yggdrasil-agora` before 1.1.0-170 and `yggdrasil-installer` before 1.1.0-243. And the component and Agora
   entry ids that Yggdrasil's
   Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
   when this computer's offers list it), `kairos` and `frame-generation` (Games), `east-asian-fonts` (Appearance > Fonts installs it with the component
@@ -204,9 +251,13 @@ tell the other side.
 
 - **What:** on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists; Yggdrasil's "systemd-boot installs"),
   `labyrinth-boot-keeper sync` gives each kernel of the two newest snapshots from before an update (snapper's kind `pre`; the
-  fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with three
-  lines: `title`, `sort-key <id>-snapshot-N` (`<id>` is os-release's `ID`) and `uki /snapshots/N-<pkgbase>.efi`. A kernel whose
-  start-up image lacks what a start needs (as the update's note has it, below) gets no entry. An entry's unified
+  fresh-install snapshot fills in while there are fewer) an entry `/boot/loader/entries/snapshot-N-<pkgbase>.conf` with four
+  lines: `title`, `sort-key <id>-snapshot-older` (`<id>` is os-release's `ID`), `version N` and `uki /snapshots/N-<pkgbase>.efi`.
+  For any kernel but `linux-cachyos` the version is `N~<the kernel's version>`: systemd-boot lists the entries of one
+  `sort-key` by their versions, the highest first, so the newest snapshot comes first, and of its kernels `linux-cachyos`.
+  (Earlier builds of 1.1.0 had the `sort-key` `<id>-snapshot-N`; the keeper writes such an entry over.) The system's own
+  images do the same with `~<the kernel's version>` in their `.osrel` section (`IMAGE_VERSION`), whose `PRETTY_NAME` ends
+  with such a kernel's name in brackets. A kernel whose start-up image lacks what a start needs (as the update's note has it, below) gets no entry. An entry's unified
   kernel image is `/boot/snapshots/N-<pkgbase>.efi`, built from the snapshot's own kernel, start-up image, os-release and
   command line, with `rootflags=subvol=@/.snapshots/N/snapshot`, `ro` in place of `rw`, `systemd.volatile=overlay`,
   `noresume` and `systemd.swap=no` (no swap on a disk, which would erase a hibernated system's image; zram stays), and without
@@ -227,7 +278,10 @@ tell the other side.
   `labyrinth-boot-menu-hide.service`). Their images stay, and `sync` leaves `/boot` alone until they are back; when the system
   is not taken up again, the next normal start brings them back (`check`). Those that an earlier install of the same system left
   on a `/boot` that was kept go with that install's other entries at the first `sync`; another system's stay, with their images.
-  On a system that starts through GRUB it does nothing.
+  On a system that starts through GRUB only `mounted` (below) and `look` do anything. At every start systemd asks `look`
+  before its file check of the
+  FAT partitions that fstab mounts at `/boot`, `/efi` and `/boot/efi`, and leaves the check out when it would not come to its end
+  ([RESCUE.md](RESCUE.md)).
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
   by their `sort-key` and the files their `uki` lines name. The rescue on the USB stick, of whatever version, runs the installed
   system's own `labyrinth-boot-keeper sync`.
@@ -238,7 +292,10 @@ tell the other side.
   `/usr/lib/systemd/system/labyrinth-boot-keeper.path` (`PathChanged=/.snapshots`, in `paths.target.wants`),
   `labyrinth-boot-guard.service` (`guard`, in `sysinit.target.wants`, only with `systemd.volatile=overlay`),
   `/usr/lib/systemd/system-generators/labyrinth-boot-generator` and
-  `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction); their sources in
+  `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction) and
+  `00-labyrinth-boot-mounted.hook` (`mounted`, before one with a kernel or with files for `/boot`: it ends with exit code 75,
+  and
+  pacman with nothing changed, while `/etc/fstab` names `/boot` and it is not mounted); their sources in
   `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its
   docs/CONTRACTS.md, "systemd-boot installs".
 
@@ -371,15 +428,17 @@ tell the other side.
   first sign-in's update downloads.
 - **How it ended:** `/run/labyrinth-update-problem.json` is there, before the hold goes and again some seconds after each
   start (`labyrinth-update-look.service`; a desktop that looks at it once may be too early), when this computer may not start
-  again, when pacman was cut short, or when the update could not make a start-up file that this computer does not start with
-  by itself. In the last case, and only then, it has the key `may_restart` with the value `true`: this computer starts all the
-  same. It says nothing about what is left to repair. Nothing is held back for such a note, and a desktop only tells about
+  again, when pacman was cut short, when the update could not make a start-up file that this computer does not start with
+  by itself, when the EFI partition beside `/boot` is not mounted, or when no snapshot could be taken from before the last
+  change. In the last three cases, and only then, it has the key
+  `may_restart` with the value `true`: this computer starts all the same. It says nothing about what is left to repair.
+  Nothing is held back for such a note, and a desktop only tells about
   it. In the others a desktop shows it, and asks before it restarts, shuts down,
   hibernates or signs out; what sleeps by itself (idle, a closed lid) only suspends, since a hibernated computer has to
   start again too. A reader that does not know the key, that finds another value in it or that cannot read the file takes
   every note for one of those. A JSON object, always with these four: `title` and `text` are the words for the person, to be
   shown as they are and not to be read by a program, `command` is what repairs it in a terminal (`run0
-  labyrinth-package-hold repair`), and `packages`, a list that can be empty, is for that command: the packages of
+  labyrinth-package-hold repair`, or `run0 labyrinth-snapshot now` when only the snapshot is missing), and `packages`, a list that can be empty, is for that command: the packages of
   transactions that were cut short. The hooks for them have not run, or they have not come at all, and another update runs
   the hooks for its own packages only, so each stays named until a later transaction has had it. An ordinary update is not
   the repair, and its snapshot would be one of the unfinished system: no program starts one by itself beside a note without
@@ -391,7 +450,9 @@ tell the other side.
   so), and with a rollback that ended well: the restart is right then, and none is written until it comes (an undo brings it
   back). A restart empties `/run` and repairs nothing. So what is still to be installed again is in
   `/var/lib/labyrinth/update.json` as well, which only labyrinth-tools' programs read, and each start looks once more. The
-  calm note (`may_restart`) comes some seconds after a start as well, in two cases: this computer still starts with the old
+  calm note (`may_restart`) comes some seconds after a start as well, in three cases: the EFI partition at `/efi` or
+  `/boot/efi` is not
+  mounted (at each start for as long as it is so, and after each transaction); this computer still starts with the old
   kernel's image, since the new one could not get to its place (below; at each start for as long as it is so), or an update
   was cut short before its first change, and a start-up file of one of its kernels is missing (once). What else is only spare
   is not said again at a start. A snapshot has that file inside, so after a rollback to one from between the cut update and
@@ -414,6 +475,10 @@ tell the other side.
     that is good, whatever mkinitcpio warned of: some computers start with such an image all the time. A computer whose
     images another program makes, or with an own `90-mkinitcpio-install.hook` in `/etc/pacman.d/hooks`, is judged by the
     kernel and its modules' list only;
+  - `labyrinth-snapshot` could take no snapshot from before the last change of the packages (by itself a calm note, until the
+    restart at the latest);
+  - `/etc/fstab` has the EFI partition at `/efi` or `/boot/efi`, mounted at a start, and it is not mounted (by itself a calm
+    note);
   - no kernel is installed at all, where mkinitcpio makes the start-up images. It names the last one that pacman's log tells
     of, else `linux-cachyos`;
   - pacman was killed while it unpacked a package, or what it writes down about one (`desc` and `files` in its database) was
@@ -453,21 +518,26 @@ tell the other side.
   standard error: while packages are being changed, in a system that a rollback has set aside, and in an older version
   started from the boot menu.
 - **The repair:** `labyrinth-package-hold repair` (root, in a terminal: pacman asks before it goes on, a second time when a
-  package had not come that no other needs) is the same update once more: `pacman -Su` with the lists of packages as they
+  package had not come that no other needs) mounts the boot partitions first that are not mounted, and runs no pacman when
+  only the EFI
+  partition beside `/boot` was missing. Then it is the same update once more: `pacman -Su` with the lists of packages as they
   are, which also installs again what the note is about. It needs the network only for what is not in pacman's cache. When
   that fails, or the person says no to pacman, it asks whether to fetch new lists and try once more. It takes no snapshot of
   its own (`SNAP_PAC_SKIP`): the newest one from before an update stays the one from before this update, for "Undo the last
   update" and the boot menu. A half unpacked package is taken out of pacman's database for that (until it is there again it
   is kept in `/var/lib/pacman/labyrinth-repair`), and so is one with a file that another package gave it and still lists,
-  whether the note names it or not; pacman installs them as new ones over their files (`--overwrite`). For those a settings
+  whether the note names it or not; pacman installs them as new ones over their files (`--overwrite`, with just the files that
+  are in the way of the packages the note names: the repair has these packages brought into pacman's cache first and reads
+  their lists). For those a settings
   file stays as it is, also one that nobody changed, with the new one beside it as `.pacnew`, and they count as installed by
   the person, as do the ones that had not come, unless another package brings them. So do those that were lost between two
   versions: nobody knows any more whether the person had asked for them, and as a dependency they would go with the package
   that needs them one day. (`update.json` has their names for that.) It goes by the packages' names: in place of a version
   from a file (`pacman -U`) comes the one of the repositories, which pacman says before it asks (of one that was left half
-  unpacked it shows only the version that comes). A file of the person's own that lies where a package has one is
-  overwritten too, for every package that this update brings and not only for those that the note names, also with the lists
-  as they are; the repair says so before pacman asks. (Settings files that a package lists as such are safe.) Files that only
+  unpacked it shows only the version that comes). A file of the person's own that lies where one of those
+  packages has one is overwritten too; the repair says so before pacman asks. (Settings files that a package lists as such are safe.)
+  Where any other package of this update has one, pacman stops and names it, as always. Where a package was left half unpacked
+  and no note says what else belonged to that update (one in a chroot, for example), all packages that come now count as cut short. Files that only
   the version cut short had stay. Hooks that run only for a first installation do not run for a package that had come before
   pacman was cut short, since the repair installs that one again: Heimdall's, for example. What no repository has is named,
   for the person to install; one of those that is not there at all is named once and leaves the note, because pacman does not
@@ -559,10 +629,13 @@ tell the other side.
     once and checks that every image's `.cmdline` is the merged line. `labyrinth-install-bootfinish hibernation` writes the
     second alone on a system in use, and leaves `resume=` or `noresume` in any other file as it is: beside another file's
     `resume=` it removes its own.
-    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`. Another program that adds words writes a drop-in
+    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`, which after a yes also takes `apparmor=0` and any
+    other `lsm=` list out of `/etc/kernel/cmdline` and the drop-ins. Another program that adds words writes a drop-in
     of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
-    installer copied memtest86+'s program from the medium.
+    installer copied memtest86+'s program from the medium, and otherwise by `labyrinth-boot-keeper programs` or `check` once the
+    package `memtest86+-efi` has brought it, no other entry names it, and the firmware would start it (not while Secure Boot is
+    on without keys that it takes). It goes when the package does. An entry that somebody has changed is left alone.
   - **The hidden menu.** `loader.conf`'s `timeout menu-hidden` hides it, and systemd-boot's one-shot timeout
     (`LoaderConfigTimeoutOneShot`, which the loader removes when it reads it, then counts its menu down from it) shows it for 2
     seconds at the start after one that did not reach the login screen: two firmware variable writes of Labyrinth's per start
@@ -612,8 +685,8 @@ tell the other side.
 - **Who uses it:** Yggdrasil's installer (its `loader.conf`, which the finishing step writes anew with the menu hidden and
   one default; the presets and hooks it checks before the first build) and Settings > Restore (which tells how to start an
   older version and how to keep it).
-- **Where:** `packages/tools/src/bootfinish.rs`, `packages/tools/src/boot.rs`, `packages/tools/src/rollback.rs` with
-  `packages/tools/src/rollback/boot_files.rs`, `packages/tools/src/rescue.rs`, `packages/tools/src/selfcheck/apparmor.rs`,
+- **Where:** `packages/tools/src/bootfinish.rs`, `packages/tools/src/boot.rs`, `packages/tools/src/boot_keeper/programs.rs`,
+  `packages/tools/src/rollback.rs` with `packages/tools/src/rollback/boot_files.rs`, `packages/tools/src/rescue.rs`, `packages/tools/src/selfcheck/apparmor.rs`,
   `packages/tools/units/system/labyrinth-boot-menu.service`, `profile/airootfs/usr/lib/initcpio/install/labyrinth-boot-menu`,
   `profile/airootfs/usr/lib/initcpio/labyrinth/labyrinth-boot-menu-initrd.service`,
   `profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf`,

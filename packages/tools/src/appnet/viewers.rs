@@ -24,8 +24,10 @@ use crate::py::{self, Map, Value, R};
 
 /// The apps that start on "ask": desktop ids (package and Flathub ids where they differ).
 pub const VIEWERS: &[&str] = &[
-    // on the ISO: Yggdrasil's media player; darktable (its map view downloads map tiles around where photos were taken)
+    // on the ISO: Yggdrasil's media player and Picture Viewer; darktable (its map view downloads map tiles around where photos were
+    // taken)
     "yggdrasil-player",
+    "yggdrasil-pictures",
     "org.darktable.darktable",
     "org.darktable.Darktable",
     // PDF viewers

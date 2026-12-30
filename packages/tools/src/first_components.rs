@@ -48,6 +48,9 @@ const UNIT: &str = "labyrinth-first-install.service";
 const AGORA_SUDO: &str = "/usr/lib/agora/sudo";
 /// The user's folder for the logs and the number of tries.
 const STATE: &str = "~/.local/state/labyrinth";
+/// What pkexec says when no program of the session can ask for a password and it may not ask in a terminal itself, which a unit does not
+/// have (its exit code is the one of a refused password).
+const NO_AGENT: &str = "No authentication agent found";
 /// How many sign-ins may end without the parts before the list is let go.
 const TRIES: u32 = 3;
 /// labyrinth-apps' output: what is built in the session, and before LAB-197 everything.
@@ -179,7 +182,7 @@ fn manifest() -> R<Manifest> {
 fn sorted(ids: &[String], m: &Manifest, installed: &[String], in_repos: &dyn Fn(&str) -> bool) -> R<(Vec<String>, Vec<String>)> {
     let (mut service, mut session) = (vec![], vec![]);
     for id in ids.iter().filter(|i| m.get(i).is_some()) {
-        let steps = apps::plan_install(std::slice::from_ref(id), m, installed, in_repos, false)?;
+        let steps = apps::plan_install(std::slice::from_ref(id), m, installed, in_repos, &Vec::new, false)?;
         let built = steps.iter().any(|(_, argv, pkgbuild)| pkgbuild.is_some() || argv[0] == "yay");
         if built { &mut session } else { &mut service }.push(id.clone());
     }
@@ -454,9 +457,13 @@ fn was_set_up(log: &str, name: &str, commands: &[String]) -> bool {
 /// Those of IDS that are not known to be done, for the list at PATH: the ones that are not installed, and the ones whose set-up
 /// may be missing.
 fn unfinished(path: &str, ids: &[String], m: &Manifest) -> R<(Vec<String>, Vec<String>)> {
+    unfinished_when(begun(path), ids, m)
+}
+
+fn unfinished_when(begun: bool, ids: &[String], m: &Manifest) -> R<(Vec<String>, Vec<String>)> {
     let installed = apps::pacman_installed()?.unwrap_or_default();
     let log = fs::read(py::join(&py::expanduser(STATE), LOG)).unwrap_or_default();
-    let (log, begun) = (String::from_utf8_lossy(&log), begun(path));
+    let log = String::from_utf8_lossy(&log);
     let (mut missing, mut open) = (vec![], vec![]);
     for id in ids {
         let one = std::slice::from_ref(id);
@@ -486,7 +493,7 @@ fn failed(path: &str, m: &Manifest, details: Option<&str>) -> R<i32> {
     }
     let log = details.map(|d| format!(" Details: {d}.")).unwrap_or_default();
     if tries(path) >= TRIES {
-        return let_go(path, &missing, &open, m, &log);
+        return let_go(path, &missing, &open, m, &log, "");
     }
     let why = if details.is_none() { "No password was given. " } else { "" };
     let next = if tries(path) + 1 < TRIES { "again at the next two sign-ins" } else { "once more, at the next sign-in" };
@@ -504,23 +511,57 @@ fn failed(path: &str, m: &Manifest, details: Option<&str>) -> R<i32> {
 
 /// The last word on the list at PATH: how to get what is MISSING, and what is OPEN in its set-up, each with its own command. The
 /// list goes when that has been on the screen: a session that ends before, or that shows no notifications, leaves the word to the
-/// next one.
-fn let_go(path: &str, missing: &[String], open: &[String], m: &Manifest, log: &str) -> R<i32> {
+/// next one. WHY is said with each when it is not that everything was tried.
+fn let_go(path: &str, missing: &[String], open: &[String], m: &Manifest, log: &str, why: &str) -> R<i32> {
     let mut shown = true;
     if !missing.is_empty() {
         let them = if missing.len() == 1 { "it" } else { "them" };
-        let how = format!("Not tried again. Agora can install {them} at any time.{log}");
+        let how = format!("Not tried again. Agora can install {them} at any time.{log}{why}");
         shown &= notify(&format!("Could not install {}", apps::names(missing, m)?), &how)?;
     }
     for id in open {
         let title = format!("The set-up of {} is not finished", apps::names(std::slice::from_ref(id), m)?);
-        shown &= notify(&title, &format!("In a terminal: {} labyrinth-apps setup {id} (not tried again at sign-in)", sh::AS_ROOT))?;
+        shown &= notify(&title, &format!("In a terminal: {} labyrinth-apps setup {id} (not tried again at sign-in){why}", sh::AS_ROOT))?;
     }
     restart_wanted()?;
     settle();
     if shown {
         clear(path);
     }
+    Ok(0)
+}
+
+/// Has the password asked and the service started: the exit code, or None when no program of the session can ask for one. It may
+/// only come up later than this one, so that is waited for a little.
+fn ask() -> R<Option<i32>> {
+    for again in [true, true, true, false] {
+        let r = py::run(&["pkexec", "--disable-internal-agent", ME, "start"])?;
+        eprint!("{}", r.stderr);
+        if r.code == 0 || !r.stderr.contains(NO_AGENT) {
+            return Ok(Some(r.code));
+        }
+        if again {
+            settle();
+        }
+    }
+    Ok(None)
+}
+
+/// Nobody could be asked: said with the way that needs no password box, for what is MISSING and what is OPEN in its set-up. This
+/// session is over with it; it is none of the tries.
+fn nobody_can_ask(missing: &[String], open: &[String], m: &Manifest) -> R<i32> {
+    if let Some(marker) = failed_marker() {
+        let _ = fs::write(marker, "");
+    }
+    let (title, how) = if missing.is_empty() {
+        let how = format!("{} labyrinth-apps setup {}", sh::AS_ROOT, open.join(" "));
+        (format!("The set-up of {} is not finished", apps::names(open, m)?), how)
+    } else {
+        // (its last step is the set-up)
+        let them = [missing, open].concat();
+        (format!("Could not install {}", apps::names(&them, m)?), format!("labyrinth-apps install {}", them.join(" ")))
+    };
+    notify(&title, &format!("In a terminal: {how} (no password box came up; asked again at the next sign-in)"))?;
     Ok(0)
 }
 
@@ -585,7 +626,7 @@ fn session() -> R<i32> {
             return Ok(0);
         }
         if tries(&list) >= TRIES {
-            return let_go(&list, &missing, &open, &m, "");
+            return let_go(&list, &missing, &open, &m, "", "");
         }
         if !online(120.0)? {
             notify(
@@ -597,7 +638,8 @@ fn session() -> R<i32> {
         // counted before: a session that ends with the box still open is one of them too. Asked uncounted, it would be without end
         let before = counted();
         if !count(before + 1) {
-            return let_go(&list, &missing, &open, &m, "");
+            let why = format!(" The number of tries cannot be written to {STATE}.");
+            return let_go(&list, &missing, &open, &m, "", &why);
         }
         let what = if missing.is_empty() { format!("finishing the set-up of {}", apps::names(&open, &m)?) } else { apps::names(&ids, &m)? };
         notify(
@@ -607,13 +649,22 @@ fn session() -> R<i32> {
                  while; the top bar shows how far it is."
             ),
         )?;
-        match py::call(&["pkexec", ME, "start"])? {
+        match ask()? {
             // what comes now is counted when it fails, not when the session or the computer ends meanwhile
-            0 => {
+            Some(0) => {
                 count(before);
             }
+            None => {
+                count(before);
+                return nobody_can_ask(&missing, &open, &m);
+            }
             // pkexec's own: the box was closed, or no right password came
-            126 | 127 => return failed(&list, &m, None),
+            Some(126 | 127) => return failed(&list, &m, None),
+            // the password was right, and systemd starts nothing any more
+            _ if package_hold::going() == Going::Down => {
+                count(before);
+                return Ok(0);
+            }
             _ => return failed(&list, &m, Some(&journal)),
         }
     }
@@ -651,6 +702,15 @@ fn session() -> R<i32> {
             count_failure();
         }
         return failed(&list, &m, Some(&journal));
+    }
+    // The service removes the list when all is in. One that is there and empty was emptied by the user or a program of theirs, and says
+    // nothing about that.
+    if sh::exists(&list) && !sh::non_empty(&list) {
+        let (missing, open) = unfinished_when(true, &ids, &m)?;
+        if !(missing.is_empty() && open.is_empty()) {
+            let details = format!(" Details: {journal}.");
+            return let_go(&list, &missing, &open, &m, &details, "");
+        }
     }
     clear(&list);
     if !ids.is_empty() {

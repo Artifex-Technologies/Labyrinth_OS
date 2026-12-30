@@ -23,6 +23,8 @@ PLOOP=""     # the rescue's disk
 SWAPTOP=""   # the mounted top level while the image's swap file may be on
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok - $*"; }
+# a part that cannot run here: said, or a failure where everything has to run (LABYRINTH_NO_SKIP=1, as CI does)
+skip() { [[ ${LABYRINTH_NO_SKIP:-} != 1 ]] || fail "nothing may be skipped here: $*"; echo "skip - $*"; }
 done_() {
   if [[ -n $SWAPTOP ]]; then   # a check stopped while the swap file was on: off again, wherever it is now
     for f in "$SWAPTOP"/@*/swap/swapfile; do $SUDO swapoff "$f" 2>/dev/null || true; done
@@ -41,7 +43,7 @@ info() { printf '<?xml version="1.0"?>\n<snapshot>\n  <type>%s</type>\n  <num>%s
 
 # the layout: the system now, two snapshots of it, a home; each snapshot has an empty folder where @'s nested subvolumes are
 R=$W/root
-mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@/.snapshots" "$R/@/swap"
+mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@log" "$R/@/.snapshots" "$R/@/swap"
 echo current >"$R/@/etc/marker"
 echo "/swap/swapfile none swap defaults,pri=1 0 0" >"$R/@/etc/fstab"   # where a hibernated system's image is looked for
 echo grub-now >"$R/@/boot/grub/x86_64-efi/normal.mod"
@@ -54,10 +56,12 @@ for n in 1 2; do
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
 echo grub-old >"$R/@/.snapshots/2/snapshot/boot/grub/x86_64-efi/normal.mod"   # grub-install ran after snapshot 2
-# snap-pac takes a pre snapshot while pacman holds its lock, so snapshot 2 holds the lock file
+# a pre snapshot is taken while pacman holds its lock, so snapshot 2 holds the lock file
 mkdir -p "$R/@/.snapshots/2/snapshot/var/lib/pacman" && : >"$R/@/.snapshots/2/snapshot/var/lib/pacman/db.lck"
 info 1 "2026-10-26 22:00:01" "timeline" >"$R/@/.snapshots/1/info.xml"
 info 2 "2026-10-26 23:30:00" "before NVIDIA drivers" pre >"$R/@/.snapshots/2/info.xml"
+mkdir -p "$R/@/var/lib/labyrinth"   # an update after both had none (labyrinth-snapshot)
+echo '{"date":"2026-10-28 12:00:00"}' >"$R/@/var/lib/labyrinth/update-without-snapshot.json"
 truncate -s 400M "$W/disk.img"
 mkfs.btrfs -q -L RBTEST --rootdir "$R" -u rw:@ -u rw:@home -u rw:@/.snapshots -u rw:@/swap -u ro:@/.snapshots/1/snapshot \
   -u ro:@/.snapshots/2/snapshot "$W/disk.img" >/dev/null
@@ -105,12 +109,16 @@ pass "refuses without --yes when there is no terminal"
 if T 9 --yes >/dev/null 2>&1; then fail "accepted a snapshot that does not exist"; fi
 pass "refuses a snapshot that does not exist"
 
-out=$(T last-update --dry-run) || fail "last-update --dry-run: $out"
+out=$(T last-update --dry-run 2>&1) || fail "last-update --dry-run: $out"
+grep -q "the last update of the whole system, of 2026-10-2[789] ..:.., has no snapshot from before it" <<<"$out" || fail "last-update says that the last one has none: $out"
 grep -q "Dry run: nothing was changed" <<<"$out" || fail "last-update --dry-run: $out"
 grep -q "Snapshot 2 is the newest one from before a change of the packages" <<<"$out" || fail "last-update says which one: $out"
 left=$(findmnt -rn -S "$LOOP" -o TARGET || true)
 if [[ -n $left ]]; then xargs -r -d '\n' $SUDO umount <<<"$left"; fail "last-update left the partition mounted at $left"; fi
 pass "last-update finds the snapshot from before the update and leaves nothing mounted"
+if out=$(T last-update --yes 2>&1); then fail "last-update --yes went back further than to before the last update"; fi
+grep -q "labyrinth-rollback --device $LOOP 2 --yes" <<<"$out" || fail "last-update --yes names the way: $out"
+pass "last-update --yes does not go back further than it was asked to"
 
 T 2 --yes >/dev/null || fail "rollback to 2"
 check_rolled() {
@@ -128,6 +136,9 @@ check_rolled() {
   grep -q "from snapshot 2" "$m/@/.labyrinth-rollback" || { echo "no note"; return 1; }
 }
 look check_rolled || fail "after rollback"
+look bash -c '[[ $(grep -c "rollback to snapshot 2 (.*previous system is kept as @broken-\|rollback to snapshot 2 done" "$0/@log/labyrinth-rollback.log") == 2 ]]' ||
+  fail "the rollback is not in the log of the system on the image"
+pass "rollback: its log lines are in the log of the system it changed, not in that of the system it ran from"
 pass "rollback: snapshot 2 is the system, the old one kept, snapshots moved, GRUB carried over, home untouched"
 pass "rollback: pacman's lock from the snapshot is not in the new system; the snapshot keeps it"
 pass "rollback: the swap subvolume moved into @, swapon takes its file, and the resume offset is the same"
@@ -197,12 +208,13 @@ if [[ -n $m2 ]]; then
     fail "after rollback while mounted"
   pass "rollback works while the system is running from @ (it keeps running; the change applies at the next start)"
 else
-  echo "skip - could not mount @ through udisks to test a rollback while it is in use"
+  skip "could not mount @ through udisks to test a rollback while it is in use"
 fi
 
 # a snapshot, a rollback to it and the undo while the swap file is on, as on the running system. The snapshot is taken as
 # snapper takes one, so it holds empty folders (inode 2) where .snapshots and swap are. The kernel renames a subvolume whose
-# swap file is on (it refuses only to snapshot or delete one), so the file moves with the subvolume and stays on.
+# swap file is on (it refuses only to snapshot or delete one), so the file moves with the subvolume. It stays on here: the tool
+# switches it off only when it moved out of the system that runs, and none of the image's does.
 sleep 1   # kept systems are named by the second
 SWAPTOP=$(udisksctl mount --no-user-interaction -b "$LOOP" | sed -n 's/.* at \(.*\)$/\1/p'); SWAPTOP=${SWAPTOP%.}
 [[ -d $SWAPTOP/@ ]] || fail "could not mount the image's top level"
@@ -339,7 +351,7 @@ secure=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-
 if [[ ! -f $STUB || ${secure// /} == 1 ]] || ! command -v mcopy >/dev/null || ! command -v arch-chroot >/dev/null ||
   ! command -v python3 >/dev/null
 then
-  echo "skip - systemd-boot: needs systemd's stub ($STUB), mtools, arch-chroot and python3, and Secure Boot off"
+  skip "systemd-boot: needs systemd's stub ($STUB), mtools, arch-chroot and python3, and Secure Boot off"
   echo "all passed"
   exit 0
 fi
@@ -392,7 +404,7 @@ for n in 1 2 3; do
     'default_image="/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"' \
     'default_uki="/boot/EFI/Linux/labyrinth-linux-cachyos.efi"' >"$s/etc/mkinitcpio.d/linux-cachyos.preset"
   echo "snap$n" >"$s/etc/marker"
-  mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as snap-pac takes them
+  mkdir -p "$s/var/lib/pacman" && : >"$s/var/lib/pacman/db.lck"   # taken while pacman held its lock, as those around a change are
   info "$n" "2026-12-1$n 10:00:00" "pacman -Syu" >"$R2/@/.snapshots/$n/info.xml"
 done
 mkdir -p "$R2/@/.snapshots/2/snapshot/var/lib/sbctl/keys/db"   # Secure Boot keys of its own, from before they were in no snapshot
@@ -620,7 +632,7 @@ pass "systemd-boot: a /boot that is mounted elsewhere is not repaired while it i
 # fsck.fat is the real one behind a stand-in that writes down how it is called.
 RESCUE=${RESCUE:-$(dirname "$TOOL")/labyrinth-rescue}
 if [[ ! -x $RESCUE || ! -d /sys/firmware/efi ]] || ! command -v sfdisk >/dev/null; then
-  echo "skip - labyrinth-rescue: needs the program ($RESCUE), sfdisk, and a computer that started through UEFI"
+  skip "labyrinth-rescue: needs the program ($RESCUE), sfdisk, and a computer that started through UEFI"
   echo "all passed"
   exit 0
 fi
@@ -681,7 +693,7 @@ pass "labyrinth-rescue: Ctrl+C does not cut the repair of /boot's file system sh
 
 in_use_when_the_power_went
 rescue 'yes\n|yes\n|no\n|no\n|no\n'
-[[ $rc == 0 && $(dirty) == 0 && $(head -n 1 "$W/calls") == "fsck.fat -a ${PLOOP}p1" ]] || fail "rescue: the repair ($rc): $out"
+[[ $rc == 0 && $(dirty) == 0 && $(grep -F "fsck.fat -" "$W/calls" | head -n 2) == "fsck.fat -n ${PLOOP}p1"$'\n'"fsck.fat -a ${PLOOP}p1" ]] || fail "rescue: the repair ($rc): $out"
 for c in "bootctl install --esp-path=/boot" "efibootmgr -q -c -d $PLOOP -p 1" "labyrinth-boot-keeper preset" "mkinitcpio -P" \
   "labyrinth-boot-keeper sync"; do
   grep -qF "inside: $c" "$W/calls" || fail "rescue: $c was not run: $(<"$W/calls")"
@@ -703,6 +715,30 @@ udisksctl unmount --no-user-interaction -b "${PLOOP}p1" >/dev/null || fail "resc
 [[ $rc == 0 && $(<"$W/calls") != *"fsck.fat -a"* ]] || fail "rescue: /boot is mounted elsewhere ($rc): $out $(<"$W/calls")"
 closed || fail "rescue: something is still mounted"
 pass "labyrinth-rescue: a /boot that is mounted elsewhere is not repaired while it is in use"
+
+# this system was rolled back, and the one from before that is kept: the rescue offers to undo it, first the plan, then a yes
+top3() { # COMMAND at the top of that disk's btrfs; $0: sudo, $1: the kept system
+  mkdir -p "$W/pctop" && $SUDO mount -o subvolid=5 "${PLOOP}p2" "$W/pctop" || return 1
+  local rc=0; (cd "$W/pctop" && bash -c "$1" "$SUDO" "$k") || rc=$?
+  $SUDO umount "$W/pctop" && return $rc
+}
+k=@broken-2026-12-30-120000
+# (with no list of modules, which its start-up image would have to hold)
+top3 '$0 btrfs -q subvolume snapshot @ "$1" && $0 rm "$1/usr/lib/modules/6.19.0-1-cachyos"/modules.* && $0 rmdir "$1/.snapshots" && $0 mkdir "$1/.snapshots" @log &&
+  $0 tee "$1/etc/marker" <<<before >/dev/null && $0 tee @/.labyrinth-rollback <<<"from snapshot 7 at 2026-12-30 12:00:00; previous system: $1" >/dev/null' ||
+  fail "rescue: could not set a system aside"
+rescue 'no\n|yes\n|no\n|no\n|no\n|no\n'
+[[ $rc == 0 && $out == *"Undo that, so that $k, the system from before it"*"Put back $k as the system"*"Dry run: nothing was changed"* ]] ||
+  fail "rescue: the plan of an undo ($rc): $out"
+top3 '[[ -e $1 && ! -e @/etc/marker && ! -e @log/labyrinth-rollback.log ]]' || fail "rescue: a no to the plan changed something"
+rescue 'no\n|yes\n|yes\n|no\n|no\n|no\n'
+[[ $rc == 0 && $out == *"Done. Restart to start the system that was set aside."* && $out == *"Roll the system back to one of the snapshots?"* ]] ||
+  fail "rescue: the undo ($rc): $out"
+top3 '[[ $(cat @/etc/marker) == before && ! -e $1 && ! -e @/.labyrinth-rollback && $(stat -c %i @/.snapshots) == 256 ]] &&
+  grep -q " undo: $1 becomes the system again" @log/labyrinth-rollback.log && grep -q " undo done$" @log/labyrinth-rollback.log' ||
+  fail "rescue: after the undo the system from before is not @, or its log does not have it"
+closed || fail "rescue: something is still mounted"
+pass "labyrinth-rescue: the last rollback is undone after its plan and a yes, and the log of the installed system has it"
 
 before=$(bget EFI/systemd/systemd-bootx64.efi | sha256sum)
 mkdir "$W/pcsystem" && $SUDO mount -o subvol=@ "${PLOOP}p2" "$W/pcsystem" && $SUDO truncate -s 20000 "$W/pcsystem$program" &&

@@ -4,7 +4,7 @@
 //! src/boot_keeper/images.rs, systemd-boot and the memory tester (`loader` and `programs`) in src/boot_keeper/programs.rs.
 //! `check` also looks after the keys for Secure Boot (src/sbctl/keys.rs) and the memory tester.
 //!
-//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which snap-pac takes before every
+//! `sync` gives the two newest snapshots from before an update (snapper's kind "pre", which labyrinth-snapshot takes before every
 //! package transaction) an entry in the boot menu each, with one unified kernel image (UKI) per kernel the snapshot holds;
 //! the fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get
 //! none, nor does a kernel whose start-up image could not start (`boot::Uki::starts`).
@@ -13,8 +13,9 @@
 //! reaches the older versions too. The command line has the root on the snapshot
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
 //! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
-//! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-N`, so the snapshots follow the
-//! system's own UKIs (sort-key <id>) in the menu and never become its default; its file is
+//! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-older`, so the snapshots follow
+//! the system's own UKIs (sort-key <id>) in the menu and never become its default, and `version N`, the newest first and of each the
+//! main kernel before the others (`boot::menu_version`). Its title says when the snapshot was taken and what the packages' change after it was (`title`); its file is
 //! /boot/snapshots/N-<kernel>.efi, never under /boot/EFI/Linux (systemd-boot lists every file there as an entry of its
 //! own). No snapshot has a folder of its own there: a power cut does the most harm while a folder is made or deleted
 //! (boot/fat.rs). Yggdrasil's installer relies on that shape (docs/CONTRACTS.md). The UKI is signed with `sbctl sign -o`
@@ -92,8 +93,18 @@
 //! write the running system's kernel and start-up images over those of the system that starts next. The mark is written on
 //! systemd-boot only.
 //!
-//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from
-//! a snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work;
+//! `mounted` runs from a pacman hook before a transaction that has a kernel's files or other ones for /boot. A start goes on without a
+//! /boot that cannot be mounted (`go_on_without`). An update would then take the old kernel away and write into the empty folder below, and
+//! the computer would start with an image whose modules are gone. So it exits 75 too, before anything has changed. Every other update goes on.
+//!
+//! `look` is asked at every start before systemd's file check of /boot and of the EFI partition (labyrinth-boot-generator writes that
+//! into the check's service). That check has no time limit and may be writing, so nothing ends it. On the damage that keeps it busy for
+//! hours (boot/fat.rs, `LIMIT`) the start would stand still with it. `look` makes the same check without writing, for a minute at most.
+//! When that does not come to its end, systemd leaves its own out and mounts the partition as it is, which it also does with damage that
+//! its check gives up on. So the computer starts, and everything of ours that writes there finds the damage again (`fat::sound`).
+//!
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look` and `mounted` does nothing and exits 0. In a session from
+//! a snapshot entry (systemd.volatile on the kernel command line) only `hold`, `mounted`, `guard` and `look` do their work;
 //! labyrinth-boot-generator (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services
 //! from failing for that and for the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does
 //! so whenever it could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when
@@ -114,10 +125,12 @@ use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
 use crate::own_disk::{self, Own};
 use crate::package_hold;
-use crate::rollback::{local_time, xml, PENDING};
+use crate::rollback::{local_time, updates_all, xml, PENDING};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
+use crate::snapshot;
 use hidden::shown;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
@@ -139,6 +152,8 @@ const KEEP: usize = 2;
 const YOUNG: Duration = Duration::from_secs(60);
 /// The longest a title's description may be (characters)
 const TITLE_LEN: usize = 60;
+/// And the names of packages in it
+const NAMES_LEN: usize = 30;
 
 fn say(m: &str) {
     println!("{PROG}: {m}");
@@ -147,7 +162,7 @@ fn say(m: &str) {
 /// How the system at ROOT was started, by its boot loader and the kernel command line (CMDLINE): what the commands may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
-    /// GRUB starts it: every command does nothing
+    /// GRUB starts it: every command but `look` does nothing
     Grub,
     /// systemd-boot, a normal start: `sync` and `preset` keep the boot files
     Main,
@@ -178,6 +193,8 @@ pub struct Snap {
     pub kind: String,
     pub date: String,
     pub description: String,
+    /// of one from after a change: the number of the one from before it
+    pub before: Option<u64>,
     /// info.xml and the snapshot's subvolume are there
     pub complete: bool,
     /// made less than a minute ago
@@ -206,6 +223,7 @@ pub fn snapshots(dir: &str, now: SystemTime) -> Vec<Snap> {
             kind: xml(&info, "type"),
             date: xml(&info, "date"),
             description: unescape(&xml(&info, "description")),
+            before: xml(&info, "pre_num").parse().ok(),
             complete: sh::is_file(&info) && sh::is_dir(&format!("{folder}/snapshot")),
             young,
         });
@@ -227,11 +245,43 @@ pub fn keep(snaps: &[Snap]) -> Vec<u64> {
     keep
 }
 
-/// The menu's words for a snapshot's entry: when it was taken (local time), what it was taken for, and the kernel.
-pub fn title(snap: &Snap, base: &str) -> String {
+/// What the package manager's command LINE was about to do, and with what: labyrinth-snapshot describes a snapshot from before a change
+/// with it, cut off somewhere. CHANGED are the packages it changed, by the snapshot from after it (none yet while it runs).
+fn change(line: &str, changed: Option<&str>) -> String {
+    let removes = |w: &str| w == "--remove" || w.starts_with("-R");
+    let (some, of) = match updates_all(line) {
+        Some(true) => ("an update", "an update of"),
+        _ if line.split_whitespace().skip(1).any(removes) => ("removing packages", "removing"),
+        // (an install is as often of a newer version, and can take another package's place; and a cut hides what more there is)
+        _ => ("a change of the packages", "a change of"),
+    };
+    let changed = changed.unwrap_or_default();
+    let mut names: Vec<&str> = changed.split_whitespace().collect();
+    let all = names.len();
+    if changed.chars().count() >= snapshot::DESCRIPTION_LEN {
+        // (the last one can be a part of a name)
+        names.pop();
+    }
+    while names.join(", ").chars().count() > NAMES_LEN {
+        names.pop();
+    }
+    match (names.split_last(), names.len() < all) {
+        (None, _) => format!("before {some}"),
+        (_, true) => format!("before {of} {} and more", names.join(", ")),
+        (Some((last, [])), _) => format!("before {of} {last}"),
+        (Some((last, others)), _) => format!("before {of} {} and {last}", others.join(", ")),
+    }
+}
+
+/// The menu's words for a snapshot's entry: when it was taken (local time), what it was taken for, and the kernel. CHANGED as `change` has it.
+pub fn title(snap: &Snap, changed: Option<&str>, base: &str) -> String {
     let when = local_time(&snap.date).unwrap_or_else(|| format!("snapshot {}", snap.n));
     let clean: String = snap.description.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut what = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    // (somebody can have taken one by hand, with words of their own)
+    if snap.kind == "pre" && (what.starts_with("pacman -") || what.starts_with('/')) {
+        what = change(&snap.description, changed);
+    }
     if what.chars().count() > TITLE_LEN {
         what = what.chars().take(TITLE_LEN - 3).collect::<String>() + "...";
     }
@@ -251,9 +301,12 @@ pub fn uki_file(n: u64, base: &str) -> String {
     format!("/snapshots/{n}-{base}.efi")
 }
 
-/// A snapshot entry (Boot Loader Specification type #1): no options, the UKI holds its command line.
-pub fn entry_text(id: &str, n: u64, base: &str, title: &str) -> String {
-    format!("title {title}\nsort-key {id}-snapshot-{n}\nuki {}\n", uki_file(n, base))
+/// The entry of snapshot N's kernel BASE (Boot Loader Specification type #1): no options, the UKI holds its command line. systemd-boot
+/// lists the entries of one sort-key by their versions, the highest first: the newest snapshot, and of its kernels the main one, which has
+/// no VERSION of its own (`boot::menu_version`).
+pub fn entry_text(id: &str, n: u64, base: &str, version: Option<&str>, title: &str) -> String {
+    let version = version.unwrap_or_default();
+    format!("title {title}\nsort-key {id}-snapshot-older\nversion {n}{version}\nuki {}\n", uki_file(n, base))
 }
 
 /// The values of an entry's KEY lines (`key value`), read as systemd-boot reads them (`line_get_key_value` of its efi-string.c): a
@@ -326,7 +379,8 @@ struct Want {
     base: String,
     root: String,
     line: String,
-    title: String,
+    /// its entry
+    text: String,
 }
 
 /// The keeper of the snapshot entries of the system at `root` ("" on the running system).
@@ -348,9 +402,20 @@ pub struct Keeper<'a> {
     pub game: &'a dyn Fn() -> bool,
     /// What it said, in order
     pub said: Vec<String>,
+    /// The file check of /boot did not come to its end in this run
+    pub no_end: Cell<bool>,
 }
 
-impl Keeper<'_> {
+impl<'a> Keeper<'a> {
+    /// `fat::sound` of /boot. A check that did not come to its end is not made again in this run: it takes a minute, and /boot is locked.
+    fn sound(&self) -> Result<Sound<'a>, String> {
+        let not_ended = fat::not_ended(boot::BOOT);
+        if self.no_end.get() {
+            return Err(not_ended);
+        }
+        fat::sound(self.disk, &self.root, boot::BOOT).inspect_err(|why| self.no_end.set(*why == not_ended))
+    }
+
     fn say(&mut self, m: String) {
         say(&m);
         self.said.push(m);
@@ -373,7 +438,7 @@ impl Keeper<'_> {
     }
 
     /// The entries the menu should have, as the snapshots are now.
-    fn wanted(&mut self, snaps: &[Snap]) -> Vec<Want> {
+    fn wanted(&mut self, id: &str, snaps: &[Snap]) -> Vec<Want> {
         let mut want = vec![];
         for n in keep(snaps) {
             let snap = snaps.iter().find(|s| s.n == n).expect("kept from the list");
@@ -394,9 +459,11 @@ impl Keeper<'_> {
                 continue;
             };
             let line = boot::snapshot_line(&line, &format!("{subvolume}/.snapshots/{n}/snapshot"));
-            for (base, _) in boot::kernels(&root) {
-                let words = title(snap, &base);
-                want.push(Want { n, base, root: root.clone(), line: line.clone(), title: words });
+            let changed = snaps.iter().find(|s| s.kind == "post" && s.before == Some(n)).map(|s| s.description.as_str());
+            for (base, version) in boot::kernels(&root) {
+                let title = title(snap, changed, &base);
+                let text = entry_text(id, n, &base, boot::menu_version(&base, &version).as_deref(), &title);
+                want.push(Want { n, base, root: root.clone(), line: line.clone(), text });
             }
         }
         want
@@ -435,7 +502,7 @@ impl Keeper<'_> {
     fn pass(&mut self, sound: &Sound, id: &str) {
         let images = self.images();
         let snaps = self.settled();
-        let want = self.wanted(&snaps);
+        let want = self.wanted(id, &snaps);
         let entries = self.p(ENTRIES);
         // the entries: ours that are not wanted, or whose image is not the snapshot's now, go
         let mut alone = true;
@@ -458,16 +525,13 @@ impl Keeper<'_> {
             if shown(&name) != name {
                 continue;
             }
-            let fits = want.iter().find(|w| {
-                entry_name(w.n, &w.base) == name
-                    && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)])
-                    && entry_values(&text, "sort-key").eq([format!("{id}-snapshot-{}", w.n).as_str()])
-            });
+            // (another order in the menu, as earlier versions had it, or another title is written over below: its image is right)
+            let fits = want.iter().find(|w| entry_name(w.n, &w.base) == name && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)]));
             match fits {
                 Some(w) if self.current(w) => {
-                    let (text_now, file) = (entry_text(id, w.n, &w.base, &w.title), uki_file(w.n, &w.base));
-                    if text != text_now {
-                        if let Err(e) = sound.put(&path, text_now.as_bytes()) {
+                    let file = uki_file(w.n, &w.base);
+                    if text != w.text {
+                        if let Err(e) = sound.put(&path, w.text.as_bytes()) {
                             self.say(e);
                         }
                     }
@@ -661,7 +725,7 @@ impl Keeper<'_> {
         let entries = self.p(ENTRIES);
         let entry = format!("{entries}/{}", entry_name(w.n, &w.base));
         let folder = sound.folder(&entries).map_err(|e| format!("{entries}: {e}"));
-        let written = folder.and_then(|()| sound.put(&entry, entry_text(id, w.n, &w.base, &w.title).as_bytes()));
+        let written = folder.and_then(|()| sound.put(&entry, w.text.as_bytes()));
         match written {
             Ok(()) => {
                 self.say(format!("{what}: entry {} written{}", entry_name(w.n, &w.base), if self.sign.is_some() { ", signed" } else { "" }))
@@ -782,7 +846,7 @@ impl Keeper<'_> {
             ));
             return Ok(());
         }
-        let sound = fat::sound(self.disk, &self.root, boot::BOOT).map_err(|why| format!("nothing was changed: {why}"))?;
+        let sound = self.sound().map_err(|why| format!("nothing was changed: {why}"))?;
         // a snapshot made, completed, deleted, or deleted and made again under its number (its date tells)
         let state =
             |k: &Self| snapshots(&k.p(SNAPSHOTS), SystemTime::now()).into_iter().map(|s| (s.n, s.complete, s.date)).collect::<Vec<_>>();
@@ -919,7 +983,7 @@ pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The first line of each of the generator's drop-ins, whose second one goes on with it
+/// The first line of each of the generator's drop-ins for an older version, whose second one goes on with it
 const OLDER_VERSION: &str =
     "# labyrinth-boot-generator: an older version started from the boot menu (systemd.volatile on the kernel command line)\n";
 
@@ -947,23 +1011,110 @@ const OLDER_SERVICES: [(&str, &str); 2] = [
     ),
 ];
 
-/// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): in an
-/// older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them, and `OLDER_SERVICES`. None elsewhere.
-pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
-    if session(root, cmdline) != Session::Older {
-        return vec![];
+/// What systemd asks before the file check of a start, which has no time limit and which its mount waits for (`look`). Where that ends
+/// with 1, the check is left out and the mount goes on. The shell is there for every other end: systemd leaves the check out for a
+/// program that is missing too, and for one that crashed the check fails, and with it the mount and the start.
+const LOOK_FIRST: &str = "# labyrinth-boot-generator: a file check that would not come to its end is left out at this start\n\
+    [Service]\n\
+    ExecCondition=/bin/sh -c '/usr/bin/labyrinth-boot-keeper look \"$$1\"; [ $$? -ne 1 ]' sh %f\n";
+
+/// The services with which systemd checks the partitions that the computer starts from at a start, as FSTAB names them: those on FAT, and
+/// those whose file system FSTAB leaves open (`look` lets the check of any other one run).
+pub fn checks(fstab: &str) -> Vec<String> {
+    let boot = |f: &Vec<String>| boot::STARTS_FROM.contains(&f[1].trim_end_matches('/'));
+    let checked = |f: &Vec<String>| {
+        f.get(2).is_some_and(|t| ["vfat", "msdos", "auto"].contains(&t.as_str())) && f.get(5).is_some_and(|pass| pass != "0")
+    };
+    let device = |f: Vec<String>| hibernation::udev_link(&f[0]);
+    fstab_fields(fstab)
+        .filter(|f| boot(f) && checked(f))
+        .filter_map(device)
+        .map(|d| format!("systemd-fsck@{}.service", escaped(&d)))
+        .collect()
+}
+
+/// PATH as systemd has it in the name of a unit (`systemd-escape --path`).
+pub fn escaped(path: &str) -> String {
+    let path = path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
+    let letter = |(n, b): (usize, u8)| match b {
+        b'/' => "-".to_string(),
+        b'.' if n == 0 => "\\x2e".into(),
+        b if b.is_ascii_alphanumeric() || b":_.".contains(&b) => (b as char).to_string(),
+        b => format!("\\x{b:02x}"),
+    };
+    path.bytes().enumerate().map(letter).collect()
+}
+
+/// `look`: whether the file check of the FAT on DEVICE comes to its end, as systemd asks it (`LOOK_FIRST`). 1: it does not. Whatever else
+/// is wrong is for the check itself.
+fn look(device: &str) -> i32 {
+    if fat::check(device, "-n").0 != fat::NO_END {
+        return 0;
     }
-    let mounts = read_only_mounts(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
-        .into_iter()
-        .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)));
-    let services =
-        OLDER_SERVICES.iter().map(|(unit, text)| (format!("{unit}.d/50-labyrinth-older-version.conf"), format!("{OLDER_VERSION}{text}")));
-    mounts.chain(services).collect()
+    // (`eprintln!` panics where nothing can be written, and then the check would run)
+    let _ = writeln!(
+        io::stderr(),
+        "{PROG}: the file check of {device}: {}. It is left out at this start, and the damage stays. Nothing should be written there: start \
+         the computer from the Labyrinth USB stick, whose boot loader repair can make the file system new",
+        fat::NOT_ENDED
+    );
+    1
+}
+
+/// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): `LOOK_FIRST`; and
+/// in an older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
+/// /efi as fstab mounts them, and `OLDER_SERVICES`.
+pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    // (systemd's own word for a start without file checks: then its check ends at once, and nothing is to be asked before it)
+    let mode = cmdline.split_whitespace().filter_map(|w| w.strip_prefix("fsck.mode=")).next_back();
+    let checks = if mode == Some("skip") { vec![] } else { checks(&fstab) };
+    let mut all: Vec<_> = checks.iter().map(|unit| (format!("{unit}.d/50-labyrinth-look.conf"), LOOK_FIRST.into())).collect();
+    if session(root, cmdline) == Session::Older {
+        let mounts = read_only_mounts(&fstab)
+            .into_iter()
+            .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)));
+        let services = OLDER_SERVICES
+            .iter()
+            .map(|(unit, text)| (format!("{unit}.d/50-labyrinth-older-version.conf"), format!("{OLDER_VERSION}{text}")));
+        all.extend(mounts.chain(services));
+    }
+    all
+}
+
+/// Yggdrasil's unit that enrolls the Secure Boot keys at the first start.
+const ENROLL: &str = "yggdrasil-secure-boot-enroll.service";
+
+/// The start goes on to the login when a partition that the computer starts from cannot be mounted. For systemd every line of fstab is one
+/// that the start cannot do without: where its mount fails, it ends in a text screen at which nobody can sign in. But nothing of what runs
+/// is on these. What is wrong is in the desktop's note (update_end.rs), and what writes there finds it out by itself.
+///
+/// For the mount unit of each of them: in the output folder EARLY, which goes before systemd's own, a link to /dev/null takes the place of the one
+/// with which systemd's generator has local-fs.target require the mount; in the folder NORMAL a link has it want the mount. All else that
+/// fstab says of them stays, the order too. Where a link cannot be made, the mount is required as before.
+///
+/// Before that, a drop-in for the unit of Yggdrasil's installer that enrolls the Secure Boot keys: it has one try, takes its mark away
+/// first, and needs what is on these partitions (DIRS, where they are mounted).
+fn go_on_without(dirs: &[&str], normal: &str, early: &str) -> io::Result<()> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let (enroll, mounted) = (format!("{normal}/{ENROLL}.d"), dirs.iter().map(|dir| format!("ConditionPathIsMountPoint={dir}\n")));
+    fs::create_dir_all(&enroll)?;
+    let text =
+        format!("# labyrinth-boot-generator: it has one try, which waits for a start with these\n[Unit]\n{}", mounted.collect::<String>());
+    fs::write(format!("{enroll}/50-labyrinth-mounted.conf"), text)?;
+    let link =
+        |to: &str, dir: String, unit: &str| fs::create_dir_all(&dir).and_then(|()| std::os::unix::fs::symlink(to, format!("{dir}/{unit}")));
+    for unit in dirs.iter().map(|dir| format!("{}.mount", escaped(dir))) {
+        link(&format!("../{unit}"), format!("{normal}/local-fs.target.wants"), &unit)?;
+        link("/dev/null", format!("{early}/local-fs.target.requires"), &unit)?;
+    }
+    Ok(())
 }
 
 /// labyrinth-boot-generator: systemd runs it at every start and reload with its three output folders (systemd.generator(7));
-/// it writes `generator_drop_ins` into the first. Always exit 0 for systemd.
+/// it writes `generator_drop_ins` into the first, and `go_on_without` the first two. Always exit 0 for systemd.
 pub fn generator_main(args: &[String]) -> i32 {
     let Some(out) = args.get(1) else {
         eprintln!("usage: labyrinth-boot-generator NORMAL-DIR [EARLY-DIR LATE-DIR] (systemd runs it at start)");
@@ -974,6 +1125,10 @@ pub fn generator_main(args: &[String]) -> i32 {
         if let Err(e) = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, text)) {
             eprintln!("labyrinth-boot-generator: {}: {e}", path.display());
         }
+    }
+    let dirs = boot::needed(&fs::read_to_string("/etc/fstab").unwrap_or_default());
+    if let Some(Err(e)) = args.get(2).map(|early| go_on_without(&dirs, out, early)) {
+        eprintln!("labyrinth-boot-generator: the mounts of the boot partitions: {e}");
     }
     0
 }
@@ -1243,6 +1398,7 @@ fn with_keeper(work: Work) -> i32 {
         settle: Duration::from_secs(10),
         game: &game,
         said: vec![],
+        no_end: Cell::new(false),
     })
 }
 
@@ -1299,8 +1455,25 @@ pub fn held(mark: &str) -> (Option<String>, i32) {
     }
 }
 
-fn hold() -> i32 {
-    let (said, code) = held(crate::rollback::PENDING);
+/// `mounted` for the system at ROOT: what to say and `package_hold::STOP` when its fstab names /boot and nothing is mounted there; else
+/// nothing and 0. (Whoever has no such line has /boot in the system itself, as in a container, or in one that is being installed.)
+/// RUNS: it is the system that runs, and not one in the rescue's shell, where there is no run0.
+pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
+    if crate::update_end::boot_is_there(root) {
+        return (None, 0);
+    }
+    let (before, rescue) = match runs {
+        true => (format!("{} ", sh::AS_ROOT), "the rescue on the Labyrinth USB stick can repair it"),
+        false => (String::new(), "leave this shell with `exit` and have the rescue repair the boot loader"),
+    };
+    let said = format!(
+        "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount it \
+         with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
+    );
+    (Some(said), crate::package_hold::STOP)
+}
+
+fn stop((said, code): (Option<String>, i32)) -> i32 {
     if let Some(l) = said {
         say(&l);
     }
@@ -1311,7 +1484,7 @@ fn hold() -> i32 {
 
 /// Where the package links this program for snapper (0.13.2), which runs every program in that folder whose name starts with
 /// a digit, in the order of their names, before and after each change it makes, and waits for each. It does so in snapperd
-/// for its D-Bus clients (the snapper command, snap-pac, the hourly snapshot and the clean-up) and in snapper itself with
+/// for its D-Bus clients (the snapper command, the hourly snapshot and the clean-up) and in snapper itself with
 /// `--no-dbus`. Under this name the program is `plugin`.
 pub const PLUGIN: &str = "/usr/lib/snapper/plugins/50-labyrinth-boot-keeper";
 /// The service that runs `sync`
@@ -1377,7 +1550,9 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "preset" => preset(),
         [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),
-        [c] if c == "hold" => hold(),
+        [c] if c == "hold" => stop(held(crate::rollback::PENDING)),
+        [c] if c == "mounted" => stop(mounted("", crate::kernel_modules::running_system())),
+        [c, device] if c == "look" => look(device),
         [h] if h == "-h" || h == "--help" => {
             print!("{DOC}");
             0

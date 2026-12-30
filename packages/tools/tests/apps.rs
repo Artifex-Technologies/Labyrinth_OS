@@ -261,7 +261,8 @@ fn a_finished_setup_goes_off_the_first_sign_in_list() {
     };
     let parts = [part("fails", r#""installed""#), part("goes", r#""installed""#), part("partly", r#""installed", "not-there""#)];
     std::fs::write(&manifest, format!(r#"{{"components": [{}], "presets": {{}}}}"#, parts.join(", "))).unwrap();
-    stub(&w.env[0].1, "set-up", "[ \"$1\" != fails ] || exit 3");
+    let set_up = "[ \"$1\" != fails ] || exit 3";
+    stub(&w.env[0].1, "set-up", set_up);
     w.env.retain(|(k, _)| k != "LABYRINTH_COMPONENTS");
     w.env.extend([
         ("LABYRINTH_COMPONENTS".into(), manifest),
@@ -281,6 +282,65 @@ fn a_finished_setup_goes_off_the_first_sign_in_list() {
         assert_eq!(code(&o), ends, "{args:?}: {}{}", out(&o), err(&o));
         assert!(read(&list).replace(", ", ",").contains(&format!("{left:?}").replace(", ", ",")), "{args:?}: {}", read(&list));
     }
+    // nor is one whose program is not there
+    let other = std::fs::read_to_string(&w.env.iter().find(|(k, _)| k == "LABYRINTH_COMPONENTS").unwrap().1).unwrap();
+    std::fs::write(d.p("components.json"), other.replace(r#"["set-up", "fails"]"#, r#"["no-such-program"]"#)).unwrap();
+    std::fs::write(&list, format!(r#"{{"user": "root", "components": {all:?}}}"#)).unwrap();
+    let o = root(&[APPS]).args(["setup", "fails", "goes"]).env_clear().envs(w.env.iter().cloned()).output().unwrap();
+    assert_eq!(code(&o), 1, "not a password box's 127: {}{}", out(&o), err(&o));
+    assert!(err(&o).contains("no-such-program") && err(&o).contains("step failed (exit 1)"), "{}", err(&o));
+    assert!(read(&list).contains("fails") && !read(&list).contains("goes"), "{}", read(&list));
+}
+
+/// Steam asks for any 32-bit Vulkan driver, and pacman takes the first in its lists: the right one is named with it.
+#[test]
+fn steam_comes_with_this_computers_driver() {
+    let sys = |w: &mut World, chips: &[(&str, &str)]| {
+        let dir = format!("{}/../sys", w.env[0].1);
+        for (vendor, device) in chips {
+            let dev = format!("{dir}/bus/pci/devices/0000:{}:00.0", &device[4..]);
+            for (file, text) in [("class", "0x030000"), ("vendor", vendor), ("device", device)] {
+                write(&format!("{dev}/{file}"), text);
+            }
+        }
+        w.env.push(("LABYRINTH_HW_SYS".into(), dir));
+    };
+    // (-T: nothing is there; -Q: PROVIDER is, by the name it stands for)
+    let pacman = |have: &str, provider: &str| {
+        format!(
+            "case \"$1 $2\" in {provider} -Qq*) printf '%s\\n' {have};; -Q*) exit 1;; -T*) shift; printf '%s\\n' \"$@\"; exit 127;;\n\
+             '-Si lib32-tkg') exit 1;; esac"
+        )
+    };
+    let (amd, nvidia) = (("0x1002", "0x744c"), ("0x10de", "0x1e07"));
+    let git = "'-Q vulkan-radeon') echo 'mesa-git 27-1'; exit 0;;";
+    for (chips, have, provider, want) in [
+        (&[amd][..], "base", "", "vulkan-radeon lib32-vulkan-radeon"),
+        (&[amd], "mesa-git", git, "vulkan-radeon lib32-mesa-git"),
+        // no repository has it: pacman takes what it finds
+        (&[amd], "tkg", &git.replace("mesa-git", "tkg"), "vulkan-radeon"),
+        (&[nvidia], "nvidia-utils", "'-Q nvidia-utils') echo 'nvidia-utils 620-1'; exit 0;;", "nvidia-utils lib32-nvidia-utils"),
+        (&[nvidia], "base", "", "vulkan-nouveau lib32-vulkan-nouveau"),
+        (&[], "base", "", "vulkan-swrast lib32-vulkan-swrast"),
+        // Steam is there already: its set-up sees to the driver
+        (&[amd], "steam", "", ""),
+    ] {
+        let mut w = world(&[], true);
+        stub(&w.env[0].1, "pacman", &pacman(have, provider));
+        sys(&mut w, chips);
+        let (rc, said, e) = run_apps(&w, &["install", "steam", "--dry-run"]);
+        let line = said.lines().find(|l| l.contains("pacman -S ")).unwrap_or_else(|| panic!("{said}{e}"));
+        assert_eq!((rc, line.split_once("umu-launcher").unwrap().1.trim()), (0, want), "{have}: {line}");
+        // nobody else's business
+        assert!(!run_apps(&w, &["install", "waydroid", "--dry-run"]).1.contains("vulkan"));
+    }
+    // a system without any list yet cannot say what there is
+    let mut w = world(&[], true);
+    stub(&w.env[0].1, "pacman", &pacman("base", git).replace("'-Si lib32-tkg'", "-Si*"));
+    std::fs::remove_file(format!("{}/../sync/core.db", w.env[0].1)).unwrap();
+    sys(&mut w, &[amd]);
+    let said = run_apps(&w, &["install", "steam", "--dry-run"]).1;
+    assert!(said.contains("-Syu --needed ") && said.contains(" lib32-mesa-git"), "{said}");
 }
 
 #[test]

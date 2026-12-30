@@ -39,9 +39,6 @@
 # SERIAL_LOG=1: the serial console is also written to $OUT/serial.log (what the guest printed, kernel and boot messages included).
 # CACHE=directsync: how QEMU writes the target disk (its cache= word). By default it does not wait for the computer's own disk,
 # which is quick, but a VM that is killed then loses writes at random; with directsync a kill is what a power cut is.
-# EXTRA_DRIVE=FILE: a raw image attached read-only as a third virtio drive with the serial boot-trial (/dev/disk/by-id/
-# virtio-boot-trial), for scripts to run in the guest. With EXTRA_DRIVE the target disk and the extra drive sit at fixed PCI
-# slots (the disk first).
 set -eu
 if [[ $EUID -eq 0 ]]; then
   OUT=${OUT:-/root/vmiso}
@@ -80,7 +77,6 @@ if [[ $MODE == iso ]]; then
   [[ -f ${ISO:-} ]] || { echo "error: no ISO: set ISO=FILE, or put labyrinth-*.iso in $ISO_DIR" >&2; exit 1; }
   [[ -z ${PLAN:-} || -f $PLAN ]] || { echo "error: PLAN=$PLAN is not a file" >&2; exit 1; }
 fi
-[[ -z ${EXTRA_DRIVE:-} || -f $EXTRA_DRIVE ]] || { echo "error: EXTRA_DRIVE=$EXTRA_DRIVE is not a file" >&2; exit 1; }
 DISK_GB=${DISK_GB:-80}
 RAM=${RAM:-6G}
 RES=${RES:-1720x720}
@@ -123,12 +119,6 @@ if [[ ${TPM:-0} == 1 ]]; then
   [[ -S $OUT/tpm/swtpm.sock ]] || { echo "error: swtpm did not start (see $OUT/tpm/swtpm.log)" >&2; exit 1; }
   EXTRA+=(-chardev "socket,id=chrtpm,path=$OUT/tpm/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0)
 fi
-if [[ -n ${EXTRA_DRIVE:-} ]]; then
-  # fixed PCI slots: the legacy if=virtio drive is created after every -device and would take the last slot
-  DISK_ARGS=(-drive "file=$DISK,if=none,id=tgt,format=qcow2,cache=${CACHE:-unsafe}" -device virtio-blk-pci,drive=tgt,addr=0x6)
-else
-  DISK_ARGS=(-drive "file=$DISK,if=virtio,format=qcow2,cache=${CACHE:-unsafe}")
-fi
 if [[ ${SERIAL_LOG:-} == 1 ]]; then
   SERIAL_ARGS=(-chardev "socket,id=ser0,path=$OUT/ser.sock,server=on,wait=off,logfile=$OUT/serial.log" -serial chardev:ser0)
 else
@@ -140,7 +130,7 @@ fi
 ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACHINE" -global ICH9-LPC.noreboot=true "${EXTRA[@]}"
   -drive "if=pflash,format=raw,readonly=on,file=$FW/$CODE"
   -drive "if=pflash,format=raw,file=$VARS"
-  "${DISK_ARGS[@]}"
+  -drive "file=$DISK,if=virtio,format=qcow2,cache=${CACHE:-unsafe}"
   ${VGA_ARGS:--device virtio-vga,xres=${RES%x*},yres=${RES#*x}}
   -device qemu-xhci -device usb-kbd -device usb-tablet
   -nic user,model=virtio-net-pci
@@ -148,9 +138,6 @@ ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACH
   "${SERIAL_ARGS[@]}"
   -name labyrinth-iso)
 [[ ${PAUSED:-} != 1 ]] || ARGS+=(-S)
-if [[ -n ${EXTRA_DRIVE:-} ]]; then
-  ARGS+=(-drive "file=$EXTRA_DRIVE,if=none,id=xdrv,format=raw,readonly=on" -device virtio-blk-pci,drive=xdrv,serial=boot-trial,addr=0x8)
-fi
 if [[ $MODE == iso ]]; then
   ARGS+=(-drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=0)
   if [[ -n ${PLAN:-} ]]; then

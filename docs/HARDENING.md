@@ -190,7 +190,9 @@ So `labyrinth-boot-keeper` writes the system's own images and those of the older
    faults that are none, so it is asked up to three times, a second apart. With a fault that stays nothing is written or deleted.
    The keeper says which one it is, and `labyrinth-boot-keeper --help` how it is repaired. What the check at a start leaves as it
    is, and what is about no file (the label, for one), does not count. A fault that the check cannot repair is one for the
-   rescue on the USB stick, which [makes the file system new](RESCUE.md#a-boot-that-the-file-check-cannot-repair).
+   rescue on the USB stick, which [makes the file system new](RESCUE.md#a-boot-that-the-file-check-cannot-repair). So is one that
+   the check does not get past: it is ended after a minute, the run does not make it again, and nothing is written. A sound file
+   system takes less than a second, but where a folder's name is on the disk and its content is not, the check is busy for hours.
 2. The new file is made beside the old one under a hidden name, written to the disk and read back from there. An image that has to
    be signed is made and signed in `/var/cache/labyrinth-boot` first (by the rollback in memory), and only the signed one is copied
    to `/boot`.
@@ -282,11 +284,14 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   profile in enforce mode that is not on its list of enforcing profiles (empty). On a system whose command line lacks the
   word (one installed before the installer put it there), it says AppArmor is off, and `run0 labyrinth-selfcheck
   --fix-apparmor` adds it and says to restart. On systemd-boot the word goes into a file of its own,
-  `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's alone), `mkinitcpio -P` builds the
+  `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's), `mkinitcpio -P` builds the
   images again with it (signed when the Secure Boot keys are there), and it checks that each image carries the system's whole
   line. On GRUB (a system installed before systemd-boot) it goes at the end of
-  `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. It changes nothing
-  when the line already names another `lsm=` list or `apparmor=0`.
+  `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. When the
+  command line has `apparmor=0` or another `lsm=` list (in `GRUB_CMDLINE_LINUX` or `GRUB_CMDLINE_LINUX_DEFAULT`; on
+  systemd-boot in `/etc/kernel/cmdline` or a drop-in), it names each such word and its place, and takes them out only after a
+  yes. A list with a module that Labyrinth's leaves out stays as it is: `apparmor` can be added to it by hand, except beside
+  SELinux or Smack, since the kernel runs only one of the three.
 - **Starting once without it:** on systemd-boot the menu has no editor (above), so a single start cannot leave the word out;
   every profile is in complain mode, so none refuses anything a start needs, and the stick's rescue shell
   ([RESCUE.md](RESCUE.md)) reaches a system that does not start. On GRUB press `e` on the entry in GRUB's menu, delete the
@@ -325,10 +330,10 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   place opens under the same name, without asking when it brings a key for this computer's TPM, and is then taken for the
   system's, a hibernated memory on it included ([with Secure Boot it is refused](#the-computers-own-disk)). On an unencrypted
   install any drive with the file system's UUID can take the system's place, for `resume=` too.
-- Secure Boot is not set up for now, and has to stay off ([INSTALLER.md](INSTALLER.md#secure-boot)): whoever can write to
-  the boot partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install
-  that sets it up, it checks the program files the firmware starts (systemd-boot, the unified kernel images with the
-  start-up image and command line inside them, memtest), and an encrypted disk has to be [the computer's
-  own](#the-computers-own-disk). What the system reads after that is not checked. On an unencrypted disk, anyone who holds the
-  disk can change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down
-  under it, and module signing is not enforced.
+- Secure Boot is set up only on a computer whose firmware is in setup mode at the install, and on an encrypted disk only with
+  btrfs for `/` ([INSTALLER.md](INSTALLER.md#secure-boot)). Without it, whoever can write to the boot partition, which is not
+  encrypted, can change what starts, and so catch the disk's password. With it, the program files the firmware starts are
+  checked (systemd-boot, the unified kernel images with the start-up image and command line inside them, memtest), and an
+  encrypted disk has to be [the computer's own](#the-computers-own-disk). What the system reads after that is not checked. On
+  an unencrypted disk, anyone who holds the disk can change the system's own files and read the signing keys in
+  `/var/lib/sbctl/keys`. The kernel is not locked down under it, and module signing is not enforced.

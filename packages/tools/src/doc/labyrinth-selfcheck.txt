@@ -9,10 +9,12 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
                                  into its own file, /etc/cmdline.d/labyrinth-apparmor.conf, and mkinitcpio -P builds the
                                  start-up images again with it. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
                                  /etc/default/grub, leaving every other word and line as it is, and grub-mkconfig writes
-                                 /boot/grub/grub.cfg. Changes nothing (exit status 1, and says why) when the command line
-                                 already has another lsm= list or apparmor=0, or GRUB's line is not one it can read for
-                                 certain; on GRUB it puts the file back when grub-mkconfig fails. When mkinitcpio fails, it
-                                 says so (exit status 1) and keeps the file, so its next build puts the word in.
+                                 /boot/grub/grub.cfg. When the command line has apparmor=0 or another lsm= list, it names
+                                 each such word and its place, and asks before it takes them out. Changes nothing (exit
+                                 status 1, and says why) without a yes, when that list has a module that the new one leaves
+                                 out, or when GRUB's line is not one it can read for certain; on GRUB it puts the file back
+                                 when grub-mkconfig fails. When mkinitcpio fails, it says so (exit status 1) and keeps the
+                                 files, so its next build puts the word in.
 
 What it looks at (read-only, nothing is changed):
   * the session needs a log out: the compositor started before it or Yggdrasil's session, lock screen or panel were last
@@ -23,6 +25,7 @@ What it looks at (read-only, nothing is changed):
   * where Secure Boot is set up: its keys are there, and sbctl's list names no file on /boot or /efi, where any other system
     on the computer could put a program of its own to be signed
   * the snapshot collection and the swap file are in this system, and not in one that a rollback set aside
+  * the clock is set over the network (a warning when it is not: it may be your choice)
   * the compositor reports the screen(s), and the panel is running
   * greetd is the login screen and its greeter is installed, and /usr/lib/yggdrasil/greeter-cage too when greetd's config
     starts the greeter with it

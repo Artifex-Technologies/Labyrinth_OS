@@ -185,7 +185,7 @@ fn every_viewer_id_can_go_into_the_ruleset() {
     }
     let mut seen = std::collections::HashSet::new();
     assert!(viewers::VIEWERS.iter().all(|a| seen.insert(*a)), "no id twice");
-    for a in ["yggdrasil-player", "vlc", "mpv", "libreoffice-writer", "org.gnome.Evince", "org.gnome.Loupe"] {
+    for a in ["yggdrasil-player", "yggdrasil-pictures", "vlc", "mpv", "libreoffice-writer", "org.gnome.Evince", "org.gnome.Loupe"] {
         assert!(viewers::VIEWERS.contains(&a), "{a}");
     }
     // not browsers, mail, streaming or Notes (whose Markdown view never loads pictures from the web)

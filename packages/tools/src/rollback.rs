@@ -39,7 +39,7 @@
 //! Before the partition is mounted read-write, a hibernated system's image is looked for (hibernation.rs, LAB-146): while one
 //! waits, or when that cannot be checked, the command refuses and says what to do.
 //!
-//! mount, umount, btrfs, findmnt, lsblk, logger, cp and arch-chroot are still those programs (each started with its
+//! mount, umount, btrfs, findmnt, lsblk, logger, cp, arch-chroot, timeout, swapoff and systemctl are still those programs (each started with its
 //! arguments, never through a shell); the rest is done here: reading snapper's info.xml (the script's sed), the snapshot list's
 //! order (ls | grep | sort -n), comparing GRUB's modules (diff -rq), the renames (mv), the log lines (date) and sync.
 //!
@@ -64,6 +64,7 @@ use crate::hibernation::{self, Found, Looked};
 use crate::own_disk;
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
+use crate::snapshot;
 use crate::update_end::{self, End, PROBLEM};
 use std::fs;
 use std::io::Write;
@@ -71,6 +72,7 @@ use std::rc::Rc;
 
 mod boot_files;
 mod left;
+mod swap;
 use boot_files::Secure;
 pub use left::{is_other, lacks, FINISH};
 
@@ -173,9 +175,16 @@ trait Ops {
     fn misses(&self, root: &str, top: &str) -> Vec<String>;
     /// The note that an update left (`problem`), after a switch to NEXT, WELL when that one can start.
     fn problem(&mut self, next: &str, set_aside: &str, well: bool) -> Option<bool>;
+    /// The swap files that moved into the system at SYSTEM while they were on switched off (`swap::Swap::off`).
+    fn swap_off(&mut self, system: &str) -> Result<(), String>;
+    /// Those of the system at SYSTEM switched on again, when it is the one that runs (`swap::Swap::on`).
+    fn swap_on(&mut self, system: &str) -> Result<(), String>;
     /// Whether a Ctrl+C, a closed terminal or a kill came since the "yes" (`sh::catch_signals`).
     fn interrupted(&self) -> bool;
-    /// A line in the log (on @log, so it survives the rollback) and the journal.
+    /// The top of the partition is mounted at TOP: from now on `note` writes into the log of the system there (`installed_log`).
+    fn log_at(&mut self, top: &str);
+    /// A line in the log (on @log, so it survives the rollback) and the journal. (Before a mount to change something, the log is the
+    /// running system's: `discard-hibernation` mounts nothing, and changes nothing else on the disk.)
     fn note(&mut self, msg: &str);
     /// Whether the system on the btrfs DEV is hibernated (`hibernation::look`).
     fn hibernated(&mut self, dev: &str) -> Looked;
@@ -314,16 +323,30 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
 
 // ---- the partition
 
+/// What LOOK sees at the top level of the btrfs on DEV, which is mounted read-only for it; None when it cannot be, without a word.
+fn peek<T>(dev: &str, look: impl Fn(&str) -> T) -> Option<T> {
+    let m = sh::mkdtemp("/run/labyrinth-rollback-probe.XXXXXX").ok()?;
+    let how = format!("{},subvolid=5", hibernation::read_only(dev));
+    let seen = (sh::run_alone(&["mount", "-o", &how, dev, &m], Io::Inherit, Io::Null) == 0).then(|| look(&m));
+    unmount("", &m);
+    seen
+}
+
 /// Does this partition's top level hold @/.snapshots?
 fn has_layout(dev: &str) -> bool {
-    let m = match sh::mkdtemp("/run/labyrinth-rollback-probe.XXXXXX") {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
-    let how = format!("{},subvolid=5", hibernation::read_only(dev));
-    let ok = sh::run_alone(&["mount", "-o", &how, dev, &m], Io::Inherit, Io::Null) == 0 && sh::is_dir(&format!("{m}/@/.snapshots"));
-    unmount("", &m);
-    ok
+    peek(dev, |top| sh::is_dir(&format!("{top}/@/.snapshots"))).unwrap_or(false)
+}
+
+/// The name of the system on DEV that was set aside by the last rollback (`last_set_aside`), for the rescue.
+pub fn set_aside(dev: &str) -> Option<String> {
+    peek(dev, last_set_aside)?
+}
+
+/// The name of the system at TOP that the last rollback set aside, when an undo would put that one back: not an older one that is
+/// still kept (`an_older_one`), nor any when @ was made by no rollback.
+fn last_set_aside(top: &str) -> Option<String> {
+    let last = earlier(top).filter(|last| previous(top).as_ref() == Some(last))?;
+    Some(sh::base(&last).to_string())
 }
 
 /// The device of the btrfs that is mounted at MP; None when none is.
@@ -439,6 +462,7 @@ fn mount_with(st: &mut St, how: &str) -> Res<()> {
         };
         return die(&format!("{} has no @ subvolume: {why}", st.device));
     }
+    st.ops.log_at(&st.top);
     Ok(())
 }
 
@@ -625,8 +649,8 @@ fn copied(ops: &mut dyn Ops, from: &str, to: &str) -> bool {
 /// pacman's lock file: while it is there, pacman refuses every transaction ("unable to lock database").
 pub(crate) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 
-/// pacman's lock removed from the copy of a snapshot at SYS before it becomes the system. snap-pac takes its snapshots inside
-/// a package transaction, while pacman holds the lock, so every pre and post snapshot holds the file; nothing runs in a copy
+/// pacman's lock removed from the copy of a snapshot at SYS before it becomes the system. labyrinth-snapshot takes
+/// them inside a package transaction, while pacman holds the lock, so every pre and post snapshot holds the file; nothing runs in a copy
 /// that has not started, so the lock is nobody's. The snapshot (read-only) keeps its own. Err: why not.
 fn unlock_pacman(sys: &str) -> Result<(), String> {
     let p = at(sys, PACMAN_LOCK);
@@ -668,8 +692,8 @@ fn give_back(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), Stri
 }
 
 /// The swap subvolume from `from` (the system set aside as `kept`) into `to`. The kernel renames a subvolume whose
-/// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on and
-/// stays in use until the restart. A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
+/// swap file is in use (it refuses only to snapshot or delete one), so on the running system the file moves while it is on; it is
+/// switched off at the end (`swap_follows`). A rename keeps the file's extents, so the resume offset on the kernel line still fits, unless
 /// the file was made anew after the snapshot (docs/RESCUE.md). The
 /// swap file is not needed to start, so when it cannot move the command goes on: it says where the file stays and how to move it.
 /// A system that has one of its own keeps that: hibernation was set up again in it.
@@ -683,6 +707,21 @@ fn carry_swap(st: &mut St, from: &str, to: &str, kept: &str) {
         warn(&e);
         let _ = write!(std::io::stderr(), "{}", left::stays(SWAP, kept, to, &left::command(st)));
         st.ops.note(&format!("the swap subvolume stays in {kept}: {e}"));
+    }
+}
+
+/// The last step on the running system, once everything is on the disk: the swap file that moved out of it is switched off, and after an
+/// undo that made it @ again (BACK), on again (swap.rs). When that fails the command has done its work all the same: the log says it.
+fn swap_follows(st: &mut St, back: bool) {
+    let system = format!("{}/@", st.top);
+    if back {
+        if let Err(why) = st.ops.swap_on(&system) {
+            let why = format!("the swap file is off until the next start: {why}");
+            warn(&why);
+            st.ops.note(&why);
+        }
+    } else if let Err(why) = st.ops.swap_off(&system) {
+        st.ops.note(&format!("the swap file stays on until the restart: {why}"));
     }
 }
 
@@ -834,6 +873,10 @@ fn kept_files(running: &str, name: &str, here: bool) -> String {
     }
 }
 
+/// The swap of this computer, as `Real` looks at it.
+const SWAPS: swap::Swap =
+    swap::Swap { running: "/", swaps: "/proc/swaps", meminfo: "/proc/meminfo", was_on: "/run/labyrinth-rollback-swap" };
+
 /// The computer's own programs and files.
 #[derive(Default)]
 struct Real {
@@ -841,6 +884,8 @@ struct Real {
     root: String,
     /// what `hold` found
     held: Option<Held>,
+    /// what `log_at` found
+    log: Option<String>,
 }
 
 /// btrfs, mount and umount run in a process group of their own (`sh::run_alone`): the terminal's Ctrl+C and SIGHUP reach this
@@ -912,7 +957,11 @@ impl Ops for Real {
             .ok_or(format!("its /etc/fstab names no {}", boot::BOOT))?;
         let dir = at(&root, boot::BOOT);
         if let Some(device) = unchecked(&root) {
-            fat::repair(&device, &mut |argv| sh::run_alone(argv, Io::Inherit, Io::Inherit));
+            // (damage that it leaves is found again before anything is written: `fat::sound`)
+            let look = &mut || fat::check(&device, "-n").0;
+            if fat::repair(&device, look, &mut |argv| sh::run_alone(argv, Io::Inherit, Io::Inherit)) == fat::NO_END {
+                return Err(fat::not_ended(boot::BOOT));
+            }
         }
         if sh::mkdir_p(&dir).is_err() || sh::run_alone(&boot_files::mount_argv(&m, &dir), Io::Inherit, Io::Inherit) != 0 {
             return Err(format!("its {} ({}) could not be mounted", boot::BOOT, m[0]));
@@ -969,12 +1018,24 @@ impl Ops for Real {
         waits(PENDING, "/", next)
     }
 
+    fn swap_off(&mut self, system: &str) -> Result<(), String> {
+        SWAPS.off(system)
+    }
+
+    fn swap_on(&mut self, system: &str) -> Result<(), String> {
+        SWAPS.on(system)
+    }
+
     fn interrupted(&self) -> bool {
         sh::interrupted()
     }
 
+    fn log_at(&mut self, top: &str) {
+        self.log = installed_log("/", top);
+    }
+
     fn note(&mut self, msg: &str) {
-        let _ = sh::append(LOG, format!("{} {msg}\n", sh::date("%Y-%m-%d %H:%M:%S")).as_bytes());
+        write_log(self.log.as_deref(), LOG, msg);
         sh::run(&["logger", "-t", "labyrinth-rollback", "-p", "user.warning", "--", msg], Io::Inherit, Io::Null);
     }
 
@@ -1321,6 +1382,24 @@ fn same(a: &str, b: &str) -> bool {
     matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
 }
 
+/// The log of the system on the partition whose top level is at TOP, when none of the systems there is the one that runs, its root at
+/// RUNNING: started from the USB stick, whose own log is gone at the restart. (An older version from the boot menu counts as well: its
+/// root lies in memory. Its /var/log is that same subvolume.) None: the running system's own log is the one, or there is no @log.
+fn installed_log(running: &str, top: &str) -> Option<String> {
+    let logs = format!("{top}/@log");
+    (!runs_beside(running, &format!("{top}/@")) && sh::is_dir(&logs)).then(|| format!("{logs}/{}", sh::base(LOG)))
+}
+
+/// MSG in the log INSTALLED (`installed_log`), with the time zone, since the stick's is seldom the system's; in OWN when there is no
+/// such log or it cannot be written.
+fn write_log(installed: Option<&str>, own: &str, msg: &str) {
+    let line = |when: &str| format!("{} {msg}\n", sh::date(when));
+    if installed.is_some_and(|log| sh::append(log, line("%Y-%m-%d %H:%M:%S %z").as_bytes()).is_ok()) {
+        return;
+    }
+    let _ = sh::append(own, line("%Y-%m-%d %H:%M:%S").as_bytes());
+}
+
 /// The note that this computer may not start again (update_end.rs) is about the system that runs, its root at RUNNING. When that
 /// is set aside (as SET_ASIDE, or by a rollback before this one, on the same btrfs) and the next one can start (WELL), the restart is
 /// right now: the note, at PATH, is put away, and until then nobody writes one. When an undo puts that system back as NEXT, the note
@@ -1532,10 +1611,10 @@ fn numbers(dir: &str) -> Vec<String> {
 }
 
 /// Whether a command line is pacman's update of the whole system: -S with -u, in one word or several, or their long names (a prefix
-/// that names only them will do: pacman takes one too, and snap-pac cuts the line). None: the cut hides it. snap-pac keeps 72
+/// that names only them will do: pacman takes one too, and labyrinth-snapshot cuts the line). None: the cut hides it. It keeps 72
 /// characters, and yay writes its options in any order, `--ignore NAME` for each package that is held back, so "-u" can lie behind
 /// them.
-fn updates_all(command: &str) -> Option<bool> {
+pub(crate) fn updates_all(command: &str) -> Option<bool> {
     let is = |word: &str, long: &str, least: &str| word.starts_with(least) && long.starts_with(word);
     let mut words = command.split_whitespace().skip(1).peekable();
     let (mut sync, mut all, mut only_options) = (false, false, true);
@@ -1586,8 +1665,8 @@ impl Before {
     }
 }
 
-/// The snapshot in a collection to go back to for the last update, and what it is from before. snap-pac, snapper's
-/// pacman hook on every install, takes one of the kind "pre" before every package transaction and describes it with pacman's
+/// The snapshot in a collection to go back to for the last update, and what it is from before. labyrinth-snapshot,
+/// a pacman hook, takes one of the kind "pre" before every package transaction and describes it with pacman's
 /// command line: the newest one of an update of the whole system, or of what can be one as far as the line goes (going further back
 /// would undo more than asked), and only without any the newest of them all.
 pub fn last_pre(dir: &str) -> Option<(String, Before)> {
@@ -1606,12 +1685,36 @@ pub fn last_pre(dir: &str) -> Option<(String, Before)> {
 /// The partition is unmounted again: the rollback mounts it the way it needs.
 fn before_last_update(st: &mut St) -> Res<String> {
     mount_top(st, "ro")?;
-    let Some((n, before)) = last_pre(&format!("{}/@/.snapshots", st.top)) else {
-        return die(&format!("no snapshot from before an update on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
+    let snapshots = format!("{}/@/.snapshots", st.top);
+    let found = last_pre(&snapshots);
+    let missing = missing(&format!("{}/@", st.top), found.as_ref());
+    let device = if st.ops.runs_beside(&format!("{}/@", st.top)) { String::new() } else { format!("--device {} ", st.device) };
+    let Some((n, before)) = found else {
+        let why = missing.map(|m| m.0).unwrap_or_else(|| "no snapshot from before an update".into());
+        return die(&format!("{why} on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
     };
+    let of = when(&format!("{snapshots}/{n}/info.xml"));
     unmount_top(st);
+    if let Some((missing, after)) = missing {
+        let what = if after { "that update stays" } else { "what has changed since then goes too" };
+        let missing = format!("{missing}. What there is to go back to is snapshot {n}, of {of}, and {what}");
+        // (nobody is asked then, and what was asked for is not what would be done)
+        if st.yes && !st.dry {
+            return die(&format!("{missing}: labyrinth-rollback {device}{n} --yes"));
+        }
+        warn(&format!("{missing}."));
+    }
     say(&before.words(&n));
     Ok(n)
+}
+
+/// Said when the last update of the system at ROOT has no snapshot from before it, and whether the one FOUND is from after that update: an
+/// app's, or one of an update that was stopped before it changed anything, or that this system has not had since a rollback.
+fn missing(root: &str, found: Option<&(String, Before)>) -> Option<(String, bool)> {
+    let update = snapshot::without(root)?;
+    let after = |n: &str| !update.is_empty() && xml(&format!("{root}/.snapshots/{n}/info.xml"), "date") > update;
+    let of = local_time(&update).map(|of| format!(", of {of},")).unwrap_or_default();
+    Some((format!("the last update of the whole system{of} has no snapshot from before it"), found.is_some_and(|(n, _)| after(n))))
 }
 
 fn list(st: &mut St) -> Res<()> {
@@ -1746,6 +1849,7 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
         st.ops.waits(&format!("{top}/@"))
     };
     unsafe { libc::sync() };
+    swap_follows(st, false);
     if let Some(why) = st.unfinished.take() {
         return die(&why);
     }
@@ -1823,6 +1927,9 @@ fn undo(st: &mut St) -> Res<()> {
     if let Some(l) = &boot_line {
         say(l);
     }
+    for miss in st.ops.misses(&last, &top) {
+        say(&format!("{name} may not start. {miss}. A snapshot may be better: labyrinth-rollback list"));
+    }
     if st.dry {
         say("Dry run: nothing was changed.");
         return Ok(());
@@ -1850,6 +1957,7 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
         st.ops.waits(&format!("{top}/@"))
     };
     unsafe { libc::sync() };
+    swap_follows(st, runs.is_some());
     if let Some(why) = st.unfinished.take() {
         return die(&why);
     }
@@ -1885,6 +1993,7 @@ mod tests {
     use super::*;
 
     mod left;
+    mod swap;
 
     #[test]
     fn what_is_signed_is_made_where_the_chroot_sees_it() {
@@ -1951,6 +2060,38 @@ mod tests {
         assert_eq!(last(&[]), None);
     }
 
+    #[test]
+    fn an_update_that_has_no_snapshot_is_named() {
+        let t = crate::testutil::TempDir::new();
+        let root = t.p("");
+        let record = |text: &str| {
+            fs::create_dir_all(t.p("var/lib/labyrinth")).unwrap();
+            fs::write(at(&root, snapshot::RECORD), text).unwrap();
+        };
+        fs::create_dir_all(t.p(".snapshots/7")).unwrap();
+        fs::write(t.p(".snapshots/7/info.xml"), "<snapshot>\n  <date>2026-12-20 18:00:01</date>\n</snapshot>\n").unwrap();
+        let of = |before: Before| missing(&root, Some(&("7".into(), before)));
+        assert_eq!(of(Before::Update), None);
+        record("{\"date\":\"2026-12-28 18:00:01\"}\n");
+        let day = local_time("2026-12-28 18:00:01").unwrap();
+        let said = format!("the last update of the whole system, of {day}, has no snapshot from before it");
+        // going back that far undoes more than was asked for
+        for before in [Before::Update, Before::PerhapsUpdate, Before::Change] {
+            assert_eq!(of(before), Some((said.clone(), false)), "{before:?}");
+        }
+        assert_eq!(missing(&root, None), Some((said, false)));
+        // one from after it: the update stays
+        record("{\"date\":\"2026-12-19 18:00:01\"}\n");
+        for before in [Before::Update, Before::PerhapsUpdate, Before::Change] {
+            assert!(of(before).unwrap().1, "{before:?}");
+        }
+        for text in ["", "{\"date\":\"\"}\n"] {
+            record(text);
+            let said = Some(("the last update of the whole system has no snapshot from before it".to_string(), false));
+            assert_eq!([missing(&root, None), of(Before::Update)], [said.clone(), said], "{text}");
+        }
+    }
+
     /// What it says is about what the snapshots say, so it holds also when an update left none, or one that does not tell.
     #[test]
     fn the_words_for_the_last_update_claim_no_more_than_the_snapshots_say() {
@@ -1964,7 +2105,7 @@ mod tests {
 
     #[test]
     fn an_update_of_the_whole_system_by_its_command_line() {
-        // snap-pac cuts the line to 72 characters
+        // labyrinth-snapshot cuts the line to 72 characters
         let cut = &"pacman --sync --refresh --noconfirm --config /etc/pacman.conf --sysupgrade --needed"[..72];
         assert!(cut.ends_with(" --sysupgra"), "{cut}");
         for yes in [
@@ -2235,6 +2376,8 @@ mod tests {
         secure: bool,
         /// what `refuses` says
         refuses: bool,
+        /// why the swap file is not switched off, or on
+        swap_stays: Option<&'static str>,
         /// which folders with keys are subvolumes
         keys: Rc<Folders>,
         /// @ had keys at the last step
@@ -2426,10 +2569,24 @@ mod tests {
             self.seen.held()
         }
 
+        fn swap_off(&mut self, system: &str) -> Result<(), String> {
+            assert!(self.is_subvol(system), "{system}");
+            self.log("swap off".into());
+            self.swap_stays.map_or(Ok(()), |why| Err(why.into()))
+        }
+
+        fn swap_on(&mut self, system: &str) -> Result<(), String> {
+            assert!(self.is_subvol(system), "{system}");
+            self.log("swap on".into());
+            self.swap_stays.map_or(Ok(()), |why| Err(why.into()))
+        }
+
         fn interrupted(&self) -> bool {
             self.asked.set(self.asked.get() + 1);
             self.stop_at != 0 && self.asked.get() >= self.stop_at
         }
+
+        fn log_at(&mut self, _top: &str) {}
 
         fn note(&mut self, msg: &str) {
             self.log(format!("note {msg}"));
@@ -2839,7 +2996,7 @@ mod tests {
 
     #[test]
     fn the_new_system_never_carries_pacman_s_lock() {
-        // snap-pac takes its snapshots while pacman holds its lock, so snapshot 1 holds the lock file, as every pre and post
+        // the snapshots are taken while pacman holds its lock, so snapshot 1 holds the lock file, as every pre and post
         // snapshot does; @ holds one too (a transaction cut short). On both loaders the system made from the snapshot has none
         // and keeps the rest of pacman's database; the snapshot and the system set aside keep theirs.
         for sd in [true, false] {
@@ -2967,11 +3124,12 @@ mod tests {
         assert_eq!(fs::read(t.p("boot/vmlinuz-linux-cachyos")).unwrap(), boot::test_kernel("6.19.0-1-cachyos"));
     }
 
-    /// What the log says of the steps after the switch: the keeper, the hold on package transactions, the end.
+    /// What the log says of the steps after the switch: the keeper, the hold on package transactions, the swap file, the end.
     fn after_the_switch(seen: &Seen) -> Vec<String> {
         let log = seen.log.borrow();
         let first = |l: &String| l.split(" on /dev/test").next().unwrap().to_string();
-        let step = |l: &&String| *l == "keeper" || ["hold ", "note about"].iter().any(|s| l.starts_with(s)) || l.ends_with(" done");
+        let step =
+            |l: &&String| *l == "keeper" || ["hold ", "note about", "swap "].iter().any(|s| l.starts_with(s)) || l.ends_with(" done");
         log.iter().filter(step).map(first).collect()
     }
 
@@ -2986,22 +3144,43 @@ mod tests {
         let says = fs::read_to_string(&note).unwrap();
         assert!(says.starts_with(&format!("from {FROM} at ")) && says.ends_with(&format!("; previous system: {KEPT}\n")), "{says}");
         let well = "note about an update, it is well";
-        assert_eq!(after_the_switch(&seen), ["hold the rollback to snapshot 1", well, "keeper", "note rollback to snapshot 1 done"]);
+        assert_eq!(
+            after_the_switch(&seen),
+            ["hold the rollback to snapshot 1", well, "keeper", "swap off", "note rollback to snapshot 1 done"]
+        );
         unmount_root(&mut st);
         seen.log.borrow_mut().clear();
         let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
         assert_eq!(done[0], "Done. Restart to start the system that was set aside.");
         assert_eq!(done[1..], [format!("Its boot files are in place, {PREVIOUS_MADE} {UNSIGNED}."), RESTART_FIRST.into()]);
         assert!(!Path::new(&note).exists(), "no rollback made that one");
-        assert_eq!(after_the_switch(&seen), ["hold the undo", well, "keeper", "note undo done"]);
+        assert_eq!(after_the_switch(&seen), ["hold the undo", well, "keeper", "swap off", "note undo done"]);
         // an undo before the restart: the system put back is the one that runs, and an update may have left it unfinished
         for (well, says) in [(true, "no restart is needed."), (false, "repaired: run0 labyrinth-package-hold repair")] {
             let t = crate::testutil::TempDir::new();
-            let (mut st, _) = before(&t, false, Fake { runs: Some(well), ..Fake::default() });
+            let (mut st, seen) = before(&t, false, Fake { runs: Some(well), ..Fake::default() });
             roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap();
             unmount_root(&mut st);
             let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
             assert!(done[0].ends_with(says) && !done[0].contains("Restart to"), "{done:?}");
+            assert_eq!((seen.count("swap off"), seen.count("swap on")), (1, 1), "the running system has its swap file back");
+        }
+    }
+
+    /// The swap file is switched off, or on again, once everything is on the disk; when that fails, the work is done all the same.
+    #[test]
+    fn a_swap_file_that_stays_as_it_is_ends_in_the_log() {
+        for (runs, says) in [(None, "stays on until the restart: too much"), (Some(true), "is off until the next start: too much")] {
+            let t = crate::testutil::TempDir::new();
+            let (mut st, seen) = before(&t, false, Fake { runs, swap_stays: Some("too much"), ..Fake::default() });
+            assert!(roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap()[0].starts_with("Done. "));
+            unmount_root(&mut st);
+            assert!(undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap()[0].starts_with("Done. "));
+            let log = seen.log.borrow();
+            let last = |what: &str| log.iter().rposition(|l| l.starts_with(what)).unwrap();
+            let swap = last(if runs.is_some() { "swap on" } else { "swap off" });
+            assert!(last("flush") < swap && last("rename ") < swap, "{log:#?}");
+            assert_eq!(log[swap + 1], format!("note the swap file {says}"));
         }
     }
 
@@ -3046,7 +3225,7 @@ mod tests {
             let (aside, now, hold) =
                 if undo { (ASIDE, "previous", "hold the undo") } else { (KEPT, "copy", "hold the rollback to snapshot 1") };
             assert_eq!((names(&st.top), which(&format!("{}/@", st.top)).as_str()), (vec!["@".into(), aside.to_string()], now));
-            assert_eq!(after_the_switch(&seen), [hold, half], "no keeper, and it is not logged as done");
+            assert_eq!(after_the_switch(&seen), [hold, half, "swap off"], "no keeper, and it is not logged as done");
             assert!(unlocked(&t.p("boot")));
             let log = seen.log.borrow();
             let why = log.iter().find(|l| l.contains("/boot holds part of them")).unwrap();
@@ -3341,6 +3520,7 @@ mod tests {
         fs::create_dir(format!("{top}/{later}")).unwrap();
         let older = || an_older_one(&top, &earlier(&top).unwrap());
         assert_eq!((earlier(&top), older()), (Some(format!("{top}/{KEPT}")), None));
+        assert_eq!(last_set_aside(&top).as_deref(), Some(KEPT));
         // the note names none that an undo could take: the last one by name
         let note = format!("{top}/@/{MARK}");
         let gone = "@broken-gone, which the last rollback set aside, is not there any more: @broken-2099-01-01-000000 is an older one.";
@@ -3352,6 +3532,7 @@ mod tests {
         ] {
             fs::write(&note, text).unwrap();
             assert_eq!((earlier(&top), older()), (Some(format!("{top}/{later}")), said), "{text}");
+            assert_eq!(last_set_aside(&top), None, "the rescue does not offer it: {text}");
         }
         fs::remove_file(&note).unwrap();
         assert_eq!((earlier(&top), older()), (Some(format!("{top}/{later}")), None));
@@ -3861,6 +4042,31 @@ mod tests {
             assert_eq!(*seen.log.borrow(), ["hibernated /dev/test"], "{how:?}");
             assert!(st.top.is_empty(), "{how:?}");
         }
+    }
+
+    /// From the USB stick, the lines go into the log of the system on the disk: the stick's own is gone at the restart (LAB-89).
+    #[test]
+    fn a_rollback_from_the_stick_is_in_the_systems_own_log() {
+        let (disk, stick) = (crate::testutil::TempDir::new(), crate::testutil::TempDir::new());
+        let (top, own) = (disk.p("top"), stick.p("var/log/labyrinth-rollback.log"));
+        fs::create_dir_all(format!("{top}/@/etc")).unwrap();
+        fs::create_dir_all(format!("{top}/{KEPT}/etc")).unwrap();
+        fs::create_dir_all(stick.p("var/log")).unwrap();
+        assert_eq!(installed_log(&stick.p(""), &top), None, "a system without @log");
+        put(&format!("{top}/@log/labyrinth-rollback.log"), "2026-12-01 10:00:00 undo done\n");
+        let log = installed_log(&stick.p(""), &top).unwrap();
+        for running in ["@", KEPT] {
+            assert_eq!(installed_log(&format!("{top}/{running}"), &top), None, "it runs: /var/log is @log");
+        }
+        write_log(Some(&log), &own, "undo: one");
+        let text = fs::read_to_string(format!("{top}/@log/labyrinth-rollback.log")).unwrap();
+        let line = text.strip_prefix("2026-12-01 10:00:00 undo done\n").unwrap();
+        assert!(line.ends_with(&format!(" {} undo: one\n", sh::date("%z"))) && !sh::exists(&own), "{line}");
+        // it cannot be written, and the running system's own
+        write_log(Some(&format!("{top}/gone/log")), &own, "undo: two");
+        write_log(None, &own, "undo: three");
+        let lines = fs::read_to_string(&own).unwrap();
+        assert!(lines.contains(" undo: two\n") && lines.ends_with(" undo: three\n") && !lines.contains(&sh::date("%z")), "{lines}");
     }
 
     #[test]

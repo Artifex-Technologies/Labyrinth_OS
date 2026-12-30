@@ -15,6 +15,8 @@ labyrinth-rollback: put the whole system back to a snapshot, in one command, and
 last-update takes the newest snapshot that says it is from before an update of the whole system; what was installed or removed on
 its own since then does not count. A description that is cut off too early to tell counts as well. Without one it takes the newest
 from before any change of the packages. It says which one it is, and how sure that is, before it asks.
+When the last update has no snapshot (none could be taken), it says that first, with the date of the one it would go back to, and
+whether that undoes more than the last update or leaves it in place. With --yes it then does nothing: name the snapshot's number.
 
 A snapshot can miss a file that its system needs to start: one from the middle of an update that was cut short does. That is said
 before the question and at the end, as far as it can be seen (not what lies on a boot partition of its own).
@@ -25,6 +27,7 @@ comes back. Start the computer once and shut it down first, or discard the image
 The snapshots and the swap file belong in the system that starts. A rollback by version 1.1.0 leaves the swap file in the system
 that it set aside, and a power cut in the middle of a rollback can leave both there: status says so, and finish moves them. A
 start does that by itself (finish --at-start) when nothing about it is in doubt, and says in the journal what it did or why not.
+From a rollback or an undo until the restart the swap file is off, and the computer cannot hibernate; the swap in memory stays on.
 
 On a system that starts through systemd-boot, the system that starts next gets its own boot files, made from its own kernels
 and signed when there are Secure Boot keys (the present ones, which it gets too), before it becomes the system. They take the

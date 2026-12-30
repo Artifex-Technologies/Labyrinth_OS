@@ -35,7 +35,11 @@
   Mesa always; `vulkan-intel` and `intel-media-driver` for Intel; `vulkan-radeon` for AMD; for NVIDIA the open module for each
   kernel, `nvidia-utils`, `nvidia-settings` and its sleep services; the 32-bit Vulkan driver where Steam is installed; and
   GPU switching (`nvidia-prime`, `switcheroo-control`) with two chips. What another package provides already (`mesa-git`)
-  is left alone, and nouveau stays as long as a kernel's module for NVIDIA is in no repository; each start looks again.
+  is left alone, and its own 32-bit part is taken for Steam; what cannot be installed beside it is named in
+  `/var/log/labyrinth-hardware.log`. Nouveau stays as long as a kernel's module for NVIDIA is in no repository; each start looks
+  again, also for a kernel beside others that have theirs while the list of a repository is missing. After a change of the chips
+  the start-up images are built again. When that fails, the next start tries once more, and after that `run0 mkinitcpio -P` is
+  left to do by hand.
 - NVIDIA on Wayland: `nvidia_drm.modeset=1 nvidia_drm.fbdev=1` on the kernel line; video memory is kept across sleep.
 - Two mkinitcpio hooks keep the start-up image small: `labyrinth-gpu-firmware` leaves out the firmware of NVIDIA generations
   the computer does not have, and `labyrinth-kms` leaves out modules blacklisted in modprobe.d (nouveau wherever nvidia-utils
@@ -55,7 +59,7 @@ through integration files in `/usr/share/yggdrasil/integrations` ([YGGDRASIL.md]
 ## 4. Disk, boot and snapshots
 
 Btrfs with zstd compression and the subvolumes `@`, `@home`, `@cache` and `@log`, so a snapshot of the system leaves logs and
-caches out; snapper takes snapshots of `@`, hourly and, through its pacman hook snap-pac, before and after every update. The
+caches out; snapper takes snapshots of `@`, hourly and, through `labyrinth-snapshot`'s pacman hooks, before and after every update. The
 system partition is encrypted with LUKS2 by default. Swap is zram, plus a swap file on its own subvolume (`/swap`) for
 hibernation.
 

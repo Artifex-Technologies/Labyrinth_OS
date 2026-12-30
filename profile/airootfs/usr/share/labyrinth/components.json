@@ -23,6 +23,7 @@
           "proton-cachyos-slr"
         ]
       },
+      "vulkan_driver_for": "steam",
       "notes": "Start Steam once and sign in, then run: labyrinth-gaming setup",
       "after_install": [
         [
@@ -342,7 +343,7 @@
     {
       "id": "fingerprint",
       "name": "Fingerprint reader (fprintd)",
-      "description": "fprintd and libfprint: enrol your fingers in Settings > Users. A finger can be added only where the installer set Secure Boot up and encrypted the disk (a fingerprint is only as safe as the system that checks it), and the installer does not set Secure Boot up for now, so on new installs the reader cannot be used yet; using a finger for sudo is off until you turn it on there; the lock screen, password boxes and login screen do not take a finger.",
+      "description": "fprintd and libfprint: enrol your fingers in Settings > Users. A finger can be added only where the installer set Secure Boot up and encrypted the disk (a fingerprint is only as safe as the system that checks it); using a finger for sudo is off until you turn it on there; the lock screen, password boxes and login screen do not take a finger.",
       "proprietary": false,
       "packages": [
         "fprintd",
@@ -568,6 +569,20 @@
         "linux-cachyos-lts-headers"
       ],
       "notes": "Reconnect the controller after installing. USB Xbox controllers, and 8BitDo controllers over USB or in Switch mode, work without it."
+    },
+    {
+      "id": "xbox-wireless-adapter",
+      "name": "Xbox Wireless Adapter support (xone)",
+      "description": "xone, the driver for Microsoft's Xbox Wireless Adapter for Windows, the USB stick: Xbox One and Series controllers, chatpads and headsets without Bluetooth, with rumble and battery level. A kernel module built for your kernels (DKMS). The adapter's own firmware comes from Microsoft and is not free software. While this is installed, xone also drives Xbox One and Series controllers on a cable (Xbox 360 controllers keep the kernel's driver), and USB Wi-Fi sticks with MediaTek's MT7612U chip do not start.",
+      "proprietary": true,
+      "packages": [
+        "xone-dkms",
+        "xone-dongle-firmware",
+        "dkms",
+        "linux-cachyos-headers",
+        "linux-cachyos-lts-headers"
+      ],
+      "notes": "Restart after installing. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast."
     },
     {
       "id": "game-2048",

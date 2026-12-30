@@ -2,7 +2,7 @@
 //! boot menu's Rescue entries start it on the first console (labyrinth-rescue.service, live medium only); `run0 labyrinth-rescue`
 //! starts it in a terminal. A guided session in plain lines, which a screen reader reads as they come (nothing is drawn on the
 //! screen): it finds the installed system's partition and opens it when it is encrypted, shows the snapshots, repairs the boot
-//! loader as the installer installed it, rolls back to a snapshot and opens a shell inside the system. Every step is shown
+//! loader as the installer installed it, undoes the last rollback or rolls back to a snapshot, and opens a shell inside the system. Every step is shown
 //! before it runs and asked with yes or no; what it mounted and opened is unmounted and closed on every way out, Ctrl+C
 //! included. `--dry-run` prints the commands and runs none (only lsblk, which reads). Its help is src/doc/labyrinth-rescue.txt,
 //! the guide docs/RESCUE.md.
@@ -12,7 +12,8 @@
 //! a boot partition whose repair was cut short (rescue/anew.rs, LAB-214).
 //!
 //! The snapshots and the rollback are labyrinth-rollback's own code (rollback.rs, called in this process with `--device`): its
-//! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes.
+//! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes; and the same with `undo` when the system was
+//! rolled back and the one from before that is still kept.
 //!
 //! The boot loader's repair mounts the system with the boot partitions its /etc/fstab names (/boot, and the EFI partition at
 //! /boot/efi or /efi), then goes by how the system starts (`boot::Loader::of`). Every program of it runs inside the system
@@ -34,7 +35,8 @@
 //!   (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the version from it,
 //!   from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, which gives each start-up image
 //!   to the system's keeper for its unified image, signed when there are keys; with those keys `sbctl sign-all`, for what is
-//!   in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others; and `labyrinth-boot-keeper
+//!   in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others (before either, the signed
+//!   copies that sbctl has beside a program are made anew, since a damaged one stops it); and `labyrinth-boot-keeper
 //!   sync`, the older versions in the boot menu.
 //! - GRUB (a system installed before systemd-boot): `grub-install --target=x86_64-efi --efi-directory=/boot/efi
 //!   --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
@@ -50,16 +52,18 @@
 
 use crate::boot::{self, anew::World, fat, Loader};
 use crate::boot_keeper::programs;
-use crate::hibernation::{self, Found, Looked};
+use crate::hibernation::{self, place, Found, Looked};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, in_words};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::rc::Rc;
 
 mod anew;
+mod second;
 
 pub const DOC: &str = include_str!("doc/labyrinth-rescue.txt");
 /// GRUB's folder on the EFI partition, and the label of the firmware's boot entry, GRUB's or systemd-boot's: the installer's
@@ -73,11 +77,16 @@ const BASE: &str = "/run/labyrinth-rescue";
 pub const ROOT: &str = "/run/labyrinth-rescue/root";
 /// GPT's type of an EFI system partition, as lsblk writes it
 const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+/// and that of a boot partition beside it
+const BOOT_TYPE: &str = "bc13c2ff-59e6-4262-a352-b275fd6f7172";
 /// The file the firmware's boot entry starts (the installer's): the same path on every EFI partition, so only an entry that
 /// also names this EFI partition counts
 const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// When sbctl itself ends with an error: it exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others.
 const GONE: &str = ": a file it names may be gone, and `sbctl remove-file FILE` in the shell step takes it out of the list";
+/// The same when a signed copy beside its program could not be made anew: that is more likely why.
+const OLD_COPY: &str =
+    ": a signed copy could not be made anew, as said above. Once that is mended, `sbctl sign-all` in the shell step signs the rest";
 pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"];
 
 fn v(a: &[&str]) -> Vec<String> {
@@ -500,6 +509,8 @@ pub trait Sys {
     fn run_alone(&mut self, argv: &[&str]) -> i32;
     /// labyrinth-rollback with these arguments (argv[0] its name), in this process: its exit code
     fn rollback(&mut self, argv: &[String]) -> i32;
+    /// The system on DEV that undoing the last rollback would put back (`rollback::set_aside`)
+    fn set_aside(&mut self, dev: &str) -> Option<String>;
     /// the person's answer after the prompt, without the blanks around it; None at the end of input or after Ctrl+C
     fn line(&mut self, prompt: &str) -> Option<String>;
     fn say(&mut self, line: &str);
@@ -525,6 +536,8 @@ pub trait Sys {
     fn kernels(&self, root: &str) -> Vec<Kernel>;
     /// what sbctl's list in the system at ROOT names, and whether that file is there and cut short
     fn signs(&self, root: &str) -> Vec<(String, bool)>;
+    /// each signed copy that sbctl has beside its program in the system at ROOT made anew (`sbctl::copy_anew`); which could not be, and why
+    fn copies_anew(&mut self, root: &str) -> Vec<String>;
     /// what the system at ROOT misses to start by itself, in words (`update_end::misses`)
     fn misses(&self, root: &str) -> Vec<String>;
     /// whether something has DEVICE to itself (`fat::in_use`)
@@ -739,6 +752,8 @@ impl Session<'_> {
             self.unwind(mark);
             r?;
         }
+        // (it needs no snapshot, so it is there when the list could not be read, too)
+        self.take_back(&dev)?;
         if snapshots && self.yes("Roll the system back to one of the snapshots?")? {
             self.roll_back(&dev)?;
         }
@@ -864,22 +879,28 @@ impl Session<'_> {
     }
 
     /// One of the system's file systems from its /etc/fstab, mounted inside it when it is on the same disk. REPAIR: a boot partition whose
-    /// damage the file check cannot repair is made anew, after a yes, and without it is not mounted.
+    /// damage the file check cannot repair is made anew, after a yes, and without it is not mounted. So is one whose first sector is
+    /// damaged, unless that is put back (rescue/second.rs).
     fn place(&mut self, t: &Target, e: &Entry, repair: bool) -> Res<bool> {
-        let mut d = match resolve(&self.devs, &e.spec) {
-            Some(d) => d.clone(),
-            None => {
-                self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec));
-                return Ok(false);
-            }
-        };
-        if d.disk != t.disk {
+        let found = resolve(&self.devs, &e.spec).cloned();
+        if let Some(d) = found.as_ref().filter(|d| d.disk != t.disk) {
             self.say(&format!("{} ({}) is on another disk, {}: the rescue leaves it alone", e.dir, d.name, d.disk));
             return Ok(false);
         }
         // the system may not have started since the power went, and only a start makes the file check (a person's own FAT partition is
         // left as it is: nobody asked for a repair of that)
-        let boot = matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi");
+        let boot = boot::STARTS_FROM.contains(&e.dir.as_str());
+        let mut d = match found {
+            Some(d) if !boot || !d.fstype.is_empty() => d,
+            found if boot => match self.first_sector(t, e, found, repair)? {
+                Some(d) => d,
+                None => return Ok(false),
+            },
+            _ => {
+                self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec));
+                return Ok(false);
+            }
+        };
         if boot && d.fstype == "vfat" && self.sys.in_use(&d.name) {
             if repair && self.damage(&d.name).is_some() {
                 self.say(&format!(
@@ -890,13 +911,23 @@ impl Session<'_> {
                 return Ok(false);
             }
         } else if boot && d.fstype == "vfat" {
-            let sys = &mut *self.sys;
-            let sound = fat::repair(&d.name, &mut |argv| {
-                sys.say(&format!("  running: {}", argv.join(" ")));
-                sys.run_alone(argv)
+            let sys = RefCell::new(&mut *self.sys);
+            let says = |argv: &[&str]| sys.borrow_mut().say(&format!("  running: {}", argv.join(" ")));
+            let mut look = || {
+                says(&["fsck.fat", "-n", &d.name]);
+                sys.borrow().check(&d.name, "-n").0
+            };
+            let code = fat::repair(&d.name, &mut look, &mut |argv| {
+                says(argv);
+                sys.borrow_mut().run_alone(argv)
             });
             self.check()?;
-            if let Some(damage) = if sound { None } else { self.damage(&d.name) } {
+            let damage = match code {
+                0 => None,
+                fat::NO_END => Some(anew::Damage::no_end(&d.name)),
+                _ => self.damage(&d.name),
+            };
+            if let Some(damage) = damage {
                 if repair {
                     match self.make_anew(t, e, &d, &damage)? {
                         Some(new) => d = new,
@@ -993,7 +1024,7 @@ impl Session<'_> {
             "The system starts through GRUB. These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:",
         );
         if [sbctl::KEYS, "/usr/share/secureboot/keys"].iter().any(|k| self.sys.is_dir(&format!("{ROOT}{k}"))) {
-            self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on.");
+            self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on. When sbctl crashes, a signed copy beside a program is damaged: delete it, for fwupd /usr/lib/fwupd/efi/fwupdx64.efi.signed, and run that again.");
         }
         for c in &cmds {
             self.show(c);
@@ -1208,11 +1239,14 @@ impl Session<'_> {
     }
 
     /// ALL, sbctl's sign-all: it signs a file that is cut short as well, without a word. While one of its list is, the others are signed
-    /// one after the other.
+    /// one after the other. So is the whole list when a signed copy beside its program could not be made anew: sbctl may crash on the old one.
     fn sign(&mut self, all: &[String]) -> Res<Result<(), String>> {
+        // (first: a signed copy can be in the list by its own name as well, and is whole after this)
+        let old = self.sys.copies_anew(ROOT);
+        old.iter().for_each(|why| self.say(&format!("  {why}")));
         let (cut, others): (Vec<_>, Vec<_>) = self.sys.signs(ROOT).into_iter().partition(|(_, cut)| *cut);
         let mut code = 0;
-        if cut.is_empty() {
+        if cut.is_empty() && old.is_empty() {
             code = self.exec(all)?;
         } else {
             for (file, _) in &others {
@@ -1220,7 +1254,8 @@ impl Session<'_> {
             }
         }
         let cut = cut.iter().map(|(file, _)| format!("{file} is cut short and stays as it is"));
-        let why: Vec<String> = cut.chain((code != 0).then(|| format!("exit code {code}{GONE}"))).collect();
+        let help = if old.is_empty() { GONE } else { OLD_COPY };
+        let why: Vec<String> = cut.chain((code != 0).then(|| format!("exit code {code}{help}"))).collect();
         Ok(if why.is_empty() { Ok(()) } else { Err(why.join(", ")) })
     }
 
@@ -1247,6 +1282,27 @@ impl Session<'_> {
         Ok(())
     }
 
+    /// The last rollback undone, when the system that it set aside is still kept.
+    fn take_back(&mut self, dev: &str) -> Res<()> {
+        let Some(last) = self.sys.set_aside(dev) else { return Ok(()) };
+        if !self.yes(&format!("The system was rolled back. Undo that, so that {last}, the system from before it, starts again?"))? {
+            return Ok(());
+        }
+        // labyrinth-rollback's own plan for it (read-only)
+        if self.rollback(dev, &["--dry-run", "undo"])? != 0 {
+            self.say("The rollback cannot be undone (see above).");
+            return Ok(());
+        }
+        let mut go = vec!["--yes", "undo"];
+        if self.unchecked {
+            go.push("--swap-unchecked");
+        }
+        if self.yes("Undo the last rollback as shown?")? && self.rollback(dev, &go)? != 0 {
+            self.say("The undo did not finish (see above).");
+        }
+        Ok(())
+    }
+
     fn roll_back(&mut self, dev: &str) -> Res<()> {
         self.rollback(dev, &["list"])?;
         loop {
@@ -1266,8 +1322,13 @@ impl Session<'_> {
             if self.unchecked {
                 go.push("--swap-unchecked");
             }
-            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? && self.rollback(dev, &go)? != 0 {
-                self.say("The rollback did not finish (see above).");
+            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? {
+                if self.rollback(dev, &go)? != 0 {
+                    self.say("The rollback did not finish (see above).");
+                }
+                if self.sys.set_aside(dev).is_some() {
+                    self.say("To undo it from this stick: no to the restart, and start the rescue again. It then offers that.");
+                }
             }
             return Ok(());
         }
@@ -1318,8 +1379,12 @@ impl Session<'_> {
             match esp_on(&self.devs, &t.disk).and_then(|e| self.devs.iter().find(|d| d.name == e).cloned()) {
                 None => self.say("    (no EFI partition on this disk: the boot loader would not be repaired)"),
                 Some(e) => {
+                    self.show(&v(&["fsck.fat", "-n", &e.name]));
+                    self.say("    (it changes nothing, and is ended after a minute; the next one is run only when it came to its end)");
                     self.show(&v(&["fsck.fat", "-a", &e.name]));
-                    self.say("    (three times at most, while it finds something; and a boot partition beside it)");
+                    self.say("    (both three times at most, while they find something; and a boot partition beside it)");
+                    self.say("    (when its first sector is damaged, so that it cannot be mounted at all, before that and after a yes of its own:");
+                    self.say("    the second copy of that sector, which the file system has, put in its place)");
                     self.say("    (when damage is left that it cannot repair, after a yes of its own: the files copied to the system's own disk,");
                     self.say("    the file system made new with mkfs.fat, and the files put back)");
                     self.say("  On systemd-boot:");
@@ -1363,6 +1428,9 @@ impl Session<'_> {
             }
             self.show(&v(&["umount", "-R", ROOT]));
         }
+        self.say("Undo the last rollback, when a system from before one is kept:");
+        self.show(&rollback_args(&dev, &["--dry-run", "undo"]));
+        self.show(&rollback_args(&dev, &["--yes", "undo"]));
         self.say("Roll back to a snapshot (N: the number typed):");
         self.show(&rollback_args(&dev, &["--dry-run", "N"]));
         self.show(&rollback_args(&dev, &["--yes", "N"]));
@@ -1437,6 +1505,10 @@ impl Sys for Real {
 
     fn rollback(&mut self, argv: &[String]) -> i32 {
         crate::rollback::main(argv)
+    }
+
+    fn set_aside(&mut self, dev: &str) -> Option<String> {
+        crate::rollback::set_aside(dev)
     }
 
     fn line(&mut self, prompt: &str) -> Option<String> {
@@ -1522,9 +1594,22 @@ impl Sys for Real {
     }
 
     fn signs(&self, root: &str) -> Vec<(String, bool)> {
-        let cut = |file: &str| sh::exists(file) && !boot::pe::whole(file);
+        let cut = |file: &str| place(root, file).is_ok_and(|file| !boot::pe::whole(&file));
         let list = sbctl::files(&self.read_file(&boot::at(root, sbctl::FILES_JSON)));
-        list.into_iter().map(|file| (file.clone(), cut(&boot::at(root, &file)))).collect()
+        list.into_iter().map(|file| (file.clone(), cut(&file))).collect()
+    }
+
+    fn copies_anew(&mut self, root: &str) -> Vec<String> {
+        let (work, sign) = (format!("{root}.signed"), |input: &str, out: &str| boot::sign_inside(root, input, out));
+        let list = sbctl::copies(&self.read_file(&boot::at(root, sbctl::FILES_JSON)));
+        // (a copy that is not there is no trouble for sbctl, and that of a program that is cut short or gone is all there is)
+        let whole = |file: &str| place(root, file).is_ok_and(|file| boot::pe::whole(&file));
+        let there = |(file, copy): &(String, String)| whole(file) && place(root, copy).is_ok();
+        let anew = |(file, copy): (String, String)| {
+            let why = sbctl::copy_anew(root, &file, &copy, &work, &sign).err()?;
+            Some(format!("{copy}, the signed copy of {file}, could not be made anew: {why}"))
+        };
+        list.into_iter().filter(there).filter_map(anew).collect()
     }
 
     fn misses(&self, root: &str) -> Vec<String> {
@@ -1602,6 +1687,7 @@ mod tests {
     use std::collections::VecDeque;
 
     mod anew;
+    mod second;
 
     const ESP: &str = r#"{"name":"/dev/vda1","type":"part","fstype":"vfat","parttype":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"ABCD-1234","partuuid":"0a0b0c0d-01","label":null,"size":"1G"}"#;
     const MEDIUM: &str = r#"{"name":"/dev/sr0","type":"rom","fstype":"iso9660","parttype":null,"uuid":"2026-12-01-00-00-00-00","partuuid":null,"label":"LABYRINTH_202612","size":"3.9G"},
@@ -1661,6 +1747,10 @@ mod tests {
         /// the kernels installed in the system, what sbctl's list names, and what the system misses once it is repaired
         kernels: Vec<Kernel>,
         signs: Vec<(String, bool)>,
+        /// what `copies_anew` says
+        old_copies: Vec<String>,
+        /// what was done right before it
+        done_before: String,
         /// mkinitcpio leaves half an image of the second kernel, whose preset is somebody's own
         half: bool,
         misses: Vec<String>,
@@ -1681,8 +1771,12 @@ mod tests {
         fault: Option<&'static str>,
         /// what it says then, when that is something else, and how it ends
         finds: Option<(i32, &'static str)>,
+        /// how many checks did not come to their end
+        no_ends: std::cell::Cell<usize>,
         /// something takes the EFI partition while its files are copied
         taken: bool,
+        /// the system that an undo would put back
+        kept: Option<String>,
         /// the EFI partition's files, and the top of the btrfs
         world: Rc<Sim>,
         /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
@@ -1755,6 +1849,11 @@ mod tests {
             let l = shown(argv);
             self.log.push(format!("rollback: {l}"));
             self.code(&l)
+        }
+
+        fn set_aside(&mut self, dev: &str) -> Option<String> {
+            assert!(dev.starts_with("/dev/"), "{dev}");
+            self.kept.clone()
         }
 
         fn line(&mut self, prompt: &str) -> Option<String> {
@@ -1838,6 +1937,12 @@ mod tests {
             self.signs.clone()
         }
 
+        fn copies_anew(&mut self, root: &str) -> Vec<String> {
+            assert_eq!(root, ROOT);
+            self.done_before = self.log.last().cloned().unwrap_or_default();
+            self.old_copies.clone()
+        }
+
         fn misses(&self, root: &str) -> Vec<String> {
             assert_eq!(root, ROOT);
             self.misses.clone()
@@ -1855,6 +1960,7 @@ mod tests {
             let Some(at) = self.fault.filter(|_| device == "/dev/vda1" && self.world.fault.get()) else { return (0, String::new()) };
             let named = if how == "-nl" { format!("Checking file /\nChecking file /{at}\n") } else { String::new() };
             let (code, finds) = self.finds.unwrap_or((1, "Internal error: next_cluster on bad cluster"));
+            self.no_ends.set(self.no_ends.get() + usize::from(code == fat::NO_END));
             (code, format!("fsck.fat 4.2 (2021-01-31)\n{named}{finds}\n"))
         }
 
@@ -2145,6 +2251,48 @@ mod tests {
     }
 
     #[test]
+    fn the_last_rollback_is_undone_after_its_plan() {
+        const PLAN: &str = "rollback: labyrinth-rollback --device /dev/vda2 --dry-run undo";
+        const UNDO: &str = "rollback: labyrinth-rollback --device /dev/vda2 --yes undo";
+        let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
+        let asks = |answers: &[&str]| {
+            let kept = Some("@broken-2026-12-30-120000".to_string());
+            Fake { kept, ..Fake::new(&[plain()], answers) }
+        };
+        let offers = |f: &Fake| f.said("Roll the system back to one of the snapshots?");
+        // done (the system that is back may miss something, so a snapshot is offered all the same); a no at the first question, a no to
+        // the plan, an undo that is refused, and one that does not finish
+        for (answers, fails, acts) in [
+            (&["no", "yes", "yes", "no", "no", "no"][..], None, &[PLAN, UNDO][..]),
+            (&["no", "no", "no", "no", "no"], None, &[]),
+            (&["no", "yes", "no", "no", "no", "no"], None, &[PLAN]),
+            (&["no", "yes", "no", "no", "no"], Some(PLAN), &[PLAN]),
+            (&["no", "yes", "yes", "no", "no", "no"], Some(UNDO), &[PLAN, UNDO]),
+        ] {
+            let mut f = asks(answers);
+            f.fail.extend(fails.map(|l: &str| (l["rollback: ".len()..].to_string(), 1)));
+            assert_eq!(go(&mut f, &[]), 0);
+            assert_eq!(f.acts(), [&[list.as_str()], acts].concat());
+            assert!(offers(&f) && f.answers.is_empty(), "{:#?}", f.out);
+            assert!(f.said("@broken-2026-12-30-120000, the system from before it"));
+            assert_eq!(f.said("The undo did not finish"), fails == Some(UNDO));
+        }
+        // the snapshots could not be read: this one needs none
+        let mut f = asks(&["no", "yes", "yes", "no", "no"]);
+        f.fail.push((list["rollback: ".len()..].to_string(), 1));
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.acts().ends_with(&[UNDO]) && !offers(&f));
+        // nothing to undo: no word about it
+        let mut f = Fake::new(&[plain()], &["no", "no", "no", "no"]);
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.said("Undo") && !f.said("To undo it"));
+        // a rollback made in this session is offered by the next one
+        let mut f = asks(&["no", "no", "yes", "3", "yes", "no", "no"]);
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.said("start the rescue again. It then offers that.") && f.answers.is_empty(), "{:#?}", f.out);
+    }
+
+    #[test]
     fn a_shell_inside_with_the_systems_file_systems() {
         let asked = || {
             let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no", "no", "yes", "no"]);
@@ -2188,6 +2336,8 @@ mod tests {
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root list",
             "    mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root",
             "    fsck.fat -a /dev/vda1",
+            "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run undo",
+            "    labyrinth-rollback --device /dev/mapper/labyrinth-root --yes undo",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run N",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --yes N",
             "    arch-chroot /run/labyrinth-rescue/root",
@@ -2199,7 +2349,7 @@ mod tests {
         assert!(!f.out.iter().any(|l| l.contains("Type yes or no")), "asks nothing");
         // the repair for each boot loader, exactly: each note once
         let at = |l: &str| f.out.iter().position(|o| o == l).unwrap();
-        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (three times at most, while it finds something; "));
+        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (both three times at most, while they find something; "));
         let inside = |c: &str| format!("    arch-chroot /run/labyrinth-rescue/root {c}");
         assert_eq!(
             f.out[at("  On systemd-boot:")..at("  On GRUB:")],
@@ -2502,6 +2652,24 @@ mod tests {
         Real.write(&format!("{root}{mine}"), &image[..image.len() / 2]).unwrap();
         assert!(Real.kernels(&root)[0].cut);
         assert_eq!(Real.signs(&root), [(mine.into(), true), ("/gone.efi".into(), false)]);
+        // A signed copy stays where its program is cut short, and one that is not there is not made. The one of a whole program is made
+        // anew, which only goes in /run: here it is said why not, and nothing is left behind.
+        let why = format!("{mine}.signed, the signed copy of {mine}, could not be made anew: {root}.signed/unsigned.efi is not in /run");
+        for (program, there, said) in
+            [(&image[..image.len() / 2], true, vec![]), (&image[..], true, vec![why]), (&image[..], false, vec![])]
+        {
+            let (list, copy) = (format!(r#"{{"m":{{"file":"{mine}","output_file":"{mine}.signed"}}}}"#), format!("{root}{mine}.signed"));
+            Real.write(&format!("{root}{}", sbctl::FILES_JSON), list.as_bytes()).unwrap();
+            Real.write(&format!("{root}{mine}"), program).unwrap();
+            if there {
+                fs::write(&copy, "as it was").unwrap();
+            } else {
+                fs::remove_file(&copy).unwrap();
+            }
+            assert_eq!(Real.copies_anew(&root), said);
+            assert!(!sh::exists(&format!("{root}.signed")));
+            assert_eq!(fs::read(&copy).ok(), there.then(|| b"as it was".to_vec()));
+        }
         fs::remove_file(format!("{root}{mine}")).unwrap();
         assert_eq!(Real.kernels(&root), [kernel(None, Some(mine), false)], "one that is not there is neither unsigned nor cut short");
         preset("ALL_kver=6.18.10-1-cachyos\n");
@@ -2801,6 +2969,7 @@ mod tests {
                 f.half = true;
                 f.signs = [(mine, false), (loader, false), ("/boot/EFI/BOOT/BOOTX64.EFI", false)].map(|(f, cut)| (f.into(), cut)).into();
             });
+            assert_eq!(f.done_before, MKINITCPIO, "a damaged signed copy would stop these as well");
             let signed = [one(loader), one("/boot/EFI/BOOT/BOOTX64.EFI")];
             assert_eq!(after(&f, MKINITCPIO)[..3], [&signed[..], &[KEEPER.into()]].concat());
             assert!(!f.acts().iter().any(|a| *a == SIGN || *a == one(mine)), "{:#?}", f.log);
@@ -2824,6 +2993,16 @@ mod tests {
         assert_eq!(after(&f, MKINITCPIO)[..3], [one("/boot/gone.efi"), one(loader), KEEPER.into()]);
         assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
         assert!(!f.said("/boot/gone.efi is cut short"), "{:#?}", f.out);
+        // A signed copy that could not be made anew: sbctl may crash on it, and takes nothing with it.
+        let program = "/usr/lib/fwupd/efi/fwupdx64.efi";
+        let f = go_sd(Some((&one(program)[5..], 2)), &|f| {
+            f.old_copies = vec![format!("{program}.signed: no room")];
+            f.signs = vec![(program.into(), false), (loader.into(), false)];
+        });
+        assert_eq!(after(&f, MKINITCPIO)[..3], [one(program), one(loader), KEEPER.into()]);
+        assert_eq!(f.done_before, MKINITCPIO, "before anything is signed");
+        assert!(f.said(&format!("  {program}.signed: no room")) && f.said(&format!("exit code 2{OLD_COPY}")), "{:#?}", f.out);
+        assert!(!f.said("sbctl remove-file"), "none of them is gone: {:#?}", f.out);
         // one of the others is not signed either; and one that is in nobody's list is named too
         let f = go_sd(Some((&one(loader)[5..], 1)), &|f| f.signs = vec![(mine.into(), true), (loader.into(), false)]);
         assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
@@ -3073,5 +3252,11 @@ mod tests {
             "{:#?}",
             f.log
         );
+        // and so is an undo
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no", "yes", "yes", "no", "no", "no"]);
+        (f.hibernated, f.kept) = ([unknown()].into(), Some("@broken-1".into()));
+        assert_eq!(go(&mut f, &[]), 0);
+        let undo = "rollback: labyrinth-rollback --device /dev/mapper/labyrinth-root --yes undo --swap-unchecked";
+        assert!(f.acts().contains(&undo), "{:#?}", f.log);
     }
 }

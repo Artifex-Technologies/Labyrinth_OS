@@ -28,6 +28,8 @@ UNITS = TOOLS / "units" / "system"
 HOOK = "80-labyrinth-uki-preset.hook"
 # no package transaction while a rollback waits for the restart (labyrinth-boot-keeper hold)
 HOLD = "00-labyrinth-rollback-hold.hook"
+# no kernel's update while /boot is not mounted (labyrinth-boot-keeper mounted)
+MOUNTED = "00-labyrinth-boot-mounted.hook"
 # the image of a kernel that is gone goes (labyrinth-boot-keeper removed)
 REMOVED = "95-labyrinth-boot-removed.hook"
 # systemd-boot and the memory tester are signed (labyrinth-boot-keeper programs)
@@ -288,6 +290,8 @@ class TheHook(unittest.TestCase):
                      "Target = boot/memtest86+/memtest86x64.efi", "When = PostTransaction",
                      "Exec = /usr/bin/labyrinth-boot-keeper programs"):
             self.assertIn("\n" + line + "\n", hook, line)
+        # the memory tester's entry goes with its package
+        self.assertIn("\n[Trigger]\nType = Path\nOperation = Remove\nTarget = boot/memtest86+/memtest86x64.efi\n", hook)
         self.assertNotIn("AbortOnFail", hook)
         self.assertLess(PROGRAMS, "zz-sbctl.hook")
         # the files that the program looks at
@@ -295,18 +299,29 @@ class TheHook(unittest.TestCase):
                              ("boot/memtest86+/memtest86x64.efi", "bootfinish.rs")):
             self.assertIn(f'"/{path}"', (TOOLS / "src" / source).read_text(encoding="utf-8"))
 
+    def test_no_kernel_s_update_runs_while_boot_is_not_mounted(self):
+        """Before the hook that holds back a restart until a transaction's end: one that is stopped here has no end."""
+        hook = (TOOLS / "hooks" / MOUNTED).read_text(encoding="utf-8")
+        for line in ("Type = Path", "Operation = Install", "Operation = Upgrade", "Operation = Remove", "When = PreTransaction",
+                     "Target = usr/lib/modules/*/vmlinuz", "AbortOnFail",
+                     "Exec = /usr/bin/sh -c '/usr/bin/labyrinth-boot-keeper mounted; test $? != 75'"):
+            self.assertIn("\n" + line + "\n", hook, line)
+        self.assertLess(MOUNTED, "01-labyrinth-package-hold.hook")
+        # pacman's own match (fnmatch): what a package has there, and not the folder, which `filesystem` has
+        targets = re.findall(r"(?m)^Target = (.*)$", hook)
+        for path, stops in (("boot/memtest86+/memtest86x64.efi", True), ("usr/lib/modules/7.4.0-6-cachyos/vmlinuz", True),
+                            ("boot/", False), ("usr/lib/modules/7.4.0-6-cachyos/kernel/fs/fat/vfat.ko.zst", False), ("usr/bin/boot", False)):
+            self.assertEqual(any(fnmatch.fnmatchcase(path, t) for t in targets), stops, path)
+
     def test_no_package_transaction_runs_while_a_rollback_waits_for_the_restart(self):
-        """Every transaction, before snap-pac's snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
+        """Every transaction, before the snapshot: the hook stops it while labyrinth-rollback's mark is in /run."""
         hook = (TOOLS / "hooks" / HOLD).read_text(encoding="utf-8")
         for line in ("Type = Package", "Operation = Install", "Operation = Upgrade", "Operation = Remove", "Target = *",
                      "When = PreTransaction", "AbortOnFail",
                      # 75 is the program's own; a program that does not run must not block the update that repairs it
                      "Exec = /usr/bin/sh -c '/usr/bin/labyrinth-boot-keeper hold; test $? != 75'"):
             self.assertIn("\n" + line + "\n", hook, line)
-        self.assertLess(HOLD, "05-snap-pac-pre.hook")
-        stock = Path("/usr/share/libalpm/hooks/05-snap-pac-pre.hook")
-        if stock.exists():
-            self.assertIn("When = PreTransaction", stock.read_text(encoding="utf-8"))
+        self.assertLess(HOLD, "05-labyrinth-snapshot.hook")
 
 
 class ThePackage(unittest.TestCase):
@@ -333,7 +348,7 @@ class ThePackage(unittest.TestCase):
         self.assertNotIn(".wants/labyrinth-boot-keeper.service", self.recipe, "the path unit starts the service")
         self.assertNotIn(f".wants/{MENU}", self.recipe, "an install enables it, not the package")
         self.assertNotIn(f".wants/{EARLY}", self.recipe, "only the start-up image wants it (the hook labyrinth-boot-menu)")
-        for hook in (HOOK, HOLD, REMOVED, PROGRAMS):
+        for hook in (HOOK, HOLD, MOUNTED, REMOVED, PROGRAMS):
             self.assertIn(f'install -Dm644 "$_src/hooks/{hook}" "$pkgdir/usr/share/libalpm/hooks/{hook}"', self.recipe)
 
     def test_it_brings_all_that_a_main_image_needs(self):
@@ -352,7 +367,8 @@ class ThePackage(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as root:
                     programs = Path(root) / "usr" / "bin"
                     programs.mkdir(parents=True)
-                    for name in ("labyrinth-boot-keeper", "labyrinth-os-release", "labyrinth-bluetooth-privacy", "labyrinth-distress"):
+                    for name in ("labyrinth-boot-keeper", "labyrinth-os-release", "labyrinth-bluetooth-privacy", "labyrinth-distress",
+                                 "labyrinth-snapshot"):
                         (programs / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{root}/ran"\nexit {code}\n', encoding="utf-8")
                         (programs / name).chmod(0o755)
                     r = subprocess.run(["bash", "-c", f'. "{SCRIPTLET}"; sync() {{ :; }}; cd "{root}" && {function} {version}'],

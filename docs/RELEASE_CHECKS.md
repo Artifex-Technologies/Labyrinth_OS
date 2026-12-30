@@ -13,7 +13,9 @@ What it checks:
 - every systemd unit in the profile verifies (`systemd-analyze verify`);
 - every file `profiledef.sh` lists exists;
 - every PKGBUILD parses (`makepkg --printsrcinfo`), here and in the Yggdrasil checkout beside this one (`YGGDRASIL_DIR`);
-- every Python and shell test in `tests/` (a shell test marked `# needs: root` runs only with `LABYRINTH_ROOT_TESTS=1`);
+- every Python and shell test in `tests/` (a shell test marked `# needs: root` runs only with `LABYRINTH_ROOT_TESTS=1`;
+  CI runs those with `tests/root_tests.sh`, in a container on a machine of its own, and fails when a part of one is skipped);
+- every ISO of this version in `out/` (`LABYRINTH_OUT_DIR`) has its checksum and a good signature by Labyrinth's key beside it;
 - `cargo test` for each Rust crate in `packages/`;
 - Yggdrasil's install program with Labyrinth's lists and settings (`tests/test_install_system.py TheInstallProgram`);
 - `cargo audit` on each `Cargo.lock` (install: `cargo install cargo-audit --locked`).
@@ -26,6 +28,8 @@ What it checks:
 - **rust**: for each crate, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo audit -D
   warnings`; then the Python and shell tests of labyrinth-tools' programs on the debug build, and Yggdrasil's install program
   with Labyrinth's lists and settings, from a pinned Yggdrasil commit.
+- **root**: every test marked `# needs: root` (`tests/root_tests.sh`), in a privileged Arch Linux container: the rollback, its undo
+  and the rescue on btrfs and vfat images, and the look at a hibernated system. It fails when a part of one is skipped.
 - **pins** (weekly and by hand only): `labyrinth-publish-repo pins`, which fails when a recipe built from a pinned upstream
   release is behind that project's newest release ([PACKAGE_REPO.md](PACKAGE_REPO.md)).
 
@@ -57,6 +61,11 @@ These need root, a built ISO, a VM or real hardware:
   Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
   `sha256sum`'s format with the bare file name, so `cd out && sha256sum -c labyrinth-VERSION-DATE-x86_64.iso.sha256` checks
   the ISO (`tests/test_build_checksum.sh` runs that step on a made-up file).
+- **Signing the image to release** (needs the signing key): `labyrinth-publish-repo sign out/labyrinth-VERSION-DATE-x86_64.iso`,
+  as the normal user who has the key, writes `labyrinth-VERSION-DATE-x86_64.iso.sig` beside it. It refuses an ISO that no
+  longer has the checksum the build wrote. Then `scripts/release-check.sh` again, which fails while an ISO of this version in
+  `out/` is not signed: a test image is never signed, it goes out of the folder first. The image, its `.sha256` and its `.sig`
+  go online together, and the README's checksum and file name are the new image's.
 - **Booting it in a VM** (`scripts/vm`), **installing** (`yggdrasil-installer` with `yggdrasil-install-system`), and after the
   reboot `labyrinth-selfcheck` and the checks in [FIRST_BOOT.md](FIRST_BOOT.md#6-what-to-check), among them AppArmor on
   (`aa-enabled`) with no profile in enforce mode (`labyrinth-selfcheck`) after each entry of the stick's menu and on the
@@ -64,7 +73,8 @@ These need root, a built ISO, a VM or real hardware:
 - **The "run from memory" entry** (`copytoram=y`; the other entries start the desktop straight from the stick, `copytoram=n`):
   the installer copies `/run/archiso/copytoram/airootfs.sfs` and keeps the stick off its disk list. After such an install, the
   installer's last page notes that memtest86+-efi's next update (or `sudo pacman -S memtest86+-efi`) brings its files, and the
-  boot menu has no memory tester ([INSTALLER.md](INSTALLER.md#known-limitations)); after an install from a normal entry, the
+  boot menu has no memory tester ([INSTALLER.md](INSTALLER.md#known-limitations)). After that command it has one, and it starts,
+  also with Secure Boot on; after an install from a normal entry, the
   boot menu (hold the space bar) has "Memory test (memtest86+)", it starts, and `pacman -Qk memtest86+-efi` finds no missing
   files.
 - **A browser ticked that the medium lacks** (Firefox): the new system's pacman takes the lists the ISO was built from
@@ -111,7 +121,8 @@ These need root, a built ISO, a VM or real hardware:
      kernel lies on `/boot` (`sudo find /boot -maxdepth 1 -name 'vmlinuz-*'` prints nothing), and `/var/lib/labyrinth/boot`
      holds one for each kernel, its start-up image and `images.list`, which names both unified images.
   2. The first start shows the menu for 2 seconds, counting down; `bootctl list` marks `labyrinth-linux-cachyos.efi` as the
-     default, lists the older versions after both kernels, and memtest86+. On the desktop,
+     default and first, then the LTS kernel as "Labyrinth OS (linux-cachyos-lts)", the older versions, each with its date and what
+     changed after it, and memtest86+. On the desktop,
      `ls /sys/firmware/efi/efivars | grep LoaderConfigTimeout` lists nothing. The next start goes straight to the system, and
      so does a restart with nothing pressed; holding the space bar shows the menu. A start switched off before the login
      screen, once the start-up image has handed over, shows the menu for 2 seconds at the next start, once, and a start that
@@ -128,8 +139,9 @@ These need root, a built ISO, a VM or real hardware:
      `cryptsetup luksDump` lists one key slot, and `lsinitcpio -l /var/lib/labyrinth/boot/initramfs-linux-cachyos.img`
      (the start-up image inside the unified one) lists `etc/crypttab` and no key file. The login screen takes the same
      layout: with one other than US, a password with y, z or '-' typed at that layout's keys signs in.
-  4. A kernel update rebuilds both images (signed, with Secure Boot set up), and snap-pac's `pre` snapshot gets an entry per
-     kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
+  4. A kernel update rebuilds both images (signed, with Secure Boot set up), and its `pre` snapshot gets an entry per
+     kernel; after a second update the menu lists the newer snapshot's entries before the older one's, of each
+     `linux-cachyos` first; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
      newest pre/post pair removes its entries and its images (`/boot/snapshots/<n>-*.efi`) with no other step. An older version
      starts with its own kernel and modules, its root read-only under an overlay, and `systemctl --failed` lists nothing
      there. Between the kernel update and the restart a driver that was not loaded still loads (`sudo modprobe ntfs3`) and
@@ -139,9 +151,11 @@ These need root, a built ISO, a VM or real hardware:
      and the next start has the new kernel with its modules.
   5. `labyrinth-rollback` to the older snapshot, then a normal start runs its kernel; `mkinitcpio -P` works after the rollback
      and again after `labyrinth-rollback undo`, `/var/lib/labyrinth/boot/vmlinuz-<kernel>` is each time the running system's
-     kernel, and `undo` brings the newer system back. `swapon --show` lists the swap file after both. Between each of them and
-     the restart, `sudo pacman -Syu` stops at once with "restart first" and changes nothing; after the restart it runs. After
-     each of them `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
+     kernel, and `undo` brings the newer system back. Between each of them and the restart, `swapon --show` lists zram
+     only, and the shutdown says nothing of a swap it cannot switch off or a file system that is busy (`journalctl` has no line of
+     that time: use a serial console); after the restart it lists the swap file too. After an `undo` with no restart since the
+     rollback it lists the file at once. Before that restart, `sudo pacman -Syu` stops at once with "restart first" and changes
+     nothing; after the restart it runs. After each of them `/boot/EFI/Linux` and `/boot` have the files of the system's own kernels only, and no hidden ones.
   6. Hibernate and hold the space bar: the menu lists no older version. Start the system: it comes back, and `bootctl list` has
      the older versions again. Hibernate once more, and switch the VM off hard while the memory is read back: the start after
      that is a normal one, and a minute later `bootctl list` has them. Then one that starts all the same: `sudo systemctl mask
@@ -206,15 +220,7 @@ These need root, a built ISO, a VM or real hardware:
 
 - **Secure Boot set-up**, in a VM, once with an encrypted disk and once without. Not while a build runs, and never with a
   real TPM. systemd-boot needs no TPM for it, so one run is without `TPM=1`. Every start of the VM, in this order, with
-  `SECBOOT=1` (and `TPM=1` or not, the same each time). The image leaves the set-up out, so in step 2 it is switched on in the
-  live system, before the installer opens:
-
-  ```sh
-  sudo sed -i 's/^secure_boot = no$/secure_boot = yes/' /usr/share/yggdrasil/integrations/labyrinth-installer.conf
-  ```
-
-  Without that line the same VM shows the other state: neither the installer's Summary nor the install's log says anything of a
-  set-up, there is no `/var/lib/sbctl/keys` on the installed system, and the firmware stays in setup mode.
+  `SECBOOT=1` (and `TPM=1` or not, the same each time).
   1. `scripts/vm/run-iso.sh new` makes fresh variables (setup mode) and a fresh software TPM.
   2. `scripts/vm/run-iso.sh iso` for the install. On the live system before the install, none of `/var/lib/sbctl/keys`,
      `/etc/sbctl/sbctl.conf` and `/usr/share/secureboot` exists (the repository test checks `profile/airootfs`;
@@ -250,8 +256,9 @@ These need root, a built ISO, a VM or real hardware:
      installed system again (`disk`, as before), and check that systemd-boot, the image and the desktop start and that
      `sbctl verify` (step 3's command for the layout) shows what step 3 lists, signed and unsigned.
   5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
-     snapshot's kernel and `sbctl verify` shows what step 3 lists. Then `labyrinth-rollback undo` from the stick, with the same
-     result for the system that it puts back. After the start that follows each of the two,
+     snapshot's kernel and `sbctl verify` shows what step 3 lists. Then the undo that `labyrinth-rescue` offers from the stick, with
+     the same result for the system that it puts back. `/var/log/labyrinth-rollback.log` of the installed system has the lines of
+     both. After the start that follows each of the two,
      `journalctl -b -u labyrinth-boot-check` says that the copy of the keys is gone from the system that was set aside.
   6. systemd-boot and the memory tester. Cut the signed copy short and restart:
      `sudo truncate -s 50000 /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`. After that

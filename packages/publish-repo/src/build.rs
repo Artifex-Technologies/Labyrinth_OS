@@ -10,6 +10,8 @@
 //!   (`repo/logs/NAME.log`); the other builds go on. The script stopped at the first failure: from 2026-11-18 one failing
 //!   package a day kept every other change from installed systems for four days, and the journal said only "exit status 4".
 //! - makepkg never installs anything (no `-s`): a missing dependency is a failure that names it.
+//! - A build's programs have settings, data, state and cache folders of their own (`Folders`): the recipes run our apps' tests, and
+//!   one that was careless wrote into the real files of the account that publishes (LAB-251).
 
 use crate::cmd::{Cmd, R};
 use crate::publish::{copy2, say, KEY, ORG};
@@ -19,7 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,6 +34,10 @@ pub const STORE: &str = "profile/airootfs/usr/share/labyrinth/pkgbuilds";
 /// only in the Marketplace (so is BoltTorrent), yara-x is for Limbo's analysis guest image, findutils and diffutils in Rust are swapped in by hand
 /// (docs/RUST_BASE.md). The publish builds them all.
 pub const NOT_ON_THE_ISO: &str = "daedalus-cad-git icarus-git disktree bolttorrent yara-x labyrinth-findutils-rs labyrinth-diffutils-rs";
+/// The folders where a program keeps its own files, by the XDG base directory specification, each with its name below `Folders`. HOME
+/// stays: cargo's store and rustup's compilers are found by it, and shared between the builds.
+const XDG: [(&str, &str); 4] =
+    [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")];
 /// The most lines of a log shown for a failure; the log has the rest.
 const SHOWN: usize = 12;
 
@@ -164,6 +170,11 @@ impl Settings {
 
     fn logs(&self) -> PathBuf {
         self.repo_dir.parent().unwrap_or(Path::new(".")).join("logs")
+    }
+
+    /// Where each build has its `Folders`: beside the packages, never among them.
+    fn folders(&self) -> PathBuf {
+        self.repo_dir.parent().unwrap_or(Path::new(".")).join("homes")
     }
 
     fn makepkg(&self, r: &Recipe) -> Cmd {
@@ -458,10 +469,25 @@ pub fn cause(log: &str) -> (String, Vec<String>) {
 
 fn remove(p: &Path) -> std::io::Result<()> {
     match fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(p),
+        Ok(m) if m.is_dir() => fs::remove_dir_all(p).or_else(|_| {
+            // a folder that a test made read-only keeps what is in it
+            let _ = writable(p);
+            fs::remove_dir_all(p)
+        }),
         Ok(_) => fs::remove_file(p),
         Err(_) => Ok(()),
     }
+}
+
+/// Gives the account back its folder and the folders in it; links are not followed.
+fn writable(dir: &Path) -> std::io::Result<()> {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    for e in fs::read_dir(dir)?.flatten() {
+        if e.file_type()?.is_dir() {
+            writable(&e.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn packages_in(dir: &Path) -> Vec<PathBuf> {
@@ -470,6 +496,29 @@ fn packages_in(dir: &Path) -> Vec<PathBuf> {
         rd.filter_map(Result::ok).filter(|e| e.file_name().as_bytes().ends_with(b".pkg.tar.zst")).map(|e| e.path()).collect();
     v.sort();
     v
+}
+
+/// The `XDG` folders of one build, in a folder that is not there yet: empty when it begins, and gone when it has ended,
+/// whichever way.
+struct Folders(PathBuf);
+
+impl Folders {
+    fn new(dir: PathBuf) -> std::io::Result<Folders> {
+        for (_, name) in XDG {
+            fs::create_dir_all(dir.join(name))?;
+        }
+        Ok(Folders(dir))
+    }
+
+    fn vars(&self) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
+        XDG.into_iter().map(|(var, name)| (var, self.0.join(name)))
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        let _ = remove(&self.0);
+    }
 }
 
 /// One build; the names of the packages it put in the repository folder.
@@ -489,6 +538,9 @@ fn build_one(s: &Settings, r: &Recipe, log: &Path) -> Result<Vec<String>, (Strin
             r.dir.clone()
         }
     };
+    let folders = s.folders().join(&r.name);
+    remove(&folders).map_err(|e| io("cannot remove", &folders, e))?;
+    let folders = Folders::new(folders.clone()).map_err(|e| io("cannot make", &folders, e))?;
     let file = fs::File::create(log).map_err(|e| io("cannot write", log, e))?;
     let err = file.try_clone().map_err(|e| io("cannot write", log, e))?;
     let mut c = match &s.memory {
@@ -504,7 +556,7 @@ fn build_one(s: &Settings, r: &Recipe, log: &Path) -> Result<Vec<String>, (Strin
     c.env("PKGDEST", &out).env("CARGO_BUILD_JOBS", s.jobs.to_string()).env("MAKEFLAGS", format!("-j{}", s.jobs));
     // a clone or fetch that stalls (under 1 KB/s for a minute) gives up, and the network's failure is built once more
     c.env("GIT_HTTP_LOW_SPEED_LIMIT", "1000").env("GIT_HTTP_LOW_SPEED_TIME", "60");
-    c.envs(s.copies_for(r));
+    c.envs(s.copies_for(r)).envs(folders.vars());
     if r.out.is_some() {
         c.env("BUILDDIR", &out).env("SRCDEST", &out);
     }
@@ -929,6 +981,7 @@ error: test failed, to rerun pass `--bin yggdrasil-installer`
                 ". ./PKGBUILD\nfile=\"$pkgname-$pkgver-any.pkg.tar.zst\"\nfor a; do case $a in\n\
                  --packagelist) echo \"$PKGDEST/$file\"; exit 0;;\n--printsrcinfo) echo \"pkgbase = $pkgname\"; exit 0;;\nesac; done\n\
                  echo \"==> Making package: $pkgname $pkgver\"\n[ -n \"$YGGDRASIL_SRC\" ] && echo \"$YGGDRASIL_SRC\" > \"$PKGDEST/from\"\n\
+                 if [ -n \"$tests\" ]; then . ./tests; fi\n\
                  if [ -n \"$fail\" ]; then echo 'test tests::it_works ... FAILED'; echo 'test result: FAILED. 0 passed; 1 failed'; \
                  echo '==> ERROR: A failure occurred in check().'; exit 4; fi\n\
                  if [ -n \"$flaky\" ] && [ ! -e flaked ]; then touch flaked; \
@@ -1068,6 +1121,42 @@ error: test failed, to rerun pass `--bin yggdrasil-installer`
         let r = w.build();
         assert_eq!(r.failed.len(), 1);
         assert_eq!(fs::read_to_string(&r.failed[0].log).unwrap().matches("Making package").count(), 1);
+    }
+
+    /// The recipes run our apps' tests, and a careless one writes where a person has their files (LAB-251: a calculator's tests
+    /// wrote into the real history). HOME stays the account's: cargo's store is there.
+    #[test]
+    fn what_a_check_writes_into_its_users_folders_is_thrown_away() {
+        let w = World::new("folders");
+        // (what it finds and where goes to a file beside the recipe; then it writes into each)
+        let tests = "for v in CONFIG DATA STATE CACHE; do eval \"d=\\$XDG_${v}_HOME\"; echo \"$v $d $(ls -A \"$d\" | wc -l)\"; \
+                     mkdir \"$d/calculator\" && echo 1+1 > \"$d/calculator/history\"; \
+                     chmod 500 \"$d/calculator\"; done >> \"$PKGDEST/seen\"\n\
+                     echo \"HOME $HOME\" >> \"$PKGDEST/seen\"\n";
+        for (name, end) in [("aaa", ""), ("bbb", "fail=1\n")] {
+            let d = w.checkout().join("packages/pkgbuilds").join(name);
+            fs::write(d.join("PKGBUILD"), format!("pkgname={name}\npkgver=1-1\ntests=1\n{end}")).unwrap();
+            fs::write(d.join("tests"), tests).unwrap();
+        }
+        w.commit();
+        let homes = w.checkout().join("repo/homes");
+        // what a run that was killed left there is not found by the next one
+        fs::create_dir_all(homes.join("aaa/data/calculator")).unwrap();
+        for _ in 0..2 {
+            let s = Settings { force: true, ..w.settings() };
+            let r = build_all(recipes(&w.checkout(), &w.dir.join("ygg"), None).unwrap(), &s).unwrap();
+            assert_eq!((sorted(r.built), r.failed.len()), (vec!["aaa".to_string(), "ccc".into()], 1));
+            for name in ["aaa", "bbb"] {
+                let own = homes.join(name);
+                let seen = w.checkout().join("packages/pkgbuilds").join(name).join("seen");
+                let line = |v: &str, dir: &str| format!("{v} {} 0\n", own.join(dir).display());
+                let want = [line("CONFIG", "config"), line("DATA", "data"), line("STATE", "state"), line("CACHE", "cache")].concat();
+                assert_eq!(fs::read_to_string(&seen).unwrap(), format!("{want}HOME {}\n", std::env::var("HOME").unwrap_or_default()));
+                fs::remove_file(&seen).unwrap();
+                assert!(!own.exists(), "{name}: gone after the build, a failed one too");
+            }
+        }
+        assert!(!w.checkout().join("repo/x86_64/homes").exists());
     }
 
     /// The store's recipes built again (the rest as they were).
