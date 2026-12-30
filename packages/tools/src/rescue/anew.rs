@@ -19,6 +19,14 @@ pub struct Damage {
     pub why: String,
     /// what it was looking at when it gave up (`anew::gave_up_at`)
     at: Option<String>,
+    /// it did not come to its end
+    no_end: bool,
+}
+
+impl Damage {
+    pub(super) fn no_end(device: &str) -> Damage {
+        Damage { why: fat::judge(device, fat::NO_END, "").unwrap_err(), at: None, no_end: true }
+    }
 }
 
 fn top_mount(dev: &str, how: &str) -> Vec<String> {
@@ -31,12 +39,15 @@ impl Session<'_> {
     pub(super) fn damage(&mut self, device: &str) -> Option<Damage> {
         let (code, said) = self.sys.check(device, "-n");
         let why = fat::judge(device, code, &said).err()?;
+        if code == fat::NO_END {
+            return Some(Damage::no_end(device));
+        }
         if code > 1 {
             self.say(&format!("  the file check could not be made ({why}): files on {device} may still be damaged"));
             return None;
         }
-        let (_, said) = self.sys.check(device, "-nl");
-        Some(Damage { why, at: anew::gave_up_at(&said).map(String::from) })
+        let (code, said) = self.sys.check(device, "-nl");
+        Some(Damage { why, at: anew::gave_up_at(&said).map(String::from), no_end: code == fat::NO_END })
     }
 
     fn names(&mut self, names: &[String]) {
@@ -155,16 +166,22 @@ impl Session<'_> {
         let is_file = |at: &String| kept.files.iter().map(|f| &f.name).chain(&kept.unread).any(|f| f.eq_ignore_ascii_case(at));
         let folder = damage.at.as_ref().filter(|at| !is_file(at));
         let hidden = copied.hidden.map(|clusters| clusters * kept.fat.sector * kept.fat.cluster).filter(|bytes| *bytes > 0);
-        if kept.unread.is_empty() && folder.is_none() && hidden.is_none() {
+        if kept.unread.is_empty() && folder.is_none() && hidden.is_none() && !damage.no_end {
             return Ok(true);
         }
         if !kept.unread.is_empty() {
-            self.say("These files cannot be read and are not in the copy:");
+            self.say("These are damaged and are not in the copy (a name with a / at its end is a whole folder):");
             self.names(&kept.unread);
         }
         if let Some(at) = folder {
             let at = if at.is_empty() { "at the top" } else { at };
             self.say(&format!("The folder {at} is damaged. Files in it may be missing here, and nobody can say which."));
+        }
+        if damage.no_end {
+            self.say(
+                "The file check did not get past the damage. When a folder is damaged, files in it may be missing here, and nobody can",
+            );
+            self.say("say which.");
         }
         if let Some(bytes) = hidden {
             let much = if bytes < 1 << 20 { format!("{} KiB", bytes >> 10) } else { format!("{} MiB", bytes >> 20) };
@@ -195,7 +212,7 @@ impl Session<'_> {
         }
         self.say(&format!("The file system of {} is new, and {} files are back.", kept.dir, kept.files.len()));
         if !kept.unread.is_empty() {
-            self.say("Not back, since they could not be read:");
+            self.say("Not back, since they were damaged:");
             self.names(&kept.unread);
         }
         self.check()
@@ -266,7 +283,7 @@ impl Session<'_> {
         ));
         self.say("it now is replaced.");
         if !unread.is_empty() {
-            self.say("These files could not be read when the copy was made:");
+            self.say("These were damaged when the copy was made, and are not in it:");
             self.names(&unread);
         }
         if !damaged.is_empty() {

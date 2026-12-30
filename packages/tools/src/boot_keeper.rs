@@ -118,6 +118,7 @@ use crate::rollback::{local_time, xml, PENDING};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use hidden::shown;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
@@ -348,9 +349,20 @@ pub struct Keeper<'a> {
     pub game: &'a dyn Fn() -> bool,
     /// What it said, in order
     pub said: Vec<String>,
+    /// The file check of /boot did not come to its end in this run
+    pub no_end: Cell<bool>,
 }
 
-impl Keeper<'_> {
+impl<'a> Keeper<'a> {
+    /// `fat::sound` of /boot. A check that did not come to its end is not made again in this run: it takes a minute, and /boot is locked.
+    fn sound(&self) -> Result<Sound<'a>, String> {
+        let not_ended = fat::not_ended(boot::BOOT);
+        if self.no_end.get() {
+            return Err(not_ended);
+        }
+        fat::sound(self.disk, &self.root, boot::BOOT).inspect_err(|why| self.no_end.set(*why == not_ended))
+    }
+
     fn say(&mut self, m: String) {
         say(&m);
         self.said.push(m);
@@ -782,7 +794,7 @@ impl Keeper<'_> {
             ));
             return Ok(());
         }
-        let sound = fat::sound(self.disk, &self.root, boot::BOOT).map_err(|why| format!("nothing was changed: {why}"))?;
+        let sound = self.sound().map_err(|why| format!("nothing was changed: {why}"))?;
         // a snapshot made, completed, deleted, or deleted and made again under its number (its date tells)
         let state =
             |k: &Self| snapshots(&k.p(SNAPSHOTS), SystemTime::now()).into_iter().map(|s| (s.n, s.complete, s.date)).collect::<Vec<_>>();
@@ -1243,6 +1255,7 @@ fn with_keeper(work: Work) -> i32 {
         settle: Duration::from_secs(10),
         game: &game,
         said: vec![],
+        no_end: Cell::new(false),
     })
 }
 

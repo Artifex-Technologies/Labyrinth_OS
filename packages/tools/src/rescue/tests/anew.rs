@@ -87,7 +87,7 @@ fn what_is_not_in_the_copy_is_said_and_asked() {
             let mut left = wanted();
             if answer == "yes" && !bad.is_empty() {
                 left.remove(says.trim());
-                assert!(f.said("Not back, since they could not be read:"));
+                assert!(f.said("Not back, since they were damaged:"));
             }
             assert_eq!((f.world.tree(BOOT), f.world.fault.get()), (left, answer != "yes"), "{at}, {answer}");
         }
@@ -239,6 +239,32 @@ fn what_the_file_check_says_decides() {
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(f.said("It may be failing: save your own files from it first."), failing, "{finds}");
     }
+}
+
+/// Neither the check that repairs is started then, nor is anything written before the two questions.
+#[test]
+fn a_check_that_does_not_come_to_its_end_is_damage_too() {
+    let endless = |answers: &[&str]| {
+        let mut f = damaged("vmlinuz", answers);
+        f.finds = Some((fat::NO_END, "/a\n  Bad short file name (a).\n  Auto-renaming it."));
+        f
+    };
+    for (answers, anew) in [(vec!["yes", "no"], false), (vec!["yes", "yes", "no"], false), (vec!["yes"; 4], true)] {
+        let mut f = endless(&[answers.clone(), vec!["no"; 4]].concat());
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said("/boot (/dev/vda1) has damage that the file check cannot repair: it did not come to its end within a minute"));
+        assert!(f.said("  running: fsck.fat -n /dev/vda1") && f.no_ends.get() == 1, "each one takes a minute: {}", f.no_ends.get());
+        // (after mkfs.fat too: nothing is mounted for the repair before)
+        assert!(!f.acts().contains(&CHECK), "{:#?}", f.acts());
+        assert_eq!(f.said("The file check did not get past the damage."), answers.len() > 2);
+        assert_eq!((f.world.tree(BOOT), f.world.fault.get()), (wanted(), !anew), "{answers:?}");
+        assert_eq!((f.said("systemd-boot is repaired"), f.acts().contains(&BOOT_MNT)), (anew, anew));
+    }
+    // on the installed system, where the partition is in use
+    let mut f = endless(&["yes", "no", "no", "no"]);
+    f.mounted.push("/dev/vda1".into());
+    assert_eq!(go(&mut f, &[]), 0);
+    assert!(f.said("/boot (/dev/vda1) is damaged and in use by the system that runs."), "{:#?}", f.out);
 }
 
 #[test]

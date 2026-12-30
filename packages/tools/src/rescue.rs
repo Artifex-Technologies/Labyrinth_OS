@@ -55,6 +55,7 @@ use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, in_words};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::rc::Rc;
@@ -890,13 +891,23 @@ impl Session<'_> {
                 return Ok(false);
             }
         } else if boot && d.fstype == "vfat" {
-            let sys = &mut *self.sys;
-            let sound = fat::repair(&d.name, &mut |argv| {
-                sys.say(&format!("  running: {}", argv.join(" ")));
-                sys.run_alone(argv)
+            let sys = RefCell::new(&mut *self.sys);
+            let says = |argv: &[&str]| sys.borrow_mut().say(&format!("  running: {}", argv.join(" ")));
+            let mut look = || {
+                says(&["fsck.fat", "-n", &d.name]);
+                sys.borrow().check(&d.name, "-n").0
+            };
+            let code = fat::repair(&d.name, &mut look, &mut |argv| {
+                says(argv);
+                sys.borrow_mut().run_alone(argv)
             });
             self.check()?;
-            if let Some(damage) = if sound { None } else { self.damage(&d.name) } {
+            let damage = match code {
+                0 => None,
+                fat::NO_END => Some(anew::Damage::no_end(&d.name)),
+                _ => self.damage(&d.name),
+            };
+            if let Some(damage) = damage {
                 if repair {
                     match self.make_anew(t, e, &d, &damage)? {
                         Some(new) => d = new,
@@ -1318,8 +1329,10 @@ impl Session<'_> {
             match esp_on(&self.devs, &t.disk).and_then(|e| self.devs.iter().find(|d| d.name == e).cloned()) {
                 None => self.say("    (no EFI partition on this disk: the boot loader would not be repaired)"),
                 Some(e) => {
+                    self.show(&v(&["fsck.fat", "-n", &e.name]));
+                    self.say("    (it changes nothing, and is ended after a minute; the next one is run only when it came to its end)");
                     self.show(&v(&["fsck.fat", "-a", &e.name]));
-                    self.say("    (three times at most, while it finds something; and a boot partition beside it)");
+                    self.say("    (both three times at most, while they find something; and a boot partition beside it)");
                     self.say("    (when damage is left that it cannot repair, after a yes of its own: the files copied to the system's own disk,");
                     self.say("    the file system made new with mkfs.fat, and the files put back)");
                     self.say("  On systemd-boot:");
@@ -1681,6 +1694,8 @@ mod tests {
         fault: Option<&'static str>,
         /// what it says then, when that is something else, and how it ends
         finds: Option<(i32, &'static str)>,
+        /// how many checks did not come to their end
+        no_ends: std::cell::Cell<usize>,
         /// something takes the EFI partition while its files are copied
         taken: bool,
         /// the EFI partition's files, and the top of the btrfs
@@ -1855,6 +1870,7 @@ mod tests {
             let Some(at) = self.fault.filter(|_| device == "/dev/vda1" && self.world.fault.get()) else { return (0, String::new()) };
             let named = if how == "-nl" { format!("Checking file /\nChecking file /{at}\n") } else { String::new() };
             let (code, finds) = self.finds.unwrap_or((1, "Internal error: next_cluster on bad cluster"));
+            self.no_ends.set(self.no_ends.get() + usize::from(code == fat::NO_END));
             (code, format!("fsck.fat 4.2 (2021-01-31)\n{named}{finds}\n"))
         }
 
@@ -2199,7 +2215,7 @@ mod tests {
         assert!(!f.out.iter().any(|l| l.contains("Type yes or no")), "asks nothing");
         // the repair for each boot loader, exactly: each note once
         let at = |l: &str| f.out.iter().position(|o| o == l).unwrap();
-        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (three times at most, while it finds something; "));
+        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (both three times at most, while they find something; "));
         let inside = |c: &str| format!("    arch-chroot /run/labyrinth-rescue/root {c}");
         assert_eq!(
             f.out[at("  On systemd-boot:")..at("  On GRUB:")],

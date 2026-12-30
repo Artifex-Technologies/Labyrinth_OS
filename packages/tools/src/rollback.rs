@@ -912,7 +912,11 @@ impl Ops for Real {
             .ok_or(format!("its /etc/fstab names no {}", boot::BOOT))?;
         let dir = at(&root, boot::BOOT);
         if let Some(device) = unchecked(&root) {
-            fat::repair(&device, &mut |argv| sh::run_alone(argv, Io::Inherit, Io::Inherit));
+            // (damage that it leaves is found again before anything is written: `fat::sound`)
+            let look = &mut || fat::check(&device, "-n").0;
+            if fat::repair(&device, look, &mut |argv| sh::run_alone(argv, Io::Inherit, Io::Inherit)) == fat::NO_END {
+                return Err(fat::not_ended(boot::BOOT));
+            }
         }
         if sh::mkdir_p(&dir).is_err() || sh::run_alone(&boot_files::mount_argv(&m, &dir), Io::Inherit, Io::Inherit) != 0 {
             return Err(format!("its {} ({}) could not be mounted", boot::BOOT, m[0]));

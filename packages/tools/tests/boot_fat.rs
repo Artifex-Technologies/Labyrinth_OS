@@ -250,6 +250,16 @@ fn tree(dir: &str) -> Vec<(String, Option<Content>)> {
     all
 }
 
+/// The exit code of the file check that repairs DEVICE, and how often it was run.
+fn repaired(device: &str) -> (i32, usize) {
+    let mut runs = 0;
+    let code = fat::repair(device, &mut || fat::check(device, "-n").0, &mut |argv| {
+        runs += 1;
+        Command::new(argv[0]).args(&argv[1..]).output().unwrap().status.code().unwrap()
+    });
+    (code, runs)
+}
+
 /// Damage that the file check gives up on: a mark for "bad" at the end of a file's chain, where everything can still be read; in the middle of
 /// one, where the kernel gives an error; and in a folder's, which the kernel takes for its end.
 #[test]
@@ -294,8 +304,7 @@ fn a_file_system_that_the_file_check_gives_up_on_is_made_anew() {
             }
             device.sync_all().unwrap();
             drop(device);
-            let status = |argv: &[&str]| Command::new(argv[0]).args(&argv[1..]).output().unwrap().status.code().unwrap();
-            assert!(!fat::repair(&boot.device, &mut |argv| status(argv)), "{kind:?}, {damaged}: the file check repairs it");
+            assert_eq!(repaired(&boot.device), (1, 3), "{kind:?}, {damaged}: the file check repairs it");
             let (code, said) = fat::check(&boot.device, "-n");
             let why = fat::judge(&boot.device, code, &said).unwrap_err();
             assert_eq!((code, why.contains("bad cluster")), (1, true), "{why}");
@@ -324,4 +333,49 @@ fn a_file_system_that_the_file_check_gives_up_on_is_made_anew() {
             assert!(sound(&Real, &boot.dir.p(""), "/boot").is_ok());
         }
     }
+}
+
+/// The name of a new folder got to the disk and its content did not: what stood there before is taken for names, and the file check is busy
+/// with them for hours.
+#[test]
+fn a_file_system_that_the_file_check_does_not_come_to_the_end_of_is_made_anew() {
+    let Some(boot) = Boot::new(&["-s", "8"]) else { return };
+    for folder in ["/EFI", "/EFI/zeros", "/broken"] {
+        fs::create_dir(boot.p(folder)).unwrap();
+    }
+    fs::write(boot.p("/EFI/kernel"), "the kernel").unwrap();
+    let mut n = 1u64;
+    let noise = std::iter::repeat_with(|| {
+        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (n >> 56) as u8
+    });
+    fs::write(boot.p("/noise"), noise.take(1 << 20).collect::<Vec<u8>>()).unwrap();
+    let top = boot.on_disk("");
+    let named = |name: &str| top.iter().find(|n| n.name == name).unwrap();
+    // (and one more, where nothing stood before)
+    let zeros = boot.place(boot.on_disk("/EFI").iter().find(|n| n.name == "zeros").unwrap().cluster);
+    let (entry, cluster) = (boot.place(boot.number(44, 4)).0 as u64 + named("broken").end, named("noise").cluster as u32);
+    run(&["umount", &boot.p("")]);
+    let device = fs::File::options().write(true).open(&boot.device).unwrap();
+    device.write_all_at(&(cluster as u16).to_le_bytes(), entry + 26).unwrap();
+    device.write_all_at(&((cluster >> 16) as u16).to_le_bytes(), entry + 20).unwrap();
+    device.write_all_at(&vec![0; zeros.1], zeros.0 as u64).unwrap();
+    device.sync_all().unwrap();
+    drop(device);
+    let whole = || boot.read(0, 300 << 20);
+    let before = whole();
+    assert_eq!(repaired(&boot.device), (fat::NO_END, 0));
+    assert!(before == whole(), "nothing is written");
+
+    let (w, top) = (Here { find: |device| vec![device.into()] }, boot.dir.p("top"));
+    fs::create_dir(&top).unwrap();
+    let which = Which { when: "now", dir: "/boot", partuuid: &boot.device, label: "" };
+    let copied = anew::copy_off(&w, &top, &boot.p(""), &which).unwrap();
+    assert_eq!(copied.kept.unread, ["broken/", "EFI/zeros"]);
+    anew::commit(&w, &top, &copied.kept).unwrap();
+    anew::renew(&w, &top, &boot.p(""), &copied.kept, true).unwrap();
+    run(&["mount", "-t", "vfat", &boot.device, &boot.p("")]);
+    assert_eq!(fs::read_to_string(boot.p("/EFI/kernel")).unwrap(), "the kernel");
+    assert_eq!((fs::metadata(boot.p("/noise")).unwrap().len(), fs::read_dir(boot.p("/broken")).unwrap().count()), (1 << 20, 0));
+    assert!(sound(&Real, &boot.dir.p(""), "/boot").is_ok());
 }
