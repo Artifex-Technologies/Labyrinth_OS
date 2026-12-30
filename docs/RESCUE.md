@@ -588,6 +588,23 @@ start was refused (`journalctl -b -u labyrinth-own-disk`), and then:
   --resume-only DEVICE`), then switch Secure Boot back on.
 - **A copy of the whole disk** starts as the disk itself does.
 
+## A crash that leaves nothing in the journal
+
+When the kernel itself stops, its last lines never reach the disk, so `journalctl -b -1` ends before the reason. A kernel can write
+them into the firmware's memory instead, where they wait for the next start. The two kernels here can, and do not by themselves:
+one crash takes about 19 KB, the boot entries live in the same small memory, and firmware does not always give the room back at
+once. A computer that crashes again and again could fill it and no longer start.
+
+To find the reason for a crash that comes back, switch it on for that long:
+
+    echo efi_pstore.pstore_disable=0 | run0 tee /etc/cmdline.d/crash-records.conf
+    run0 mkinitcpio -P
+
+Restart. At the start after the next crash `systemd-pstore.service` puts the lines into a folder under `/var/lib/systemd/pstore`
+(`dmesg.txt` in it has them in one piece) and takes them out of the firmware. Copy what you need: after two weeks the folder is
+tidied up. Then delete `/etc/cmdline.d/crash-records.conf`, run `run0 mkinitcpio -P` again and restart. (On GRUB the word goes
+into `GRUB_CMDLINE_LINUX` in `/etc/default/grub`, and the command is `run0 grub-mkconfig -o /boot/grub/grub.cfg`.)
+
 ## The proof
 
 `cargo test` in `packages/tools` runs the whole session against a stand-in for the computer (`rescue.rs`'s tests): finding the
