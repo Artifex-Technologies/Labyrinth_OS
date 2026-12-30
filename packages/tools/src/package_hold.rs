@@ -51,7 +51,7 @@
 use crate::boot::{self, at, placed};
 use crate::sh;
 use crate::unfinished::{self, Open, Unfinished};
-use crate::update_end::{self, End, Offer};
+use crate::update_end::{self, End, Listed, Offer};
 use crate::{first_components, kernel_modules};
 use serde_json::json;
 use std::fs;
@@ -404,6 +404,13 @@ fn look(end: End, targets: &[String]) {
     close("", end);
 }
 
+/// Asks pacman what the repositories say of the packages NAMES, in English whatever the person's language is: `offers` reads it.
+fn about(names: &[&str]) -> Command {
+    let mut pacman = Command::new("pacman");
+    pacman.arg("-Si").args(names).env("LC_ALL", "C");
+    pacman
+}
+
 /// Of each package that `pacman -Si` SAID something about, in English: what it replaces, and what it cannot be installed beside.
 fn offers(said: &str) -> Vec<Offer> {
     let mut all: Vec<Offer> = vec![];
@@ -418,6 +425,29 @@ fn offers(said: &str) -> Vec<Offer> {
         }
     }
     all
+}
+
+/// The files of the packages NAMES in the versions that the lists have (`update_end::Around::files`). They are in the packages themselves,
+/// which come into pacman's cache for that, as they do for the update right after. Without what they need: that is the update's to find.
+fn brought(names: &[&str]) -> Option<Listed> {
+    println!("Fetching the packages first, to see which files they have...");
+    if sh::status(&[&["pacman", "-Swdd", "--noconfirm", "--"], names].concat()) != 0 {
+        return None;
+    }
+    let ask = |argv: &[&str]| {
+        let (code, said) = sh::capture(argv, sh::Io::Inherit);
+        (code == 0).then(|| String::from_utf8_lossy(&said).into_owned())
+    };
+    let places = ask(&[&["pacman", "-Spdd", "--noconfirm", "--"], names].concat())?;
+    // (one that is not in the cache has the address of its server)
+    let places: Option<Vec<&str>> = places.lines().map(|l| l.strip_prefix("file://")).collect();
+    let said = ask(&[&["pacman", "-Qlp", "--"], &places?[..]].concat())?;
+    Some(files_of(&said))
+}
+
+/// What `pacman -Ql` SAID: the files and folders, each with its package and without the first slash.
+fn files_of(said: &str) -> Listed {
+    said.lines().filter_map(|l| l.split_once(" /")).map(|(name, f)| (name.to_string(), f.to_string())).collect()
 }
 
 /// What is left of a transaction that was cut short, which was to change the packages BEFORE, each with whether it was installed then:
@@ -572,25 +602,26 @@ fn by_hand(repair: bool) -> i32 {
     if !repair {
         return i32::from(!look(if left.is_empty() { End::Unbegun } else { End::Cut }, &left));
     }
-    let known = || {
-        let (_, names) = sh::capture(&["pacman", "-Slq"], sh::Io::Inherit);
+    let names = |argv: &[&str]| {
+        let (_, names) = sh::capture(&[&["pacman"], argv].concat(), sh::Io::Inherit);
         String::from_utf8_lossy(&names).lines().map(String::from).collect()
     };
     // Ctrl+C ends pacman after the package it is at, unless this program ends before it: then pacman loses its terminal and is
     // killed in the middle of the package.
     sh::catch_signals();
     let around = update_end::Around {
-        known: &known,
+        known: &|| names(&["-Slq"]),
+        brings: &|of| names(&[&["-Su", "--print-format", "%n", "--noconfirm", "--"], of].concat()),
         offers: &|names| {
-            // its words in English, whatever the person's language is
-            let said = Command::new("pacman").arg("-Si").args(names).env("LC_ALL", "C").output().map(|o| o.stdout).unwrap_or_default();
+            let said = about(names).output().map(|o| o.stdout).unwrap_or_default();
             offers(&String::from_utf8_lossy(&said))
         },
+        files: &brought,
         run: &|argv, snapshot| sh::status_with(argv, if snapshot { &[] } else { &[("SNAP_PAC_SKIP", "y")] }),
         stopped: &sh::interrupted,
         again: &|| {
-            let answer = sh::ask("That did not work with the lists of packages as they are. Fetch new ones and try once more? [y/N] ");
-            matches!(answer.as_str(), "y" | "Y" | "yes")
+            eprint!("That did not work with the lists of packages as they are. Fetch new ones and try once more? [y/N] ");
+            matches!(sh::answer().as_deref(), Some("y" | "Y" | "yes"))
         },
         look: &look,
         say: &|line| println!("{line}"),
@@ -896,6 +927,11 @@ mod tests {
             "nothing is called None"
         );
         assert!(offers("").is_empty());
+        let asked = about(&["mesa", "zlib"]);
+        assert_eq!(asked.get_args().collect::<Vec<_>>(), ["-Si", "mesa", "zlib"]);
+        assert!(asked.get_envs().any(|e| e == ("LC_ALL".as_ref(), Some("C".as_ref()))), "a person can have pacman in German");
+        let listed = files_of("mesa /usr/\nmesa /usr/lib/a b, c /d\nzlib /opt/z\n");
+        assert_eq!(listed, [("mesa", "usr/"), ("mesa", "usr/lib/a b, c /d"), ("zlib", "opt/z")].map(|(n, f)| (n.into(), f.into())));
     }
 
     #[test]

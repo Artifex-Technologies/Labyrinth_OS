@@ -297,6 +297,25 @@ pub fn same_or_signed(original: &[u8], file: &[u8]) -> bool {
     a == b
 }
 
+/// The program in FILE without a signature: with what a signature sets made 0, and with zeros up to a multiple of eight, where one
+/// begins. None: its signature is cut short.
+fn program(file: &[u8]) -> Option<Vec<u8>> {
+    let (from, size) = certificates(file).unwrap_or_default();
+    let mut program = file.to_vec();
+    if from > 0 {
+        file.get(from as usize..from as usize + size as usize)?;
+        program.truncate(from as usize);
+    }
+    unsigned(&mut program);
+    program.resize(program.len().next_multiple_of(8), 0);
+    Some(program)
+}
+
+/// Whether A and B are the same program, whichever of them was signed since, or both.
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    a == b || program(a).is_some_and(|a| Some(a) == program(b))
+}
+
 /// Whether the file at PATH holds what `write` writes for STUB and SECTIONS, signed since or not: the stub with the headers
 /// `layout` gives it (the checksum and the certificate table's entry left out, which a signature sets), and the bytes of each
 /// section given as bytes. A section copied from a file is known by its size, which the headers hold, and by what is joined to it.
@@ -435,6 +454,31 @@ pub mod tests {
         let entry = 0x58 + 112 + 8 * SECURITY_DIRECTORY;
         put_u32(b, entry, at);
         put_u32(b, entry + 4, size);
+    }
+
+    #[test]
+    fn a_program_is_the_same_whichever_was_signed() {
+        let mut program = stub();
+        program.extend_from_slice(b"end");
+        let signed = |cert: &[u8]| {
+            let mut b = program.clone();
+            b.extend_from_slice(&[0; 5]);
+            sign_with(&mut b, cert);
+            b
+        };
+        let (one, two) = (signed(b"at noon"), signed(b"a second later"));
+        for (a, b) in [(&program, &program), (&program, &one), (&one, &program), (&one, &two), (&two, &one)] {
+            assert!(same(a, b));
+        }
+        for cut in [0, 100, program.len() - 9, program.len() - 1] {
+            assert!(!same(&one, &program[..cut]) && !same(&program[..cut], &one) && !same(&program, &program[..cut]), "{cut}");
+        }
+        for cut in [program.len() + 5, one.len() - 1] {
+            assert!(!same(&program, &one[..cut]) && !same(&two, &one[..cut]), "a signature that was cut short: {cut}");
+        }
+        let mut other = one.clone();
+        other[70] ^= 1;
+        assert!(!same(&program, &other) && !same(&one, &other) && !same(&two, &other));
     }
 
     #[test]
