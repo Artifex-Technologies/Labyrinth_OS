@@ -2,7 +2,7 @@
 //! boot menu's Rescue entries start it on the first console (labyrinth-rescue.service, live medium only); `run0 labyrinth-rescue`
 //! starts it in a terminal. A guided session in plain lines, which a screen reader reads as they come (nothing is drawn on the
 //! screen): it finds the installed system's partition and opens it when it is encrypted, shows the snapshots, repairs the boot
-//! loader as the installer installed it, rolls back to a snapshot and opens a shell inside the system. Every step is shown
+//! loader as the installer installed it, undoes the last rollback or rolls back to a snapshot, and opens a shell inside the system. Every step is shown
 //! before it runs and asked with yes or no; what it mounted and opened is unmounted and closed on every way out, Ctrl+C
 //! included. `--dry-run` prints the commands and runs none (only lsblk, which reads). Its help is src/doc/labyrinth-rescue.txt,
 //! the guide docs/RESCUE.md.
@@ -12,7 +12,8 @@
 //! a boot partition whose repair was cut short (rescue/anew.rs, LAB-214).
 //!
 //! The snapshots and the rollback are labyrinth-rollback's own code (rollback.rs, called in this process with `--device`): its
-//! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes.
+//! `list`, then `--dry-run N` for the plan and `--yes N` after the rescue's own yes; and the same with `undo` when the system was
+//! rolled back and the one from before that is still kept.
 //!
 //! The boot loader's repair mounts the system with the boot partitions its /etc/fstab names (/boot, and the EFI partition at
 //! /boot/efi or /efi), then goes by how the system starts (`boot::Loader::of`). Every program of it runs inside the system
@@ -508,6 +509,8 @@ pub trait Sys {
     fn run_alone(&mut self, argv: &[&str]) -> i32;
     /// labyrinth-rollback with these arguments (argv[0] its name), in this process: its exit code
     fn rollback(&mut self, argv: &[String]) -> i32;
+    /// The system on DEV that undoing the last rollback would put back (`rollback::set_aside`)
+    fn set_aside(&mut self, dev: &str) -> Option<String>;
     /// the person's answer after the prompt, without the blanks around it; None at the end of input or after Ctrl+C
     fn line(&mut self, prompt: &str) -> Option<String>;
     fn say(&mut self, line: &str);
@@ -749,6 +752,8 @@ impl Session<'_> {
             self.unwind(mark);
             r?;
         }
+        // (it needs no snapshot, so it is there when the list could not be read, too)
+        self.take_back(&dev)?;
         if snapshots && self.yes("Roll the system back to one of the snapshots?")? {
             self.roll_back(&dev)?;
         }
@@ -1277,6 +1282,27 @@ impl Session<'_> {
         Ok(())
     }
 
+    /// The last rollback undone, when the system that it set aside is still kept.
+    fn take_back(&mut self, dev: &str) -> Res<()> {
+        let Some(last) = self.sys.set_aside(dev) else { return Ok(()) };
+        if !self.yes(&format!("The system was rolled back. Undo that, so that {last}, the system from before it, starts again?"))? {
+            return Ok(());
+        }
+        // labyrinth-rollback's own plan for it (read-only)
+        if self.rollback(dev, &["--dry-run", "undo"])? != 0 {
+            self.say("The rollback cannot be undone (see above).");
+            return Ok(());
+        }
+        let mut go = vec!["--yes", "undo"];
+        if self.unchecked {
+            go.push("--swap-unchecked");
+        }
+        if self.yes("Undo the last rollback as shown?")? && self.rollback(dev, &go)? != 0 {
+            self.say("The undo did not finish (see above).");
+        }
+        Ok(())
+    }
+
     fn roll_back(&mut self, dev: &str) -> Res<()> {
         self.rollback(dev, &["list"])?;
         loop {
@@ -1296,8 +1322,13 @@ impl Session<'_> {
             if self.unchecked {
                 go.push("--swap-unchecked");
             }
-            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? && self.rollback(dev, &go)? != 0 {
-                self.say("The rollback did not finish (see above).");
+            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? {
+                if self.rollback(dev, &go)? != 0 {
+                    self.say("The rollback did not finish (see above).");
+                }
+                if self.sys.set_aside(dev).is_some() {
+                    self.say("To undo it from this stick: no to the restart, and start the rescue again. It then offers that.");
+                }
             }
             return Ok(());
         }
@@ -1397,6 +1428,9 @@ impl Session<'_> {
             }
             self.show(&v(&["umount", "-R", ROOT]));
         }
+        self.say("Undo the last rollback, when a system from before one is kept:");
+        self.show(&rollback_args(&dev, &["--dry-run", "undo"]));
+        self.show(&rollback_args(&dev, &["--yes", "undo"]));
         self.say("Roll back to a snapshot (N: the number typed):");
         self.show(&rollback_args(&dev, &["--dry-run", "N"]));
         self.show(&rollback_args(&dev, &["--yes", "N"]));
@@ -1471,6 +1505,10 @@ impl Sys for Real {
 
     fn rollback(&mut self, argv: &[String]) -> i32 {
         crate::rollback::main(argv)
+    }
+
+    fn set_aside(&mut self, dev: &str) -> Option<String> {
+        crate::rollback::set_aside(dev)
     }
 
     fn line(&mut self, prompt: &str) -> Option<String> {
@@ -1737,6 +1775,8 @@ mod tests {
         no_ends: std::cell::Cell<usize>,
         /// something takes the EFI partition while its files are copied
         taken: bool,
+        /// the system that an undo would put back
+        kept: Option<String>,
         /// the EFI partition's files, and the top of the btrfs
         world: Rc<Sim>,
         /// what ran, in order: "read: ...", "run: ...", "rollback: ...", "mkdir ...", "rmdir ...", "copy FROM TO", "write FILE"
@@ -1809,6 +1849,11 @@ mod tests {
             let l = shown(argv);
             self.log.push(format!("rollback: {l}"));
             self.code(&l)
+        }
+
+        fn set_aside(&mut self, dev: &str) -> Option<String> {
+            assert!(dev.starts_with("/dev/"), "{dev}");
+            self.kept.clone()
         }
 
         fn line(&mut self, prompt: &str) -> Option<String> {
@@ -2206,6 +2251,48 @@ mod tests {
     }
 
     #[test]
+    fn the_last_rollback_is_undone_after_its_plan() {
+        const PLAN: &str = "rollback: labyrinth-rollback --device /dev/vda2 --dry-run undo";
+        const UNDO: &str = "rollback: labyrinth-rollback --device /dev/vda2 --yes undo";
+        let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
+        let asks = |answers: &[&str]| {
+            let kept = Some("@broken-2026-12-30-120000".to_string());
+            Fake { kept, ..Fake::new(&[plain()], answers) }
+        };
+        let offers = |f: &Fake| f.said("Roll the system back to one of the snapshots?");
+        // done (the system that is back may miss something, so a snapshot is offered all the same); a no at the first question, a no to
+        // the plan, an undo that is refused, and one that does not finish
+        for (answers, fails, acts) in [
+            (&["no", "yes", "yes", "no", "no", "no"][..], None, &[PLAN, UNDO][..]),
+            (&["no", "no", "no", "no", "no"], None, &[]),
+            (&["no", "yes", "no", "no", "no", "no"], None, &[PLAN]),
+            (&["no", "yes", "no", "no", "no"], Some(PLAN), &[PLAN]),
+            (&["no", "yes", "yes", "no", "no", "no"], Some(UNDO), &[PLAN, UNDO]),
+        ] {
+            let mut f = asks(answers);
+            f.fail.extend(fails.map(|l: &str| (l["rollback: ".len()..].to_string(), 1)));
+            assert_eq!(go(&mut f, &[]), 0);
+            assert_eq!(f.acts(), [&[list.as_str()], acts].concat());
+            assert!(offers(&f) && f.answers.is_empty(), "{:#?}", f.out);
+            assert!(f.said("@broken-2026-12-30-120000, the system from before it"));
+            assert_eq!(f.said("The undo did not finish"), fails == Some(UNDO));
+        }
+        // the snapshots could not be read: this one needs none
+        let mut f = asks(&["no", "yes", "yes", "no", "no"]);
+        f.fail.push((list["rollback: ".len()..].to_string(), 1));
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.acts().ends_with(&[UNDO]) && !offers(&f));
+        // nothing to undo: no word about it
+        let mut f = Fake::new(&[plain()], &["no", "no", "no", "no"]);
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.said("Undo") && !f.said("To undo it"));
+        // a rollback made in this session is offered by the next one
+        let mut f = asks(&["no", "no", "yes", "3", "yes", "no", "no"]);
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.said("start the rescue again. It then offers that.") && f.answers.is_empty(), "{:#?}", f.out);
+    }
+
+    #[test]
     fn a_shell_inside_with_the_systems_file_systems() {
         let asked = || {
             let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no", "no", "yes", "no"]);
@@ -2249,6 +2336,8 @@ mod tests {
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root list",
             "    mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root",
             "    fsck.fat -a /dev/vda1",
+            "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run undo",
+            "    labyrinth-rollback --device /dev/mapper/labyrinth-root --yes undo",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --dry-run N",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root --yes N",
             "    arch-chroot /run/labyrinth-rescue/root",
@@ -3163,5 +3252,11 @@ mod tests {
             "{:#?}",
             f.log
         );
+        // and so is an undo
+        let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no", "yes", "yes", "no", "no", "no"]);
+        (f.hibernated, f.kept) = ([unknown()].into(), Some("@broken-1".into()));
+        assert_eq!(go(&mut f, &[]), 0);
+        let undo = "rollback: labyrinth-rollback --device /dev/mapper/labyrinth-root --yes undo --swap-unchecked";
+        assert!(f.acts().contains(&undo), "{:#?}", f.log);
     }
 }

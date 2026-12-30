@@ -13,7 +13,8 @@ file system has; the damaged one is kept in the system (/var/lib/labyrinth). Whe
 cannot repair, the boot loader's repair offers to make its file system new: the files are copied to the system's own disk
 (labyrinth-boot-copy at the top of the btrfs), mkfs.fat runs, and the files are put back. When that was cut short, the next
 session goes on from the copy before anything else. It shows the snapshots, repairs
-the boot loader as the installer installed it, rolls the system back to a snapshot (labyrinth-rollback) and opens a shell
+the boot loader as the installer installed it, undoes the last rollback when the system from before it is still kept, rolls the
+system back to a snapshot (both with labyrinth-rollback) and opens a shell
 inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot (a system
 with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry when it has none,
 loader.conf when it is missing or empty, the preset of a kernel that has none (labyrinth-boot-keeper preset), the lists of

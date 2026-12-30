@@ -181,7 +181,10 @@ trait Ops {
     fn swap_on(&mut self, system: &str) -> Result<(), String>;
     /// Whether a Ctrl+C, a closed terminal or a kill came since the "yes" (`sh::catch_signals`).
     fn interrupted(&self) -> bool;
-    /// A line in the log (on @log, so it survives the rollback) and the journal.
+    /// The top of the partition is mounted at TOP: from now on `note` writes into the log of the system there (`installed_log`).
+    fn log_at(&mut self, top: &str);
+    /// A line in the log (on @log, so it survives the rollback) and the journal. (Before a mount to change something, the log is the
+    /// running system's: `discard-hibernation` mounts nothing, and changes nothing else on the disk.)
     fn note(&mut self, msg: &str);
     /// Whether the system on the btrfs DEV is hibernated (`hibernation::look`).
     fn hibernated(&mut self, dev: &str) -> Looked;
@@ -320,16 +323,30 @@ fn run(st: &mut St, args: &[String]) -> Res<()> {
 
 // ---- the partition
 
+/// What LOOK sees at the top level of the btrfs on DEV, which is mounted read-only for it; None when it cannot be, without a word.
+fn peek<T>(dev: &str, look: impl Fn(&str) -> T) -> Option<T> {
+    let m = sh::mkdtemp("/run/labyrinth-rollback-probe.XXXXXX").ok()?;
+    let how = format!("{},subvolid=5", hibernation::read_only(dev));
+    let seen = (sh::run_alone(&["mount", "-o", &how, dev, &m], Io::Inherit, Io::Null) == 0).then(|| look(&m));
+    unmount("", &m);
+    seen
+}
+
 /// Does this partition's top level hold @/.snapshots?
 fn has_layout(dev: &str) -> bool {
-    let m = match sh::mkdtemp("/run/labyrinth-rollback-probe.XXXXXX") {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
-    let how = format!("{},subvolid=5", hibernation::read_only(dev));
-    let ok = sh::run_alone(&["mount", "-o", &how, dev, &m], Io::Inherit, Io::Null) == 0 && sh::is_dir(&format!("{m}/@/.snapshots"));
-    unmount("", &m);
-    ok
+    peek(dev, |top| sh::is_dir(&format!("{top}/@/.snapshots"))).unwrap_or(false)
+}
+
+/// The name of the system on DEV that was set aside by the last rollback (`last_set_aside`), for the rescue.
+pub fn set_aside(dev: &str) -> Option<String> {
+    peek(dev, last_set_aside)?
+}
+
+/// The name of the system at TOP that the last rollback set aside, when an undo would put that one back: not an older one that is
+/// still kept (`an_older_one`), nor any when @ was made by no rollback.
+fn last_set_aside(top: &str) -> Option<String> {
+    let last = earlier(top).filter(|last| previous(top).as_ref() == Some(last))?;
+    Some(sh::base(&last).to_string())
 }
 
 /// The device of the btrfs that is mounted at MP; None when none is.
@@ -445,6 +462,7 @@ fn mount_with(st: &mut St, how: &str) -> Res<()> {
         };
         return die(&format!("{} has no @ subvolume: {why}", st.device));
     }
+    st.ops.log_at(&st.top);
     Ok(())
 }
 
@@ -866,6 +884,8 @@ struct Real {
     root: String,
     /// what `hold` found
     held: Option<Held>,
+    /// what `log_at` found
+    log: Option<String>,
 }
 
 /// btrfs, mount and umount run in a process group of their own (`sh::run_alone`): the terminal's Ctrl+C and SIGHUP reach this
@@ -1010,8 +1030,12 @@ impl Ops for Real {
         sh::interrupted()
     }
 
+    fn log_at(&mut self, top: &str) {
+        self.log = installed_log("/", top);
+    }
+
     fn note(&mut self, msg: &str) {
-        let _ = sh::append(LOG, format!("{} {msg}\n", sh::date("%Y-%m-%d %H:%M:%S")).as_bytes());
+        write_log(self.log.as_deref(), LOG, msg);
         sh::run(&["logger", "-t", "labyrinth-rollback", "-p", "user.warning", "--", msg], Io::Inherit, Io::Null);
     }
 
@@ -1356,6 +1380,24 @@ fn switch_grub(st: &mut St, next: &str, aside: &str, now: &Now) -> Res<()> {
 fn same(a: &str, b: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
     matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
+/// The log of the system on the partition whose top level is at TOP, when none of the systems there is the one that runs, its root at
+/// RUNNING: started from the USB stick, whose own log is gone at the restart. (An older version from the boot menu counts as well: its
+/// root lies in memory. Its /var/log is that same subvolume.) None: the running system's own log is the one, or there is no @log.
+fn installed_log(running: &str, top: &str) -> Option<String> {
+    let logs = format!("{top}/@log");
+    (!runs_beside(running, &format!("{top}/@")) && sh::is_dir(&logs)).then(|| format!("{logs}/{}", sh::base(LOG)))
+}
+
+/// MSG in the log INSTALLED (`installed_log`), with the time zone, since the stick's is seldom the system's; in OWN when there is no
+/// such log or it cannot be written.
+fn write_log(installed: Option<&str>, own: &str, msg: &str) {
+    let line = |when: &str| format!("{} {msg}\n", sh::date(when));
+    if installed.is_some_and(|log| sh::append(log, line("%Y-%m-%d %H:%M:%S %z").as_bytes()).is_ok()) {
+        return;
+    }
+    let _ = sh::append(own, line("%Y-%m-%d %H:%M:%S").as_bytes());
 }
 
 /// The note that this computer may not start again (update_end.rs) is about the system that runs, its root at RUNNING. When that
@@ -1884,6 +1926,9 @@ fn undo(st: &mut St) -> Res<()> {
     say(&format!("The {} back into {name}.", carried(swap)));
     if let Some(l) = &boot_line {
         say(l);
+    }
+    for miss in st.ops.misses(&last, &top) {
+        say(&format!("{name} may not start. {miss}. A snapshot may be better: labyrinth-rollback list"));
     }
     if st.dry {
         say("Dry run: nothing was changed.");
@@ -2540,6 +2585,8 @@ mod tests {
             self.asked.set(self.asked.get() + 1);
             self.stop_at != 0 && self.asked.get() >= self.stop_at
         }
+
+        fn log_at(&mut self, _top: &str) {}
 
         fn note(&mut self, msg: &str) {
             self.log(format!("note {msg}"));
@@ -3473,6 +3520,7 @@ mod tests {
         fs::create_dir(format!("{top}/{later}")).unwrap();
         let older = || an_older_one(&top, &earlier(&top).unwrap());
         assert_eq!((earlier(&top), older()), (Some(format!("{top}/{KEPT}")), None));
+        assert_eq!(last_set_aside(&top).as_deref(), Some(KEPT));
         // the note names none that an undo could take: the last one by name
         let note = format!("{top}/@/{MARK}");
         let gone = "@broken-gone, which the last rollback set aside, is not there any more: @broken-2099-01-01-000000 is an older one.";
@@ -3484,6 +3532,7 @@ mod tests {
         ] {
             fs::write(&note, text).unwrap();
             assert_eq!((earlier(&top), older()), (Some(format!("{top}/{later}")), said), "{text}");
+            assert_eq!(last_set_aside(&top), None, "the rescue does not offer it: {text}");
         }
         fs::remove_file(&note).unwrap();
         assert_eq!((earlier(&top), older()), (Some(format!("{top}/{later}")), None));
@@ -3993,6 +4042,31 @@ mod tests {
             assert_eq!(*seen.log.borrow(), ["hibernated /dev/test"], "{how:?}");
             assert!(st.top.is_empty(), "{how:?}");
         }
+    }
+
+    /// From the USB stick, the lines go into the log of the system on the disk: the stick's own is gone at the restart (LAB-89).
+    #[test]
+    fn a_rollback_from_the_stick_is_in_the_systems_own_log() {
+        let (disk, stick) = (crate::testutil::TempDir::new(), crate::testutil::TempDir::new());
+        let (top, own) = (disk.p("top"), stick.p("var/log/labyrinth-rollback.log"));
+        fs::create_dir_all(format!("{top}/@/etc")).unwrap();
+        fs::create_dir_all(format!("{top}/{KEPT}/etc")).unwrap();
+        fs::create_dir_all(stick.p("var/log")).unwrap();
+        assert_eq!(installed_log(&stick.p(""), &top), None, "a system without @log");
+        put(&format!("{top}/@log/labyrinth-rollback.log"), "2026-12-01 10:00:00 undo done\n");
+        let log = installed_log(&stick.p(""), &top).unwrap();
+        for running in ["@", KEPT] {
+            assert_eq!(installed_log(&format!("{top}/{running}"), &top), None, "it runs: /var/log is @log");
+        }
+        write_log(Some(&log), &own, "undo: one");
+        let text = fs::read_to_string(format!("{top}/@log/labyrinth-rollback.log")).unwrap();
+        let line = text.strip_prefix("2026-12-01 10:00:00 undo done\n").unwrap();
+        assert!(line.ends_with(&format!(" {} undo: one\n", sh::date("%z"))) && !sh::exists(&own), "{line}");
+        // it cannot be written, and the running system's own
+        write_log(Some(&format!("{top}/gone/log")), &own, "undo: two");
+        write_log(None, &own, "undo: three");
+        let lines = fs::read_to_string(&own).unwrap();
+        assert!(lines.contains(" undo: two\n") && lines.ends_with(" undo: three\n") && !lines.contains(&sh::date("%z")), "{lines}");
     }
 
     #[test]

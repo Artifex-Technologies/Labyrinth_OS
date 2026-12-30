@@ -247,8 +247,9 @@ These need root, a built ISO, a VM or real hardware:
      installed system again (`disk`, as before), and check that systemd-boot, the image and the desktop start and that
      `sbctl verify` (step 3's command for the layout) shows what step 3 lists, signed and unsigned.
   5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
-     snapshot's kernel and `sbctl verify` shows what step 3 lists. Then `labyrinth-rollback undo` from the stick, with the same
-     result for the system that it puts back. After the start that follows each of the two,
+     snapshot's kernel and `sbctl verify` shows what step 3 lists. Then the undo that `labyrinth-rescue` offers from the stick, with
+     the same result for the system that it puts back. `/var/log/labyrinth-rollback.log` of the installed system has the lines of
+     both. After the start that follows each of the two,
      `journalctl -b -u labyrinth-boot-check` says that the copy of the keys is gone from the system that was set aside.
   6. systemd-boot and the memory tester. Cut the signed copy short and restart:
      `sudo truncate -s 50000 /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed`. After that
