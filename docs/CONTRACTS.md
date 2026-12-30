@@ -618,7 +618,8 @@ tell the other side.
     once and checks that every image's `.cmdline` is the merged line. `labyrinth-install-bootfinish hibernation` writes the
     second alone on a system in use, and leaves `resume=` or `noresume` in any other file as it is: beside another file's
     `resume=` it removes its own.
-    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`. Another program that adds words writes a drop-in
+    `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`, which after a yes also takes `apparmor=0` and any
+    other `lsm=` list out of `/etc/kernel/cmdline` and the drop-ins. Another program that adds words writes a drop-in
     of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
     installer copied memtest86+'s program from the medium.

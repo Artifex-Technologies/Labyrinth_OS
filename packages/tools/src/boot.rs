@@ -204,12 +204,10 @@ pub fn cmdline(root: &str) -> io::Result<String> {
     cmdline_without(root, "")
 }
 
-/// `cmdline` without /etc/cmdline.d/NAME: what every other file says.
-pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
-    let mut files = vec![];
-    if let Some(f) = [CMDLINE, CMDLINE_USR].iter().map(|f| at(root, f)).find(|f| Path::new(f).exists() && !Path::new(f).is_dir()) {
-        files.push(f);
-    }
+/// The files `cmdline` merges, in its order, as paths in the system at ROOT. NotFound when there is none.
+pub fn cmdline_files(root: &str) -> io::Result<Vec<String>> {
+    let is_file = |f: &&str| Path::new(&at(root, f)).exists() && !Path::new(&at(root, f)).is_dir();
+    let mut files: Vec<String> = [CMDLINE, CMDLINE_USR].into_iter().find(is_file).map(str::to_string).into_iter().collect();
     let base = at(root, "");
     let mut drop_ins = vec![];
     conf_files(Path::new(&at(root, CMDLINE_D)), &mut drop_ins);
@@ -218,14 +216,23 @@ pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
     drop_ins.sort();
     drop_ins.sort_by(|a, b| version_order(a, b));
     drop_ins.dedup_by(|a, b| version_order(a, b) == Ordering::Equal);
-    drop_ins.retain(|p| *p != format!("{CMDLINE_D}/{name}"));
-    files.extend(drop_ins.iter().map(|p| at(root, p)));
+    files.append(&mut drop_ins);
+    if files.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("no {CMDLINE}")));
+    }
+    Ok(files)
+}
+
+/// `cmdline` without /etc/cmdline.d/NAME: what every other file says.
+pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
+    let mut files = cmdline_files(root)?;
+    files.retain(|f| *f != format!("{CMDLINE_D}/{name}"));
     if files.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("no {CMDLINE}")));
     }
     let mut text = vec![];
     for f in &files {
-        let b = fs::read(f)?;
+        let b = fs::read(at(root, f))?;
         for line in b.split(|&c| c == b'\n') {
             if line.first().is_some_and(|&c| c != b'#') {
                 text.extend_from_slice(line);
