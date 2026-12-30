@@ -193,11 +193,11 @@ fn an_entry_s_words() {
     assert!(long.contains(&format!("{}... (linux)", "x".repeat(57))), "{long}");
     assert_eq!(
         entry_text("labyrinth", 7, "linux-cachyos", None, "T"),
-        "title T\nsort-key labyrinth-snapshot-7\nuki /snapshots/7-linux-cachyos.efi\n"
+        "title T\nsort-key labyrinth-snapshot-older\nversion 7\nuki /snapshots/7-linux-cachyos.efi\n"
     );
     assert_eq!(
         entry_text("labyrinth", 7, "linux-lts", Some("~6.18.3-1-lts"), "T"),
-        "title T\nsort-key labyrinth-snapshot-7\nversion ~6.18.3-1-lts\nuki /snapshots/7-linux-lts.efi\n"
+        "title T\nsort-key labyrinth-snapshot-older\nversion 7~6.18.3-1-lts\nuki /snapshots/7-linux-lts.efi\n"
     );
     assert_eq!(entry_name(7, "linux-cachyos"), "snapshot-7-linux-cachyos.conf");
 }
@@ -241,9 +241,9 @@ fn a_title_follows_the_snapshot_from_after_the_change() {
     let root = system(&t, &[(3, "pre", "pacman -Syu"), (4, "post", "other")]);
     let entry = |base: &str| fs::read_to_string(at(&root, &format!("/boot/loader/entries/snapshot-3-{base}.conf"))).unwrap();
     keeper(&root, None, &plenty, &none).sync();
-    assert!(entry("linux-cachyos").contains(", before an update (linux-cachyos)\nsort-key labyrinth-snapshot-3\nuki "));
+    assert!(entry("linux-cachyos").contains(", before an update (linux-cachyos)\nsort-key labyrinth-snapshot-older\nversion 3\nuki "));
     // (the main kernel comes before the others)
-    assert!(entry("linux-cachyos-lts").contains("\nsort-key labyrinth-snapshot-3\nversion ~6.12.3-1-lts\nuki "));
+    assert!(entry("linux-cachyos-lts").contains("\nsort-key labyrinth-snapshot-older\nversion 3~6.12.3-1-lts\nuki "));
     let image = fs::metadata(at(&root, "/boot/snapshots/3-linux-cachyos.efi")).unwrap().ino();
     let info = at(&root, "/.snapshots/4/info.xml");
     let text = fs::read_to_string(&info)
@@ -320,7 +320,7 @@ fn entries_follow_the_snapshots() {
         young: false,
     };
     assert_eq!(entry, entry_text("labyrinth", 5, "linux-cachyos", None, &title(&s, None, "linux-cachyos")));
-    assert!(entry.contains("\nsort-key labyrinth-snapshot-5\nuki /snapshots/5-linux-cachyos.efi\n"));
+    assert!(entry.contains("\nsort-key labyrinth-snapshot-older\nversion 5\nuki /snapshots/5-linux-cachyos.efi\n"));
     // the snapshot's own kernel, image and line, its root on the snapshot, an overlay, no resume
     let uki = fs::read(at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap();
     assert_eq!(sections(&uki).last().unwrap().0, ".linux");
@@ -730,18 +730,40 @@ fn a_snapshot_made_again_under_its_number_gets_its_own_image() {
     assert!(fs::read_to_string(&lts).unwrap().starts_with("title Older version: 2026-11-1"));
 }
 
+/// LAB-254: until then each snapshot had a sort-key of its own, and the older one came first. Such an entry stays in the menu until the new
+/// words are in its place, and its image is not made again.
 #[test]
-fn an_entry_of_ours_with_another_sort_key_is_made_again() {
+fn an_entry_with_the_order_of_an_earlier_version_is_written_over() {
     let t = TempDir::new();
-    let root = system(&t, &[(1, "single", boot::FRESH_INSTALL)]);
+    let root = system(&t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -S x")]);
     keeper(&root, None, &plenty, &none).sync();
-    let entry = at(&root, "/boot/loader/entries/snapshot-1-linux-cachyos.conf");
-    let right = fs::read_to_string(&entry).unwrap();
-    fs::write(&entry, right.replace("sort-key labyrinth-snapshot-1\n", "sort-key labyrinth-snapshot-99\n")).unwrap();
+    let text = |name: &str| fs::read_to_string(at(&root, &format!("/boot/{name}"))).unwrap();
+    let all = entries(&root);
+    let (confs, images): (Vec<&String>, Vec<&String>) = all.iter().partition(|f| f.ends_with(".conf"));
+    assert_eq!((confs.len(), images.len()), (4, 4));
+    let right: Vec<String> = confs.iter().map(|f| text(f)).collect();
+    let made = || images.iter().map(|f| fs::metadata(at(&root, &format!("/boot/{f}"))).unwrap().ino()).collect::<Vec<_>>();
+    let before = made();
+    for (n, conf) in confs.iter().enumerate() {
+        let snapshot = if conf.contains("snapshot-3-") { "3" } else { "5" };
+        let old = right[n]
+            .replace("sort-key labyrinth-snapshot-older\n", &format!("sort-key labyrinth-snapshot-{snapshot}\n"))
+            .replace(&format!("version {snapshot}\n"), "")
+            .replace(&format!("version {snapshot}~"), "version ~");
+        assert_ne!(old, right[n]);
+        fs::write(at(&root, &format!("/boot/{conf}")), old).unwrap();
+    }
+    // while /boot takes no new file they stay as they are
+    let old: Vec<String> = confs.iter().map(|f| text(f)).collect();
+    let full = Fat::new();
+    full.fails.set("exchange snapshot-");
+    let mut k = Keeper { disk: &full, ..keeper(&root, None, &plenty, &none) };
+    k.sync();
+    assert_eq!((confs.iter().map(|f| text(f)).collect::<Vec<_>>(), made(), k.said.len()), (old, before.clone(), 4), "{:?}", k.said);
     let mut k = keeper(&root, None, &plenty, &none);
     k.sync();
-    assert_eq!(k.said.first().map(String::as_str), Some("removed the entry snapshot-1-linux-cachyos.conf"), "{:?}", k.said);
-    assert_eq!(fs::read_to_string(&entry).unwrap(), right);
+    assert_eq!((k.said, made()), (vec![], before));
+    assert_eq!(confs.iter().map(|f| text(f)).collect::<Vec<_>>(), right);
 }
 
 #[test]

@@ -140,7 +140,8 @@ These need root, a built ISO, a VM or real hardware:
      (the start-up image inside the unified one) lists `etc/crypttab` and no key file. The login screen takes the same
      layout: with one other than US, a password with y, z or '-' typed at that layout's keys signs in.
   4. A kernel update rebuilds both images (signed, with Secure Boot set up), and its `pre` snapshot gets an entry per
-     kernel; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
+     kernel; after a second update the menu lists the newer snapshot's entries before the older one's, of each
+     `linux-cachyos` first; a third update drops the oldest entry, and `/boot` keeps room for the next. `sudo snapper -c root delete` of the
      newest pre/post pair removes its entries and its images (`/boot/snapshots/<n>-*.efi`) with no other step. An older version
      starts with its own kernel and modules, its root read-only under an overlay, and `systemctl --failed` lists nothing
      there. Between the kernel update and the restart a driver that was not loaded still loads (`sudo modprobe ntfs3`) and
