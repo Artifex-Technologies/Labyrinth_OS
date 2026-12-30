@@ -104,7 +104,8 @@ package() {
     install -dm755 "$pkgdir/usr/lib/systemd/user/$t.wants"
     ln -s ../labyrinth-first-components.service "$pkgdir/usr/lib/systemd/user/$t.wants/labyrinth-first-components.service"
   done
-  # systemd runs a generator at every start and reload: in an older version started from the boot menu, /boot and /efi read-only
+  # systemd runs a generator at every start and reload: no start waits for a file check of /boot without an end, and in an older
+  # version started from the boot menu /boot and /efi are read-only
   install -Dm755 "$srcdir/target/release/labyrinth-boot-generator" "$pkgdir/usr/lib/systemd/system-generators/labyrinth-boot-generator"
   for u in labyrinth-appnet.service labyrinth-appnet-ask.service labyrinth-hardware-setup.service \
            labyrinth-boot-keeper.path labyrinth-boot-keeper.service labyrinth-boot-check.service labyrinth-boot-guard.service labyrinth-boot-menu.service \

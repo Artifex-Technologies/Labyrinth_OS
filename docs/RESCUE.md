@@ -373,9 +373,9 @@ has started, `run0 mkinitcpio -P` makes the start-up images that it lacks.
 changes nothing, at every start again. On other damage it does not come to its end for hours: the name of a new folder is on the
 disk, its content is not, and what stood there before is taken for thousands of names. The rescue ends the check after a
 minute. With the first kind the computer may start all the same, but nothing can be written to `/boot` any more, so no update
-gives it a new kernel. With the second kind the start itself stands still at the file check of `/boot`, which has no time limit
-there: start the computer from the stick then. In both cases the rescue offers to make the file system new, in step 4, for
-`/boot` and for the EFI partition at `/efi` or `/boot/efi`:
+gives it a new kernel. The second kind is the same for updates, and each start takes a minute longer: it looks first, leaves the
+file check out, and says so in the journal (`journalctl -b -u 'systemd-fsck@*'`). In both cases the rescue offers to make the file system new,
+in step 4, for `/boot` and for the EFI partition at `/efi` or `/boot/efi`:
 
 1. It copies all files of the partition to the system's own disk, into the folder `labyrinth-boot-copy` at the top of the btrfs
    (outside `@`, so that no rollback takes it along; on an encrypted system it is encrypted), and reads the copy again.

@@ -228,7 +228,9 @@ tell the other side.
   `labyrinth-boot-menu-hide.service`). Their images stay, and `sync` leaves `/boot` alone until they are back; when the system
   is not taken up again, the next normal start brings them back (`check`). Those that an earlier install of the same system left
   on a `/boot` that was kept go with that install's other entries at the first `sync`; another system's stay, with their images.
-  On a system that starts through GRUB it does nothing.
+  On a system that starts through GRUB it does nothing but `look`: at every start systemd asks that before its file check of the
+  FAT partitions that fstab mounts at `/boot`, `/efi` and `/boot/efi`, and leaves the check out when it would not come to its end
+  ([RESCUE.md](RESCUE.md)).
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
   by their `sort-key` and the files their `uki` lines name. The rescue on the USB stick, of whatever version, runs the installed
   system's own `labyrinth-boot-keeper sync`.
