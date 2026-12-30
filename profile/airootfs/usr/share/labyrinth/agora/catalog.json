@@ -2323,6 +2323,29 @@
    ]
   },
   {
+   "id": "xbox-wireless-adapter",
+   "name": "Xbox Wireless Adapter",
+   "subtitle": "xone: controllers and headsets on Microsoft's USB stick",
+   "description": "The xone driver for Microsoft's Xbox Wireless Adapter for Windows: Xbox One and Series controllers, chatpads and headsets connect to the USB stick instead of Bluetooth, with rumble and battery level. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast. The adapter's firmware comes from Microsoft and is not free software. While this is installed, xone also drives Xbox One and Series controllers on a cable; Xbox 360 controllers work as before. USB Wi-Fi sticks with MediaTek's MT7612U chip, a relative of the adapter's, do not start while it is installed. Works beside Xbox and 8BitDo controllers (Bluetooth).",
+   "category": "Play",
+   "subcategory": "Gaming Gear",
+   "source": {
+    "type": "component",
+    "id": "xbox-wireless-adapter"
+   },
+   "icon": "input-gaming",
+   "reviewed": true,
+   "tags": [
+    "xbox",
+    "controller",
+    "gamepad",
+    "headset",
+    "wireless",
+    "adapter",
+    "dongle"
+   ]
+  },
+  {
    "id": "xbox-controllers",
    "name": "Xbox and 8BitDo controllers",
    "subtitle": "xpadneo: Xbox-mode controllers over Bluetooth",
