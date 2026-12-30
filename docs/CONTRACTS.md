@@ -69,10 +69,11 @@ tell the other side.
 ## The base system's package list (`/usr/share/labyrinth/packages.base`)
 
 - **What:** `profile/packages.base` as it is in the repository (one package name a line, `#` comment lines), installed by
-  `labyrinth-system-files` as `/usr/share/labyrinth/packages.base`; `labyrinth-installer.conf` names it in `base_packages`.
+  `labyrinth-system-files` as `/usr/share/labyrinth/packages.base`; `labyrinth-installer.conf` names it in `base_packages`,
+  `labyrinth-packages.conf` in `base`.
   An optional part or component that is not chosen or is removed never takes one of these packages away.
 - **Who uses it:** Yggdrasil's installer (`yggdrasil-install-system`'s optional parts); Labyrinth's own
-  `labyrinth-apps remove`.
+  `labyrinth-apps remove`; Yggdrasil's Agora, whose list of installed apps for another computer leaves these packages out.
 - **Where:** `profile/packages.base`; the recipe `packages/pkgbuilds/labyrinth-system-files`.
 
 ## What joined the base system (`labyrinth-apps joined`)
