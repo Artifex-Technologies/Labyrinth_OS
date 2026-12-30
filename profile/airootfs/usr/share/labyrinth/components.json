@@ -92,14 +92,14 @@
     {
       "id": "weather",
       "name": "Weather (forecast and rain alerts)",
-      "description": "Labyrinth's weather engine: GFS, ECMWF and ICON models plus a 30-member ensemble, with an honest uncertainty range, scored against measured airport temperatures over time, and a rain nowcast for the next two hours (Open-Meteo's 15-minute data). The temperature sits in the top bar with \"rain in 20 min\" when a shower is coming, and one notification arrives before it. Uses Open-Meteo and aviationweather.gov, which receive the coordinates of your place. The place comes from your time zone until you choose Automatic (your IP address only, looked up at beaconDB, an open non-profit database; nothing while a VPN is on) or search for one.",
+      "description": "Labyrinth's weather engine: GFS, ECMWF and ICON models plus a 30-member ensemble, with an honest uncertainty range, scored against measured airport temperatures over time, and a rain nowcast for the next two hours (Open-Meteo's 15-minute data). The temperature sits in the top bar with \"rain in 20 min\" when a shower is coming, and one notification arrives before it. Official severe weather warnings in the United States and Canada come the same way. Uses Open-Meteo, aviationweather.gov, and for warnings the National Weather Service or Environment Canada, which receive the coordinates of your place. The place comes from your time zone until you let it use your computer's location (your IP address only, looked up at beaconDB, an open non-profit database; nothing while a VPN is on) or search for one.",
       "proprietary": false,
       "pkgbuild": "yggdrasil-weather",
       "enable_global": [
         "yggdrasil-weather-record.timer",
         "yggdrasil-weather-nowcast.timer"
       ],
-      "notes": "Works right away for your time zone's main city. For your exact place, open the Weather card in the top bar, press Settings and choose Automatic (your IP address, through beaconDB) or search for a place."
+      "notes": "Works right away for your time zone's main city. For your own place, open Settings > General > Weather and turn on \"Use this computer's location\" (your IP address, through beaconDB) or search for a place."
     },
     {
       "id": "proton-pass",
