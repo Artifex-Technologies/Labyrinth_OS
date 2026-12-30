@@ -290,6 +290,8 @@ class TheHook(unittest.TestCase):
                      "Target = boot/memtest86+/memtest86x64.efi", "When = PostTransaction",
                      "Exec = /usr/bin/labyrinth-boot-keeper programs"):
             self.assertIn("\n" + line + "\n", hook, line)
+        # the memory tester's entry goes with its package
+        self.assertIn("\n[Trigger]\nType = Path\nOperation = Remove\nTarget = boot/memtest86+/memtest86x64.efi\n", hook)
         self.assertNotIn("AbortOnFail", hook)
         self.assertLess(PROGRAMS, "zz-sbctl.hook")
         # the files that the program looks at

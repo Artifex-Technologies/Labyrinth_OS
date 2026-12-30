@@ -4,7 +4,7 @@ use super::*;
 use crate::boot::pe::tests::{sign_with, stub};
 use crate::boot::{pe, PROGRAM, PROGRAM_SIGNED, SECURE_BOOT};
 use crate::boot_keeper::programs::loader;
-use crate::bootfinish::MEMTEST;
+use crate::bootfinish::{MEMTEST, MEMTEST_TEXT};
 use std::cell::Cell;
 
 const KEPT: &str = "/var/lib/labyrinth/boot/memtest86x64.efi";
@@ -286,6 +286,8 @@ fn unpacked(root: &str, version: &str, program: &[u8]) {
     gzip.stdin.take().unwrap().write_all(list.as_bytes()).unwrap();
     put(root, &format!("/var/lib/pacman/local/memtest86+-efi-{version}/mtree"), &gzip.wait_with_output().unwrap().stdout);
     put(root, MEMTEST, program);
+    // (as after an install with the medium's files)
+    put(root, MEMTEST_ENTRY, MEMTEST_TEXT.as_bytes());
 }
 
 fn sha(b: &[u8]) -> String {
@@ -357,8 +359,8 @@ fn the_memory_tester_is_signed_when_it_is_its_package_s_and_comes_back_when_it_i
     // the package goes, and its file with it
     fs::remove_dir_all(at(&root, "/var/lib/pacman/local")).unwrap();
     fs::remove_file(at(&root, MEMTEST)).unwrap();
-    assert_eq!(tested(&root, &Fat::new()), (0, vec![]));
-    assert!(![KEPT, MEMTEST].iter().any(|f| sh::exists(&at(&root, f))) && placed::read(&root).is_empty());
+    assert_eq!(tested(&root, &Fat::new()), (0, vec!["the boot menu has no memory tester any more: its package is gone".into()]));
+    assert!(![KEPT, MEMTEST, MEMTEST_ENTRY].iter().any(|f| sh::exists(&at(&root, f))) && placed::read(&root).is_empty());
 }
 
 #[test]
@@ -413,7 +415,7 @@ fn a_memory_tester_that_nobody_knows_is_not_signed() {
 fn whatever_fails_the_next_start_puts_the_memory_tester_right() {
     let (first, second) = (program("memtest 9.00"), program("memtest 9.10"));
     let mut steps = 0;
-    for update in [false, true] {
+    for (update, listed) in [(false, true), (true, true), (true, false)] {
         for n in 0.. {
             let t = TempDir::new();
             let root = computer(&t);
@@ -423,6 +425,9 @@ fn whatever_fails_the_next_start_puts_the_memory_tester_right() {
                 unpacked(&root, "9.10-1", &second);
             } else {
                 put(&root, MEMTEST, b"changed");
+            }
+            if !listed {
+                fs::remove_file(at(&root, MEMTEST_ENTRY)).unwrap();
             }
             let disk = Fat::new();
             // (the file check is asked three times: that one does not fail once)
@@ -439,7 +444,8 @@ fn whatever_fails_the_next_start_puts_the_memory_tester_right() {
             assert_eq!(tested(&root, &Fat::new()).0, 0, "{n}: {}", disk.fails.get());
             let now = signed(if update { second.clone() } else { first.clone() }, OURS);
             assert!(read(&root, MEMTEST) == now && placed::is_there(&root, MEMTEST), "{n}: {}", disk.fails.get());
-            assert_eq!(tree(&at(&root, "/boot")), [&MEMTEST["/boot/".len()..]], "{n}: {}", disk.fails.get());
+            assert_eq!(tree(&at(&root, "/boot")), [MEMTEST_ENTRY, MEMTEST].map(|f| &f["/boot/".len()..]), "{n}: {}", disk.fails.get());
+            assert!(read(&root, MEMTEST_ENTRY) == MEMTEST_TEXT.as_bytes(), "{n}: {}", disk.fails.get());
         }
     }
     assert!(steps > 6, "{steps}");
@@ -491,4 +497,86 @@ fn both_programs_are_looked_at_after_an_update() {
     put(&root, MEMTEST, b"changed");
     put(&root, "/proc/cmdline", OLDER.as_bytes());
     assert_eq!((hook(), read(&root, MEMTEST)), ((0, 0), b"changed".to_vec()));
+}
+
+/// LAB-153: an install from the stick's "run from memory" entry has the package without its files, and no entry. When a package brings the
+/// program, the menu lists it, with keys and without; and no longer when the package goes.
+#[test]
+fn the_menu_lists_the_memory_tester_that_its_package_brings() {
+    let entry = |root: &str| fs::read_to_string(at(root, MEMTEST_ENTRY)).ok();
+    let lists = "the boot menu lists the memory tester (memtest86+) now".to_string();
+    for with_keys in [true, false] {
+        let t = TempDir::new();
+        let root = computer(&t);
+        let own = program("memtest 9.10");
+        let sign = sbctl(&root);
+        let hook = || {
+            let mut k = keeper(&root, with_keys.then_some(&sign as boot::Signer), &plenty, &none);
+            (k.memory_tester(), k.said)
+        };
+        unpacked(&root, "9.10-1", &own);
+        for path in [MEMTEST, MEMTEST_ENTRY] {
+            fs::remove_file(at(&root, path)).unwrap();
+        }
+        assert_eq!((hook(), entry(&root)), ((0, vec![]), None), "nothing to list");
+        put(&root, MEMTEST, &own);
+        let (code, said) = hook();
+        assert_eq!((code, said.last(), said.len()), (0, Some(&lists), 1 + usize::from(with_keys)), "{said:?}");
+        assert_eq!(entry(&root).as_deref(), Some(MEMTEST_TEXT));
+        assert_eq!(pe::signed_file(&at(&root, MEMTEST)), with_keys);
+        assert_eq!(hook(), (0, vec![]), "once");
+        // somebody's own entry for it is enough, whatever its name
+        fs::remove_file(at(&root, MEMTEST_ENTRY)).unwrap();
+        put(&root, "/boot/loader/entries/mine.conf", b"title RAM\nefi \\Memtest86+\\memtest86x64.efi\n");
+        assert_eq!((hook(), entry(&root)), ((0, vec![]), None));
+        fs::remove_file(at(&root, "/boot/loader/entries/mine.conf")).unwrap();
+        // and so is one of this name that somebody has changed: to another program, or to none
+        for own in ["title RAM\nefi /EFI/other/BOOTX64.efi\n", "title RAM\n#efi /memtest86+/memtest86x64.efi\n"] {
+            put(&root, MEMTEST_ENTRY, own.as_bytes());
+            assert_eq!((hook(), entry(&root).as_deref()), ((0, vec![]), Some(own)));
+        }
+        fs::remove_file(at(&root, MEMTEST_ENTRY)).unwrap();
+        // while a rollback waits for the restart, /boot is the next system's
+        put(&root, PENDING, b"the rollback to snapshot 7\n");
+        assert_eq!((hook(), entry(&root)), ((0, vec![]), None));
+        fs::remove_file(at(&root, PENDING)).unwrap();
+        // the firmware takes only what is signed, and nothing can be
+        if !with_keys {
+            put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+            assert_eq!((hook(), entry(&root)), ((0, vec![]), None));
+            put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 0]);
+        }
+        // nothing is written on a /boot that is damaged or not mounted, and a file check without an end is made once
+        let refused = |entry_now: Option<&str>| {
+            let (damaged, mut unmounted, endless) = (Fat::new(), Fat::new(), Fat::new());
+            damaged.finds.replace(vec!["Reclaimed 12 unused clusters (49152 bytes)."; 3]);
+            unmounted.mounted = None;
+            endless.no_end.set(true);
+            for (disk, why) in [(&damaged, "finds a fault"), (&unmounted, "no EFI partition"), (&endless, "file check")] {
+                let mut k = Keeper { disk, ..keeper(&root, with_keys.then_some(&sign as boot::Signer), &plenty, &none) };
+                assert_eq!((k.memory_tester(), entry(&root).as_deref()), (1, entry_now), "{why}");
+                assert!(k.said.len() == 1 && k.said[0].contains(why), "{:?}", k.said);
+                if disk.no_end.get() {
+                    assert_eq!((k.memory_tester(), disk.said().matches("check").count()), (1, 1));
+                }
+            }
+        };
+        refused(None);
+        // one that a cut left empty is filled
+        put(&root, MEMTEST_ENTRY, b"");
+        assert_eq!((hook(), entry(&root).as_deref()), ((0, vec![lists.clone()]), Some(MEMTEST_TEXT)));
+        // the package goes; the entry stays as long as the program is there, or /boot is the next system's
+        fs::remove_dir_all(at(&root, "/var/lib/pacman/local/memtest86+-efi-9.10-1")).unwrap();
+        assert_eq!((hook(), entry(&root).as_deref()), ((0, vec![]), Some(MEMTEST_TEXT)));
+        put(&root, PENDING, b"the rollback to snapshot 7\n");
+        fs::remove_file(at(&root, MEMTEST)).unwrap();
+        assert_eq!((hook(), entry(&root).as_deref()), ((0, vec![]), Some(MEMTEST_TEXT)));
+        fs::remove_file(at(&root, PENDING)).unwrap();
+        refused(Some(MEMTEST_TEXT));
+        put(&root, MEMTEST_ENTRY, b"title Mine\nefi /memtest86+/memtest86x64.efi\n");
+        assert_eq!(hook(), (0, vec![]), "somebody's own words stay");
+        put(&root, MEMTEST_ENTRY, MEMTEST_TEXT.as_bytes());
+        assert_eq!(hook(), (0, vec!["the boot menu has no memory tester any more: its package is gone".to_string()]));
+        assert_eq!((entry(&root), hook()), (None, (0, vec![])));
+    }
 }

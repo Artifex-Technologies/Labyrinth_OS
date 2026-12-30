@@ -13,7 +13,8 @@ menu's older versions.
   labyrinth-boot-keeper loader   whether the systemd-boot that the system has may be put on the EFI partition: exit code 0
                                  when it is whole and, with keys, signed with them. A copy that is not is signed again
                                  (systemd-boot-update.service asks this first)
-  labyrinth-boot-keeper programs loader, and the memory tester signed (a pacman hook, after an update of one of the two)
+  labyrinth-boot-keeper programs loader, and the memory tester signed and in the menu (a pacman hook, after an update of one of
+                                 the two); its entry goes with its package
   labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest snapshots
                                  from before an update (the fresh-install snapshot fills in), but not for a kernel whose
                                  start-up image could not start; entries no longer wanted go, and the older one of the two

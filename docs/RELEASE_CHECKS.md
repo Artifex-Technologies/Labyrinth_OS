@@ -67,7 +67,8 @@ These need root, a built ISO, a VM or real hardware:
 - **The "run from memory" entry** (`copytoram=y`; the other entries start the desktop straight from the stick, `copytoram=n`):
   the installer copies `/run/archiso/copytoram/airootfs.sfs` and keeps the stick off its disk list. After such an install, the
   installer's last page notes that memtest86+-efi's next update (or `sudo pacman -S memtest86+-efi`) brings its files, and the
-  boot menu has no memory tester ([INSTALLER.md](INSTALLER.md#known-limitations)); after an install from a normal entry, the
+  boot menu has no memory tester ([INSTALLER.md](INSTALLER.md#known-limitations)). After that command it has one, and it starts,
+  also with Secure Boot on; after an install from a normal entry, the
   boot menu (hold the space bar) has "Memory test (memtest86+)", it starts, and `pacman -Qk memtest86+-efi` finds no missing
   files.
 - **A browser ticked that the medium lacks** (Firefox): the new system's pacman takes the lists the ISO was built from
