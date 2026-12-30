@@ -15,6 +15,66 @@ fn load_ok(p: &str) -> Manifest {
     }
 }
 
+/// A pacman that says nothing about a removal.
+struct Silent;
+
+impl Pacman for Silent {
+    fn goes(&self, _: &[String], _: bool) -> Option<Vec<String>> {
+        None
+    }
+    fn optional_for(&self, _: &[String]) -> Vec<String> {
+        vec![]
+    }
+}
+
+/// A computer's packages with what each needs ("a|b": either), as pacman weighs a removal.
+struct Needs {
+    needs: Vec<(&'static str, &'static [&'static str])>,
+    /// those that came as a dependency: they go with the last one that needs them
+    dependencies: Vec<&'static str>,
+    /// (a program, what it can use)
+    uses: Vec<(&'static str, &'static str)>,
+}
+
+impl Needs {
+    /// FROM, and each package that they need, one after the other.
+    fn with_needs(&self, from: Vec<String>) -> Vec<String> {
+        let mut all = from;
+        let mut k = 0;
+        while k < all.len() {
+            let needs = self.needs.iter().filter(|(p, _)| *p == all[k]).flat_map(|(_, needs)| needs.iter().flat_map(|n| n.split('|')));
+            let more: Vec<&str> = needs.filter(|n| self.needs.iter().any(|(p, _)| p == n) && !has(&all, n)).collect();
+            all.extend(more.into_iter().map(String::from));
+            k += 1;
+        }
+        all
+    }
+}
+
+impl Pacman for Needs {
+    fn goes(&self, targets: &[String], unneeded: bool) -> Option<Vec<String>> {
+        let mut goes = targets.to_vec();
+        if unneeded {
+            let by_name = |p: &&str| !self.dependencies.contains(p) && !has(targets, p);
+            let stay = self.with_needs(self.needs.iter().map(|(p, _)| *p).filter(by_name).map(String::from).collect());
+            let more = self.with_needs(targets.to_vec());
+            goes.extend(more.into_iter().filter(|p| !has(targets, p) && !has(&stay, p) && self.dependencies.contains(&p.as_str())));
+        }
+        // what something staying needs is left out, until nothing lacks anything
+        let met = |need: &str, goes: &[String]| need.split('|').any(|n| !has(goes, n) && self.needs.iter().any(|(p, _)| *p == n));
+        while let Some(needed) = goes.iter().position(|g| {
+            let staying = self.needs.iter().filter(|(p, _)| !has(&goes, p)).flat_map(|(_, needs)| needs.iter());
+            staying.into_iter().any(|need| need.split('|').any(|n| n == g) && !met(need, &goes))
+        }) {
+            goes.remove(needed);
+        }
+        Some(goes)
+    }
+    fn optional_for(&self, names: &[String]) -> Vec<String> {
+        self.uses.iter().filter(|(_, what)| has(names, what)).map(|(who, _)| who.to_string()).collect()
+    }
+}
+
 #[test]
 fn presets_reference_real_components() {
     let m = load_ok(&manifest_path());
@@ -179,7 +239,7 @@ fn the_setup_is_the_components_commands_groups_and_services_run_as_root() {
 fn removing_undoes_the_setup_first_in_one_step() {
     let _g = plain_env();
     let m = load_ok(&manifest_path());
-    let (steps, _) = plan_remove(&ids(&["weather"]), &m, &ids(&["yggdrasil-weather"]), &[]).unwrap();
+    let steps = plan_remove(&ids(&["weather"]), &m, &ids(&["yggdrasil-weather"]), &[], &Silent).unwrap().steps;
     assert_eq!(steps.len(), 2, "{steps:?}");
     assert_eq!(steps[0].1, root_step("sudo", &["/usr/bin/labyrinth-apps", "teardown", "weather"]));
     assert!(steps[1].1.contains(&"pacman".to_string()) && steps[1].1.contains(&"-Rs".to_string()), "{steps:?}");
@@ -199,7 +259,7 @@ fn a_package_another_installed_component_lists_stays() {
     let m = load_ok(&manifest_path());
     let pk = |c: &str| all_packages(m.get(c).unwrap()).unwrap();
     let removed = |chosen: &[&str], have: &[String]| -> Vec<String> {
-        let (steps, _) = plan_remove(&ids(chosen), &m, have, &[]).unwrap();
+        let steps = plan_remove(&ids(chosen), &m, have, &[], &Silent).unwrap().steps;
         let rs = steps.iter().find(|s| s.1.contains(&"-Rs".to_string()));
         rs.map(|s| s.1.iter().skip_while(|a| *a != "-Rs").skip(1).cloned().collect()).unwrap_or_default()
     };
@@ -257,7 +317,7 @@ fn an_installed_twin_counts_as_the_package() {
     assert_eq!(state(c, &none).unwrap(), "not installed");
     assert_eq!(effective_packages(c, &none).unwrap(), ["proton-pass-bin"], "nothing there: the component's own name");
     assert!(plan_install(&["proton-pass".into()], &m, &have, &|_| false, &Vec::new, false).unwrap().is_empty(), "nothing to install");
-    let (rm, _) = plan_remove(&["proton-pass".into()], &m, &have, &[]).unwrap();
+    let rm = plan_remove(&["proton-pass".into()], &m, &have, &[], &Silent).unwrap().steps;
     assert_eq!(rm.last().unwrap().1.last().unwrap(), "proton-pass", "{rm:?}");
     // the component's own package wins when both somehow are
     let both = vec!["proton-pass".to_string(), "proton-pass-bin".to_string()];
@@ -280,16 +340,20 @@ fn a_base_package_stays_when_a_component_naming_it_goes() {
     std::fs::write(&man, comp).unwrap();
     let m = load_ok(&man);
     let have = ids(&["asusctl", "vulkan-tools", "lsfg"]);
-    let (steps, kept) = plan_remove(&ids(&["x"]), &m, &have, &base_packages(&list)).unwrap();
+    let Removal { steps, base: kept, .. } = plan_remove(&ids(&["x"]), &m, &have, &base_packages(&list), &Silent).unwrap();
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert_eq!(steps[0].1.iter().skip_while(|a| *a != "-Rs").skip(1).cloned().collect::<Vec<_>>(), ["lsfg"]);
     assert_eq!(kept, ["asusctl", "vulkan-tools"], "the held-back ones, in the component's order (LAB-93)");
     let only_base = ids(&["asusctl", "vulkan-tools"]);
-    let (steps, kept) = plan_remove(&ids(&["x"]), &m, &only_base, &base_packages(&list)).unwrap();
+    let Removal { steps, base: kept, .. } = plan_remove(&ids(&["x"]), &m, &only_base, &base_packages(&list), &Silent).unwrap();
     assert!(steps.is_empty(), "nothing of its own: nothing to do");
     assert_eq!(kept, only_base);
-    assert_eq!(plan_remove(&ids(&["x"]), &m, &ids(&["asusctl", "lsfg"]), &base_packages(&list)).unwrap().1, ["asusctl"], "installed only");
-    let (without, kept) = plan_remove(&ids(&["x"]), &m, &have, &[]).unwrap();
+    assert_eq!(
+        plan_remove(&ids(&["x"]), &m, &ids(&["asusctl", "lsfg"]), &base_packages(&list), &Silent).unwrap().base,
+        ["asusctl"],
+        "installed only"
+    );
+    let Removal { steps: without, base: kept, .. } = plan_remove(&ids(&["x"]), &m, &have, &[], &Silent).unwrap();
     assert!(without[0].1.ends_with(&ids(&["asusctl", "vulkan-tools", "lsfg"])), "no list, nothing held back: {without:?}");
     assert!(kept.is_empty());
 }
@@ -304,4 +368,98 @@ fn the_list_of_what_joined_gives_what_an_update_brings() {
     let own = joined::packages(&own);
     assert!(own.contains(&ids(&["saga-git", "yggdrasil-notes", "saga-md", "yggdrasil-reader"])), "{own:?}");
     assert!(own.contains(&ids(&["gparted"])) && !own.iter().any(|n| n[0] == "apparmor"), "{own:?}");
+}
+
+type Needing = (&'static str, &'static [&'static str]);
+const STEAM: Needing = (
+    "steam",
+    &["lib32-vulkan-icd-loader", "vulkan-swrast|vulkan-radeon|base|steam", "lib32-vulkan-radeon|lib32-nvidia-utils", "lib32-libglvnd"],
+);
+const LOADER: Needing = ("lib32-vulkan-icd-loader", &[]);
+const GLVND: Needing = ("lib32-libglvnd", &["lib32-mesa|lib32-nvidia-utils"]);
+const MESA: Needing = ("lib32-mesa", &["lib32-libglvnd"]);
+const RADEON: Needing = ("lib32-vulkan-radeon", &["lib32-vulkan-icd-loader", "vulkan-radeon", "lib32-layers"]);
+const RADEON64: Needing = ("vulkan-radeon", &[]);
+const LAYERS: Needing = ("lib32-layers", &[]);
+const NVIDIA: Needing = ("lib32-nvidia-utils", &["lib32-libglvnd"]);
+
+/// A computer with Steam, the parts of its component and MORE; DEPENDENCIES came as such.
+fn with_steam(more: &[Needing], dependencies: &[&'static str], uses: &[(&'static str, &'static str)]) -> Needs {
+    let needs = [&[STEAM, LOADER, GLVND, ("gamemode", &[])], more].concat();
+    Needs { needs, dependencies: [&["lib32-libglvnd", "lib32-mesa", "lib32-layers"], dependencies].concat(), uses: uses.to_vec() }
+}
+
+/// pacman's words in a removal of Steam there, sorted, and what is named as kept.
+fn steam_gone(on: Needs) -> (String, Vec<String>) {
+    let d = TempDir::new();
+    let man = d.p("components.json");
+    let comp = r#"{"components": [{"id": "steam", "name": "Steam", "description": "d", "vulkan_driver_for": "steam",
+        "packages": ["steam", "lib32-vulkan-icd-loader", "gamemode"]}]}"#;
+    std::fs::write(&man, comp).unwrap();
+    let have: Vec<String> = on.needs.iter().map(|(p, _)| p.to_string()).collect();
+    let r = plan_remove(&ids(&["steam"]), &load_ok(&man), &have, &ids(&["base"]), &on).unwrap();
+    let mut taken: Vec<String> = r.steps.iter().flat_map(|s| s.1.iter().skip_while(|a| !a.starts_with("-R")).cloned()).collect();
+    taken.sort();
+    (taken.join(" "), r.needed)
+}
+
+/// LAB-264: the 32-bit driver was installed by its name and needs the loader that Steam's component lists, so pacman refused the
+/// whole removal on every computer with one of Mesa's drivers.
+#[test]
+fn removing_steam_takes_the_32_bit_graphics_that_only_it_needed() {
+    let _g = plain_env();
+    let gone = |more: &[Needing]| steam_gone(with_steam(more, &[], &[]));
+    let (amd, loader) = ([MESA, RADEON, RADEON64, LAYERS], ids(&["lib32-vulkan-icd-loader"]));
+    let everything = "-Rs gamemode lib32-libglvnd lib32-mesa lib32-vulkan-icd-loader lib32-vulkan-radeon steam";
+    assert_eq!(gone(&amd), (everything.into(), vec![]));
+    let nvidia = "-Rs gamemode lib32-libglvnd lib32-nvidia-utils lib32-vulkan-icd-loader steam";
+    assert_eq!(gone(&[NVIDIA]), (nvidia.into(), vec![]));
+    // another program needs OpenGL alone: only what is for Vulkan goes
+    let tools: Needing = ("lib32-mesa-utils", &["lib32-libglvnd"]);
+    let vulkan = "-Rs gamemode lib32-vulkan-icd-loader lib32-vulkan-radeon steam";
+    assert_eq!(gone(&[&amd[..], &[tools]].concat()), (vulkan.into(), vec![]));
+    assert_eq!(gone(&[NVIDIA, tools]), ("-Rs gamemode lib32-vulkan-icd-loader steam".into(), vec![]), "NVIDIA's draws OpenGL too");
+    // one of the component's own that something else needs is left out, and Steam still goes
+    let (taken, kept) = gone(&[&amd[..], &[("x", &["gamemode"])]].concat());
+    assert_eq!((taken.contains("gamemode"), taken.contains("steam"), kept), (false, true, ids(&["gamemode"])));
+    // something needs Steam: pacman is asked for the component's as before, refuses and says why
+    let refused = gone(&[&amd[..], &[("x", &["steam"])]].concat());
+    assert_eq!(refused, ("-Rs gamemode lib32-vulkan-icd-loader steam".into(), vec![]));
+    // of the component only this is left: 32-bit graphics that somebody has without Steam are not looked at
+    let mut on = with_steam(&[MESA, NVIDIA], &[], &[]);
+    on.needs.retain(|(p, _)| !["steam", "lib32-vulkan-icd-loader"].contains(p));
+    assert_eq!(steam_gone(on).0, "-Rs gamemode");
+    // what stays for Vulkan
+    let mangohud = [&amd[..], &[("lib32-mangohud", &["lib32-vulkan-icd-loader"])]].concat();
+    assert_eq!(gone(&mangohud), ("-R gamemode steam".into(), loader));
+}
+
+/// `pacman -Rs` takes a dependency that other software can use but does not need: it is told each package then.
+#[test]
+fn what_other_software_uses_stays_when_steam_goes() {
+    let _g = plain_env();
+    let loader = ids(&["lib32-vulkan-icd-loader"]);
+    let lutris: Needing = ("lutris", &[]);
+    let amd = [MESA, RADEON, RADEON64, LAYERS, lutris];
+    let all_dependencies = ["lib32-vulkan-icd-loader", "lib32-vulkan-radeon", "vulkan-radeon"];
+    // the loader, the driver or OpenGL is what it can use; installed by their names or not
+    for used in ["lib32-vulkan-icd-loader", "lib32-vulkan-radeon", "lib32-mesa"] {
+        for dependencies in [&[][..], &all_dependencies[..1], &all_dependencies[..2], &all_dependencies] {
+            let r = steam_gone(with_steam(&amd, dependencies, &[("lutris", used)]));
+            assert_eq!(r, ("-R gamemode steam".into(), loader.clone()), "{used} {dependencies:?}");
+        }
+    }
+    // what goes with Steam is no reason to keep it
+    let (taken, kept) = steam_gone(with_steam(&amd, &[], &[("gamemode", "lib32-vulkan-icd-loader")]));
+    assert!(taken.contains("lib32-mesa") && kept.is_empty(), "{taken}");
+    // the 64-bit driver is the desktop's, also when it came with the 32-bit one; and nothing of the base system goes
+    let (taken, _) = steam_gone(with_steam(&amd, &["vulkan-radeon"], &[]));
+    let each = "-R gamemode lib32-layers lib32-libglvnd lib32-mesa lib32-vulkan-icd-loader lib32-vulkan-radeon steam";
+    assert_eq!(taken, each);
+    let hand = [MESA, RADEON, RADEON64, LAYERS, ("vulkan-swrast", &[])];
+    let (taken, _) = steam_gone(with_steam(&hand, &["vulkan-swrast"], &[]));
+    assert!(!taken.contains("swrast"), "{taken}");
+    let base = [MESA, ("lib32-vulkan-radeon", &["base"][..]), ("base", &[])];
+    let (taken, _) = steam_gone(with_steam(&base, &["base"], &[]));
+    assert!(taken.starts_with("-R ") && taken.contains("lib32-vulkan-radeon") && !taken.contains("base"), "{taken}");
 }
