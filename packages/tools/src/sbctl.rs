@@ -6,7 +6,8 @@
 //! `/usr/share/secureboot/keys`, the list in `/usr/share/secureboot/files.db`), so nothing here looks there: a system with
 //! that layout was not set up by it.
 
-use crate::boot::{at, pe};
+use crate::boot::{self, at, fat, pe, Signer};
+use crate::hibernation::place;
 use std::collections::BTreeMap;
 
 pub mod keys;
@@ -73,6 +74,29 @@ pub fn files(json: &str) -> Vec<String> {
     list.into_iter().map(file).collect()
 }
 
+/// Of the same list each program that has its signed copy in a file of its own, with that file.
+pub fn copies(json: &str) -> Vec<(String, String)> {
+    let list = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(json).unwrap_or_default();
+    let both = |entry: &serde_json::Value| Some((entry["file"].as_str()?.to_string(), entry["output_file"].as_str()?.to_string()));
+    list.values().filter_map(both).filter(|(file, copy)| file != copy && !copy.is_empty()).collect()
+}
+
+/// COPY, the signed copy of the program FILE, made anew by SIGN in the folder WORK. FILE and COPY are paths in the system at ROOT. Err: why
+/// not; the one that is there is left as it is then.
+///
+/// sbctl 0.18 reads the copy that is there before it writes over it. An empty one, or one with a wrong part in it, makes it fail, and one
+/// that is cut short makes it crash, before it has signed the rest of its list. Which damage there is is not asked: signing takes a few
+/// milliseconds, and the new copy takes the old one's place whole, on the disk.
+pub fn copy_anew(root: &str, file: &str, copy: &str, work: &str, sign: Signer) -> Result<(), String> {
+    let program = place(root, file).and_then(std::fs::read).map_err(|e| format!("{file}: {e}"))?;
+    let (folder, name) = copy.rsplit_once('/').ok_or("its path is not a whole one")?;
+    // (as sbctl does it, a copy that is a link stays one: what it leads to is written)
+    let to = place(root, copy).or_else(|_| Ok(format!("{}/{name}", place(root, &format!("{folder}/"))?)));
+    let to = to.map_err(|e: std::io::Error| format!("{copy}: {e}"))?;
+    let signed = boot::signed_program(&program, work, sign)?;
+    fat::write(&fat::Real, root, &to, &signed)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -85,6 +109,38 @@ pub mod tests {
             crate::agent_rec::b64(cert).as_bytes().chunks(64).map(|l| String::from_utf8(l.to_vec()).unwrap()).collect();
         let pem = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"));
         std::fs::write(at(root, &format!("{KEYS}/db/db.pem")), pem).unwrap();
+    }
+
+    #[test]
+    fn the_programs_with_a_signed_copy_of_their_own() {
+        let list = r#"{"/a":{"file":"/a","output_file":"/a"},"/b":{"file":"/b","output_file":"/b.signed"},"/c":{"file":"/c"},
+            "/d":{"file":"/d","output_file":""}}"#;
+        assert_eq!(copies(list), [("/b".to_string(), "/b.signed".to_string())]);
+        assert!(["", "[1]", "{}", "not json", r#"{"a":1}"#].iter().all(|list| copies(list).is_empty()));
+    }
+
+    #[test]
+    fn a_link_leads_where_it_leads_in_that_system() {
+        let t = TempDir::new();
+        let (root, cert) = (t.p("system"), b"this computer's certificate");
+        keys(&root, cert);
+        let (program, mut good) = (pe::tests::stub(), pe::tests::stub());
+        pe::tests::sign_with(&mut good, cert);
+        std::fs::create_dir_all(format!("{root}/boot")).unwrap();
+        std::fs::write(format!("{root}/boot/a.efi"), &program).unwrap();
+        // to the folder of that name in that system, not to this computer's, and a copy that is a link itself
+        std::os::unix::fs::symlink("/boot", format!("{root}/efi")).unwrap();
+        std::os::unix::fs::symlink("../../../../../../../../boot/b.signed", format!("{root}/link")).unwrap();
+        let sign = |_: &str, out: &str| std::fs::write(out, &good).map_err(|e| e.to_string());
+        for (copy, made) in [("/efi/a.signed", "a.signed"), ("/link", "b.signed")] {
+            let made = format!("{root}/boot/{made}");
+            std::fs::write(&made, "damaged").unwrap();
+            assert_eq!(copy_anew(&root, "/efi/a.efi", copy, &t.p("work"), &sign), Ok(()));
+            assert!(std::fs::read(&made).unwrap() == good, "{copy}");
+        }
+        assert!(std::fs::symlink_metadata(format!("{root}/link")).unwrap().is_symlink());
+        assert!(copy_anew(&root, "/efi/gone.efi", "/link", &t.p("work"), &sign).unwrap_err().starts_with("/efi/gone.efi: "));
+        assert!(copy_anew(&root, "/efi/a.efi", "/gone/a.signed", &t.p("work"), &sign).unwrap_err().starts_with("/gone/a.signed: "));
     }
 
     #[test]

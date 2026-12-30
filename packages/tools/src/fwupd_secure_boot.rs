@@ -29,11 +29,9 @@
 //! (`sbctl remove-file`, only when the list has it: sbctl 0.18 exits 1 for one that is absent) and deletes the signed copy.
 //!
 //! `labyrinth-fwupd-secure-boot --again` is run by hooks/97-labyrinth-fwupd-signed-copy.hook in each transaction in which sbctl's own hook
-//! runs, right before that one: the signed copy is made anew from the program. sbctl 0.18 reads the copy that is there before it writes
-//! over it, and a power cut can have damaged it. An empty one, or one with a wrong part in it, makes `sbctl sign-all` exit 1 at every
-//! update from then on. One that is cut short makes sbctl crash, and then what comes later in its list is not signed either: on a system
-//! that starts through GRUB that can be the new kernel. Which damage there is is not asked: signing takes a few milliseconds, and the new
-//! copy takes the old one's place whole, on the disk (`boot::write_synced`). Without arguments the old copy is deleted before the signing.
+//! runs, right before that one: the signed copy is made anew from the program (`sbctl::copy_anew`, which says why). A power cut can have
+//! damaged the one that is there, and then every update would say that sbctl failed; on a system that starts through GRUB the new kernel
+//! can be what is not signed any more. Without arguments the old copy is deleted before the signing.
 //! Any other argument is refused with the usage (exit 2), so that `--help` never runs the signing as root.
 
 use crate::boot::{self, at, pe, Signer};
@@ -125,9 +123,7 @@ fn again(root: &str, sign: Signer) -> Result<(), String> {
     if !pe::whole(&program) {
         return Err(format!("{EFI} is damaged: `{} pacman -S fwupd-efi` brings it again", sh::AS_ROOT));
     }
-    let program = std::fs::read(&program).map_err(|e| format!("{EFI}: {e}"))?;
-    let signed = boot::signed_program(&program, &at(root, WORK), sign)?;
-    boot::write_synced(&at(root, SIGNED), &signed, 0o644).map_err(|e| format!("{SIGNED}: {e}"))
+    sbctl::copy_anew(root, EFI, SIGNED, &at(root, WORK), sign)
 }
 
 /// FILE deleted, said when it could not be; the exit code.
