@@ -34,7 +34,8 @@
 //!   (an update cut short leaves both so); a kernel's copy where its preset names it, for mkinitcpio reads the version from it,
 //!   from the system's own kernel when it is missing or is another kernel's; `mkinitcpio -P`, which gives each start-up image
 //!   to the system's keeper for its unified image, signed when there are keys; with those keys `sbctl sign-all`, for what is
-//!   in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others; and `labyrinth-boot-keeper
+//!   in sbctl's list, or while a file of that list is cut short `sbctl sign` for each of the others (before either, the signed
+//!   copies that sbctl has beside a program are made anew, since a damaged one stops it); and `labyrinth-boot-keeper
 //!   sync`, the older versions in the boot menu.
 //! - GRUB (a system installed before systemd-boot): `grub-install --target=x86_64-efi --efi-directory=/boot/efi
 //!   --bootloader-id=Labyrinth --recheck`, the firmware's fallback copy (`--removable`) when the EFI partition holds no other
@@ -50,7 +51,7 @@
 
 use crate::boot::{self, anew::World, fat, Loader};
 use crate::boot_keeper::programs;
-use crate::hibernation::{self, Found, Looked};
+use crate::hibernation::{self, place, Found, Looked};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, in_words};
@@ -82,6 +83,9 @@ const BOOT_TYPE: &str = "bc13c2ff-59e6-4262-a352-b275fd6f7172";
 const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// When sbctl itself ends with an error: it exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others.
 const GONE: &str = ": a file it names may be gone, and `sbctl remove-file FILE` in the shell step takes it out of the list";
+/// The same when a signed copy beside its program could not be made anew: that is more likely why.
+const OLD_COPY: &str =
+    ": a signed copy could not be made anew, as said above. Once that is mended, `sbctl sign-all` in the shell step signs the rest";
 pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"];
 
 fn v(a: &[&str]) -> Vec<String> {
@@ -529,6 +533,8 @@ pub trait Sys {
     fn kernels(&self, root: &str) -> Vec<Kernel>;
     /// what sbctl's list in the system at ROOT names, and whether that file is there and cut short
     fn signs(&self, root: &str) -> Vec<(String, bool)>;
+    /// each signed copy that sbctl has beside its program in the system at ROOT made anew (`sbctl::copy_anew`); which could not be, and why
+    fn copies_anew(&mut self, root: &str) -> Vec<String>;
     /// what the system at ROOT misses to start by itself, in words (`update_end::misses`)
     fn misses(&self, root: &str) -> Vec<String>;
     /// whether something has DEVICE to itself (`fat::in_use`)
@@ -1013,7 +1019,7 @@ impl Session<'_> {
             "The system starts through GRUB. These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:",
         );
         if [sbctl::KEYS, "/usr/share/secureboot/keys"].iter().any(|k| self.sys.is_dir(&format!("{ROOT}{k}"))) {
-            self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on.");
+            self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on. When sbctl crashes, a signed copy beside a program is damaged: delete it, for fwupd /usr/lib/fwupd/efi/fwupdx64.efi.signed, and run that again.");
         }
         for c in &cmds {
             self.show(c);
@@ -1228,11 +1234,14 @@ impl Session<'_> {
     }
 
     /// ALL, sbctl's sign-all: it signs a file that is cut short as well, without a word. While one of its list is, the others are signed
-    /// one after the other.
+    /// one after the other. So is the whole list when a signed copy beside its program could not be made anew: sbctl may crash on the old one.
     fn sign(&mut self, all: &[String]) -> Res<Result<(), String>> {
+        // (first: a signed copy can be in the list by its own name as well, and is whole after this)
+        let old = self.sys.copies_anew(ROOT);
+        old.iter().for_each(|why| self.say(&format!("  {why}")));
         let (cut, others): (Vec<_>, Vec<_>) = self.sys.signs(ROOT).into_iter().partition(|(_, cut)| *cut);
         let mut code = 0;
-        if cut.is_empty() {
+        if cut.is_empty() && old.is_empty() {
             code = self.exec(all)?;
         } else {
             for (file, _) in &others {
@@ -1240,7 +1249,8 @@ impl Session<'_> {
             }
         }
         let cut = cut.iter().map(|(file, _)| format!("{file} is cut short and stays as it is"));
-        let why: Vec<String> = cut.chain((code != 0).then(|| format!("exit code {code}{GONE}"))).collect();
+        let help = if old.is_empty() { GONE } else { OLD_COPY };
+        let why: Vec<String> = cut.chain((code != 0).then(|| format!("exit code {code}{help}"))).collect();
         Ok(if why.is_empty() { Ok(()) } else { Err(why.join(", ")) })
     }
 
@@ -1546,9 +1556,22 @@ impl Sys for Real {
     }
 
     fn signs(&self, root: &str) -> Vec<(String, bool)> {
-        let cut = |file: &str| sh::exists(file) && !boot::pe::whole(file);
+        let cut = |file: &str| place(root, file).is_ok_and(|file| !boot::pe::whole(&file));
         let list = sbctl::files(&self.read_file(&boot::at(root, sbctl::FILES_JSON)));
-        list.into_iter().map(|file| (file.clone(), cut(&boot::at(root, &file)))).collect()
+        list.into_iter().map(|file| (file.clone(), cut(&file))).collect()
+    }
+
+    fn copies_anew(&mut self, root: &str) -> Vec<String> {
+        let (work, sign) = (format!("{root}.signed"), |input: &str, out: &str| boot::sign_inside(root, input, out));
+        let list = sbctl::copies(&self.read_file(&boot::at(root, sbctl::FILES_JSON)));
+        // (a copy that is not there is no trouble for sbctl, and that of a program that is cut short or gone is all there is)
+        let whole = |file: &str| place(root, file).is_ok_and(|file| boot::pe::whole(&file));
+        let there = |(file, copy): &(String, String)| whole(file) && place(root, copy).is_ok();
+        let anew = |(file, copy): (String, String)| {
+            let why = sbctl::copy_anew(root, &file, &copy, &work, &sign).err()?;
+            Some(format!("{copy}, the signed copy of {file}, could not be made anew: {why}"))
+        };
+        list.into_iter().filter(there).filter_map(anew).collect()
     }
 
     fn misses(&self, root: &str) -> Vec<String> {
@@ -1686,6 +1709,10 @@ mod tests {
         /// the kernels installed in the system, what sbctl's list names, and what the system misses once it is repaired
         kernels: Vec<Kernel>,
         signs: Vec<(String, bool)>,
+        /// what `copies_anew` says
+        old_copies: Vec<String>,
+        /// what was done right before it
+        done_before: String,
         /// mkinitcpio leaves half an image of the second kernel, whose preset is somebody's own
         half: bool,
         misses: Vec<String>,
@@ -1863,6 +1890,12 @@ mod tests {
 
         fn signs(&self, _: &str) -> Vec<(String, bool)> {
             self.signs.clone()
+        }
+
+        fn copies_anew(&mut self, root: &str) -> Vec<String> {
+            assert_eq!(root, ROOT);
+            self.done_before = self.log.last().cloned().unwrap_or_default();
+            self.old_copies.clone()
         }
 
         fn misses(&self, root: &str) -> Vec<String> {
@@ -2530,6 +2563,24 @@ mod tests {
         Real.write(&format!("{root}{mine}"), &image[..image.len() / 2]).unwrap();
         assert!(Real.kernels(&root)[0].cut);
         assert_eq!(Real.signs(&root), [(mine.into(), true), ("/gone.efi".into(), false)]);
+        // A signed copy stays where its program is cut short, and one that is not there is not made. The one of a whole program is made
+        // anew, which only goes in /run: here it is said why not, and nothing is left behind.
+        let why = format!("{mine}.signed, the signed copy of {mine}, could not be made anew: {root}.signed/unsigned.efi is not in /run");
+        for (program, there, said) in
+            [(&image[..image.len() / 2], true, vec![]), (&image[..], true, vec![why]), (&image[..], false, vec![])]
+        {
+            let (list, copy) = (format!(r#"{{"m":{{"file":"{mine}","output_file":"{mine}.signed"}}}}"#), format!("{root}{mine}.signed"));
+            Real.write(&format!("{root}{}", sbctl::FILES_JSON), list.as_bytes()).unwrap();
+            Real.write(&format!("{root}{mine}"), program).unwrap();
+            if there {
+                fs::write(&copy, "as it was").unwrap();
+            } else {
+                fs::remove_file(&copy).unwrap();
+            }
+            assert_eq!(Real.copies_anew(&root), said);
+            assert!(!sh::exists(&format!("{root}.signed")));
+            assert_eq!(fs::read(&copy).ok(), there.then(|| b"as it was".to_vec()));
+        }
         fs::remove_file(format!("{root}{mine}")).unwrap();
         assert_eq!(Real.kernels(&root), [kernel(None, Some(mine), false)], "one that is not there is neither unsigned nor cut short");
         preset("ALL_kver=6.18.10-1-cachyos\n");
@@ -2829,6 +2880,7 @@ mod tests {
                 f.half = true;
                 f.signs = [(mine, false), (loader, false), ("/boot/EFI/BOOT/BOOTX64.EFI", false)].map(|(f, cut)| (f.into(), cut)).into();
             });
+            assert_eq!(f.done_before, MKINITCPIO, "a damaged signed copy would stop these as well");
             let signed = [one(loader), one("/boot/EFI/BOOT/BOOTX64.EFI")];
             assert_eq!(after(&f, MKINITCPIO)[..3], [&signed[..], &[KEEPER.into()]].concat());
             assert!(!f.acts().iter().any(|a| *a == SIGN || *a == one(mine)), "{:#?}", f.log);
@@ -2852,6 +2904,16 @@ mod tests {
         assert_eq!(after(&f, MKINITCPIO)[..3], [one("/boot/gone.efi"), one(loader), KEEPER.into()]);
         assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
         assert!(!f.said("/boot/gone.efi is cut short"), "{:#?}", f.out);
+        // A signed copy that could not be made anew: sbctl may crash on it, and takes nothing with it.
+        let program = "/usr/lib/fwupd/efi/fwupdx64.efi";
+        let f = go_sd(Some((&one(program)[5..], 2)), &|f| {
+            f.old_copies = vec![format!("{program}.signed: no room")];
+            f.signs = vec![(program.into(), false), (loader.into(), false)];
+        });
+        assert_eq!(after(&f, MKINITCPIO)[..3], [one(program), one(loader), KEEPER.into()]);
+        assert_eq!(f.done_before, MKINITCPIO, "before anything is signed");
+        assert!(f.said(&format!("  {program}.signed: no room")) && f.said(&format!("exit code 2{OLD_COPY}")), "{:#?}", f.out);
+        assert!(!f.said("sbctl remove-file"), "none of them is gone: {:#?}", f.out);
         // one of the others is not signed either; and one that is in nobody's list is named too
         let f = go_sd(Some((&one(loader)[5..], 1)), &|f| f.signs = vec![(mine.into(), true), (loader.into(), false)]);
         assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);

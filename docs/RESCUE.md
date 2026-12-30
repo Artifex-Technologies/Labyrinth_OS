@@ -174,6 +174,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    - **The images.** `mkinitcpio -P` builds every start-up image again and has `labyrinth-boot-keeper` make its unified kernel
      image of it (by an earlier version's preset it makes that itself), signed when the system has its Secure Boot keys
      (`/var/lib/sbctl/keys`). With those keys `sbctl sign-all` signs the rest of sbctl's list again, fwupd's program for one.
+     Before that, each signed copy that sbctl keeps beside a program (`fwupdx64.efi.signed`) is made anew: a damaged one makes
+     sbctl fail, and one that is cut in half makes it crash before it has signed the rest. When a copy cannot be made anew, the
+     rescue says why and has the files of the list signed one by one.
      sbctl would also sign a file that is cut short: while one of the list is, the rescue names it and has `sbctl sign FILE` sign
      each of the others. `sbctl sign-all` exits 1 when a file in its list is gone (of a package that was removed): the rescue goes
      on, says that not every file was signed, and does not end with "systemd-boot is repaired"; `sbctl remove-file FILE` in the
@@ -203,8 +206,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    also writes GRUB's firmware boot entry again. GRUB is written for a start with Secure Boot off, as those systems were
    installed, and nothing is signed. When such a system has sbctl's keys all the same (Secure Boot set up on it by hand),
    the rescue says so before "Run them?": leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`,
-   after any grub-install options that set-up used) before switching it on. An encrypted disk needs nothing more:
-   grub-install finds the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
+   after any grub-install options that set-up used) before switching it on. When sbctl crashes there, a signed copy beside a
+   program is damaged: delete it (for fwupd `/usr/lib/fwupd/efi/fwupdx64.efi.signed`) and run `sbctl sign-all` again, which
+   makes it anew. An encrypted disk needs nothing more: grub-install finds the system's `GRUB_ENABLE_CRYPTODISK=y` and builds the disk's decryption into GRUB.
 
    **At the end**, with either loader, the rescue looks at what the system starts with, as the look after an update does: the
    installed kernel, the list of its modules, and the files that its preset names. When something is missing all the same, it
