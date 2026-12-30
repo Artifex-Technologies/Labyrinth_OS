@@ -23,6 +23,8 @@ PLOOP=""     # the rescue's disk
 SWAPTOP=""   # the mounted top level while the image's swap file may be on
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok - $*"; }
+# a part that cannot run here: said, or a failure where everything has to run (LABYRINTH_NO_SKIP=1, as CI does)
+skip() { [[ ${LABYRINTH_NO_SKIP:-} != 1 ]] || fail "nothing may be skipped here: $*"; echo "skip - $*"; }
 done_() {
   if [[ -n $SWAPTOP ]]; then   # a check stopped while the swap file was on: off again, wherever it is now
     for f in "$SWAPTOP"/@*/swap/swapfile; do $SUDO swapoff "$f" 2>/dev/null || true; done
@@ -206,7 +208,7 @@ if [[ -n $m2 ]]; then
     fail "after rollback while mounted"
   pass "rollback works while the system is running from @ (it keeps running; the change applies at the next start)"
 else
-  echo "skip - could not mount @ through udisks to test a rollback while it is in use"
+  skip "could not mount @ through udisks to test a rollback while it is in use"
 fi
 
 # a snapshot, a rollback to it and the undo while the swap file is on, as on the running system. The snapshot is taken as
@@ -349,7 +351,7 @@ secure=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-
 if [[ ! -f $STUB || ${secure// /} == 1 ]] || ! command -v mcopy >/dev/null || ! command -v arch-chroot >/dev/null ||
   ! command -v python3 >/dev/null
 then
-  echo "skip - systemd-boot: needs systemd's stub ($STUB), mtools, arch-chroot and python3, and Secure Boot off"
+  skip "systemd-boot: needs systemd's stub ($STUB), mtools, arch-chroot and python3, and Secure Boot off"
   echo "all passed"
   exit 0
 fi
@@ -630,7 +632,7 @@ pass "systemd-boot: a /boot that is mounted elsewhere is not repaired while it i
 # fsck.fat is the real one behind a stand-in that writes down how it is called.
 RESCUE=${RESCUE:-$(dirname "$TOOL")/labyrinth-rescue}
 if [[ ! -x $RESCUE || ! -d /sys/firmware/efi ]] || ! command -v sfdisk >/dev/null; then
-  echo "skip - labyrinth-rescue: needs the program ($RESCUE), sfdisk, and a computer that started through UEFI"
+  skip "labyrinth-rescue: needs the program ($RESCUE), sfdisk, and a computer that started through UEFI"
   echo "all passed"
   exit 0
 fi

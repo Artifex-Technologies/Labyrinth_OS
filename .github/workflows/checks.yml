@@ -69,6 +69,26 @@ jobs:
           git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git b0b7e0e7b7898e6e2d9889ecd3da66246143a0d6
           git -C /tmp/Yggdrasil checkout --quiet FETCH_HEAD
           YGGDRASIL_DIR=/tmp/Yggdrasil LABYRINTH_INSTALL_PROGRAM_TEST=1 python3 tests/test_install_system.py -v TheInstallProgram
+  # LAB-250: the tests marked "# needs: root", on real btrfs and vfat images: the rollback, its undo, the rescue and the look at a
+  # hibernated system. They attach loop devices, mount and switch a swap file on, so their container has the machine's devices; the
+  # machine is GitHub's own, and thrown away after the job. Its network too: udisks hears of a new loop device from the kernel over a
+  # socket of the network namespace. (`container:` above does not take --network, so this one is started by hand.)
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - name: Every test that needs root, and none of its parts skipped
+        run: |
+          docker run --rm --privileged --network host --volume /dev:/dev --volume /run/udev:/run/udev \
+            --volume "$GITHUB_WORKSPACE:/labyrinth" --workdir /labyrinth archlinux:latest bash -euc '
+              pacman -Syu --noconfirm --needed rust base-devel python udisks2 dbus btrfs-progs dosfstools mtools e2fsprogs xfsprogs \
+                arch-install-scripts
+              (cd packages/tools && cargo build --quiet --release --locked --bin labyrinth-rollback --bin labyrinth-rescue \
+                --bin labyrinth-hibernated)
+              bash tests/root_tests.sh'
   # LAB-41: the recipes built from a pinned upstream release (labyrinth-sudo-rs, yara-x, ...) compared with each project's newest
   # release, weekly; a failed run is how I hear of a new one. Not on pushes: an upstream release is no fault of a change.
   pins:

@@ -327,10 +327,10 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   place opens under the same name, without asking when it brings a key for this computer's TPM, and is then taken for the
   system's, a hibernated memory on it included ([with Secure Boot it is refused](#the-computers-own-disk)). On an unencrypted
   install any drive with the file system's UUID can take the system's place, for `resume=` too.
-- Secure Boot is not set up for now, and has to stay off ([INSTALLER.md](INSTALLER.md#secure-boot)): whoever can write to
-  the boot partition, which is not encrypted, can change what starts, and so catch the disk's password. On a test install
-  that sets it up, it checks the program files the firmware starts (systemd-boot, the unified kernel images with the
-  start-up image and command line inside them, memtest), and an encrypted disk has to be [the computer's
-  own](#the-computers-own-disk). What the system reads after that is not checked. On an unencrypted disk, anyone who holds the
-  disk can change the system's own files and read the signing keys in `/var/lib/sbctl/keys`. The kernel is not locked down
-  under it, and module signing is not enforced.
+- Secure Boot is set up only on a computer whose firmware is in setup mode at the install, and on an encrypted disk only with
+  btrfs for `/` ([INSTALLER.md](INSTALLER.md#secure-boot)). Without it, whoever can write to the boot partition, which is not
+  encrypted, can change what starts, and so catch the disk's password. With it, the program files the firmware starts are
+  checked (systemd-boot, the unified kernel images with the start-up image and command line inside them, memtest), and an
+  encrypted disk has to be [the computer's own](#the-computers-own-disk). What the system reads after that is not checked. On
+  an unencrypted disk, anyone who holds the disk can change the system's own files and read the signing keys in
+  `/var/lib/sbctl/keys`. The kernel is not locked down under it, and module signing is not enforced.
