@@ -1,0 +1,24 @@
+# The work behind the password box of labyrinth-stable-driver (the user's part has it started): the system's updates, then the
+# stable 32-bit graphics driver in the place of the development version. A service of the system and not of the session, because
+# a sign-out must not end an update half-way.
+[Unit]
+Description=Labyrinth: change to the stable graphics driver
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
+ConditionPathExistsGlob=/var/lib/pacman/local/lib32-mesa-git-*
+ConditionKernelCommandLine=!systemd.volatile=overlay
+# the look finds out whether an update was cut short, which has to be repaired first; and never two pacman at once
+After=labyrinth-update-look.service labyrinth-hardware-setup.service labyrinth-first-install.service
+# `systemctl isolate` must not end an update half-way
+IgnoreOnIsolate=yes
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/labyrinth-stable-driver swap
+# a restart during the download: pacman lets go of its lock on SIGINT and leaves it behind on SIGTERM
+KillSignal=SIGINT
+# one program killed for its memory (a driver's build in a hook) must not end the update around it
+OOMPolicy=continue
+# how far it is, for the bar (src/package_hold.rs); the hold's unit uses the folder too, so no unit removes it
+RuntimeDirectory=labyrinth-update
+RuntimeDirectoryPreserve=yes
+ExecStopPost=-/usr/bin/rm -f /run/labyrinth-update/state.json

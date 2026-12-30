@@ -19,6 +19,7 @@
 use crate::gpu;
 use crate::hardware;
 use crate::sh::{self, Io};
+use crate::stable_driver;
 
 // the vendor's 32-bit Vulkan driver is added for this computer's chips (gpu::vulkan32): NVIDIA's only where NVIDIA is
 const REQUIRED: [&str; 5] = ["steam", "lib32-vulkan-icd-loader", "vulkan-icd-loader", "gamemode", "mangohud"];
@@ -264,6 +265,11 @@ fn check() -> i32 {
         c.pass("multilib repo enabled");
     } else {
         c.fail("multilib repo not enabled in /etc/pacman.conf");
+    }
+
+    let stable = stable_driver::stable();
+    if !stable.is_empty() {
+        c.warn(&format!("the 32-bit graphics driver is a development version (the stable one: {})", stable_driver::command(&stable)));
     }
 
     println!("GPU / Vulkan");

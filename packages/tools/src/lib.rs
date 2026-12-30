@@ -27,6 +27,7 @@
 //!   agent_window     labyrinth-agent-window        the owner opens the agent's broad root commands for some hours
 //!   ecosystem        labyrinth-ecosystem-setup     Ollama, Sarina, Heimdall and Limbo wired up together
 //!   hardware         labyrinth-hardware-setup      only the drivers and device tools this computer needs
+//!   stable_driver    labyrinth-stable-driver       the stable 32-bit graphics driver instead of a development version, after a yes
 //!   security_setting labyrinth-security-setting    the security settings Settings asks for
 //!   gaming           labyrinth-gaming              are Steam and Proton installed and working
 //!   sarina           labyrinth-sarina              Sarina with a model server behind her
@@ -102,6 +103,7 @@ pub mod selfcheck;
 pub mod sh;
 pub mod small;
 pub mod snapshot;
+pub mod stable_driver;
 pub mod unfinished;
 pub mod update_end;
 
