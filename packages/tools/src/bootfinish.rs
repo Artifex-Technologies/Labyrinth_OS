@@ -43,8 +43,10 @@ const DOC: &str = include_str!("doc/labyrinth-install-bootfinish.txt");
 
 /// The system services enabled at install; ratbagd only with libratbag (gaming mice, on the full image only; D-Bus starts it
 /// when Piper asks).
-pub const SERVICES: [&str; 7] = [
+pub const SERVICES: [&str; 8] = [
     "NetworkManager.service",
+    // the clock over the network: systemd's own preset has it on, but an install is a copy of the image and applies no presets
+    "systemd-timesyncd.service",
     "fstrim.timer",
     "ratbagd.service",
     "labyrinth-appnet.service",
@@ -883,6 +885,7 @@ mod tests {
         assert!(SERVICES.contains(&"labyrinth-boot-menu.service"));
         assert!(!SERVICES.contains(&"labyrinth-boot-menu-initrd.service"), "it runs in the start-up image, not in the system");
         assert!(SERVICES.contains(&"NetworkManager.service"));
+        assert!(SERVICES.contains(&"systemd-timesyncd.service"), "a wrong clock breaks HTTPS and pacman's signatures (LAB-258)");
         assert!(!SERVICES.iter().any(|s| s.contains("grub")), "no grub-btrfsd");
     }
 

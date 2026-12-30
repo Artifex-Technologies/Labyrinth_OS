@@ -35,13 +35,14 @@ start-up image in `/var/lib/labyrinth/boot`, where the kernel's copy lies too: i
 holds its own. `labyrinth-boot-keeper`, which mkinitcpio runs after that (`/etc/initcpio/post/sbctl`), makes the unified kernel
 image `/boot/EFI/Linux/labyrinth-<kernel>.efi` of it. The installer then has all of them built once.
 
-**`labyrinth-install-bootfinish`** checks that the system can start (systemd-boot and its `loader.conf` on the EFI partition,
-a unified kernel image for every kernel), then enables the services, sets the firewall (incoming blocked, outgoing allowed)
-and zram, and sets the boot menu: `loader.conf` starts the `linux-cachyos` image by default, memtest86+ gets an entry when
-the installer copied it, and USB power saving goes off on the kernel command line (`/etc/cmdline.d/labyrinth-usb.conf`,
-for wireless keyboards and mice). Then hibernation (`/etc/cmdline.d/labyrinth-resume.conf`, which says `noresume` when
-it was not set up), one `mkinitcpio -P`, so every image carries those words, a check that each image's command line is
-the system's and that `loader.conf`'s default is there, the fresh-install snapshot, and `labyrinth-boot-keeper sync`,
+**`labyrinth-install-bootfinish`** checks that the system can start (systemd-boot and its `loader.conf` on the EFI
+partition, a unified kernel image for every kernel), then enables the services (among them the clock set over the network),
+sets the firewall (incoming blocked, outgoing allowed) and zram, and sets the boot menu: `loader.conf` starts the
+`linux-cachyos` image by default, memtest86+ gets an entry when the installer copied it, and USB power saving goes off on
+the kernel command line (`/etc/cmdline.d/labyrinth-usb.conf`, for wireless keyboards and mice). Then hibernation
+(`/etc/cmdline.d/labyrinth-resume.conf`, which says `noresume` when it was not set up), one `mkinitcpio -P`, so every image
+carries those words, a check that each image's command line is the system's and that `loader.conf`'s default is there, the
+fresh-install snapshot, and `labyrinth-boot-keeper sync`,
 which gives that snapshot its entry in the menu.
 `loader.conf` hides the menu (`timeout menu-hidden`). The install enables `labyrinth-boot-menu.service`, which with a unit in
 the start-up image shows the menu for 2 seconds after a start that did not reach the login screen
