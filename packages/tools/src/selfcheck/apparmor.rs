@@ -11,11 +11,15 @@
 //! The fix (LAB-96): an install made before the kernel word was in the installer's kernel options never gets it, since
 //! updates do not touch the kernel's command line. As root, `--fix-apparmor` puts [`APPARMOR_WORD`] on it and says to
 //! restart. On systemd-boot (a system with the installer's /etc/kernel/cmdline, `boot::Loader`) the word goes into a
-//! drop-in of its own, [`DROP_IN`] in /etc/cmdline.d (/etc/kernel/cmdline is the installer's alone), and `mkinitcpio -P`
+//! drop-in of its own, [`DROP_IN`] in /etc/cmdline.d (/etc/kernel/cmdline is the installer's), and `mkinitcpio -P`
 //! has the unified kernel images made again with it (labyrinth-boot-keeper makes them, and signs them when the Secure Boot
 //! keys are there); each must then carry the system's whole line. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
-//! /etc/default/grub (every other word and line as it was), and grub-mkconfig writes GRUB's menu. It refuses, and changes
-//! nothing, when the line is not one it can read for certain or already names another list of security modules.
+//! /etc/default/grub (every other word and line as it was), and grub-mkconfig writes GRUB's menu. A word that keeps AppArmor off
+//! (apparmor=0, another lsm= list) is somebody's own: it is taken out of the file that has it only after a yes (LAB-101). The fix
+//! refuses, and changes nothing, when the line is not one it can read for certain, or when a list has a module that the word would
+//! leave out.
+
+use std::ops::Range;
 
 use super::Status;
 use crate::boot::{self, at, Loader};
@@ -24,6 +28,14 @@ use crate::{rollback, sh};
 /// A line of grub.cfg that starts a menu entry (`^[[:space:]]*menuentry `).
 fn menuentry(line: &[u8]) -> bool {
     sh::lstrip(line).starts_with(b"menuentry ")
+}
+
+/// Whether an entry of GRUB's menu (grub.cfg's `text`) starts a kernel with [`APPARMOR_WORD`] and no word that is [`in_the_way`]:
+/// grub-mkconfig reads more than /etc/default/grub. A menu that starts no kernel itself says nothing about it.
+fn menu_has_word(text: &[u8]) -> bool {
+    let mut lines =
+        text.split(|&c| c == b'\n').map(sh::lstrip).filter(|l| l.starts_with(b"linux ") || l.starts_with(b"linux\t")).peekable();
+    lines.peek().is_none() || lines.any(|l| words(l).into_iter().any(|w| &l[w] == APPARMOR_WORD.as_bytes()) && take_out(l).1.is_empty())
 }
 
 /// The kernel word that switches AppArmor on (linux-cachyos builds it in but leaves it out of its list); it is on the medium's
@@ -116,75 +128,152 @@ fn profiles(dir: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-/// What the fix does to /etc/default/grub's text.
-#[derive(Debug, PartialEq, Eq)]
-pub enum GrubEdit {
-    /// the text with the word added
-    Added(Vec<u8>),
-    /// the word is there already
-    Present,
-    /// not done, and why
-    Refused(String),
+/// The words of a kernel command line as the kernel splits them (a blank inside "..." is part of its word), as places in LINE.
+fn words(line: &[u8]) -> Vec<Range<usize>> {
+    let (mut out, mut start, mut quoted) = (vec![], None, false);
+    for (i, &c) in line.iter().enumerate() {
+        if sh::space(c) && !quoted {
+            out.extend(start.take().map(|s| s..i));
+        } else {
+            start.get_or_insert(i);
+            quoted ^= c == b'"';
+        }
+    }
+    out.extend(start.map(|s| s..line.len()));
+    out
 }
 
-/// [`APPARMOR_WORD`] at the end of GRUB_CMDLINE_LINUX_DEFAULT's value in /etc/default/grub's `text`; every other byte stays.
-/// Only a line it can read for certain: one assignment (not commented out), its value in quotes on that line, no shell
-/// expansion in it, nothing after it but a comment. A word lsm= with another list, or apparmor=0, is refused.
-pub fn add_word(text: &[u8]) -> GrubEdit {
-    const KEY: &[u8] = b"GRUB_CMDLINE_LINUX_DEFAULT=";
-    let lines: Vec<&[u8]> = text.split_inclusive(|&c| c == b'\n').collect();
-    let at: Vec<usize> = (0..lines.len()).filter(|&i| sh::lstrip(lines[i]).starts_with(KEY)).collect();
+/// A word that keeps AppArmor off: its own switch at 0 (`apparmor=`, or the module's `apparmor.enabled=`), or an `lsm=` list that
+/// is not [`APPARMOR_WORD`]'s. (security= is none: the kernel ignores it beside an lsm= list.)
+fn in_the_way(word: &str) -> bool {
+    let word = word.replace('"', "");
+    match word.split_once('=') {
+        Some(("apparmor", v)) => !v.is_empty() && v.strip_prefix("0x").unwrap_or(v).bytes().all(|c| c == b'0'),
+        Some(("apparmor.enabled", v)) => v.starts_with(['0', 'n', 'N', 'f', 'F', 'd', 'D']) || v.to_ascii_lowercase().starts_with("of"),
+        Some(("lsm", _)) => word != APPARMOR_WORD,
+        _ => false,
+    }
+}
+
+/// LINE without the words that are [`in_the_way`], each with the blanks before it (the first with those after it), and these words.
+/// (A blank stays before a # that would come first: mkinitcpio takes a line that starts with one for a comment.)
+fn take_out(line: &[u8]) -> (Vec<u8>, Vec<String>) {
+    let (mut out, mut took) = (line.to_vec(), vec![]);
+    for w in words(line).into_iter().rev() {
+        let word = String::from_utf8_lossy(&line[w.clone()]).into_owned();
+        if !in_the_way(&word) {
+            continue;
+        }
+        let before = line[..w.start].iter().rposition(|&c| !sh::space(c)).map_or(0, |i| i + 1);
+        let after = if before == 0 { out[w.end..].iter().take_while(|&&c| sh::space(c)).count() } else { 0 };
+        let end = w.end + after;
+        out.drain(before..if before == 0 && after > 0 && out.get(end) == Some(&b'#') { end - 1 } else { end });
+        took.insert(0, word);
+    }
+    (out, took)
+}
+
+/// A word taken out, and where it was.
+type Took = (String, String);
+
+/// What the fix does to /etc/default/grub's text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GrubEdit {
+    text: Vec<u8>,
+    /// [`APPARMOR_WORD`] was not there, and is now
+    added: bool,
+    took: Vec<Took>,
+}
+
+/// The value of NAME in /etc/default/grub's `lines`: its line and its place there, without its quotes. Err: why it cannot be read
+/// for certain, which takes one assignment (not commented out), its value in quotes on that line, no shell expansion in it, and
+/// nothing after it but a comment.
+fn grub_value(lines: &[&[u8]], name: &str) -> Result<(usize, Range<usize>), String> {
+    let key = format!("{name}=");
+    let at: Vec<usize> = (0..lines.len()).filter(|&i| sh::lstrip(lines[i]).starts_with(key.as_bytes())).collect();
     let i = match at[..] {
-        [] => return GrubEdit::Refused("it has no GRUB_CMDLINE_LINUX_DEFAULT line".into()),
+        [] => return Err(format!("it has no {name} line")),
         [i] => i,
-        _ => return GrubEdit::Refused("GRUB_CMDLINE_LINUX_DEFAULT is set on more than one line".into()),
+        _ => return Err(format!("{name} is set on more than one line")),
     };
     let line = lines[i];
-    let start = line.len() - sh::lstrip(line).len() + KEY.len();
-    let Some(&q) = line.get(start).filter(|&&c| c == b'"' || c == b'\'') else {
-        return GrubEdit::Refused("GRUB_CMDLINE_LINUX_DEFAULT's value is not in quotes".into());
+    let start = line.len() - sh::lstrip(line).len() + key.len() + 1;
+    let Some(&q) = line.get(start - 1).filter(|&&c| c == b'"' || c == b'\'') else {
+        return Err(format!("{name}'s value is not in quotes"));
     };
-    let Some(len) = line[start + 1..].iter().position(|&c| c == q) else {
-        return GrubEdit::Refused("GRUB_CMDLINE_LINUX_DEFAULT's value does not end on its own line".into());
+    let Some(len) = line[start..].iter().position(|&c| c == q) else {
+        return Err(format!("{name}'s value does not end on its own line"));
     };
-    let (value, rest) = (&line[start + 1..start + 1 + len], &line[start + 2 + len..]);
+    let (value, after) = (&line[start..start + len], sh::lstrip(&line[start + len + 1..]));
     if q == b'"' && value.iter().any(|c| matches!(c, b'$' | b'`' | b'\\')) {
-        return GrubEdit::Refused("GRUB_CMDLINE_LINUX_DEFAULT's value uses the shell's $, ` or \\".into());
+        return Err(format!("{name}'s value uses the shell's $, ` or \\"));
     }
-    let after = sh::lstrip(rest);
     if !after.is_empty() && !after.starts_with(b"#") {
-        return GrubEdit::Refused("GRUB_CMDLINE_LINUX_DEFAULT's line goes on after its value".into());
+        return Err(format!("{name}'s line goes on after its value"));
     }
-    let Ok(value_text) = std::str::from_utf8(value) else {
-        return GrubEdit::Refused("GRUB_CMDLINE_LINUX_DEFAULT's value is not text".into());
+    if std::str::from_utf8(value).is_err() {
+        return Err(format!("{name}'s value is not text"));
+    }
+    Ok((i, start..start + len))
+}
+
+/// /etc/default/grub's `text` with the words that are [`in_the_way`] taken out of GRUB_CMDLINE_LINUX and
+/// GRUB_CMDLINE_LINUX_DEFAULT (GRUB's menu gives the kernel the first, then the second), and [`APPARMOR_WORD`] at the end of the
+/// second unless one of them has it; every other byte stays. Err: why not. The second has to be a line it can read for certain
+/// ([`grub_value`]); the first, and any other line, only when it has such a word.
+pub fn edit_grub(text: &[u8]) -> Result<GrubEdit, String> {
+    const DEFAULT: &str = "GRUB_CMDLINE_LINUX_DEFAULT";
+    const LINUX: &str = "GRUB_CMDLINE_LINUX";
+    let lines: Vec<&[u8]> = text.split_inclusive(|&c| c == b'\n').collect();
+    let mut read = vec![(DEFAULT, grub_value(&lines, DEFAULT)?)];
+    read.extend(grub_value(&lines, LINUX).ok().map(|v| (LINUX, v)));
+    for (i, line) in lines.iter().enumerate() {
+        // (the words of a recovery entry are its own)
+        let skipped = [&b"#"[..], b"GRUB_CMDLINE_LINUX_RECOVERY="].iter().any(|p| sh::lstrip(line).starts_with(p));
+        if skipped || read.iter().any(|(_, (at, _))| *at == i) {
+            continue;
+        }
+        let line = String::from_utf8_lossy(line);
+        let mut parts = line.split(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
+        // (NAME=apparmor=0 without quotes too)
+        if let Some(w) = parts.find_map(|w| [Some(w), w.split_once('=').map(|x| x.1)].into_iter().flatten().find(|w| in_the_way(w))) {
+            return Err(format!("line {} has {w}, and is not one it can read for certain: take that out by hand", i + 1));
+        }
+    }
+    let has_word = |(i, at): &(usize, Range<usize>)| {
+        let value = &lines[*i][at.clone()];
+        words(value).into_iter().any(|w| &value[w] == APPARMOR_WORD.as_bytes())
     };
-    let words: Vec<&str> = value_text.split_whitespace().collect();
-    if words.contains(&"apparmor=0") {
-        return GrubEdit::Refused("its kernel line has apparmor=0, which switches AppArmor off: take that out by hand".into());
+    let added = !read.iter().any(|(_, v)| has_word(v));
+    let mut new: Vec<Vec<u8>> = lines.iter().map(|l| l.to_vec()).collect();
+    let mut took = vec![];
+    for (name, (i, at)) in read {
+        let (mut value, out) = take_out(&lines[i][at.clone()]);
+        took.extend(out.into_iter().map(|w| (w, name.to_string())));
+        if added && name == DEFAULT {
+            if value.last().is_some_and(|&c| !sh::space(c)) {
+                value.push(b' ');
+            }
+            value.extend_from_slice(APPARMOR_WORD.as_bytes());
+        }
+        new[i].splice(at, value);
     }
-    if words.contains(&APPARMOR_WORD) {
-        return GrubEdit::Present;
-    }
-    if let Some(other) = words.iter().find(|w| w.starts_with("lsm=")) {
-        return GrubEdit::Refused(format!(
-            "its kernel line already has {other}: put apparmor in that list by hand (as in {APPARMOR_WORD})"
-        ));
-    }
-    let gap = if value.is_empty() || value.last().is_some_and(|&c| sh::space(c)) { "" } else { " " };
-    let mut out = Vec::with_capacity(text.len() + APPARMOR_WORD.len() + 1);
-    lines[..i].iter().for_each(|l| out.extend_from_slice(l));
-    out.extend_from_slice(&line[..start + 1 + len]);
-    out.extend_from_slice(gap.as_bytes());
-    out.extend_from_slice(APPARMOR_WORD.as_bytes());
-    out.extend_from_slice(&line[start + 1 + len..]);
-    lines[i + 1..].iter().for_each(|l| out.extend_from_slice(l));
-    GrubEdit::Added(out)
+    Ok(GrubEdit { text: new.concat(), added, took })
 }
 
 /// The security modules the running kernel has (`lsm`, /sys/kernel/security/lsm) that the word would leave out.
 pub fn left_out(lsm: &str) -> Vec<String> {
     let kept: Vec<&str> = APPARMOR_WORD["lsm=".len()..].split(',').collect();
     lsm.trim().split(',').filter(|m| !m.is_empty() && !kept.contains(m) && !ALWAYS_ON.contains(m)).map(String::from).collect()
+}
+
+/// What to do about DROPPED, modules that [`APPARMOR_WORD`] would leave out. (The kernel runs one of AppArmor, SELinux and Smack, the
+/// first in its list.)
+fn by_hand(dropped: &[String]) -> String {
+    match dropped.iter().find(|m| ["selinux", "smack"].contains(&m.as_str())) {
+        Some(other) => format!("the kernel runs either {other} or AppArmor, never both; nothing changed"),
+        None => "put apparmor in that list by hand; nothing changed".into(),
+    }
 }
 
 /// `> P` by a new file beside it renamed over it, with P's mode: never half written.
@@ -206,11 +295,43 @@ fn replace(p: &str, data: &[u8]) -> std::io::Result<()> {
 /// The programs the fix runs (grub-mkconfig, mkinitcpio), with their arguments: the exit code.
 pub type Run<'a> = &'a mut dyn FnMut(&[&str]) -> i32;
 
+/// A question for whoever runs the fix: whether the answer was yes.
+pub type Ask<'a> = &'a mut dyn FnMut(&str) -> bool;
+
+/// "apparmor=0 out of GRUB_CMDLINE_LINUX and lsm=yama out of ..."
+fn out_of(took: &[Took]) -> String {
+    took.iter().map(|(word, from)| format!("{word} out of {from}")).collect::<Vec<_>>().join(" and ")
+}
+
+/// The yes that taking the words TOOK out needs (none for none): somebody put them there. Err: why nothing is changed. An lsm= list
+/// with a module that [`APPARMOR_WORD`] would leave out is refused without a question.
+fn may_take(took: &[Took], ask: Ask) -> Result<(), String> {
+    for (word, from) in took {
+        let dropped = word.replace('"', "").strip_prefix("lsm=").map(left_out).unwrap_or_default();
+        if !dropped.is_empty() {
+            return Err(format!(
+                "{word} in {from} names {} too, which {APPARMOR_WORD} would leave out: {}",
+                dropped.join(", "),
+                by_hand(&dropped)
+            ));
+        }
+    }
+    let listed: String = took.iter().map(|(word, from)| format!("  {word} in {from}\n")).collect();
+    let question = format!(
+        "The kernel's command line switches AppArmor off, or names another list of security modules:\n{listed}\
+         Take that out, and have {APPARMOR_WORD} instead? [y/N] "
+    );
+    if took.is_empty() || ask(&question) {
+        return Ok(());
+    }
+    Err(format!("AppArmor needs {}, and that takes a yes in a terminal; nothing changed", out_of(took)))
+}
+
 /// The fix on the system under `root` ("" for this one: its /sys, /proc/cmdline, the apparmor package and its service's link;
 /// on systemd-boot its /etc/kernel/cmdline, /etc/cmdline.d and presets, on GRUB its /etc/default/grub and
-/// /boot/grub/grub.cfg), with `run` starting grub-mkconfig or mkinitcpio. Ok: what was done (or that nothing was needed);
-/// Err: why nothing was changed, or what is left to do.
-pub fn fix(root: &str, run: Run) -> Result<String, String> {
+/// /boot/grub/grub.cfg), with `run` starting grub-mkconfig or mkinitcpio and `ask` putting the question before a word is
+/// taken out. Ok: what was done (or that nothing was needed); Err: why nothing was changed, or what is left to do.
+pub fn fix(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     let sys = format!("{root}/sys");
     match state(&sys) {
         (false, _) => return Err("this kernel has no AppArmor built in; nothing changed".into()),
@@ -222,14 +343,11 @@ pub fn fix(root: &str, run: Run) -> Result<String, String> {
     }
     let dropped = left_out(&std::fs::read_to_string(format!("{sys}/kernel/security/lsm")).unwrap_or_default());
     if !dropped.is_empty() {
-        return Err(format!(
-            "the kernel runs {} too, which {APPARMOR_WORD} would leave out: add apparmor to its list by hand; nothing changed",
-            dropped.join(", ")
-        ));
+        return Err(format!("the kernel runs {} too, which {APPARMOR_WORD} would leave out: {}", dropped.join(", "), by_hand(&dropped)));
     }
     let mut done = match Loader::of(root) {
-        Loader::SystemdBoot => fix_drop_in(root, run)?,
-        Loader::Grub => fix_grub(root, run)?,
+        Loader::SystemdBoot => fix_drop_in(root, run, ask)?,
+        Loader::Grub => fix_grub(root, run, ask)?,
     };
     done.push_str(". Restart to switch AppArmor on.");
     if std::fs::symlink_metadata(format!("{root}/etc/systemd/system/multi-user.target.wants/apparmor.service")).is_err() {
@@ -238,10 +356,11 @@ pub fn fix(root: &str, run: Run) -> Result<String, String> {
     Ok(done)
 }
 
-/// The word already on this start's kernel line while AppArmor is off: writing it again would not help.
+/// The word already on this start's kernel line, with none that is [`in_the_way`], while AppArmor is off: writing it again would not
+/// help.
 fn still_off(root: &str) -> Result<(), String> {
     let cmdline = std::fs::read_to_string(format!("{root}/proc/cmdline")).unwrap_or_default();
-    if cmdline.split_whitespace().any(|w| w == APPARMOR_WORD) {
+    if cmdline.split_whitespace().any(|w| w == APPARMOR_WORD) && take_out(cmdline.as_bytes()).1.is_empty() {
         return Err(format!(
             "this start's kernel line has {APPARMOR_WORD} and AppArmor is still off: see journalctl -k -g apparmor; nothing changed"
         ));
@@ -249,39 +368,63 @@ fn still_off(root: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The fix on systemd-boot: [`APPARMOR_WORD`] in /etc/cmdline.d/[`DROP_IN`] unless the line mkinitcpio merges
-/// (`boot::cmdline`) has it already, then `mkinitcpio -P`, after which every preset's UKI must carry the whole line. The same
-/// refusals as GRUB's for apparmor=0 and another lsm= list. Once the drop-in is written it stays, also when the build fails:
-/// the word is what the system is to have, and the next build that succeeds puts it into the images. While a rollback waits for the
-/// restart, /boot is the next system's, and nothing is built.
-fn fix_drop_in(root: &str, run: Run) -> Result<String, String> {
+/// The fix on systemd-boot: the words that are [`in_the_way`] out of the files whose lines mkinitcpio merges (`boot::cmdline_files`;
+/// the installer's /etc/kernel/cmdline is written for nothing else) after a yes, and [`APPARMOR_WORD`] in /etc/cmdline.d/[`DROP_IN`]
+/// unless the merged line has it already; then `mkinitcpio -P`, after which every preset's UKI must carry the whole line. Once the
+/// files are written they stay, also when the build fails: the line is what the system is to have, and the next build that succeeds
+/// puts it into the images. While a rollback waits for the restart, /boot is the next system's, and nothing is built.
+fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     if let Some(why) = rollback::restart_first(&at(root, rollback::PENDING)) {
         return Err(format!("{why}; nothing changed"));
     }
-    let line = boot::cmdline(root).map_err(|e| format!("the kernel's command line cannot be read ({e}); nothing changed"))?;
-    let words: Vec<&str> = line.split_whitespace().collect();
-    if words.contains(&"apparmor=0") {
-        return Err(format!(
-            "the kernel's command line has apparmor=0, which switches AppArmor off: take that out of {} or {} by hand; nothing changed",
-            boot::CMDLINE,
-            boot::CMDLINE_D
-        ));
+    let unread = |e: std::io::Error| format!("the kernel's command line cannot be read ({e}); nothing changed");
+    let line = boot::cmdline(root).map_err(unread)?;
+    let (mut took, mut files) = (vec![], vec![]);
+    for name in boot::cmdline_files(root).map_err(unread)? {
+        let old = std::fs::read(at(root, &name)).map_err(unread)?;
+        let mut new = vec![];
+        for l in old.split_inclusive(|&c| c == b'\n') {
+            let (kept, out) = if l.starts_with(b"#") { (l.to_vec(), vec![]) } else { take_out(l) };
+            new.extend(kept);
+            took.extend(out.into_iter().map(|w| (w, name.clone())));
+        }
+        if new != old {
+            files.push((at(root, &name), old, new));
+        }
     }
-    let added = if words.contains(&APPARMOR_WORD) {
+    may_take(&took, ask)?;
+    let added = !line.split_whitespace().any(|w| w == APPARMOR_WORD);
+    if !added && took.is_empty() {
         still_off(root)?;
-        false
-    } else if let Some(other) = words.iter().find(|w| w.starts_with("lsm=")) {
-        return Err(format!(
-            "the kernel's command line already has {other}: put apparmor in that list by hand (as in {APPARMOR_WORD}); nothing changed"
-        ));
-    } else {
-        let text = format!("# labyrinth-selfcheck --fix-apparmor: the kernel's security modules, AppArmor among them\n{APPARMOR_WORD}\n");
-        boot::cmdline_drop_in(root, DROP_IN, &text)
-            .map_err(|e| format!("cannot write {}/{DROP_IN} ({e}); nothing changed", boot::CMDLINE_D))?;
-        true
-    };
+    }
     let file = format!("{}/{DROP_IN}", boot::CMDLINE_D);
-    let kept = if added { format!("; {file} has {APPARMOR_WORD} now") } else { String::new() };
+    let mut written = Ok(());
+    for (i, (path, _, new)) in files.iter().enumerate() {
+        written = replace(path, new).map_err(|e| (i, format!("cannot write {path} ({e})")));
+        if written.is_err() {
+            break;
+        }
+    }
+    if added && written.is_ok() {
+        // (somebody may have put more into it)
+        let mut text = std::fs::read_to_string(at(root, &file)).unwrap_or_default().trim_end().to_string();
+        if text.is_empty() {
+            text = "# labyrinth-selfcheck --fix-apparmor: the kernel's security modules, AppArmor among them".into();
+        }
+        text.push_str(&format!("\n{APPARMOR_WORD}\n"));
+        written = boot::cmdline_drop_in(root, DROP_IN, &text).map_err(|e| (files.len(), format!("cannot write {file} ({e})")));
+    }
+    if let Err((n, why)) = written {
+        let lost: Vec<&str> = files[..n].iter().filter(|(p, old, _)| replace(p, old).is_err()).map(|(p, ..)| p.as_str()).collect();
+        return Err(match lost[..] {
+            [] => format!("{why}; nothing changed"),
+            _ => format!("{why}, and {} could not be put back: it has lost {}", lost.join(", "), out_of(&took)),
+        });
+    }
+    let mut kept = if took.is_empty() { String::new() } else { format!("; {} now", out_of(&took)) };
+    if added {
+        kept.push_str(&format!("; {file} has {APPARMOR_WORD} now"));
+    }
     let code = run(&["mkinitcpio", "-P"]);
     let carried = boot::ukis_carry_cmdline(root);
     if code != 0 {
@@ -300,53 +443,55 @@ fn fix_drop_in(root: &str, run: Run) -> Result<String, String> {
         });
     }
     carried.map_err(|e| format!("after mkinitcpio -P, {e}{kept}"))?;
+    let took = if took.is_empty() { String::new() } else { format!("took {}; ", out_of(&took)) };
     Ok(if added {
-        format!("added {APPARMOR_WORD} to the kernel's command line in {file} and built the start-up images again (mkinitcpio -P)")
+        format!("{took}added {APPARMOR_WORD} to the kernel's command line in {file} and built the start-up images again (mkinitcpio -P)")
     } else {
-        format!("the kernel's command line has {APPARMOR_WORD} already; built the start-up images again (mkinitcpio -P)")
+        format!("{took}the kernel's command line has {APPARMOR_WORD} already; built the start-up images again (mkinitcpio -P)")
     })
 }
 
-/// The fix on GRUB: the word on GRUB_CMDLINE_LINUX_DEFAULT (`add_word`), then GRUB's menu written to grub.cfg.new and put in
-/// place only when it has menu entries; when grub-mkconfig fails, /etc/default/grub goes back to what it was.
-fn fix_grub(root: &str, run: Run) -> Result<String, String> {
+/// The fix on GRUB: the word on GRUB_CMDLINE_LINUX_DEFAULT, and after a yes those in its way out ([`edit_grub`]), then GRUB's menu
+/// written to grub.cfg.new and put in place only when it has menu entries and the word ([`menu_has_word`]); when that fails,
+/// /etc/default/grub goes back to what it was.
+fn fix_grub(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     let (grub, cfg) = (format!("{root}/etc/default/grub"), format!("{root}/boot/grub/grub.cfg"));
     if !sh::is_file(&cfg) {
         return Err(format!("there is no {cfg}: this system's boot menu is not GRUB's at the usual place; nothing changed"));
     }
     let old = std::fs::read(&grub).map_err(|e| format!("cannot read {grub} ({e}); nothing changed"))?;
-    let added = match add_word(&old) {
-        GrubEdit::Added(new) => {
-            replace(&grub, &new).map_err(|e| format!("cannot write {grub} ({e}); nothing changed"))?;
-            true
-        }
-        GrubEdit::Present => {
-            still_off(root)?;
-            false
-        }
-        GrubEdit::Refused(why) => return Err(format!("{grub}: {why}; nothing changed")),
-    };
+    let GrubEdit { text, added, took } = edit_grub(&old).map_err(|why| format!("{grub}: {why}; nothing changed"))?;
+    may_take(&took, ask)?;
+    let changed = text != old;
+    if changed {
+        replace(&grub, &text).map_err(|e| format!("cannot write {grub} ({e}); nothing changed"))?;
+    } else {
+        still_off(root)?;
+    }
     let new = format!("{cfg}.new");
     let placed = if run(&["grub-mkconfig", "-o", new.as_str()]) != 0 {
         Err("grub-mkconfig failed".to_string())
     } else if !sh::grep(&new, menuentry) {
         Err("grub-mkconfig wrote no menu entries".to_string())
+    } else if !menu_has_word(&std::fs::read(&new).unwrap_or_default()) {
+        Err(format!("no entry of the new menu has {APPARMOR_WORD} alone: see what the files in /etc/default/grub.d set"))
     } else {
         std::fs::rename(&new, &cfg).map_err(|e| e.to_string())
     };
     if let Err(e) = placed {
         let _ = sh::rm_f(&new);
-        let back = if added && replace(&grub, &old).is_err() {
-            format!("; {grub} has the word now, and could not be put back")
+        let back = if changed && replace(&grub, &old).is_err() {
+            format!("; {grub} is changed, and could not be put back")
         } else {
             format!("; {grub} is as it was")
         };
         return Err(format!("{cfg} was not written ({e}){back}"));
     }
+    let took = if took.is_empty() { String::new() } else { format!("took {}; ", out_of(&took)) };
     Ok(if added {
-        format!("added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {grub} and wrote {cfg}")
+        format!("{took}added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {grub} and wrote {cfg}")
     } else {
-        format!("{grub} has {APPARMOR_WORD} already; wrote {cfg} again")
+        format!("{took}{grub} has {APPARMOR_WORD} already; wrote {cfg} again")
     })
 }
 
@@ -356,7 +501,8 @@ pub fn fix_main() -> i32 {
         eprintln!("labyrinth-selfcheck: --fix-apparmor changes the kernel's command line and the boot files: {FIX}");
         return 1;
     }
-    match fix("", &mut |argv: &[&str]| sh::status(argv)) {
+    let mut ask = |question: &str| sh::stdin_is_terminal() && matches!(sh::ask(question).to_ascii_lowercase().as_str(), "y" | "yes");
+    match fix("", &mut |argv: &[&str]| sh::status(argv), &mut ask) {
         Ok(done) => {
             println!("{done}");
             0
@@ -487,17 +633,18 @@ mod tests {
     }
 
     fn added(text: &str) -> String {
-        match add_word(text.as_bytes()) {
-            GrubEdit::Added(t) => String::from_utf8(t).unwrap(),
-            other => panic!("{other:?} for {text:?}"),
-        }
+        let edit = edit_grub(text.as_bytes()).unwrap();
+        assert!(edit.added && edit.took.is_empty(), "{edit:?} for {text:?}");
+        String::from_utf8(edit.text).unwrap()
     }
 
     fn refused(text: &str) -> String {
-        match add_word(text.as_bytes()) {
-            GrubEdit::Refused(why) => why,
-            other => panic!("{other:?} for {text:?}"),
-        }
+        edit_grub(text.as_bytes()).unwrap_err()
+    }
+
+    /// Where no question is to be asked.
+    fn unasked(question: &str) -> bool {
+        panic!("asked: {question}")
     }
 
     /// LAB-96: the word goes at the end of the value; every other byte of the file stays as it was.
@@ -515,7 +662,11 @@ mod tests {
             format!("  GRUB_CMDLINE_LINUX_DEFAULT=\"q {APPARMOR_WORD}\" # mine\n")
         );
         // idempotent: a second run finds it there
-        assert_eq!(add_word(added("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n").as_bytes()), GrubEdit::Present);
+        let there = added("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n");
+        assert_eq!(edit_grub(there.as_bytes()), Ok(GrubEdit { text: there.into_bytes(), added: false, took: vec![] }));
+        // also on the line that the recovery entries have too
+        let there = format!("GRUB_CMDLINE_LINUX=\"{APPARMOR_WORD}\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n");
+        assert_eq!(edit_grub(there.as_bytes()), Ok(GrubEdit { text: there.into_bytes(), added: false, took: vec![] }));
     }
 
     #[test]
@@ -527,11 +678,56 @@ mod tests {
         assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\nsplash\"\n").contains("does not end"));
         assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet $EXTRA\"\n").contains("shell"));
         assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\" EXTRA=1\n").contains("goes on"));
-        assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet apparmor=0\"\n").contains("apparmor=0"));
-        let other = refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet lsm=landlock,yama,bpf\"\n");
-        assert!(other.contains("already has lsm=landlock,yama,bpf"), "{other}");
         // single quotes take $ as it is
-        assert!(matches!(add_word(b"GRUB_CMDLINE_LINUX_DEFAULT='a$b'\n"), GrubEdit::Added(_)));
+        added("GRUB_CMDLINE_LINUX_DEFAULT='a$b'\n");
+        // the other line counts only when it has a word that is in the way
+        for (other, word) in [
+            ("GRUB_CMDLINE_LINUX=apparmor=0", "apparmor=0"),
+            ("GRUB_CMDLINE_LINUX=\"$MINE apparmor=0\"", "apparmor=0"),
+            ("GRUB_CMDLINE_LINUX=\"a\nlsm=yama\"", "lsm=yama"),
+            ("GRUB_CMDLINE_LINUX=\"a\"\nGRUB_CMDLINE_LINUX+=\" lsm=yama\"", "lsm=yama"),
+            ("GRUB_CMDLINE_LINUX_DEFAULT+=\" apparmor=0\"", "apparmor=0"),
+        ] {
+            let line = 1 + other.matches('\n').count();
+            let why = refused(&format!("{other}\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n"));
+            assert_eq!(why, format!("line {line} has {word}, and is not one it can read for certain: take that out by hand"), "{other}");
+            added(&format!("{}\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n", other.replace(word, "b")));
+        }
+        added("#GRUB_CMDLINE_LINUX=\"apparmor=0\"\nGRUB_CMDLINE_LINUX_RECOVERY=\"single apparmor=0\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"q\"\n");
+    }
+
+    /// LAB-101: the words that keep AppArmor off, as the kernel reads them, and nothing that only looks like one.
+    #[test]
+    fn the_words_in_the_way() {
+        for word in [
+            "apparmor=0",
+            "apparmor=00",
+            "apparmor=0x0",
+            "apparmor.enabled=disabled",
+            "apparmor.enabled=0",
+            "apparmor.enabled=N",
+            "apparmor.enabled=off",
+            "lsm=yama",
+            "lsm=",
+        ] {
+            assert!(in_the_way(word), "{word}");
+            assert_eq!(take_out(format!("quiet  {word} rw").as_bytes()), (b"quiet rw".to_vec(), vec![word.to_string()]));
+            assert_eq!(take_out(format!("{word} rw\n").as_bytes()).0, b"rw\n");
+            assert_eq!(take_out(format!("rw {word}\n").as_bytes()).0, b"rw\n");
+            assert_eq!(take_out(format!("{word}\n").as_bytes()).0, b"");
+        }
+        assert!(in_the_way("lsm=\"landlock,yama\"") && !in_the_way(&APPARMOR_WORD.replace("lsm=", "lsm=\"").replace("bpf", "bpf\"")));
+        for word in [APPARMOR_WORD, "apparmor=1", "apparmor=", "apparmor.enabled=on", "lsm.debug", "security=yama", "xlsm=yama", "apparmor"]
+        {
+            assert!(!in_the_way(word), "{word}");
+        }
+        // what is left is no comment
+        assert_eq!(take_out(b"apparmor=0  #quiet root=UUID=1").0, b" #quiet root=UUID=1");
+        // a blank in quotes parts no words
+        let line = b"dyndbg=\"file x lsm=yama +p\" quiet";
+        assert_eq!(take_out(line), (line.to_vec(), vec![]));
+        let (kept, took) = take_out(b"  lsm=yama a apparmor=0 lsm=bpf b ");
+        assert_eq!((&kept[..], took.join(" ")), (&b"a b "[..], "lsm=yama apparmor=0 lsm=bpf".into()));
     }
 
     #[test]
@@ -584,7 +780,7 @@ mod tests {
     #[test]
     fn the_fix_adds_the_word_writes_the_menu_and_says_to_restart() {
         let (d, mk) = system(GRUB, MENU);
-        let done = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap();
+        let done = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
         assert!(done.starts_with(&format!("added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {}", d.p("etc/default/grub"))), "{done}");
         assert!(done.ends_with("Restart to switch AppArmor on."), "{done}");
         assert_eq!(
@@ -595,7 +791,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.p("mkconfig-ran")).unwrap(), format!("-o {}\n", d.p("boot/grub/grub.cfg.new")));
         assert!(!sh::exists(&d.p("boot/grub/grub.cfg.new")) && !sh::exists(&d.p("etc/default/grub.labyrinth-new")));
         // run again before the restart: the word is there, the menu is written again, the file stays as it is
-        let again = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap();
+        let again = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
         assert!(again.contains("has lsm=landlock,lockdown,yama,integrity,apparmor,bpf already; wrote"), "{again}");
         assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap().matches(APPARMOR_WORD).count(), 1);
     }
@@ -605,7 +801,7 @@ mod tests {
         // grub-mkconfig fails; then one that writes a menu without entries
         for body in ["exit 1", "printf '' > \"$2\""] {
             let (d, mk) = system(GRUB, body);
-            let why = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err();
+            let why = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err();
             assert!(why.ends_with(&format!("{} is as it was", d.p("etc/default/grub"))), "{why}");
             assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), GRUB);
             assert_eq!(std::fs::read_to_string(d.p("boot/grub/grub.cfg")).unwrap(), "the installer's menu\n");
@@ -619,51 +815,108 @@ mod tests {
             assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), grub);
             assert!(!sh::exists(&d.p("mkconfig-ran")), "grub-mkconfig did not run");
         };
-        // another list of security modules on the line
-        let other = "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet lsm=landlock,yama\"\n";
-        let (d, mk) = system(other, MENU);
-        let why = fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err();
-        assert!(why.contains("already has lsm=landlock,yama") && why.ends_with("nothing changed"), "{why}");
-        unchanged(&d, other);
         // the kernel runs a module the word would leave out
         let (d, mk) = system(GRUB, MENU);
         std::fs::write(d.p("sys/kernel/security/lsm"), "capability,landlock,lockdown,yama,selinux,bpf").unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().starts_with("the kernel runs selinux too"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().starts_with("the kernel runs selinux too"));
         unchanged(&d, GRUB);
         // no apparmor package
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("usr/bin/apparmor_parser")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().contains("sudo pacman -S --needed apparmor"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().contains("sudo pacman -S --needed apparmor"));
         unchanged(&d, GRUB);
         // the word on this start's kernel line already, and AppArmor still off: writing the menu again would not help
         let (d, mk) = system(&GRUB.replace("splash\"", &format!("splash {APPARMOR_WORD}\"")), MENU);
         std::fs::write(d.p("proc/cmdline"), format!("BOOT_IMAGE=/vmlinuz quiet {APPARMOR_WORD}\n")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().contains("journalctl -k -g apparmor"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().contains("journalctl -k -g apparmor"));
         // on already, or not in this kernel at all
         let (d, mk) = system(GRUB, MENU);
         std::fs::write(d.p("sys/module/apparmor/parameters/enabled"), "Y\n").unwrap();
         std::fs::write(d.p("sys/kernel/security/lsm"), ON).unwrap();
-        assert_eq!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap(), "AppArmor is on already; nothing changed");
+        assert_eq!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap(), "AppArmor is on already; nothing changed");
         unchanged(&d, GRUB);
         std::fs::remove_dir_all(d.p("sys/module/apparmor")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().starts_with("this kernel has no AppArmor"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().starts_with("this kernel has no AppArmor"));
         unchanged(&d, GRUB);
         // GRUB's menu is not at the usual place; no /etc/default/grub
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("boot/grub/grub.cfg")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().contains("not GRUB's at the usual place"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().contains("not GRUB's at the usual place"));
         unchanged(&d, GRUB);
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("etc/default/grub")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk)).unwrap_err().starts_with(&format!("cannot read {}", d.p("etc/default/grub"))));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked)
+            .unwrap_err()
+            .starts_with(&format!("cannot read {}", d.p("etc/default/grub"))));
         assert!(!sh::exists(&d.p("mkconfig-ran")));
+    }
+
+    /// LAB-101: /etc/default/grub with a word in the way, what the file is after a yes, and the words that went, each with its line.
+    #[test]
+    fn the_fix_on_grub_takes_the_words_in_the_way_out_after_a_yes() {
+        let grub = |linux: &str, default: &str| {
+            format!("GRUB_CMDLINE_LINUX_DEFAULT=\"{default}\"\nGRUB_CMDLINE_LINUX=\"{linux}\" # mine\nGRUB_TIMEOUT=5\n")
+        };
+        let quiet: &str = &format!("quiet {APPARMOR_WORD}");
+        let cases = [
+            (("audit=0 apparmor=0", "quiet"), ("audit=0", quiet), "apparmor=0 out of GRUB_CMDLINE_LINUX"),
+            (("lsm=landlock,yama audit=0", "quiet"), ("audit=0", quiet), "lsm=landlock,yama out of GRUB_CMDLINE_LINUX"),
+            (("", "apparmor=0 quiet"), ("", quiet), "apparmor=0 out of GRUB_CMDLINE_LINUX_DEFAULT"),
+            (("", "lsm=landlock,yama quiet"), ("", quiet), "lsm=landlock,yama out of GRUB_CMDLINE_LINUX_DEFAULT"),
+            (
+                ("lsm=yama", "quiet apparmor=0"),
+                ("", quiet),
+                "apparmor=0 out of GRUB_CMDLINE_LINUX_DEFAULT and lsm=yama out of GRUB_CMDLINE_LINUX",
+            ),
+            // the word is there already, and something else has the last say
+            ((APPARMOR_WORD, "quiet lsm=yama"), (APPARMOR_WORD, "quiet"), "lsm=yama out of GRUB_CMDLINE_LINUX_DEFAULT"),
+            (("apparmor=0", quiet), ("", quiet), "apparmor=0 out of GRUB_CMDLINE_LINUX"),
+        ];
+        for (was, want, took) in cases {
+            let (was, want) = (grub(was.0, was.1), grub(want.0, want.1));
+            // no: nothing is changed, and it says which words
+            let (d, mk) = system(&was, MENU);
+            let mut asked = vec![];
+            let mut answer = |yes: bool| {
+                fix(&root(&d), &mut grub_mkconfig(&mk), &mut |q: &str| {
+                    asked.push(q.to_string());
+                    yes
+                })
+            };
+            assert_eq!(answer(false).unwrap_err(), format!("AppArmor needs {took}, and that takes a yes in a terminal; nothing changed"));
+            assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), was);
+            assert!(!sh::exists(&d.p("mkconfig-ran")), "grub-mkconfig did not run");
+            // yes
+            let done = answer(true).unwrap();
+            assert!(done.starts_with(&format!("took {took}; ")) && done.ends_with("Restart to switch AppArmor on."), "{done}");
+            assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), want);
+            assert_eq!(std::fs::read_to_string(d.p("boot/grub/grub.cfg")).unwrap(), "menuentry \"Labyrinth OS\" {\n}\n");
+            assert_eq!(asked.len(), 2);
+            for t in took.split(" and ") {
+                assert!(asked[0].contains(&format!("\n  {}\n", t.replace(" out of ", " in "))), "{}", asked[0]);
+            }
+            // and the next run has nothing to ask
+            fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
+        }
+        // grub-mkconfig fails after the yes: the words are back
+        let was = grub("apparmor=0", "quiet");
+        let (d, mk) = system(&was, "exit 1");
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut |_: &str| true).unwrap_err().ends_with("is as it was"));
+        assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), was);
+        // a list with a module that the word would leave out is no question
+        let was = grub("lsm=landlock,selinux,bpf", "quiet");
+        let (d, mk) = system(&was, MENU);
+        let why = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err();
+        assert!(why.starts_with("lsm=landlock,selinux,bpf in GRUB_CMDLINE_LINUX names selinux too"), "{why}");
+        assert!(why.ends_with(": the kernel runs either selinux or AppArmor, never both; nothing changed"), "{why}");
+        assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), was);
     }
 
     #[test]
     fn the_fix_says_when_the_service_is_not_enabled() {
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("etc/systemd/system/multi-user.target.wants/apparmor.service")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk))
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked)
             .unwrap()
             .ends_with("\napparmor.service is not enabled, so no profile would load: sudo systemctl enable apparmor.service"));
     }
@@ -709,7 +962,7 @@ mod tests {
         let d = sd_system(SD_LINE);
         let r = root(&d);
         let mut ran = vec![];
-        let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap();
+        let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap();
         assert_eq!(
             done,
             format!(
@@ -730,37 +983,25 @@ mod tests {
             );
         }
         assert!(!sh::exists(&d.p("etc/default/grub")) && !sh::exists(&d.p("boot/grub")), "nothing of GRUB's");
-        let again = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap();
+        let again = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap();
         assert!(again.starts_with(&format!("the kernel's command line has {APPARMOR_WORD} already; built the start-up images again")));
         assert_eq!(ran.len(), 2);
         assert_eq!(std::fs::read_to_string(d.p("etc/cmdline.d/labyrinth-apparmor.conf")).unwrap().matches(APPARMOR_WORD).count(), 1);
         // the service's link missing: said, as on GRUB
         std::fs::remove_file(d.p("etc/systemd/system/multi-user.target.wants/apparmor.service")).unwrap();
-        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap().ends_with("sudo systemctl enable apparmor.service"));
+        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked)
+            .unwrap()
+            .ends_with("sudo systemctl enable apparmor.service"));
     }
 
     #[test]
     fn the_fix_on_systemd_boot_refuses_and_changes_nothing() {
-        for (line, why) in [
-            (
-                "quiet apparmor=0 rw\n",
-                "has apparmor=0, which switches AppArmor off: take that out of /etc/kernel/cmdline or /etc/cmdline.d",
-            ),
-            ("quiet lsm=landlock,yama rw\n", "already has lsm=landlock,yama: put apparmor in that list by hand"),
-        ] {
-            let d = sd_system(line);
-            let r = root(&d);
-            let mut ran = vec![];
-            let err = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err();
-            assert!(err.contains(why) && err.ends_with("nothing changed"), "{err}");
-            assert!(ran.is_empty() && !sh::exists(&d.p("etc/cmdline.d")), "{line}");
-        }
         // the word on this start's line already (the installer's own options), and AppArmor still off
         let d = sd_system(&format!("quiet {APPARMOR_WORD} rw\n"));
         let r = root(&d);
         std::fs::write(d.p("proc/cmdline"), format!("quiet {APPARMOR_WORD} rw\n")).unwrap();
         let mut ran = vec![];
-        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err().contains("journalctl -k -g apparmor"));
+        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap_err().contains("journalctl -k -g apparmor"));
         assert!(ran.is_empty());
         // a rollback waits for the restart: what is on /boot is the next system's
         let d = sd_system(SD_LINE);
@@ -769,8 +1010,124 @@ mod tests {
         std::fs::write(d.p("run/labyrinth-rollback-pending"), "the rollback to snapshot 7\n").unwrap();
         let why = "restart first: the rollback to snapshot 7 waits for the restart, and start-up images built now would take the place \
                    of the next system's; nothing changed";
-        assert_eq!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap_err(), why);
+        assert_eq!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap_err(), why);
         assert!(ran.is_empty() && !sh::exists(&d.p("etc/cmdline.d")));
+    }
+
+    /// grub-mkconfig reads /etc/default/grub.d after the file that the fix writes: the menu itself has to have the word.
+    #[test]
+    fn a_menu_without_the_word_is_not_put_in_place() {
+        let entry = |line: &str| format!("printf 'menuentry \"x\" {{\\n\\tlinux\\t/vmlinuz {line}\\n}}\\n' > \"$2\"");
+        for (line, good) in [
+            (format!("apparmor=0 quiet {APPARMOR_WORD}"), false),
+            ("quiet".into(), false),
+            (format!("quiet {APPARMOR_WORD}"), true),
+            // one entry that has it will do: others can be somebody's own
+            (format!("quiet\\n\\tlinux /vmlinuz {APPARMOR_WORD}"), true),
+        ] {
+            let (d, mk) = system(GRUB, &entry(&line));
+            let r = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked);
+            assert_eq!(r.is_ok(), good, "{line}: {r:?}");
+            if let Err(why) = r {
+                assert!(why.contains("/etc/default/grub.d") && why.ends_with("is as it was"), "{why}");
+                assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), GRUB);
+                assert_eq!(std::fs::read_to_string(d.p("boot/grub/grub.cfg")).unwrap(), "the installer's menu\n");
+            }
+        }
+    }
+
+    /// The installer puts the word on the line; with apparmor=0 beside it AppArmor is off, and a run after that is taken out (by the
+    /// fix or by hand) and before the restart builds again.
+    #[test]
+    fn the_fix_goes_on_when_this_start_had_a_word_in_the_way() {
+        let started = format!("quiet {APPARMOR_WORD} rw apparmor=0\n");
+        let d = sd_system(&started);
+        let (r, mut ran) = (root(&d), vec![]);
+        std::fs::write(d.p("proc/cmdline"), &started).unwrap();
+        fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran), &mut |_: &str| true).unwrap_err();
+        let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap();
+        assert!(done.contains("built the start-up images again") && ran.len() == 2, "{done}");
+        let (d, mk) = system(&GRUB.replace("splash\"", &format!("splash {APPARMOR_WORD}\"")), MENU);
+        std::fs::write(d.p("proc/cmdline"), &started).unwrap();
+        fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
+    }
+
+    /// LAB-101: the same on systemd-boot, where the words can be in the installer's file and in any drop-in.
+    #[test]
+    fn the_fix_on_systemd_boot_takes_the_words_in_the_way_out_after_a_yes() {
+        let ours = format!("# labyrinth-selfcheck --fix-apparmor: the kernel's security modules, AppArmor among them\n{APPARMOR_WORD}\n");
+        let more = format!("# mine\naudit=1\n{APPARMOR_WORD}\n");
+        let has = |d: &TempDir, name: &str| std::fs::read_to_string(d.p(name)).ok();
+        let (line_file, mine, own) = ("etc/kernel/cmdline", "etc/cmdline.d/mine.conf", "etc/cmdline.d/labyrinth-apparmor.conf");
+        // (/etc/kernel/cmdline, mine.conf, the fix's drop-in) before and after a yes, and the words that went
+        type Files<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+        let cases: [(Files, Files, &str); 6] = [
+            (("quiet apparmor=0 rw\n", None, None), ("quiet rw\n", None, Some(&ours)), "apparmor=0 out of /etc/kernel/cmdline"),
+            (("lsm=landlock,yama rw\n", None, None), ("rw\n", None, Some(&ours)), "lsm=landlock,yama out of /etc/kernel/cmdline"),
+            (
+                ("quiet rw\n", Some("# lsm=yama was here\napparmor=0\naudit=0\n"), None),
+                ("quiet rw\n", Some("# lsm=yama was here\naudit=0\n"), Some(&ours)),
+                "apparmor=0 out of /etc/cmdline.d/mine.conf",
+            ),
+            // a drop-in read after the fix's own had the last say
+            (
+                ("quiet rw\n", Some("lsm=yama\n"), Some(&ours)),
+                ("quiet rw\n", Some(""), Some(&ours)),
+                "lsm=yama out of /etc/cmdline.d/mine.conf",
+            ),
+            (
+                ("quiet apparmor=0 rw\n", None, Some("lsm=yama\n")),
+                ("quiet rw\n", None, Some(&ours)),
+                "apparmor=0 out of /etc/kernel/cmdline and lsm=yama out of /etc/cmdline.d/labyrinth-apparmor.conf",
+            ),
+            // what somebody added to the fix's own file stays
+            (
+                ("quiet rw\n", None, Some("# mine\nlsm=yama audit=1\n")),
+                ("quiet rw\n", None, Some(&more)),
+                "lsm=yama out of /etc/cmdline.d/labyrinth-apparmor.conf",
+            ),
+        ];
+        for (was, want, took) in cases {
+            let system = || {
+                let d = sd_system(was.0);
+                std::fs::create_dir_all(d.p("etc/cmdline.d")).unwrap();
+                for (name, text) in [(mine, was.1), (own, was.2)] {
+                    text.into_iter().for_each(|t| std::fs::write(d.p(name), t).unwrap());
+                }
+                d
+            };
+            let files = |d: &TempDir| (has(d, line_file).unwrap(), has(d, mine), has(d, own));
+            let texts = |f: Files| (f.0.to_string(), f.1.map(String::from), f.2.map(String::from));
+            let (d, mut ran) = (system(), vec![]);
+            let r = root(&d);
+            let why = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut |_: &str| false).unwrap_err();
+            assert_eq!(why, format!("AppArmor needs {took}, and that takes a yes in a terminal; nothing changed"));
+            assert!(ran.is_empty() && files(&d) == texts(was));
+            let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut |_: &str| true).unwrap();
+            assert!(done.starts_with(&format!("took {took}; ")), "{done}");
+            assert_eq!((files(&d), ran.len()), (texts(want), 1));
+            let built = boot::uki_cmdline(&d.p("boot/EFI/Linux/labyrinth-linux-cachyos.efi")).unwrap();
+            assert!(built.contains(APPARMOR_WORD) && !built.contains("apparmor=0") && !built.contains("lsm=yama"), "{built}");
+            fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap();
+            // a build that fails keeps the files, and says what went
+            let d = system();
+            let r = root(&d);
+            let why = fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran), &mut |_: &str| true).unwrap_err();
+            assert!(why.contains(&format!("may not carry the word; {took} now")), "{why}");
+            assert_eq!(files(&d), texts(want));
+        }
+        // a file that cannot be written: the one before it is put back
+        let d = sd_system("quiet apparmor=0 rw\n");
+        let (r, mut ran) = (root(&d), vec![]);
+        std::fs::create_dir_all(d.p("etc/cmdline.d/labyrinth-apparmor.conf")).unwrap();
+        let why = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut |_: &str| true).unwrap_err();
+        assert!(why.starts_with("cannot write /etc/cmdline.d/labyrinth-apparmor.conf") && why.ends_with("nothing changed"), "{why}");
+        assert!(ran.is_empty() && has(&d, line_file).as_deref() == Some("quiet apparmor=0 rw\n"));
+        // a list with a module that the word would leave out is no question
+        let d = sd_system("quiet lsm=yama,smack rw\n");
+        let r = root(&d);
+        let why = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap_err();
+        assert!(why.starts_with("lsm=yama,smack in /etc/kernel/cmdline names smack too") && ran.is_empty(), "{why}");
     }
 
     /// A build that fails, or exits 0 and leaves the UKIs as they were: an error that says what is left to do; the drop-in
@@ -780,7 +1137,7 @@ mod tests {
         let d = sd_system(SD_LINE);
         let r = root(&d);
         let mut ran = vec![];
-        let err = fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran)).unwrap_err();
+        let err = fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran), &mut unasked).unwrap_err();
         assert_eq!(
             err,
             format!(
@@ -795,7 +1152,7 @@ mod tests {
             boot::test_build(&r);
             i32::from(argv == ["mkinitcpio", "-P"])
         };
-        let err = fix(&r, &mut { made_all_the_same }).unwrap_err();
+        let err = fix(&r, &mut { made_all_the_same }, &mut unasked).unwrap_err();
         assert_eq!(
             err,
             "mkinitcpio -P ended with an error (exit code 1), though each start-up image carries the word: put right what it said \
@@ -805,23 +1162,25 @@ mod tests {
         for file in std::fs::read_dir(d.p("boot/EFI/Linux")).unwrap() {
             std::fs::remove_file(file.unwrap().path()).unwrap();
         }
-        let err = fix(&r, &mut |_: &[&str]| 1).unwrap_err();
+        let err = fix(&r, &mut |_: &[&str]| 1, &mut unasked).unwrap_err();
         assert!(err.starts_with("mkinitcpio -P failed (exit code 1), so the start-up images may not carry the word: "), "{err}");
         // nor a preset that one would be made by
         std::fs::remove_dir_all(d.p("etc/mkinitcpio.d")).unwrap();
         assert_eq!(boot::ukis_carry_cmdline(&r), Ok(0));
-        assert_eq!(fix(&r, &mut |_: &[&str]| 1).unwrap_err(), err);
+        assert_eq!(fix(&r, &mut |_: &[&str]| 1, &mut unasked).unwrap_err(), err);
         let d = sd_system(SD_LINE);
         let r = root(&d);
         std::fs::create_dir_all(d.p("etc/cmdline.d")).unwrap();
         std::fs::write(d.p("etc/cmdline.d/labyrinth-apparmor.conf"), format!("{APPARMOR_WORD}\n")).unwrap();
-        let err = fix(&r, &mut mkinitcpio(&r, 0, true, &mut ran)).unwrap_err();
+        let err = fix(&r, &mut mkinitcpio(&r, 0, true, &mut ran), &mut unasked).unwrap_err();
         assert_eq!(
             err,
             "after mkinitcpio -P, /boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it \
              carries 'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
         );
         assert_eq!(ran, ["mkinitcpio -P", "mkinitcpio -P"]);
-        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran)).unwrap().contains("already; built the start-up images again"));
+        assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked)
+            .unwrap()
+            .contains("already; built the start-up images again"));
     }
 }
