@@ -617,7 +617,9 @@ tell the other side.
     `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`. Another program that adds words writes a drop-in
     of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
-    installer copied memtest86+'s program from the medium.
+    installer copied memtest86+'s program from the medium, and otherwise by `labyrinth-boot-keeper programs` or `check` once the
+    package `memtest86+-efi` has brought it, no other entry names it, and the firmware would start it (not while Secure Boot is
+    on without keys that it takes). It goes when the package does. An entry that somebody has changed is left alone.
   - **The hidden menu.** `loader.conf`'s `timeout menu-hidden` hides it, and systemd-boot's one-shot timeout
     (`LoaderConfigTimeoutOneShot`, which the loader removes when it reads it, then counts its menu down from it) shows it for 2
     seconds at the start after one that did not reach the login screen: two firmware variable writes of Labyrinth's per start
@@ -667,8 +669,8 @@ tell the other side.
 - **Who uses it:** Yggdrasil's installer (its `loader.conf`, which the finishing step writes anew with the menu hidden and
   one default; the presets and hooks it checks before the first build) and Settings > Restore (which tells how to start an
   older version and how to keep it).
-- **Where:** `packages/tools/src/bootfinish.rs`, `packages/tools/src/boot.rs`, `packages/tools/src/rollback.rs` with
-  `packages/tools/src/rollback/boot_files.rs`, `packages/tools/src/rescue.rs`, `packages/tools/src/selfcheck/apparmor.rs`,
+- **Where:** `packages/tools/src/bootfinish.rs`, `packages/tools/src/boot.rs`, `packages/tools/src/boot_keeper/programs.rs`,
+  `packages/tools/src/rollback.rs` with `packages/tools/src/rollback/boot_files.rs`, `packages/tools/src/rescue.rs`, `packages/tools/src/selfcheck/apparmor.rs`,
   `packages/tools/units/system/labyrinth-boot-menu.service`, `profile/airootfs/usr/lib/initcpio/install/labyrinth-boot-menu`,
   `profile/airootfs/usr/lib/initcpio/labyrinth/labyrinth-boot-menu-initrd.service`,
   `profile/airootfs/etc/mkinitcpio.conf.d/labyrinth-boot-menu.conf`,

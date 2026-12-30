@@ -72,6 +72,8 @@ const SWAP_FILE: &str = "/swap/swapfile";
 /// Boot keys when they are there; and its entry in the boot menu, on the same partition.
 pub const MEMTEST: &str = "/boot/memtest86+/memtest86x64.efi";
 pub const MEMTEST_ENTRY: &str = "/boot/loader/entries/memtest86+.conf";
+/// That entry; it names the program from the top of /boot.
+pub const MEMTEST_TEXT: &str = "title Memory test (memtest86+)\nefi /memtest86+/memtest86x64.efi\n";
 /// systemd-boot's one-shot timeout set to 2 s, the command the start-up image runs early in every start
 /// (labyrinth-boot-menu-initrd.service): the next systemd-boot that starts shows its menu for 2 s and removes the variable.
 /// Never the persistent LoaderConfigTimeout (`bootctl set-timeout`), which every systemd-boot on the computer would read.
@@ -367,15 +369,14 @@ pub fn check(root: &str) -> Result<usize, String> {
 }
 
 /// The boot menu's entry for memtest86+ on the system at ROOT, when the installer copied its program to /boot: Ok(false)
-/// when it is not there.
+/// when it is not there. (Later on the keeper looks after both, boot_keeper/programs.rs.)
 pub fn memtest_entry(root: &str) -> io::Result<bool> {
     if !non_empty_file(&at(root, MEMTEST)) {
         return Ok(false);
     }
     let entry = at(root, MEMTEST_ENTRY);
     sh::mkdir_p(&at(root, "/boot/loader/entries"))?;
-    let efi = MEMTEST.strip_prefix(boot::BOOT).unwrap_or(MEMTEST);
-    boot::write_synced(&entry, format!("title Memory test (memtest86+)\nefi {efi}\n").as_bytes(), 0o644)?;
+    boot::write_synced(&entry, MEMTEST_TEXT.as_bytes(), 0o644)?;
     Ok(true)
 }
 
@@ -811,10 +812,8 @@ mod tests {
             );
             assert_eq!(boot::cmdline(&root).unwrap(), "quiet splash root=UUID=1 rootflags=subvol=@ rw usbcore.autosuspend=-1 ");
             // the entry sits on /boot with memtest, whose path it names from there
-            assert_eq!(
-                fs::read_to_string(at(&root, MEMTEST_ENTRY)).unwrap(),
-                "title Memory test (memtest86+)\nefi /memtest86+/memtest86x64.efi\n"
-            );
+            assert_eq!(fs::read_to_string(at(&root, MEMTEST_ENTRY)).unwrap(), MEMTEST_TEXT);
+            assert_eq!(MEMTEST_TEXT.lines().last().and_then(|l| l.strip_prefix("efi ")), MEMTEST.strip_prefix(boot::BOOT));
         }
         let t = TempDir::new();
         let root = installed(&t, "/boot");

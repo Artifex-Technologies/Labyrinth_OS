@@ -296,6 +296,6 @@ The image carries `sbctl` and no keys of its own: every install makes its own. `
   once, and put it first again in its settings or with `efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -o
   0003,0000` sets their order). While its entry is there, Windows leaves the order as it is.
 - The fingerprint reader can be used only with Secure Boot on and the system disk encrypted ([HARDWARE.md](HARDWARE.md)).
-- After an install from the stick's "run from memory" entry the boot menu has no memory tester: that medium is not mounted,
-  so memtest86+'s files are not copied from it, and only the install writes the menu's entry for them. The package's next
-  update (or `sudo pacman -S memtest86+-efi`) brings the files, but no entry.
+- After an install from the stick's "run from memory" entry the boot menu has no memory tester yet: that medium is not mounted,
+  so memtest86+'s files are not copied from it. The package's next update (or `sudo pacman -S memtest86+-efi`) brings them, and
+  the menu then lists it.
