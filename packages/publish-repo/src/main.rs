@@ -3,10 +3,11 @@
 //!     labyrinth-publish-repo --dry-run  build and sign, show what would be uploaded, upload nothing
 //!     labyrinth-publish-repo build [--force] [NAME...]  the ISO's local repository, from this checkout (src/build.rs)
 //!     labyrinth-publish-repo pins       the recipes built from a pinned upstream release that are behind (src/pins.rs)
+//!     labyrinth-publish-repo sign ISO...  a signature beside an image that is released (src/iso.rs)
 
 use labyrinth_publish_repo::args::{parse, Parsed};
 use labyrinth_publish_repo::notify;
-use labyrinth_publish_repo::publish::{publish, Left, Options};
+use labyrinth_publish_repo::publish::{gnupg_home, publish, Left, Options, KEY};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -61,6 +62,13 @@ fn main() {
             Err(msg) => {
                 eprintln!("{msg}");
                 2
+            }
+        },
+        Parsed::Sign(isos) => match labyrinth_publish_repo::iso::sign(&isos, &gnupg_home(), KEY) {
+            Ok(()) => 0,
+            Err(msg) => {
+                eprintln!("{msg}");
+                1
             }
         },
         Parsed::Build { names, force } => match labyrinth_publish_repo::build::local(&names, force) {

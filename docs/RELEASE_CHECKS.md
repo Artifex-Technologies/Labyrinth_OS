@@ -15,6 +15,7 @@ What it checks:
 - every PKGBUILD parses (`makepkg --printsrcinfo`), here and in the Yggdrasil checkout beside this one (`YGGDRASIL_DIR`);
 - every Python and shell test in `tests/` (a shell test marked `# needs: root` runs only with `LABYRINTH_ROOT_TESTS=1`;
   CI runs those with `tests/root_tests.sh`, in a container on a machine of its own, and fails when a part of one is skipped);
+- every ISO of this version in `out/` (`LABYRINTH_OUT_DIR`) has its checksum and a good signature by Labyrinth's key beside it;
 - `cargo test` for each Rust crate in `packages/`;
 - Yggdrasil's install program with Labyrinth's lists and settings (`tests/test_install_system.py TheInstallProgram`);
 - `cargo audit` on each `Cargo.lock` (install: `cargo install cargo-audit --locked`).
@@ -60,6 +61,11 @@ These need root, a built ISO, a VM or real hardware:
   Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
   `sha256sum`'s format with the bare file name, so `cd out && sha256sum -c labyrinth-VERSION-DATE-x86_64.iso.sha256` checks
   the ISO (`tests/test_build_checksum.sh` runs that step on a made-up file).
+- **Signing the image to release** (needs the signing key): `labyrinth-publish-repo sign out/labyrinth-VERSION-DATE-x86_64.iso`,
+  as the normal user who has the key, writes `labyrinth-VERSION-DATE-x86_64.iso.sig` beside it. It refuses an ISO that no
+  longer has the checksum the build wrote. Then `scripts/release-check.sh` again, which fails while an ISO of this version in
+  `out/` is not signed: a test image is never signed, it goes out of the folder first. The image, its `.sha256` and its `.sig`
+  go online together, and the README's checksum and file name are the new image's.
 - **Booting it in a VM** (`scripts/vm`), **installing** (`yggdrasil-installer` with `yggdrasil-install-system`), and after the
   reboot `labyrinth-selfcheck` and the checks in [FIRST_BOOT.md](FIRST_BOOT.md#6-what-to-check), among them AppArmor on
   (`aa-enabled`) with no profile in enforce mode (`labyrinth-selfcheck`) after each entry of the stick's menu and on the

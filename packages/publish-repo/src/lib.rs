@@ -5,7 +5,9 @@
 
 pub mod args;
 pub mod build;
+pub mod bulletins;
 pub mod cmd;
+pub mod iso;
 pub mod notify;
 pub mod pins;
 pub mod pkg;

@@ -3,6 +3,7 @@
 so systemd applies its presets, and its own list enables networkd beside NetworkManager: networkd manages nothing there, and
 network-online.target came only when its wait had given up, two minutes in. Here: scripts/build.sh's links and the presets, put
 together as that start does it (systemctl on a made-up system), leave NetworkManager and its wait alone in charge.
+And on an installed system the clock is set over the network.
 Run: python tests/test_network_services.py"""
 
 import re
@@ -80,6 +81,29 @@ class TheMediumsFirstStart(unittest.TestCase):
                 "sockets.target": ["systemd-networkd.socket"],
             },
         )
+
+
+@unittest.skipUnless(shutil.which("systemctl"), "no systemctl here")
+class AnInstalledSystem(unittest.TestCase):
+    def test_the_install_switches_on_the_clock_over_the_network(self):
+        """An install is a copy of the image with an empty /etc/machine-id, which systemd does not take for a first start: no start of
+        it ever applies systemd's presets, so what labyrinth-install-bootfinish enables is all there is (LAB-258: the clock was off on
+        every new system)."""
+        finish = (ROOT / "packages" / "tools" / "src" / "bootfinish.rs").read_text(encoding="utf-8")
+        services = re.findall(r'^    "([^"]+)",$', re.search(r"pub const SERVICES: \[&str; \d+\] = \[(.*?)\];", finish, re.S).group(1), re.M)
+        with tempfile.TemporaryDirectory() as root:
+            units = Path(root) / "usr/lib/systemd/system"
+            units.mkdir(parents=True)
+            # as systemd ships it
+            (units / "systemd-timesyncd.service").write_text(
+                "[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=sysinit.target\nAlias=dbus-org.freedesktop.timesync1.service\n",
+                encoding="utf-8")
+            for unit in services:
+                if (units / unit).exists():
+                    subprocess.run(["systemctl", f"--root={root}", "enable", unit], check=True, capture_output=True)
+            etc = Path(root) / "etc/systemd/system"
+            self.assertTrue((etc / "sysinit.target.wants/systemd-timesyncd.service").is_symlink(), services)
+            self.assertTrue((etc / "dbus-org.freedesktop.timesync1.service").is_symlink(), "timedated finds it by this name")
 
 
 if __name__ == "__main__":

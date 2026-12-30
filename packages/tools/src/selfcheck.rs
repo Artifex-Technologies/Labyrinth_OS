@@ -413,6 +413,10 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         add(status, "what a rollback moves", &detail);
     }
 
+    if let Some((status, detail)) = clock(&run(&["timedatectl", "show", "-p", "NTP"]).1) {
+        add(status, "the clock", detail);
+    }
+
     // screens and the panel
     let (_, listed) = run(&["yggdrasil-compositor", "ctl", "outputs"]);
     let outs = screens(&listed);
@@ -503,6 +507,20 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         }
     }
     Ok(out)
+}
+
+/// Whether a time service runs that sets the clock over the network, from what timedatectl shows; None when it does not say. (Not its
+/// NTPSynchronized: that stays "yes" for hours after the service was switched off.) Off is a warning and never changed: it may be a choice.
+fn clock(shown: &str) -> Option<(Status, &'static str)> {
+    match shown.trim() {
+        "NTP=yes" => Some((Status::Ok, "set over the network")),
+        "NTP=no" => Some((
+            Status::Warn,
+            "is not set over the network; when it goes wrong, updates and web pages fail. Settings > General > Date & Time > \"Set time \
+             automatically\", or: timedatectl set-ntp true",
+        )),
+        _ => None,
+    }
 }
 
 /// The screens the compositor listed (`ctl outputs`: `NAME WxH scale=S at=X,Y logical=WxH`, then ` power=off` for one asleep
@@ -634,6 +652,15 @@ mod tests {
         assert!(!stale_session(Some(4990.0), Some(5000.0), 60.0)); // within the slack
         assert!(!stale_session(None, Some(5000.0), 60.0));
         assert!(!stale_session(Some(1000.0), None, 60.0));
+    }
+
+    #[test]
+    fn a_clock_nobody_sets() {
+        let (status, detail) = clock("NTP=no\n").unwrap();
+        assert_eq!(status, Status::Warn);
+        assert!(detail.contains("Settings > General > Date & Time") && detail.ends_with("or: timedatectl set-ntp true"), "{detail}");
+        assert_eq!(clock("NTP=yes\n").unwrap().0, Status::Ok);
+        assert_eq!(clock(""), None, "no timedatectl, no answer");
     }
 
     #[test]
