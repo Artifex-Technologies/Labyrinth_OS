@@ -12,11 +12,18 @@ and the rescue repairs each the way it was installed.
 - **The boot loader comes up but the system does not**, and none of the older versions in the boot menu helps either (hold the
   space bar while the computer starts; on GRUB, the snapshots submenu): roll back to a snapshot.
 - **A text screen says "Labyrinth OS could not finish starting"** (systemd's emergency mode: a disk that `/etc/fstab` names is
-  gone, `/boot` cannot be mounted, the root file system cannot be opened): it names what helps, in this order: put back the disk
-  that was taken out, the other kernel from the start menu, an older version from it, the stick. The root account is locked, so
+  gone, the root file system cannot be opened): it names what helps, in this order: put back the disk that was taken out, the
+  other kernel from the start menu, an older version from it, the stick. The root account is locked, so
   nobody can sign in there; Enter tries the same start once more. The words are in
   `/usr/lib/systemd/system/emergency.service.d/10-labyrinth.conf`, a part of `labyrinth-system-files`; a start-up image has them
   from the next time it is built.
+- **The desktop comes up and says that `/boot`, or the EFI partition beside it, is not mounted**: the start goes on without
+  them.
+  Without `/boot` no kernel can be updated (`00-labyrinth-boot-mounted.hook` stops pacman before it changes anything). Without
+  the
+  EFI partition beside it updates go on, but those of the boot loader do not get there. `run0 labyrinth-package-hold repair`
+  tries
+  to mount it. When it cannot be mounted: repair the boot loader.
 - **Anything else** inside the installed system (a package to remove, a setting to undo, a file to rescue): the shell.
 
 When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
@@ -405,12 +412,30 @@ installation medium can also make its boot files again.
 The rescue does not make a file system new
 
 - when the partition is in use, as it is on the installed system while `/boot` is mounted there. Start the stick for this;
-- when it cannot be mounted: then its files cannot be kept. In the live system `run0 fsck.fat -b PARTITION` shows whether the
-  copy of its first sector is still there;
+- when it cannot be mounted: then its files cannot be kept. For a damaged first sector see
+  [below](#a-boot-whose-first-sector-is-damaged);
 - when it is FAT12 or FAT16, has no PARTUUID, or has a name that `mkfs.fat` does not take;
 - when the system's disk has less room than the files need and 256 MiB more.
 
 It says which one it is, and nothing is changed.
+
+## A /boot whose first sector is damaged
+
+The first sector of a FAT32 says how the file system is laid out. Without it the partition cannot be mounted, and it has no ID
+any more by which `/etc/fstab` could name it, although all files are still there. The file system has a second copy of that
+sector. In step 4 the rescue looks for it, on the system's own disk only:
+
+1. A partition that `/etc/fstab` names by its ID or its name counts only when the copy has the same. The copy also has to name
+   its own place,
+   to fit into the partition, and to say truly where the file system's tables begin.
+2. The rescue says what differs between the two, and asks. Until then nothing has changed.
+3. It keeps the damaged sector as `/var/lib/labyrinth/boot-first-sector-` with the date and time in the installed system, writes
+   the copy in its place, and nothing else.
+4. The file check and the repair of the boot loader go on as with any other partition.
+
+A first sector that says by itself how the file system is laid out is never replaced: then the damage is somewhere else, or the
+copy is the rest of an earlier file system. When the copy is gone too, or the disk does not give the sector back, the
+rescue says so and changes nothing.
 
 ## When the previous system could not be put back
 
@@ -469,6 +494,9 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
 - Use the network.
 
 ## When pacman stops at every package
+
+(When it stops only at a kernel, `memtest86+` or another package with files for `/boot`, and says that `/boot` is not mounted:
+`run0 mount /boot`. When that fails, repair the boot loader from the stick.)
 
 Two hooks of Labyrinth's may stop pacman before it changes anything: `00-labyrinth-rollback-hold.hook` while a rollback waits
 for the restart, and `01-labyrinth-package-hold.hook` when the computer is already switching off. Both say so. When pacman ends

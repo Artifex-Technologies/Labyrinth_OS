@@ -1236,6 +1236,54 @@ fn the_generator_makes_boot_read_only_only_in_an_older_version_on_systemd_boot()
 }
 
 #[test]
+fn a_start_goes_on_without_a_partition_that_it_starts_from() {
+    let units = |fstab: &str| boot::needed(fstab).into_iter().map(|dir| escaped(dir) + ".mount").collect::<Vec<_>>();
+    let all = "UUID=1 / btrfs subvol=@ 0 1\nUUID=2 /boot/ vfat umask=0077 0 2\nUUID=3 /efi vfat defaults 0 2\nUUID=4 /boot/efi vfat\n\
+               UUID=1 /home btrfs subvol=@home 0 0\nUUID=5 /boot/other vfat defaults 0 2\n";
+    assert_eq!(units(all), ["boot.mount", "efi.mount", "boot-efi.mount"]);
+    // what is not required, or is mounted by something else, stays as it is
+    for option in ["noauto", "nofail", "x-systemd.automount", "_netdev", "x-systemd.wanted-by=a.target", "x-systemd.required-by=a.target"] {
+        assert_eq!(units(&format!("UUID=2 /boot vfat umask=0077,{option} 0 2\n")), Vec::<String>::new(), "{option}");
+    }
+    let t = TempDir::new();
+    let (normal, early) = (t.p("normal"), t.p("early"));
+    go_on_without(&["/boot", "/efi"], &normal, &early).unwrap();
+    let to = |path: String| fs::read_link(path).ok().map(|to| to.to_str().unwrap().to_string());
+    assert_eq!(to(format!("{normal}/local-fs.target.wants/boot.mount")).as_deref(), Some("../boot.mount"));
+    assert_eq!(to(format!("{early}/local-fs.target.requires/boot.mount")).as_deref(), Some("/dev/null"));
+    assert_eq!(to(format!("{early}/local-fs.target.requires/efi.mount")).as_deref(), Some("/dev/null"));
+    // the one try at Secure Boot's keys waits for a start with both
+    let enroll = fs::read_to_string(format!("{normal}/yggdrasil-secure-boot-enroll.service.d/50-labyrinth-mounted.conf")).unwrap();
+    assert!(enroll.ends_with("[Unit]\nConditionPathIsMountPoint=/boot\nConditionPathIsMountPoint=/efi\n"), "{enroll}");
+    let none = t.p("none");
+    go_on_without(&[], &none, &none).unwrap();
+    assert!(!std::path::Path::new(&none).exists());
+    // when the first link cannot be made, the second one is not made either: a mount that nothing asks for would be missing at every start
+    let (file, other) = (t.p("file"), t.p("other"));
+    fs::write(&file, "").unwrap();
+    assert!(go_on_without(&["/boot"], &file, &other).is_err());
+    assert!(!std::path::Path::new(&other).exists());
+}
+
+#[test]
+fn no_kernel_is_updated_while_boot_is_not_mounted() {
+    let t = TempDir::new();
+    let root = t.p("root");
+    // no fstab at all, one without /boot (GRUB, a container, an install into another folder)
+    assert_eq!(mounted(&root, true), (None, 0));
+    put(&root, "/etc/fstab", b"UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot/efi vfat umask=0077 0 2\n");
+    assert_eq!(mounted(&root, true), (None, 0));
+    put(&root, "/etc/fstab", b"UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
+    let (shell, stops) = mounted(&root, false);
+    assert!(stops == crate::package_hold::STOP && shell.is_some_and(|s| s.contains("`mount /boot`") && s.contains("`exit`")));
+    let (said, code) = mounted(&root, true);
+    let said = said.unwrap();
+    assert_eq!(code, crate::package_hold::STOP);
+    assert!(said.starts_with("/boot is not mounted, so nothing is changed") && said.contains("`run0 mount /boot`"), "{said}");
+    assert!(!said.contains('\n'), "it is one line, which a program can show");
+}
+
+#[test]
 fn the_file_check_of_a_start_is_asked_about_for_what_the_computer_starts_from() {
     let units =
         |fstab: &str| checks(fstab).iter().map(|u| u["systemd-fsck@".len()..u.len() - ".service".len()].to_string()).collect::<Vec<_>>();

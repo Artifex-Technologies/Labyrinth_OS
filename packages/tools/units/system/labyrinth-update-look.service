@@ -5,6 +5,8 @@ Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/pac
 ConditionKernelCommandLine=!systemd.volatile=overlay
 # a /boot that /etc/fstab has as `nofail` is not waited for otherwise, and counts as not mounted then
 WantsMountsFor=/boot
+# so does the EFI partition beside it; but one that is `noauto` is not mounted for this
+After=efi.mount boot-efi.mount
 # these install nothing while an update that was cut short is to be repaired
 Before=labyrinth-hardware-setup.service labyrinth-first-install.service
 

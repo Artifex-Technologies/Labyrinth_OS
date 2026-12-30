@@ -1,0 +1,21 @@
+# No package transaction with files for /boot while /etc/fstab names /boot and it is not mounted (labyrinth-boot-keeper mounted,
+# src/boot_keeper.rs): a start goes on without a /boot that cannot be mounted. The update of a kernel would take the old one away
+# then, and what this computer starts with would stay as it is. The first two targets are the kernels, also those that go; the last one
+# is what packages have on /boot themselves (memtest86+; not the folder, which `filesystem` has). Every other update goes on. Named to
+# run before the other two that can stop pacman, the second of which holds back a restart until a transaction's end, and before
+# snap-pac's snapshot (05-snap-pac-pre.hook). The program ends with 75 to stop pacman; whatever else is wrong with it, also when it does
+# not run at all, pacman goes on, so that an update can repair it: hence the shell.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/modules/*/pkgbase
+Target = boot/?*
+
+[Action]
+Description = Checking that /boot is mounted...
+When = PreTransaction
+Exec = /usr/bin/sh -c '/usr/bin/labyrinth-boot-keeper mounted; test $? != 75'
+AbortOnFail

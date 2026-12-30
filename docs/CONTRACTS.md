@@ -228,7 +228,8 @@ tell the other side.
   `labyrinth-boot-menu-hide.service`). Their images stay, and `sync` leaves `/boot` alone until they are back; when the system
   is not taken up again, the next normal start brings them back (`check`). Those that an earlier install of the same system left
   on a `/boot` that was kept go with that install's other entries at the first `sync`; another system's stay, with their images.
-  On a system that starts through GRUB it does nothing but `look`: at every start systemd asks that before its file check of the
+  On a system that starts through GRUB only `mounted` (below) and `look` do anything. At every start systemd asks `look`
+  before its file check of the
   FAT partitions that fstab mounts at `/boot`, `/efi` and `/boot/efi`, and leaves the check out when it would not come to its end
   ([RESCUE.md](RESCUE.md)).
 - **Who uses it:** Yggdrasil's installer, which on an EFI partition kept as it is removes an earlier install's snapshot entries
@@ -241,7 +242,10 @@ tell the other side.
   `/usr/lib/systemd/system/labyrinth-boot-keeper.path` (`PathChanged=/.snapshots`, in `paths.target.wants`),
   `labyrinth-boot-guard.service` (`guard`, in `sysinit.target.wants`, only with `systemd.volatile=overlay`),
   `/usr/lib/systemd/system-generators/labyrinth-boot-generator` and
-  `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction); their sources in
+  `/usr/share/libalpm/hooks/00-labyrinth-rollback-hold.hook` (`hold`, before every package transaction) and
+  `00-labyrinth-boot-mounted.hook` (`mounted`, before one with a kernel or with files for `/boot`: it ends with exit code 75,
+  and
+  pacman with nothing changed, while `/etc/fstab` names `/boot` and it is not mounted); their sources in
   `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its
   docs/CONTRACTS.md, "systemd-boot installs".
 
@@ -374,9 +378,10 @@ tell the other side.
   first sign-in's update downloads.
 - **How it ended:** `/run/labyrinth-update-problem.json` is there, before the hold goes and again some seconds after each
   start (`labyrinth-update-look.service`; a desktop that looks at it once may be too early), when this computer may not start
-  again, when pacman was cut short, or when the update could not make a start-up file that this computer does not start with
-  by itself. In the last case, and only then, it has the key `may_restart` with the value `true`: this computer starts all the
-  same. It says nothing about what is left to repair. Nothing is held back for such a note, and a desktop only tells about
+  again, when pacman was cut short, when the update could not make a start-up file that this computer does not start with
+  by itself, or when the EFI partition beside `/boot` is not mounted. In the last two cases, and only then, it has the key
+  `may_restart` with the value `true`: this computer starts all the same. It says nothing about what is left to repair.
+  Nothing is held back for such a note, and a desktop only tells about
   it. In the others a desktop shows it, and asks before it restarts, shuts down,
   hibernates or signs out; what sleeps by itself (idle, a closed lid) only suspends, since a hibernated computer has to
   start again too. A reader that does not know the key, that finds another value in it or that cannot read the file takes
@@ -394,7 +399,9 @@ tell the other side.
   so), and with a rollback that ended well: the restart is right then, and none is written until it comes (an undo brings it
   back). A restart empties `/run` and repairs nothing. So what is still to be installed again is in
   `/var/lib/labyrinth/update.json` as well, which only labyrinth-tools' programs read, and each start looks once more. The
-  calm note (`may_restart`) comes some seconds after a start as well, in two cases: this computer still starts with the old
+  calm note (`may_restart`) comes some seconds after a start as well, in three cases: the EFI partition at `/efi` or
+  `/boot/efi` is not
+  mounted (at each start for as long as it is so, and after each transaction); this computer still starts with the old
   kernel's image, since the new one could not get to its place (below; at each start for as long as it is so), or an update
   was cut short before its first change, and a start-up file of one of its kernels is missing (once). What else is only spare
   is not said again at a start. A snapshot has that file inside, so after a rollback to one from between the cut update and
@@ -417,6 +424,8 @@ tell the other side.
     that is good, whatever mkinitcpio warned of: some computers start with such an image all the time. A computer whose
     images another program makes, or with an own `90-mkinitcpio-install.hook` in `/etc/pacman.d/hooks`, is judged by the
     kernel and its modules' list only;
+  - `/etc/fstab` has the EFI partition at `/efi` or `/boot/efi`, mounted at a start, and it is not mounted (by itself a calm
+    note);
   - no kernel is installed at all, where mkinitcpio makes the start-up images. It names the last one that pacman's log tells
     of, else `linux-cachyos`;
   - pacman was killed while it unpacked a package, or what it writes down about one (`desc` and `files` in its database) was
@@ -456,7 +465,9 @@ tell the other side.
   standard error: while packages are being changed, in a system that a rollback has set aside, and in an older version
   started from the boot menu.
 - **The repair:** `labyrinth-package-hold repair` (root, in a terminal: pacman asks before it goes on, a second time when a
-  package had not come that no other needs) is the same update once more: `pacman -Su` with the lists of packages as they
+  package had not come that no other needs) mounts the boot partitions first that are not mounted, and runs no pacman when
+  only the EFI
+  partition beside `/boot` was missing. Then it is the same update once more: `pacman -Su` with the lists of packages as they
   are, which also installs again what the note is about. It needs the network only for what is not in pacman's cache. When
   that fails, or the person says no to pacman, it asks whether to fetch new lists and try once more. It takes no snapshot of
   its own (`SNAP_PAC_SKIP`): the newest one from before an update stays the one from before this update, for "Undo the last

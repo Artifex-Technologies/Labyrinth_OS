@@ -29,7 +29,9 @@ half unpacked, or when pacman ended before its last hook, once it had begun to c
 /run/labyrinth-update-problem.json says so, until all of it is installed again. A restart does not
 end that: /var/lib/labyrinth/update.json has the packages, from before the first one changes, so that
 the next start knows of a power cut too. When only a fallback image or a second kernel is unfinished,
-it says once that the computer starts by itself all the same. Otherwise do not restart, and do not
+it says once that the computer starts by itself all the same. When the EFI partition beside /boot is
+not mounted, it says so until it is: that is no reason against a restart either, and `repair` mounts
+it. Otherwise do not restart, and do not
 hibernate: `run0 labyrinth-package-hold repair` finishes that update and installs those packages
 again. pacman alone does not install a half unpacked one again, and says "invalid or corrupted
 package" once there is a newer one: `repair` helps then too, also when no note is there. The settings

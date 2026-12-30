@@ -107,7 +107,9 @@ pub struct Sim {
     /// steps until the power goes
     pub steps: Cell<usize>,
     pub done: Cell<usize>,
-    first: RefCell<Vec<u8>>,
+    pub first: RefCell<Vec<u8>>,
+    /// what stands in the place of its second copy; empty: that cannot be read
+    pub second: RefCell<Vec<u8>>,
     /// files whose content gives an error
     pub bad: Vec<&'static str>,
     /// folders that give an error, by the end of their path
@@ -138,6 +140,9 @@ fn first_sector() -> Vec<u8> {
     b[13] = 8;
     b[14] = 32;
     b[16] = 2;
+    b[21] = 0xf8;
+    b[44] = 2;
+    b[50] = 6;
     b[32..36].copy_from_slice(&600_000u32.to_le_bytes());
     b[36..40].copy_from_slice(&600u32.to_le_bytes());
     b[67..71].copy_from_slice(&0x00ab_12cdu32.to_le_bytes());
@@ -187,6 +192,7 @@ impl Sim {
             half: RefCell::new(None),
             steps: Cell::new(usize::MAX),
             done: Cell::new(0),
+            second: RefCell::new(first.clone()),
             first: RefCell::new(first),
             bad: vec![],
             unlisted: vec![],
@@ -418,12 +424,20 @@ impl World for Sim {
         Ok(Partition { device: DEVICE.into(), size: 600_000 * 512 })
     }
     fn read(&self, _: &str, at: u64, len: u64) -> io::Result<Vec<u8>> {
-        if at == 0 {
-            return Ok(self.first.borrow().clone());
+        if at == 0 || at == 6 * 512 {
+            let sector = if at == 0 { &self.first } else { &self.second }.borrow().clone();
+            return if sector.is_empty() { Err(broken()) } else { Ok(sector) };
         }
         let mut table = vec![0; len as usize];
         table[..(2 + self.used) * 4].fill(1);
+        table[..4].copy_from_slice(&[0xf8, 0xff, 0xff, 0x0f]);
         Ok(table)
+    }
+    fn begin_with(&self, device: &str, data: &[u8]) -> io::Result<()> {
+        assert_eq!((device, self.mounted.get()), (DEVICE, None));
+        self.step("the first sector")?;
+        *self.first.borrow_mut() = data.to_vec();
+        Ok(())
     }
     fn mkfs(&self, argv: &[String]) -> Result<(), String> {
         assert_eq!((argv[0].as_str(), argv.last().unwrap().as_str()), ("mkfs.fat", DEVICE));
