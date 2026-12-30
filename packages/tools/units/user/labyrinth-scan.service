@@ -3,6 +3,8 @@ Description=Malware scan of new files in Downloads (Heimdall's scanner, ClamAV)
 
 [Service]
 Type=oneshot
+# its notices wait for an answer in a process of their own; without this they ended with the scan and their buttons did nothing
+KillMode=process
 ExecStart=/usr/bin/labyrinth-scan-downloads
 Nice=19
 IOSchedulingClass=idle

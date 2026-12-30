@@ -16,7 +16,9 @@
 //!     any text a tool printed that the script could not decode (it stopped there too);
 //!   - "Heuristics.Limits.Exceeded.*" (ClamAV stopped at one of its limits, said since Labyrinth's clamd.conf has
 //!     AlertExceedsMax, 2026-11-18) is written to the log as NOT FULLY SCANNED, without a notice: it says a file is big, not
-//!     that it is malware (Heimdall's file guard warns about a real decompression bomb itself).
+//!     that it is malware (Heimdall's file guard warns about a real decompression bomb itself);
+//!   - a find that is not certain can be taken apart in Limbo from its notice (`heimdalld examine` through pkexec, HEI-35),
+//!     where Heimdall and Limbo are installed; the report is kept in ~/.local/state/labyrinth/examined.
 
 use crate::py::{self, Crash, Value, R};
 use std::collections::HashMap;
@@ -53,6 +55,8 @@ pub struct Ctx {
     pub heimdalld: String,
     pub quarantine: String,
     pub run_media: String,
+    /// polkit's file for `heimdalld examine`: it is there exactly when that command is
+    pub examine_policy: String,
     pub sync: bool,
 }
 
@@ -71,7 +75,8 @@ impl Ctx {
         };
         let user = py::env_or("USER", py::basename(&home));
         let run_media = py::env_or("LABYRINTH_RUN_MEDIA", &format!("/run/media/{user}"));
-        Ctx { home, conf, state, heimdalld, quarantine, run_media, sync: py::env_set("LABYRINTH_SCAN_SYNC") }
+        let examine_policy = py::env_or("LABYRINTH_EXAMINE_POLICY", "/usr/share/polkit-1/actions/org.heimdall.examine.policy");
+        Ctx { home, conf, state, heimdalld, quarantine, run_media, examine_policy, sync: py::env_set("LABYRINTH_SCAN_SYNC") }
     }
 }
 
@@ -206,7 +211,8 @@ fn sha_allowed(c: &Ctx, path: &str) -> R<bool> {
     Ok(py::run(&[c.quarantine.as_str(), "allowed", sha.as_str()])?.code == 0)
 }
 
-/// A notification from "Malware scan". Waited for (with a 10-minute limit; its answer) or left running on its own.
+/// A notification from "Malware scan": notify-send's options, then "--" (a file's name may begin with "-", and would be read as an
+/// option), its title and its text. Waited for (with a 10-minute limit; its answer) or left running on its own.
 fn tell(args: &[&str], wait: bool) -> R<String> {
     let mut cmd: Vec<&str> = vec!["notify-send", "-a", "Malware scan"];
     cmd.extend_from_slice(args);
@@ -219,25 +225,100 @@ fn tell(args: &[&str], wait: bool) -> R<String> {
     Ok(String::new())
 }
 
-/// The notification of a quarantined file, with Restore / Delete. notify-send waits for the answer, so this runs in a child
-/// process of its own (this program again, with --prompt), unless it is that child or the tests ask to wait.
-pub fn prompt_quarantined(c: &Ctx, qid: &str, name: &str, sig: &str) -> R<()> {
+/// Whether to ask here: notify-send waits for the answer, so a question runs in a child process of its own (this program again,
+/// with these arguments), unless this is that child or the tests ask to wait. The scan's services leave it running (KillMode).
+fn asks_here(c: &Ctx, args: &[&str]) -> R<bool> {
     if py::env("LABYRINTH_SCAN_PROMPT").as_deref() == Some("child") || c.sync {
+        return Ok(true);
+    }
+    let me = std::env::current_exe().map(|p| p.into_os_string()).unwrap_or_else(|_| OsString::from("labyrinth-scan-downloads"));
+    let argv: Vec<OsString> = std::iter::once(me).chain(args.iter().map(OsString::from)).collect();
+    py::spawn_detached(&argv, &[("LABYRINTH_SCAN_PROMPT", "child")])?;
+    Ok(false)
+}
+
+/// The notification of a quarantined file, with Restore / Delete.
+pub fn prompt_quarantined(c: &Ctx, qid: &str, name: &str, sig: &str) -> R<()> {
+    if asks_here(c, &["--prompt", qid, name, sig])? {
         let body = format!("{name} ({sig}) was moved to quarantine. Nothing was deleted.");
         // -t 0: it waits for an answer, so the desktop keeps it with its buttons until it has one
         let look = ["-u", "critical", "-t", "0", "-i", "dialog-warning"];
         let answers = ["-A", "restore=Restore", "-A", "delete=Delete"];
-        let ans = tell(&[&look[..], &answers, &["Malware quarantined", &body]].concat(), true)?;
+        let ans = tell(&[&look[..], &answers, &["--", "Malware quarantined", &body]].concat(), true)?;
         if ans == "restore" {
             py::run(&[c.quarantine.as_str(), "restore", qid])?;
         } else if ans == "delete" {
             py::run(&[c.quarantine.as_str(), "delete", qid])?;
         }
+    }
+    Ok(())
+}
+
+/// The most Limbo takes for a sample (`heimdalld examine` refuses more, and an empty file).
+const EXAMINE_MOST: u64 = 64 << 20;
+
+/// Whether `heimdalld examine` would take this file apart in Limbo: both are installed, and it is a file of yours it can take.
+fn examinable(c: &Ctx, path: &str) -> bool {
+    py::isfile(&c.examine_policy)
+        && py::which("limbo").is_some()
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.uid() == py::getuid() && (1..=EXAMINE_MOST).contains(&m.len()))
+}
+
+/// The notification of a find that is not certain and stays where it is, with "Examine in Limbo".
+pub fn prompt_found(c: &Ctx, path: &str, sig: &str) -> R<()> {
+    if asks_here(c, &["--prompt-found", path, sig])? {
+        let body = format!(
+            "{}\n({sig}) was not moved or deleted. Check it before opening it. Limbo can take it apart in a sealed machine, which \
+             takes up to 25 minutes.",
+            py::basename(path)
+        );
+        let look = ["-u", "critical", "-t", "0", "-i", "dialog-warning", "-A", "examine=Examine in Limbo"];
+        if tell(&[&look[..], &["--", "Possible malware found", &body]].concat(), true)? == "examine" {
+            examine(c, path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Have the file taken apart (the password pkexec asks for is what confirms it), keep the report and say where it is.
+fn examine(c: &Ctx, path: &str) -> R<()> {
+    let name = py::basename(path);
+    // (heimdalld follows no link on the way to it)
+    let p = py::run(&["pkexec", "/usr/bin/heimdalld", "examine", &py::realpath(path)])?;
+    if p.code == 126 {
+        return log(c, &format!("not examined {path}: the password was not given"));
+    }
+    if p.code != 0 {
+        // (pkexec has lines of its own; heimdalld says one)
+        let said = py::splitlines(py::strip(&p.stderr));
+        let own = said.iter().find_map(|l| l.strip_prefix("heimdalld examine: "));
+        let why = own.or(said.first().copied()).unwrap_or("unknown error").to_string();
+        log(c, &format!("not examined {path}: {why}"))?;
+        tell(&["-i", "dialog-warning", "--", "Not examined", &format!("{name}\n{why}")], c.sync)?;
         return Ok(());
     }
-    let me = std::env::current_exe().map(|p| p.into_os_string()).unwrap_or_else(|_| OsString::from("labyrinth-scan-downloads"));
-    let argv: Vec<OsString> = vec![me, "--prompt".into(), qid.into(), name.into(), sig.into()];
-    py::spawn_detached(&argv, &[("LABYRINTH_SCAN_PROMPT", "child")])
+    let report = keep_report(c, name, &p.stdout)?;
+    log(c, &format!("EXAMINED {path}: {report}"))?;
+    let body = format!("{name} was taken apart in Limbo. What was found in it are hints, not a verdict.\n{report}");
+    if tell(&["-t", "0", "-i", "security-high", "-A", "open=Open the report", "--", "Report ready", &body], true)? == "open" {
+        py::spawn_detached(&["xdg-open", report.as_str()], &[])?;
+    }
+    Ok(())
+}
+
+/// The report in a file only you can read, below the state folder; its path.
+fn keep_report(c: &Ctx, name: &str, text: &str) -> R<String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = py::join(&c.state, "examined");
+    py::makedirs(&c.state)?;
+    py::makedirs_mode(&dir, 0o700, true)?;
+    let plain: String = name.chars().take(80).map(|ch| if ch.is_alphanumeric() || "._-".contains(ch) { ch } else { '_' }).collect();
+    let path = py::join(&dir, &format!("{} {plain}.txt", py::strftime("%Y-%m-%d %H.%M.%S")));
+    let mut f =
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).map_err(|e| py::os_err(e, &path))?;
+    f.write_all(text.as_bytes()).map_err(|e| py::os_err(e, &path))?;
+    Ok(path)
 }
 
 /// Quarantine what is certain, warn about the rest; how many files were found.
@@ -269,8 +350,12 @@ pub fn handle(c: &Ctx, found: &[(String, String)], roots: &[String]) -> R<usize>
             continue;
         }
         log(c, &format!("INFECTED {path}: {sig}"))?;
-        let body = format!("{name}\n({sig}) was not moved or deleted. Check it before opening it.");
-        tell(&["-u", "critical", "-i", "dialog-warning", "Possible malware found", &body], c.sync)?;
+        if examinable(c, path) {
+            prompt_found(c, path, sig)?;
+        } else {
+            let body = format!("{name}\n({sig}) was not moved or deleted. Check it before opening it.");
+            tell(&["-u", "critical", "-i", "dialog-warning", "--", "Possible malware found", &body], c.sync)?;
+        }
         if !new.contains(path) {
             new.push(path.clone());
         }
@@ -491,11 +576,16 @@ fn run(argv: &[OsString]) -> R<i32> {
         return units("enable");
     }
     let c = Ctx::from_env();
+    let after = |flag: &str, k: usize| {
+        let i = argv.iter().position(|a| a == flag).unwrap_or(argv.len());
+        argv.get(i + k).map(|a| a.to_string_lossy().into_owned()).ok_or_else(|| Crash("IndexError: list index out of range".into()))
+    };
+    if has("--prompt-found") && argv.len() >= 3 {
+        prompt_found(&c, &after("--prompt-found", 1)?, &after("--prompt-found", 2)?)?;
+        return Ok(0);
+    }
     if has("--prompt") && argv.len() >= 4 {
-        let i = argv.iter().position(|a| a == "--prompt").unwrap();
-        let get = |k: usize| {
-            argv.get(i + k).map(|a| a.to_string_lossy().into_owned()).ok_or_else(|| Crash("IndexError: list index out of range".into()))
-        };
+        let get = |k: usize| after("--prompt", k);
         prompt_quarantined(&c, &get(1)?, &get(2)?, &get(3)?)?;
         return Ok(0);
     }

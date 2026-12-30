@@ -107,3 +107,12 @@ fn the_package_installs_every_user_unit_and_the_drop_in() {
     files.sort();
     assert_eq!(listed, files);
 }
+
+#[test]
+fn a_notice_that_waits_for_an_answer_outlives_the_scan_that_showed_it() {
+    // by default systemd ends everything a oneshot service started when its program ends
+    for u in ["labyrinth-scan.service", "labyrinth-scan-full.service"] {
+        let unit = read(u);
+        assert!(unit.lines().any(|l| l == "Type=oneshot") && unit.lines().any(|l| l == "KillMode=process"), "{u}");
+    }
+}

@@ -4,6 +4,8 @@ ConditionACPower=true
 
 [Service]
 Type=oneshot
+# its notices wait for an answer in a process of their own; without this they ended with the scan and their buttons did nothing
+KillMode=process
 ExecStart=/usr/bin/labyrinth-scan-downloads --full
 Nice=19
 IOSchedulingClass=idle
