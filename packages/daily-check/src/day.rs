@@ -1,4 +1,4 @@
-//! One day's check. The install (the kept disk, or a new one from the image) starts and is looked at before anything is updated;
+//! One day's check. The install (yesterday's disk, or a new one from an image) starts and is looked at before anything is updated;
 //! then the updates are downloaded. From that disk the update is tried: installed without a mirror, restarted, looked at again, and
 //! the version from before it started. A failure counts when a second try from the same disk fails at the same step.
 
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::disk::PASSWORD;
 use crate::guest::{Disk, Guest, Trouble};
-use crate::result::{differing, installed, Outcome, Report, Step, Why};
+use crate::result::{differing, installed, Outcome, Report, Source, Step, Why};
 use crate::{shell, sound};
 
 const STARTED: &str = include_str!("guest/started.sh");
@@ -31,10 +31,58 @@ const fn minutes(n: u64) -> Duration {
 pub struct Files {
     /// The disks that are made on the way.
     pub work: PathBuf,
-    /// Yesterday's disk, where a check that passed also leaves today's.
+    /// An install as it was new. It is never written to: only another new one takes its place.
+    pub base: Disk,
+    /// Yesterday's disk, a layer on the base, where a check that passed also leaves today's.
     pub kept: Disk,
-    /// The released image, for a new install.
+    /// The image for a new install.
     pub image: Option<PathBuf>,
+}
+
+/// A base and its layers have the same id: a layer on any other disk would be rubble.
+fn id(of: &Disk) -> Option<String> {
+    let there = of.image.is_file() && of.vars.is_file();
+    std::fs::read_to_string(id_file(of)).ok().filter(|id| there && !id.is_empty())
+}
+
+/// The id of the base that is there and is to be taken, and which install the check is of.
+fn begins(files: &Files, anew: bool) -> (Option<String>, Source) {
+    let base = id(&files.base).filter(|_| !anew);
+    let from = if base.is_some() { Source::Kept } else { Source::NewImage };
+    (base, from)
+}
+
+/// A check that the computer could not even begin.
+pub fn not_begun(files: &Files, anew: bool, now: u64) -> Report {
+    let outcome = Outcome::NotChecked(Why::Computer);
+    Report { checked: now, from: begins(files, anew).1, outcome, packages: BTreeMap::new(), new: BTreeSet::new() }
+}
+
+fn id_file(of: &Disk) -> PathBuf {
+    of.image.with_extension("id")
+}
+
+/// `make` writes a disk that takes the place of `disk`. One that could not be made (no room) leaves the old one as it was, and at no
+/// moment does an id stand beside files that do not belong together.
+fn replace(disk: &Disk, id: &str, make: impl FnOnce(&Disk) -> Result<(), Trouble>) -> Result<(), Trouble> {
+    let (next, file) =
+        (Disk { image: disk.image.with_extension("next.qcow2"), vars: disk.vars.with_extension("next.vars") }, id_file(disk));
+    let place = || {
+        // (qemu-img leaves what it wrote in memory: after a power cut the id could be there and the disk not)
+        for f in [&next.image, &next.vars] {
+            std::fs::File::open(f)?.sync_all()?;
+        }
+        if file.exists() {
+            std::fs::remove_file(&file)?;
+        }
+        std::fs::rename(&next.vars, &disk.vars)?;
+        std::fs::rename(&next.image, &disk.image)?;
+        std::fs::write(&file, id)
+    };
+    let done = make(&next).and_then(|()| place().map_err(|e: std::io::Error| Trouble::Computer(format!("{}: {e}", disk.image.display()))));
+    let _ = std::fs::remove_file(&next.image);
+    let _ = std::fs::remove_file(&next.vars);
+    done
 }
 
 pub struct Day<'a, G: Guest> {
@@ -44,7 +92,7 @@ pub struct Day<'a, G: Guest> {
     pub last_good: BTreeMap<String, String>,
     /// For trying the check itself: packages that go in after the day's updates (a script for the guest). Its disk is never kept.
     pub extra: Option<String>,
-    /// Install from the image although there is a kept disk.
+    /// Install from the image although there is a base.
     pub anew: bool,
     pub say: &'a mut dyn FnMut(&str),
 }
@@ -67,6 +115,8 @@ impl From<Trouble> for Stop {
 
 struct Ready {
     disk: Disk,
+    /// The install it began with, when that is a new one.
+    new: Option<Disk>,
     health: Health,
     /// Whether anything waits: without an update there is no version from before it.
     updates: bool,
@@ -76,23 +126,24 @@ struct Ready {
 
 impl<G: Guest> Day<'_, G> {
     pub fn check(&mut self, now: u64) -> Report {
-        let (outcome, packages) = match self.prepare() {
+        let (base, from) = begins(self.files, self.anew);
+        let (outcome, packages) = match self.prepare(base.as_deref()) {
             Err((why, said)) => {
                 (self.say)(&format!("not checked: {}: {said}", why.word()));
                 (Outcome::NotChecked(why), BTreeMap::new())
             }
-            Ok(ready) => self.twice(&ready),
+            Ok(ready) => self.twice(&ready, &base.unwrap_or_else(|| now.to_string())),
         };
         let new = differing(&packages, &self.last_good);
-        Report { checked: now, outcome, packages, new }
+        Report { checked: now, from, outcome, packages, new }
     }
 
-    fn twice(&mut self, ready: &Ready) -> (Outcome, BTreeMap<String, String>) {
+    fn twice(&mut self, ready: &Ready, base: &str) -> (Outcome, BTreeMap<String, String>) {
         let mut packages = ready.expected.clone();
         let mut first = None;
         for n in 1..=2 {
             (self.say)(&format!("try {n}: the update"));
-            let end = self.attempt(ready, n, &mut packages);
+            let end = self.attempt(ready, n, base, &mut packages);
             // (whatever happened, the next one starts with no VM running)
             let stopped = self.guest.stop();
             let step = match end.and_then(|()| stopped.map_err(Stop::from)) {
@@ -119,24 +170,36 @@ impl<G: Guest> Day<'_, G> {
     }
 
     /// The install as it is before the updates, seen to be in order, with the updates downloaded.
-    fn prepare(&mut self) -> Result<Ready, (Why, String)> {
+    fn prepare(&mut self, base: Option<&str>) -> Result<Ready, (Why, String)> {
         let of = |t: Trouble, guest: Why| match t {
             Trouble::Computer(s) => (Why::Computer, s),
             Trouble::Guest(s) => (guest, s),
         };
-        let mut from = self.files.kept.clone();
-        if self.anew || !from.image.is_file() || !from.vars.is_file() {
-            let image = self.files.image.clone().ok_or((Why::Install, "no kept disk, and no image to install".into()))?;
+        let mut new = None;
+        let from = if base.is_none() {
+            let image = self.files.image.clone().ok_or((Why::Install, "no install that was kept, and no image for a new one".into()))?;
             (self.say)("a new install from the image");
-            // (not onto the kept disk: that one stays until a check has passed)
-            from = Disk::named(&self.files.work, "new");
-            self.guest.install(&image, &from).map_err(|t| of(t, Why::Install))?;
-        }
+            // (not in the place of the base: that one stays until a check has passed)
+            let disk = Disk::named(&self.files.work, "new");
+            self.guest.install(&image, &disk).map_err(|t| of(t, Why::Install))?;
+            new.insert(disk).clone()
+        } else if id(&self.files.kept).as_deref() == base {
+            (self.say)("the disk of the last check that passed");
+            self.files.kept.clone()
+        } else {
+            (self.say)("the base, with nothing on it");
+            self.files.base.clone()
+        };
         let disk = Disk::named(&self.files.work, "ready");
-        self.guest.fork(&from, &disk).map_err(|t| of(t, Why::Install))?;
         (self.say)("the system before the updates");
+        let mut looked = self.before(&from, &disk, 1);
+        // (one slow moment is no reason to give up a good disk: the updates have two tries as well)
+        if let Err(Stop::At(_, said) | Stop::Trouble(Trouble::Guest(said))) = &looked {
+            (self.say)(&format!("once more, because: {said}"));
+            let _ = self.guest.stop();
+            looked = self.before(&from, &disk, 2);
+        }
         // (a start that failed may have left the VM running: it is stopped below all the same)
-        let looked = self.guest.start(&disk).map_err(Stop::from).and_then(|()| self.look("before", None));
         let health = looked.map_err(|s| match s {
             Stop::At(step, said) => (Why::Install, format!("before the updates, at {}: {said}", step.word())),
             Stop::Trouble(t) => of(t, Why::Install),
@@ -158,10 +221,17 @@ impl<G: Guest> Day<'_, G> {
         let stopped = self.guest.stop();
         let (health, updates, expected) = rest?;
         stopped.map_err(|t| of(t, Why::Install))?;
-        Ok(Ready { disk, health, updates, expected })
+        Ok(Ready { disk, new, health, updates, expected })
     }
 
-    fn attempt(&mut self, ready: &Ready, n: u32, packages: &mut BTreeMap<String, String>) -> Result<(), Stop> {
+    /// `disk` begins as `from` is, and is looked at.
+    fn before(&mut self, from: &Disk, disk: &Disk, n: u32) -> Result<Health, Stop> {
+        self.guest.fork(from, disk)?;
+        self.guest.start(disk)?;
+        self.look(&format!("before-{n}"), None)
+    }
+
+    fn attempt(&mut self, ready: &Ready, n: u32, base: &str, packages: &mut BTreeMap<String, String>) -> Result<(), Stop> {
         let disk = Disk::named(&self.files.work, &format!("try-{n}"));
         self.guest.fork(&ready.disk, &disk)?;
         // it started a moment ago: when it does not now, it is not the updates
@@ -190,11 +260,20 @@ impl<G: Guest> Day<'_, G> {
         }
         if n == 1 && self.extra.is_none() {
             // the updates are good all the same: tomorrow then goes on from yesterday's disk
-            if let Err(t) = self.guest.whole(&disk, &self.files.kept) {
+            if let Err(t) = self.keep(&disk, ready.new.as_ref(), base) {
                 (self.say)(&format!("the disk was not kept: {t:?}"));
             }
         }
         Ok(())
+    }
+
+    /// `disk` is what the next check goes on from. An install that was new today becomes the base, as it was before the updates.
+    fn keep(&mut self, disk: &Disk, new: Option<&Disk>, base: &str) -> Result<(), Trouble> {
+        let Files { base: below, kept, .. } = self.files;
+        if let Some(new) = new {
+            replace(below, base, |next| self.guest.whole(new, next))?;
+        }
+        replace(kept, base, |next| self.guest.layer(disk, below, next))
     }
 
     /// The desktop as somebody would find it. `before`: what was already wrong before the updates (None: tell it).

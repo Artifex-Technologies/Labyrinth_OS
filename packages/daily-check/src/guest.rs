@@ -32,8 +32,11 @@ pub trait Guest {
     fn install(&mut self, iso: &Path, disk: &Disk) -> Result<(), Trouble>;
     /// `to` starts as `from` is; what happens on it does not reach `from`.
     fn fork(&mut self, from: &Disk, to: &Disk) -> Result<(), Trouble>;
-    /// `to` becomes a disk of its own with all that `from` has.
+    /// `to` becomes a disk of its own with all that `from` has. `from` may stand on the disk whose place `to` takes later: they are
+    /// never the same file.
     fn whole(&mut self, from: &Disk, to: &Disk) -> Result<(), Trouble>;
+    /// `to` becomes a layer on `base`: what `from` has and `base` has not. `from` is of no use after that.
+    fn layer(&mut self, from: &Disk, base: &Disk, to: &Disk) -> Result<(), Trouble>;
     fn start(&mut self, disk: &Disk) -> Result<(), Trouble>;
     /// Restarts from inside and waits for the system to be there again.
     fn restart(&mut self) -> Result<(), Trouble>;

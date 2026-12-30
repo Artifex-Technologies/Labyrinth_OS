@@ -5,17 +5,24 @@ there, do the network and the sound work, and does the version from before the u
 
 ```bash
 cargo build --release
-target/release/labyrinth-daily-check run --work /var/tmp/dc --kept ~/dc-kept --image labyrinth.iso --out daily-check.json
+target/release/labyrinth-daily-check run --work /var/tmp/dc --base ~/dc/base --kept ~/dc/kept --image labyrinth.iso --out daily-check.json
 target/release/labyrinth-daily-check read daily-check.json      # reads a result as data from a stranger
 ```
 
 It needs KVM, a processor with x86-64-v3, QEMU, OVMF, about 25 GB of disk and 6 GB of memory; no root. The first run installs the
-image; each later one goes on from the disk the last good check left in `--kept`, as a computer does that is updated every day.
+image. That install stays in `--base` as it was new. What a good check left is kept in `--kept`, a layer on the base with only what
+changed since, and the next check goes on from there, as a computer does that is updated every day. With an empty `--kept` the base
+takes all updates since it was made, at once.
+
+On GitHub `.github/workflows/daily-check.yml` runs it, by hand for now. `github/day.sh` is its day: the kept disk takes the day's
+updates; once a week the base takes the week's, and then a new base is made from an image built that day (`github/image.sh`), unless the
+day's updates failed: in a new install a bad update would be there from the start and never be tried again. Base and layer are kept in
+the repository's cache. When it gives nothing back, a new base is made too.
 
 ## What it does
 
 1. **Before.** The kept disk starts and goes through every look below. When something is wrong already, the updates are not to blame:
-   not checked. Then the updates are downloaded.
+   not checked. It gets a second look before that is said. Then the updates are downloaded.
 2. **The update** (`pacman -Su`, from what was downloaded), a restart, and the looks: the login screen, of the system itself on its
    usual kernel; a typed password brings the desktop up, and it stays; a window opens; a page loads over HTTPS; a tone played on the
    desktop reaches the sound card; and no service and no line of `labyrinth-selfcheck` has failed that was in order before.
@@ -27,10 +34,13 @@ try that passes, or fails elsewhere, says nothing about the updates: not checked
 ## The result
 
 ```json
-{ "format": 1, "checked": "2026-12-30T14:40:00Z", "result": "failed", "step": "login-screen",
+{ "format": 1, "checked": "2026-12-30T14:40:00Z", "from": "kept", "result": "failed", "step": "login-screen",
   "packages": { "greetd": "0.10.3-3" }, "new": ["greetd"] }
 ```
 
+- `from`: the install that was checked. `kept`: one that was there before and took the updates since. `new-image`: one made from an image
+  that day. On GitHub that image is built from the day's own packages, so such a check says that a new install works, and little about
+  updating an older one. The released image is not tried there.
 - `result`: `passed`, `failed` or `not-checked`.
 - `step`, when it failed: `update`, `restart`, `login-screen`, `services`, `self-check`, `desktop`, `window`, `network`, `sound` or
   `older-version`. When it was not checked: `computer` (it cannot run the VM), `install` (no install, or one that was not in order

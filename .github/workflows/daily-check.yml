@@ -1,0 +1,109 @@
+# LAB-242: an ordinary install in a VM takes the day's updates and is looked at (packages/daily-check). Started by hand for now. What
+# the day does is in packages/daily-check/github/day.sh; here is what only GitHub has: the runner and the cache.
+#
+# In the cache: `daily-check-base-ID`, an install as it was new, and `layer-on-daily-check-base-ID-RUN`, what a day's check left on
+# top of it.
+# A pull request from a fork can read them. There is nothing on them that is not public (packages/daily-check/src/disk.rs). The job
+# has no secret and may write nothing to the repository. It says what it found in the run's summary; the results, the screen's
+# pictures and the console's text stay with the run for a week.
+name: daily check
+on:
+  workflow_dispatch:
+    inputs:
+      new_base:
+        description: Build a new base, although the one there is young
+        type: boolean
+      broken:
+        description: "Try the check itself: a login program that ends at once. The result must be: failed at login-screen. Nothing is kept"
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: daily-check
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - name: QEMU, KVM and the check itself
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf >/dev/null
+          # (the runner's account may not use /dev/kvm until a rule says so)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          sudo udevadm settle
+          # QEMU 10.2 can stand still while it waits through io_uring (its issue 4581)
+          sudo sysctl -q kernel.io_uring_disabled=2
+          cargo build --release --locked --manifest-path packages/daily-check/Cargo.toml
+          mkdir -p dc
+      # (a cache that gives nothing back, or something damaged, is as good as none: day.sh then makes a new base)
+      - name: Which base is the newest
+        id: base
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: dc/base
+          key: daily-check-base-newest
+          restore-keys: daily-check-base-
+          lookup-only: true
+      # The layer first: when the cache is full GitHub removes what was read longest ago, and a layer without its base is of no use.
+      - name: The newest layer on it
+        if: steps.base.outputs.cache-matched-key
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: dc/kept
+          key: layer-on-${{ steps.base.outputs.cache-matched-key }}-newest
+          restore-keys: layer-on-${{ steps.base.outputs.cache-matched-key }}-
+      - name: The base
+        if: steps.base.outputs.cache-matched-key
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: dc/base
+          key: ${{ steps.base.outputs.cache-matched-key }}
+      - name: The day
+        id: day
+        # (less than the job has: what is known by then is still kept and shown)
+        timeout-minutes: 160
+        env:
+          GH_TOKEN: ${{ github.token }} # reads the packages' release
+          NEW_BASE: ${{ inputs.new_base }}
+          EXTRA: ${{ inputs.broken && format('{0}/packages/daily-check/github/broken-greetd.sh', github.workspace) || '' }}
+        run: |
+          here=$PWD/packages/daily-check
+          CHECK=$here/target/release/labyrinth-daily-check IMAGE=$here/github/image.sh "$here/github/day.sh" dc
+          echo "- free on the disk: $(df -h --output=avail / | tail -n 1)" >>"$GITHUB_STEP_SUMMARY"
+      - name: The new base is kept
+        if: always() && steps.day.outputs.base
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: dc/base
+          key: daily-check-base-${{ steps.day.outputs.base }}
+      - name: The layer is kept
+        if: always() && steps.day.outputs.layer
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, pinned by commit
+        with:
+          path: dc/kept
+          key: layer-on-daily-check-base-${{ steps.day.outputs.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: The results, the pictures and the console's text
+        if: always() && steps.day.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, pinned by commit
+        with:
+          name: daily-check
+          path: |
+            dc/*.json
+            dc/shown
+            dc/work/pictures
+            dc/work/console-*.log
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Whether somebody has to look
+        if: always()
+        run: |
+          [ ! -s dc/errors ] || { sed 's/^/::error title=Daily check::/' dc/errors; exit 1; }
