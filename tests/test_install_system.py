@@ -114,6 +114,8 @@ class TheIntegrationFile(unittest.TestCase):
         self.assertEqual(packages["devices"], c["extras"])
         self.assertEqual(packages["first_login"], c["first_login"])
         self.assertEqual(packages["components"], c["components"])
+        # Agora's list of installed apps leaves out what every install has (LAB-243)
+        self.assertEqual(packages["base"], c["base_packages"])
 
     def test_the_install_program_finds_labyrinths_medium_and_names_it(self):
         """What the install program takes from this file and os-release (its test an_os_s_settings_make_its_install, run by
