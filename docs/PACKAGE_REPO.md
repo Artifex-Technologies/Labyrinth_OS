@@ -227,6 +227,10 @@ The publish and the ISO's local build (below) build the same way (`packages/publ
   ("labyrinth-tools: held back, needs labyrinth-boot-stub, which was not built"). It goes through chains, provided names and
   version bounds, as pacman reads them.
 - **makepkg installs nothing** (no `-s`): a missing build dependency is a failure that names it.
+- **A build has settings, data, state and cache folders of its own** (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and
+  `XDG_CACHE_HOME`, below `repo/homes`), empty when it begins and removed when it ends. The recipes run my apps' tests, and one
+  that writes where a person has their files must not reach the files of the account that publishes. `HOME` stays, and with it
+  cargo's store, which the builds share.
 - **Each repository is downloaded once.** The store's apps name Yggdrasil as
   `${YGGDRASIL_SRC:-https://github.com/Artifex-Technologies/Yggdrasil.git}`; a user's system clones it from GitHub, the
   publish sets the variable to its own fresh copy (`file:///var/lib/labyrinth-publish/src/Yggdrasil`), the commit it
