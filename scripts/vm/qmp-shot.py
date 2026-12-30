@@ -3,10 +3,12 @@
 
   qmp-shot.py OUT.png                  take a screenshot
   qmp-shot.py OUT.png --key ctrl-t     send keys first (QEMU key names, e.g. meta_l-ret), wait, then shoot
-  qmp-shot.py OUT.png --type "text"    type text first
+  qmp-shot.py OUT.png --type "text"    type text first: every printable ASCII character, a new line and a tab; with any other
+                                       nothing is typed, and the exit status is 2
   qmp-shot.py OUT.png --click X Y      left-click at screen pixel X,Y (needs the usb-tablet device), wait, then shoot
   qmp-shot.py OUT.png --layout de --type "text"
-                                       type as on a German keyboard (y and z swapped), for a prompt that uses that layout
+                                       type on a guest whose keyboard layout is German; de-console for a text console and the question for
+                                       the disk's password there (their keymap has no dead keys); us otherwise
   qmp-shot.py OUT.png --save-ppm REF.ppm [--require-text x,y,w,h]
                                        also keep the raw screen dump (a reference for --wait-match); with --require-text the
                                        region must hold a line of text (at least 500 pixels unlike its background), else
@@ -56,17 +58,46 @@ def connect():
     return f
 
 
-KEYMAP = {" ": "spc", "\n": "ret", "/": "slash", ".": "dot", "-": "minus", "_": "shift-minus", ",": "comma", ":": "shift-semicolon",
-          "+": "shift-equal", "=": "equal", "*": "shift-8", "(": "shift-9", ")": "shift-0", "%": "shift-5", "^": "shift-6", "!": "shift-1"}
+# What each key gives alone and with Shift, by QEMU's names (a US keyboard's); the letters and digits are added below.
+US = {"grave_accent": "`~", "minus": "-_", "equal": "=+", "bracket_left": "[{", "bracket_right": "]}", "backslash": "\\|",
+      "semicolon": ";:", "apostrophe": "'\"", "comma": ",<", "dot": ".>", "slash": "/?"}
+DE = {"backslash": "#'", "bracket_right": "+*", "less": "<>", "comma": ",;", "dot": ".:", "slash": "-_"}
+DE_ALTGR = {"q": "@", "7": "{", "8": "[", "9": "]", "0": "}", "minus": "\\", "bracket_right": "~", "less": "|"}
+# these wait for the next letter, and give themselves with the space bar
+DE_DEAD = {"^": "grave_accent", "`": "shift-equal"}
+# the console's own German keymap (KEYMAP=de) has no dead keys, and a backslash where ß is
+DE_CONSOLE = {"^": ["grave_accent"], "`": ["shift-equal"], "\\": ["minus"]}
 
 
-LAYOUT_SWAPS = {"de": {"y": "z", "z": "y"}}
+def layout_table(layout):
+    """{character: [keys to press, one after the other]} of a keyboard layout."""
+    table = {"\n": ["ret"], "\t": ["tab"], " ": ["spc"]}
+    if layout == "us":
+        keys, digits = US, ")!@#$%^&*("
+    elif layout in ("de", "de-console"):
+        # (the third, § on 3, and ß are no ASCII; ß's key gives ? with Shift)
+        keys, digits = {**DE, "minus": "ß?"}, "=!\"§$%&/()"
+        table.update({ch: ["alt_r-" + key] for key, ch in DE_ALTGR.items()})
+        table.update({ch: [key, "spc"] for ch, key in DE_DEAD.items()})
+        table.update(DE_CONSOLE if layout == "de-console" else {})
+    else:
+        raise ValueError(f"no keyboard layout {layout!r} here: us, de or de-console")
+    keys = {**keys, **{str(n): f"{n}{digits[n]}" for n in range(10)}}
+    for key in "abcdefghijklmnopqrstuvwxyz":
+        ch = {"y": "z", "z": "y"}.get(key, key) if layout != "us" else key
+        keys[key] = ch + ch.upper()
+    for key, (alone, shifted) in keys.items():
+        table[alone], table[shifted] = [key], ["shift-" + key]
+    return {ch: presses for ch, presses in table.items() if ch.isascii()}
 
 
-def layout_char(ch, layout):
-    """The character whose key (on a US keyboard) gives ch on the layout: German keyboards swap y and z."""
-    swaps = LAYOUT_SWAPS.get(layout or "us", {})
-    return swaps.get(ch.lower(), ch.lower()) if ch.isalpha() and ch.lower() in swaps else ch
+def keys_for(text, layout="us"):
+    """The keys that type text, one press after the other. A character the layout has no key for is an error: nothing is typed then."""
+    table = layout_table(layout)
+    missing = sorted({ch for ch in text if ch not in table})
+    if missing:
+        raise ValueError(f"cannot type {' '.join(map(repr, missing))} on a {layout} keyboard; nothing was typed")
+    return [key for ch in text for key in table[ch]]
 
 
 def read_ppm(data):
@@ -133,15 +164,9 @@ def send_keys(f, keys):
     qmp(f, "send-key", keys=[{"type": "qcode", "data": p} for p in parts])
 
 
-def type_text(f, text, layout="us"):
-    for ch in text:
-        mapped = layout_char(ch, layout)
-        key = KEYMAP.get(ch) or (mapped.lower() if ch.isalnum() else None)
-        if key is None:
-            continue
-        if ch.isupper():
-            key = "shift-" + key
-        send_keys(f, key)
+def press_all(f, presses):
+    for keys in presses:
+        send_keys(f, keys)
         time.sleep(0.05)
 
 
@@ -212,6 +237,8 @@ def main(argv):
     out = argv[0]
     # the region is read before anything is written, so a bad one leaves no unchecked dump behind
     text_region = parse_region(opt(argv, "--require-text")) if "--require-text" in argv else None
+    # the text too, before the guest is touched: with one that cannot be typed no --cont or --key goes out either
+    typed = keys_for(opt(argv, "--type"), opt(argv, "--layout", "us")) if "--type" in argv else []
     f = connect()
     t0 = time.monotonic()
     if "--cont" in argv:
@@ -225,7 +252,7 @@ def main(argv):
         send_keys(f, argv[argv.index("--key") + 1])
         time.sleep(1.5)
     if "--type" in argv:
-        type_text(f, argv[argv.index("--type") + 1], opt(argv, "--layout", "us"))
+        press_all(f, typed)
         time.sleep(1.0)
     if "--click" in argv:
         i = argv.index("--click")

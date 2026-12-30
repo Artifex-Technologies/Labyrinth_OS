@@ -30,15 +30,19 @@
 # Nor while a VM of this OUT is already running: a lock on $OUT/.vm.lock, held by qemu until it exits, refuses a second start.
 # PLAN=FILE (iso only): an unattended install for timing, with FILE a whole install plan (the installer window's JSON, the
 # disk "/dev/vda"; Yggdrasil's docs/INSTALLER.md, "An unattended install in a virtual machine"). The plan goes on a second
-# virtio drive (serial yggdrasil-plan, /dev/vdb) and the two boot words through systemd-boot's SMBIOS string. Its lines:
+# virtio drive (serial yggdrasil-plan, /dev/vdb) and the two boot words through systemd-boot's SMBIOS string. With PLAN_HOLD=1 the
+# install does not start by itself, so the live system can be looked at first; then `systemctl start --no-block
+# yggdrasil-install-unattended` in it. The install's lines:
 #   scripts/vm/serial.py --sock "$OUT/ser.sock" --timeout 1800 'until journalctl -b -u yggdrasil-install-unattended -o cat | grep -qE "^(DONE|ERROR)"; do sleep 5; done; journalctl -b -u yggdrasil-install-unattended -o cat'
 # DISK=FILE and VARS=FILE: another target disk (qcow2) and UEFI variables file instead of $OUT/disk.qcow2 and $OUT/OVMF_VARS.fd,
 # for a copy-on-write overlay per test; both must exist, and `new` refuses to run while either is set (it would delete them).
 # PAUSED=1: qemu starts stopped (-S): `scripts/vm/qmp-shot.py OUT.png --cont` (or QMP `cont`) lets it run, for timing from
 # power-on.
 # SERIAL_LOG=1: the serial console is also written to $OUT/serial.log (what the guest printed, kernel and boot messages included).
-# CACHE=directsync: how QEMU writes the target disk (its cache= word). By default it does not wait for the computer's own disk,
-# which is quick, but a VM that is killed then loses writes at random; with directsync a kill is what a power cut is.
+# CACHE=WORD: how QEMU writes the target disk (its cache= word). By default (writeback) what the guest has synced survives a VM that
+# is killed. unsafe is quicker and loses writes at random then; with directsync a kill is what a power cut is.
+# SMBIOS=LINES: SMBIOS strings (type 11) for the guest, one on each line, spaces and commas as they are, e.g.
+#   SMBIOS='io.systemd.boot.kernel-cmdline-extra=systemd.unit=multi-user.target quiet'     (this name not together with PLAN)
 set -eu
 if [[ $EUID -eq 0 ]]; then
   OUT=${OUT:-/root/vmiso}
@@ -76,6 +80,9 @@ if [[ $MODE == iso ]]; then
   ISO=${ISO:-$(ls -t "$ISO_DIR"/labyrinth-*.iso 2>/dev/null | head -n1)}
   [[ -f ${ISO:-} ]] || { echo "error: no ISO: set ISO=FILE, or put labyrinth-*.iso in $ISO_DIR" >&2; exit 1; }
   [[ -z ${PLAN:-} || -f $PLAN ]] || { echo "error: PLAN=$PLAN is not a file" >&2; exit 1; }
+  # (systemd-boot takes the first string of a name, and the plan's comes first)
+  [[ -z ${PLAN:-} || $'\n'${SMBIOS:-} != *$'\n'io.systemd.boot.kernel-cmdline-extra=* ]] \
+    || { echo "error: PLAN has boot words of its own: SMBIOS cannot set io.systemd.boot.kernel-cmdline-extra with it" >&2; exit 1; }
 fi
 DISK_GB=${DISK_GB:-80}
 RAM=${RAM:-6G}
@@ -124,13 +131,16 @@ if [[ ${SERIAL_LOG:-} == 1 ]]; then
 else
   SERIAL_ARGS=(-serial "unix:$OUT/ser.sock,server,nowait")
 fi
+TARGET=virtio-blk-pci,drive=target
+# with a boot order from QEMU (the medium's, below) the firmware deletes the entries of every disk that is not in it: the install's too
+[[ $MODE != iso ]] || TARGET+=,bootindex=1
 # The virtual chipset's watchdog timer must not restart the VM. q35 starts with the timer not halted, so the guest's driver
 # (iTCO_wdt) takes it for running and keeps setting it back every 15 s. After a resume from hibernation the timer is a new
 # machine's, set to about 2 s, and the VM would be reset within half a minute.
 ARGS=(${ACCEL:--enable-kvm} -cpu "${CPU:-host}" -smp 6 -m "$RAM" -machine "$MACHINE" -global ICH9-LPC.noreboot=true "${EXTRA[@]}"
   -drive "if=pflash,format=raw,readonly=on,file=$FW/$CODE"
   -drive "if=pflash,format=raw,file=$VARS"
-  -drive "file=$DISK,if=virtio,format=qcow2,cache=${CACHE:-unsafe}"
+  -drive "file=$DISK,if=none,id=target,format=qcow2,cache=${CACHE:-writeback}" -device "$TARGET"
   ${VGA_ARGS:--device virtio-vga,xres=${RES%x*},yres=${RES#*x}}
   -device qemu-xhci -device usb-kbd -device usb-tablet
   -nic user,model=virtio-net-pci
@@ -142,8 +152,14 @@ if [[ $MODE == iso ]]; then
   ARGS+=(-drive "file=$ISO,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bootindex=0)
   if [[ -n ${PLAN:-} ]]; then
     cp "$PLAN" "$OUT/plan.img" && truncate -s 1M "$OUT/plan.img"
-    ARGS+=(-drive "file=$OUT/plan.img,if=virtio,format=raw,readonly=on,serial=yggdrasil-plan"
-      -smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=systemd.wants=yggdrasil-install-unattended.service yggdrasil.install=unattended")
+    words=yggdrasil.install=unattended
+    [[ ${PLAN_HOLD:-} == 1 ]] || words="systemd.wants=yggdrasil-install-unattended.service $words"
+    ARGS+=(-drive "file=$OUT/plan.img,if=none,id=plan,format=raw,readonly=on" -device virtio-blk-pci,drive=plan,serial=yggdrasil-plan
+      -smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=$words")
   fi
 fi
+while IFS= read -r line; do
+  # (QEMU takes a comma for the end of the value unless it is doubled)
+  [[ -z $line ]] || ARGS+=(-smbios "type=11,value=${line//,/,,}")
+done <<<"${SMBIOS:-}"
 exec qemu-system-x86_64 "${ARGS[@]}"
