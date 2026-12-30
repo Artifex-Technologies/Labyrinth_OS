@@ -92,8 +92,14 @@
 //! write the running system's kernel and start-up images over those of the system that starts next. The mark is written on
 //! systemd-boot only.
 //!
-//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command does nothing and exits 0. In a session from
-//! a snapshot entry (systemd.volatile on the kernel command line) only `hold` and `guard` do their work;
+//! `look` is asked at every start before systemd's file check of /boot and of the EFI partition (labyrinth-boot-generator writes that
+//! into the check's service). That check has no time limit and may be writing, so nothing ends it. On the damage that keeps it busy for
+//! hours (boot/fat.rs, `LIMIT`) the start would stand still with it. `look` makes the same check without writing, for a minute at most.
+//! When that does not come to its end, systemd leaves its own out and mounts the partition as it is, which it also does with damage that
+//! its check gives up on. So the computer starts, and everything of ours that writes there finds the damage again (`fat::sound`).
+//!
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look` does nothing and exits 0. In a session from
+//! a snapshot entry (systemd.volatile on the kernel command line) only `hold`, `guard` and `look` do their work;
 //! labyrinth-boot-generator (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services
 //! from failing for that and for the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does
 //! so whenever it could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when
@@ -148,7 +154,7 @@ fn say(m: &str) {
 /// How the system at ROOT was started, by its boot loader and the kernel command line (CMDLINE): what the commands may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
-    /// GRUB starts it: every command does nothing
+    /// GRUB starts it: every command but `look` does nothing
     Grub,
     /// systemd-boot, a normal start: `sync` and `preset` keep the boot files
     Main,
@@ -931,7 +937,7 @@ pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The first line of each of the generator's drop-ins, whose second one goes on with it
+/// The first line of each of the generator's drop-ins for an older version, whose second one goes on with it
 const OLDER_VERSION: &str =
     "# labyrinth-boot-generator: an older version started from the boot menu (systemd.volatile on the kernel command line)\n";
 
@@ -959,19 +965,75 @@ const OLDER_SERVICES: [(&str, &str); 2] = [
     ),
 ];
 
-/// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): in an
-/// older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them, and `OLDER_SERVICES`. None elsewhere.
-pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
-    if session(root, cmdline) != Session::Older {
-        return vec![];
+/// What systemd asks before the file check of a start, which has no time limit and which its mount waits for (`look`). Where that ends
+/// with 1, the check is left out and the mount goes on. The shell is there for every other end: systemd leaves the check out for a
+/// program that is missing too, and for one that crashed the check fails, and with it the mount and the start.
+const LOOK_FIRST: &str = "# labyrinth-boot-generator: a file check that would not come to its end is left out at this start\n\
+    [Service]\n\
+    ExecCondition=/bin/sh -c '/usr/bin/labyrinth-boot-keeper look \"$$1\"; [ $$? -ne 1 ]' sh %f\n";
+
+/// The services with which systemd checks the partitions that the computer starts from at a start, as FSTAB names them: those on FAT, and
+/// those whose file system FSTAB leaves open (`look` lets the check of any other one run).
+pub fn checks(fstab: &str) -> Vec<String> {
+    let boot = |f: &Vec<String>| matches!(f[1].trim_end_matches('/'), "/boot" | "/efi" | "/boot/efi");
+    let checked = |f: &Vec<String>| {
+        f.get(2).is_some_and(|t| ["vfat", "msdos", "auto"].contains(&t.as_str())) && f.get(5).is_some_and(|pass| pass != "0")
+    };
+    let device = |f: Vec<String>| hibernation::udev_link(&f[0]);
+    fstab_fields(fstab)
+        .filter(|f| boot(f) && checked(f))
+        .filter_map(device)
+        .map(|d| format!("systemd-fsck@{}.service", escaped(&d)))
+        .collect()
+}
+
+/// PATH as systemd has it in the name of a unit (`systemd-escape --path`).
+fn escaped(path: &str) -> String {
+    let path = path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
+    let letter = |(n, b): (usize, u8)| match b {
+        b'/' => "-".to_string(),
+        b'.' if n == 0 => "\\x2e".into(),
+        b if b.is_ascii_alphanumeric() || b":_.".contains(&b) => (b as char).to_string(),
+        b => format!("\\x{b:02x}"),
+    };
+    path.bytes().enumerate().map(letter).collect()
+}
+
+/// `look`: whether the file check of the FAT on DEVICE comes to its end, as systemd asks it (`LOOK_FIRST`). 1: it does not. Whatever else
+/// is wrong is for the check itself.
+fn look(device: &str) -> i32 {
+    if fat::check(device, "-n").0 != fat::NO_END {
+        return 0;
     }
-    let mounts = read_only_mounts(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
-        .into_iter()
-        .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)));
-    let services =
-        OLDER_SERVICES.iter().map(|(unit, text)| (format!("{unit}.d/50-labyrinth-older-version.conf"), format!("{OLDER_VERSION}{text}")));
-    mounts.chain(services).collect()
+    // (`eprintln!` panics where nothing can be written, and then the check would run)
+    let _ = writeln!(
+        io::stderr(),
+        "{PROG}: the file check of {device}: {}. It is left out at this start, and the damage stays. Nothing should be written there: start \
+         the computer from the Labyrinth USB stick, whose boot loader repair can make the file system new",
+        fat::NOT_ENDED
+    );
+    1
+}
+
+/// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): `LOOK_FIRST`; and
+/// in an older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
+/// /efi as fstab mounts them, and `OLDER_SERVICES`.
+pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
+    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    // (systemd's own word for a start without file checks: then its check ends at once, and nothing is to be asked before it)
+    let mode = cmdline.split_whitespace().filter_map(|w| w.strip_prefix("fsck.mode=")).next_back();
+    let checks = if mode == Some("skip") { vec![] } else { checks(&fstab) };
+    let mut all: Vec<_> = checks.iter().map(|unit| (format!("{unit}.d/50-labyrinth-look.conf"), LOOK_FIRST.into())).collect();
+    if session(root, cmdline) == Session::Older {
+        let mounts = read_only_mounts(&fstab)
+            .into_iter()
+            .map(|(unit, options)| (format!("{unit}.d/50-labyrinth-read-only.conf"), read_only_drop_in(&options)));
+        let services = OLDER_SERVICES
+            .iter()
+            .map(|(unit, text)| (format!("{unit}.d/50-labyrinth-older-version.conf"), format!("{OLDER_VERSION}{text}")));
+        all.extend(mounts.chain(services));
+    }
+    all
 }
 
 /// labyrinth-boot-generator: systemd runs it at every start and reload with its three output folders (systemd.generator(7));
@@ -1391,6 +1453,7 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),
         [c] if c == "hold" => hold(),
+        [c, device] if c == "look" => look(device),
         [h] if h == "-h" || h == "--help" => {
             print!("{DOC}");
             0

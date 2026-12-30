@@ -31,6 +31,9 @@ menu's older versions.
                                  (labyrinth-boot-guard.service)
   labyrinth-boot-keeper hold     exit code 75 while a rollback or its undo waits for the restart, so the pacman hook stops
                                  every package transaction until then (the running system and the next share /boot)
+  labyrinth-boot-keeper look DEVICE
+                                 exit code 1 when the file check of the FAT on DEVICE does not come to its end within a minute:
+                                 systemd asks this before its own check at a start, which it leaves out then
 
 labyrinth-boot-keeper.service runs sync: its path unit starts it when /.snapshots changes, and snapper starts this program
 as its plugin (/usr/lib/snapper/plugins/50-labyrinth-boot-keeper, a link to it) after every snapshot it makes, changes or
@@ -46,8 +49,8 @@ the device of /boot in place of DEVICE (findmnt /boot names it):
 (for a file in /boot/EFI/BOOT or /boot/EFI/systemd also `bootctl install`). A fault that is still there after three starts
 is one that the check cannot repair: start the computer from the Labyrinth USB stick then. The boot loader's repair in its
 rescue makes the file system of /boot new and keeps the files. The same goes for a check that sync ends after a minute, since
-it did not come to its end: a sound /boot takes less than a second. Do not run fsck.fat -a then, and do not wait
-for the next start: neither comes to an end.
+it did not come to its end: a sound /boot takes less than a second. Do not run fsck.fat -a then: it would not end either, and
+a start leaves it out for that reason.
 
 check makes a unified image of a start-up image that is there, and never runs mkinitcpio. When an update was cut short before
 that one was whole on the disk, the old image stays, and so does the kernel that this computer starts with;
@@ -64,5 +67,5 @@ sync also takes away what a power cut has left on /boot, and the pieces of files
 as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
 system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
 
-On a system that starts through GRUB (no /etc/kernel/cmdline) it does nothing. In an older version started from the boot
+On a system that starts through GRUB (no /etc/kernel/cmdline) only look does anything. In an older version started from the boot
 menu, image, check, removed, loader, programs, sync, hide, show and preset change nothing. Run as root.

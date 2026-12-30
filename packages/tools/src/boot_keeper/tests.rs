@@ -4,10 +4,11 @@ use crate::boot::pe::tests::{section, sections};
 use crate::boot::MORE;
 use crate::hibernation::Place;
 use crate::sbctl::tests::keys;
-use crate::testutil::{efi_variable, TempDir};
+use crate::testutil::{efi_variable, script, TempDir};
 use std::cell::RefCell;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::process::Stdio;
 
 mod hidden;
 mod images;
@@ -1198,7 +1199,7 @@ fn a_preset_that_cannot_be_put_back_or_written_is_said() {
 }
 
 #[test]
-fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
+fn the_generator_makes_boot_read_only_only_in_an_older_version_on_systemd_boot() {
     let t = TempDir::new();
     let root = t.p("root");
     put(
@@ -1206,18 +1207,23 @@ fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
         "/etc/fstab",
         b"UUID=1 / btrfs rw,subvol=@ 0 0\nUUID=AB-CD /boot vfat rw,umask=0077 0 2\n/swap/swapfile none swap defaults 0 0\n",
     );
-    // GRUB (no /etc/kernel/cmdline): nothing, not even from a line with systemd.volatile
+    // GRUB (no /etc/kernel/cmdline): the file check is asked about there too, and nothing else, also with systemd.volatile on the line
     assert_eq!(session(&root, OLDER), Session::Grub);
-    assert_eq!(generator_drop_ins(&root, OLDER), Vec::<(String, String)>::new());
+    let check = [("systemd-fsck@dev-disk-by\\x2duuid-AB\\x2dCD.service.d/50-labyrinth-look.conf".to_string(), LOOK_FIRST.to_string())];
+    assert_eq!(generator_drop_ins(&root, OLDER), check);
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     // a normal start on systemd-boot: /boot stays writable
     assert_eq!(session(&root, NORMAL), Session::Main);
-    assert_eq!(generator_drop_ins(&root, NORMAL), Vec::<(String, String)>::new());
+    assert_eq!(generator_drop_ins(&root, NORMAL), check);
+    // a start without file checks, as systemd has it: the last word decides
+    assert_eq!(generator_drop_ins(&root, &format!("{NORMAL} fsck.mode=force fsck.mode=skip")), []);
+    assert_eq!(generator_drop_ins(&root, &format!("{NORMAL} fsck.mode=skip fsck.mode=auto")), check);
     assert_eq!(session(&root, "quiet systemd.volatile=overlay systemd.volatile=no"), Session::Main, "the last word decides");
     // an older version on systemd-boot
     assert_eq!(session(&root, OLDER), Session::Older);
     let older = generator_drop_ins(&root, OLDER);
-    assert_eq!(older[0], ("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro")));
+    assert_eq!(older[..1], check);
+    assert_eq!(older[1], ("boot.mount.d/50-labyrinth-read-only.conf".to_string(), read_only_drop_in("umask=0077,ro")));
     // systemd's two services that cannot work there: one is left out, the other's failure on the overlay is none
     let lines = |unit: &str| -> Vec<&str> {
         let text = older.iter().find(|(file, _)| *file == format!("{unit}.d/50-labyrinth-older-version.conf")).unwrap().1.as_str();
@@ -1225,8 +1231,51 @@ fn the_generator_acts_only_in_an_older_version_on_systemd_boot() {
     };
     assert_eq!(lines("systemd-boot-random-seed.service"), ["[Unit]", "ConditionKernelCommandLine=!systemd.volatile"]);
     assert_eq!(lines("systemd-remount-fs.service"), ["[Service]", "SuccessExitStatus=1"]);
-    assert_eq!(older.len(), 3);
+    assert_eq!(older.len(), 4);
     assert_eq!(generator_main(&["labyrinth-boot-generator".to_string()]), 2, "not started by systemd: no output folder");
+}
+
+#[test]
+fn the_file_check_of_a_start_is_asked_about_for_what_the_computer_starts_from() {
+    let units =
+        |fstab: &str| checks(fstab).iter().map(|u| u["systemd-fsck@".len()..u.len() - ".service".len()].to_string()).collect::<Vec<_>>();
+    let all = "UUID=1 / btrfs subvol=@ 0 1\nUUID=AB-CD /boot vfat umask=0077 0 2\nPARTUUID=0A-1b /efi/ vfat umask=0077 0 2\n\
+               /dev/nvme0n1p1 /boot/efi vfat umask=0077 0 2\nUUID=EF-01 /mnt/stick vfat defaults 0 2\n";
+    assert_eq!(units(all), ["dev-disk-by\\x2duuid-AB\\x2dCD", "dev-disk-by\\x2dpartuuid-0a\\x2d1b", "dev-nvme0n1p1"]);
+    // the other two names under which systemd checks a FAT, and a value in quotes, as blkid prints it
+    let other = "UUID=\"AB-CD\" /boot auto umask=0077 0 2\nLABEL='A B' /efi msdos umask=0077 0 2\n".replace("A B", "A\\040B");
+    assert_eq!(units(&other), ["dev-disk-by\\x2duuid-AB\\x2dCD", "dev-disk-by\\x2dlabel-A\\x5cx20B"]);
+    // without a check at a start, on another file system, and what no device can be made of
+    assert!(
+        units("UUID=1 /boot vfat umask=0077 0 0\nUUID=1 /boot vfat\nUUID=1 /boot ext4 defaults 0 2\nnone /boot vfat x 0 2\n").is_empty()
+    );
+    // as systemd-escape --path writes them
+    assert_eq!(escaped("/dev/disk/by-label/My\\x20disk"), "dev-disk-by\\x2dlabel-My\\x5cx20disk");
+    assert_eq!((escaped("/.a//b.c/"), escaped("/dev/\u{e9}:_")), ("\\x2ea-b.c".into(), "dev-\\xc3\\xa9:_".into()));
+    // what is no file system at all is left to the check itself
+    assert_eq!(look("/dev/null"), 0);
+}
+
+#[test]
+fn only_a_file_check_without_an_end_is_left_out_at_a_start() {
+    let t = TempDir::new();
+    let (keeper, asked) = (t.p("keeper"), t.p("asked"));
+    // systemd's own reading of the line: $$ is one $, and the words in quotes are one
+    let line = LOOK_FIRST.lines().find_map(|l| l.strip_prefix("ExecCondition=/bin/sh -c '")).unwrap();
+    let (words, rest) = line.split_once("' ").unwrap();
+    assert_eq!(rest, "sh %f");
+    let line = words.replace("$$", "$").replace("/usr/bin/labyrinth-boot-keeper", &keeper);
+    let ends =
+        || std::process::Command::new("/bin/sh").args(["-c", &line, "sh", "/dev/a b"]).stderr(Stdio::null()).status().unwrap().code();
+    assert_eq!(ends(), Some(0), "no keeper");
+    fs::write(&keeper, "").unwrap();
+    assert_eq!(ends(), Some(0), "one that cannot be run");
+    // a usage error, a panic, a signal, and what systemd takes for a fault of the unit
+    for (does, left_out) in [("exit 1", 1), ("exit 0", 0), ("exit 2", 0), ("exit 101", 0), ("exit 255", 0), ("kill -9 $$", 0)] {
+        script(&keeper, &format!("echo \"$1|$2|$#\" > '{asked}'\n{does}"));
+        assert_eq!(ends(), Some(left_out), "{does}");
+        assert_eq!(fs::read_to_string(&asked).unwrap(), "look|/dev/a b|2\n");
+    }
 }
 
 #[test]
