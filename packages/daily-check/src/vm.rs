@@ -230,6 +230,13 @@ impl Vm {
         }
     }
 
+    /// `from` becomes `to`, without the room that its files no longer need.
+    fn convert(&self, how: &[&std::ffi::OsStr], from: &Disk, to: &Disk) -> Result<(), Trouble> {
+        fs::copy(&from.vars, &to.vars).map_err(computer)?;
+        let words = ["convert", "-O", "qcow2"].map(AsRef::as_ref);
+        self.qemu_img(&[&words[..], how, &[from.image.as_ref(), to.image.as_ref()]].concat())
+    }
+
     fn boot_id(&self) -> R<String> {
         ask(&self.at("shell"), "cat /proc/sys/kernel/random/boot_id", Duration::from_secs(5)).map(|s| s.text)
     }
@@ -289,17 +296,15 @@ impl Guest for Vm {
     }
 
     fn whole(&mut self, from: &Disk, to: &Disk) -> Result<(), Trouble> {
-        // beside it first: `from` may stand on the very disk it takes the place of
-        let next = Disk { image: to.image.with_extension("qcow2.next"), vars: to.vars.with_extension("vars.next") };
-        let words = ["convert", "-O", "qcow2"].map(AsRef::as_ref);
-        let made = fs::copy(&from.vars, &next.vars)
-            .map_err(computer)
-            .and_then(|_| self.qemu_img(&[&words[..], &[from.image.as_ref(), next.image.as_ref()]].concat()))
-            .and_then(|()| fs::rename(&next.vars, &to.vars).map_err(computer))
-            .and_then(|()| fs::rename(&next.image, &to.image).map_err(computer));
-        let _ = fs::remove_file(&next.vars);
-        let _ = fs::remove_file(&next.image);
-        made
+        self.convert(&[], from, to)
+    }
+
+    fn layer(&mut self, from: &Disk, base: &Disk, to: &Disk) -> Result<(), Trouble> {
+        let base = fs::canonicalize(&base.image).map_err(|e| computer(format!("{}: {e}", base.image.display())))?;
+        // (compares what lies between them with the base, and takes over what differs)
+        let words = ["rebase", "-q", "-F", "qcow2", "-b"].map(AsRef::as_ref);
+        self.qemu_img(&[&words[..], &[base.as_ref(), from.image.as_ref()]].concat())?;
+        self.convert(&["-F".as_ref(), "qcow2".as_ref(), "-B".as_ref(), base.as_ref()], from, to)
     }
 
     fn start(&mut self, disk: &Disk) -> Result<(), Trouble> {
@@ -391,6 +396,46 @@ mod tests {
         assert_eq!(String::from_utf8(seen).unwrap(), format!("PATH={PATH}\n"));
         let own = include_str!("vm.rs").split("#[cfg(test)]").next().unwrap();
         assert_eq!(own.matches("Command::new(").count(), 1, "every program is started through `bare`");
+    }
+
+    /// With the real qemu-img, where there is one: the layer has what was written since the base, also what lies between, and is small.
+    #[test]
+    fn a_layer_has_what_the_base_has_not() {
+        if !["/usr/bin/qemu-img", "/usr/bin/qemu-io"].iter().all(|p| Path::new(p).exists()) {
+            eprintln!("skipped: no qemu-img and qemu-io here");
+            return;
+        }
+        let work = std::env::temp_dir().join(format!("daily-layer-{}", std::process::id()));
+        fs::create_dir_all(&work).unwrap();
+        let mut vm = Vm { work: work.clone(), pictures: work.clone(), firmware: ("/x".into(), "/x".into()), running: None, starts: 0 };
+        let [base, old, day, first, kept] = ["base", "old", "day", "first", "kept"].map(|n| Disk::named(&work, n));
+        let io = |d: &Disk, does: &[&str]| -> bool {
+            let words = does.iter().flat_map(|c| ["-c", c]);
+            let o = bare("qemu-io").args(["-f", "qcow2"]).args(words).arg(&d.image).output().unwrap();
+            o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("failed")
+        };
+        let words = ["create", "-q", "-f", "qcow2"].map(AsRef::as_ref);
+        vm.qemu_img(&[&words[..], &[base.image.as_ref(), "64M".as_ref()]].concat()).unwrap();
+        fs::write(&base.vars, "base").unwrap();
+        assert!(io(&base, &["write -P 1 0 16M"]));
+        // two days: the second stands on the first one's layer
+        vm.fork(&base, &old).unwrap();
+        assert!(io(&old, &["write -P 2 1M 1M"]));
+        vm.layer(&old, &base, &first).unwrap();
+        vm.fork(&first, &day).unwrap();
+        fs::write(&day.vars, "day").unwrap();
+        assert!(io(&day, &["write -P 3 4M 1M", "write -z 8M 1M"]));
+        vm.layer(&day, &base, &kept).unwrap();
+        for gone in [&day, &old, &first] {
+            fs::remove_file(&gone.image).unwrap();
+        }
+        let there = ["read -P 1 0 1M", "read -P 2 1M 1M", "read -P 1 2M 2M", "read -P 3 4M 1M", "read -P 1 5M 3M", "read -P 0 8M 1M"];
+        assert!(io(&kept, &there), "all of it is there");
+        assert!(!io(&kept, &["read -P 1 4M 1M"]), "and qemu-io does say when it is not");
+        assert_eq!(fs::read_to_string(&kept.vars).unwrap(), "day");
+        assert!(fs::metadata(&kept.image).unwrap().len() < 4 << 20, "only what the base has not");
+        assert!(io(&base, &["read -P 1 0 16M"]), "the base is as it was");
+        fs::remove_dir_all(&work).unwrap();
     }
 
     #[test]
