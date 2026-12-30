@@ -97,7 +97,7 @@ fn one_package_query_for_every_name() {
     let w = world(&[INTEL], &["steam", "nvidia-utils", "asusctl", "vulkan-intel", "intel-media-driver"], true);
     let said = w.run(&[]);
     let q = w.queries();
-    assert_eq!((q.len(), q[1].as_str()), (2, "pacman -T lib32-vulkan-intel"), "and what of the plan something else provides: {q:?}");
+    assert_eq!(q[1..], ["pacman -T lib32-vulkan-intel", "pacman -Q vulkan-intel"], "and what of the plan something else provides: {q:?}");
     let names: Vec<&str> = q[0].split(' ').skip(2).collect();
     for n in ["steam", "asusctl", "rog-control-center", "nvidia-utils", "linux-cachyos-nvidia-open", "lib32-vulkan-intel", "vulkan-radeon"]
     {
@@ -253,6 +253,28 @@ fn what_another_package_provides_is_not_installed() {
     assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-vulkan-radeon vulkan-radeon".to_string()), "{:?}", w.calls());
 }
 
+/// Only the 64-bit half of it: the 32-bit driver that belongs to it is its own, and one that cannot come in is named.
+#[test]
+fn beside_mesa_git_the_32_bit_driver_is_mesa_gits() {
+    let part = "pacman -S --needed --noconfirm lib32-mesa-git";
+    for (more, cases, comes, says) in [
+        (&[][..], "", true, "need: lib32-mesa-git"),
+        (&[], "'-Si lib32-mesa-git') exit 1;;", false, "there is no package lib32-mesa-git"),
+        (&["lib32-mesa"], "", false, "In a terminal: run0 pacman -S lib32-mesa-git"),
+    ] {
+        let w = world(&[("0x1002", "0x744c"), INTEL], &[&["steam", "mesa-git", "intel-media-driver"], more].concat(), true);
+        // (the stand-in answers a -T for one name at a time)
+        let provides = "'-Q vulkan-radeon' | '-Q vulkan-intel') echo 'mesa-git 27.0.0-1'; exit 0;;\n\
+                        '-T lib32-vulkan-intel') echo lib32-vulkan-intel; echo lib32-vulkan-radeon; exit 127;;";
+        says_first(&w, &read(&w.d.p("bin/pacman")), &format!("{provides}\n{cases}"));
+        let said = w.run(&[]);
+        let came: Vec<String> = w.calls().into_iter().filter(|c| c.starts_with("pacman -S ")).collect();
+        assert_eq!(came, if comes { vec![part.to_string()] } else { vec![] }, "{said}");
+        assert!(said.contains(says) && !said.contains("no internet?"), "{said}");
+        assert_eq!(read(&w.d.p("record")), "0x1002:0x744c\n0x8086:0xa7a0\n", "no later try would change it");
+    }
+}
+
 #[test]
 fn a_computer_without_a_graphics_chip_has_not_changed_its_chips() {
     let w = world(&[], &[], true);
@@ -274,6 +296,30 @@ fn a_module_no_repository_has_does_not_stand_in_the_way_of_the_rest() {
     assert!(said.contains("no package linux-zen-nvidia-open"), "{said}");
     assert!(w.calls().contains(&"pacman -S --needed --noconfirm lib32-nvidia-utils".to_string()), "{:?}", w.calls());
     assert_eq!(read(&w.d.p("record")), "0x10de:0x1e07\n", "nothing to wait for: linux-cachyos has its module");
+    // the list with linux-zen itself did not come: its module may be in it, and the rest is finished all the same
+    let conf = |lists: &[&str]| {
+        stub(&w.d.p("bin"), "pacman-conf", "[ \"$*\" = --repo-list ] && printf 'core\\nzens\\n'");
+        let _ = std::fs::remove_dir_all(w.d.p("sync"));
+        lists.iter().for_each(|l| write(&w.d.p(&format!("sync/{l}.db")), ""));
+    };
+    let mut env = w.env.clone();
+    env.push(("LABYRINTH_PACMAN_SYNC".into(), w.d.p("sync")));
+    for (lists, zen, after) in [
+        (&["core"][..], "", "0x10de:0x1e07\nnot finished\n"),
+        (&["core", "zens"], "", "0x10de:0x1e07\n"),
+        (&["core"], " | '-Si linux-zen'", "0x10de:0x1e07\n"),
+    ] {
+        conf(lists);
+        knows(&format!("'-Si nvidia-utils' | '-Si lib32-nvidia-utils'{zen}"));
+        write(&w.d.p("record"), "0x1002:0x744c\n");
+        let _ = std::fs::remove_file(w.d.p("calls"));
+        for images in [true, false] {
+            let o = run(HW, &["--if-changed"], &env);
+            assert_eq!((code(&o), read(&w.d.p("record")).as_str()), (0, after), "{lists:?} {}", out(&o));
+            assert_eq!(w.calls().contains(&"mkinitcpio -P".to_string()), images, "built once: {:?}", w.calls());
+            let _ = std::fs::remove_file(w.d.p("calls"));
+        }
+    }
     // no list of packages at all says nothing about this one
     knows("none");
     w.run(&[]);
@@ -353,6 +399,79 @@ fn a_kernel_without_our_module_does_not_keep_the_old_images() {
     says_first(&w, &pacman, "'-Si linux-cachyos-nvidia-open') exit 1;;");
     w.run(&["--if-changed"]);
     assert_eq!(read(&w.d.p("record")), format!("0x10de:0x1e07\nnot finished\n{OLD_IMAGES}"));
+}
+
+/// A dock with a card whose driver cannot be had: the images were never built for it, and need no building when it is gone again.
+#[test]
+fn a_dock_that_changed_no_image_costs_none_when_it_goes() {
+    let have = ["vulkan-intel", "intel-media-driver"];
+    let docked = world(&[NVIDIA, INTEL], &have, true);
+    write(&docked.d.p("record"), "0x8086:0xa7a0\n");
+    let pacman = read(&docked.d.p("bin/pacman"));
+    says_first(&docked, &pacman, "'-Si linux-cachyos-nvidia-open') exit 1;;");
+    docked.run(&["--if-changed"]);
+    let record = read(&docked.d.p("record"));
+    assert_eq!(record, "0x10de:0x1e07\n0x8086:0xa7a0\nnot finished\nstart-up images are for: 0x8086:0xa7a0\n");
+    let alone = world(&[INTEL], &have, true);
+    write(&alone.d.p("record"), &record);
+    alone.run(&["--if-changed"]);
+    assert!(!alone.calls().iter().any(|c| c.starts_with("mkinitcpio")), "{:?}", alone.calls());
+    assert_eq!(read(&alone.d.p("record")), "0x8086:0xa7a0\n");
+    // with its driver in, they are the dock's
+    write(&docked.d.p("bin/pacman"), &pacman);
+    docked.run(&["--if-changed"]);
+    assert_eq!(docked.calls().last().map(String::as_str), Some("mkinitcpio -P"));
+    write(&alone.d.p("record"), &read(&docked.d.p("record")));
+    alone.run(&["--if-changed"]);
+    assert!(alone.calls().contains(&"mkinitcpio -P".to_string()));
+}
+
+#[test]
+fn images_that_could_not_be_built_are_tried_once_more() {
+    let w = world(&[INTEL], &["vulkan-intel", "intel-media-driver"], true);
+    let mkinitcpio = read(&w.d.p("bin/mkinitcpio"));
+    let build = |works: bool| {
+        let body = mkinitcpio.split_once('\n').unwrap().1;
+        stub(&w.d.p("bin"), "mkinitcpio", &if works { body.to_string() } else { format!("{body}\nexit 1") });
+    };
+    let start = |args: &[&str]| {
+        let _ = std::fs::remove_file(w.d.p("calls"));
+        let o = run(HW, args, &w.env);
+        (code(&o), w.calls().contains(&"mkinitcpio -P".to_string()), out(&o), read(&w.d.p("record")))
+    };
+    let once = "0x8086:0xa7a0\nnot finished\nstart-up images not built yet\nstart-up images could not be built\n";
+    let twice = "0x8086:0xa7a0\nstart-up images not built yet\nstart-up images could not be built, twice: run0 mkinitcpio -P\n";
+    let done = "0x8086:0xa7a0\n";
+    write(&w.d.p("record"), "0x1002:0x744c\n");
+    build(false);
+    let (rc, built, said, record) = start(&["--if-changed"]);
+    assert_eq!((rc, built, record.as_str()), (1, true, once));
+    assert!(said.contains("the next start tries again") && said.contains("hardware setup not finished"), "{said}");
+    let (rc, built, said, record) = start(&["--if-changed"]);
+    assert_eq!((rc, built, record.as_str()), (1, true, twice));
+    assert!(said.contains("not tried again by itself: run0 mkinitcpio -P"), "{said}");
+    // from then on none does: not a start, nor one that has to look for a driver, nor the set-up of Steam, with the internet or without
+    assert_eq!(start(&["--if-changed"]), (0, false, String::new(), twice.into()));
+    let looks = twice.replace(OLD_IMAGES, &format!("not finished\n{OLD_IMAGES}"));
+    for (internet, before, args, ends, after) in
+        [(true, looks.as_str(), &["--if-changed"][..], 0, twice), (false, twice, &[], 1, &looks), (true, twice, &[], 0, twice)]
+    {
+        let w = world(&[INTEL], &["vulkan-intel"], internet);
+        write(&w.d.p("record"), before);
+        let o = run(HW, args, &w.env);
+        assert_eq!((code(&o), read(&w.d.p("record")).as_str()), (ends, after), "{}", out(&o));
+        assert!(!w.calls().contains(&"mkinitcpio -P".to_string()), "{:?}", w.calls());
+    }
+    // the set-up of Steam has its drivers, whatever the images do
+    write(&w.d.p("record"), once);
+    assert_eq!((start(&[]).0, read(&w.d.p("record")).as_str()), (0, twice));
+    // another card is a new reason, and nobody knows what is in the images
+    write(&w.d.p("record"), &twice.replace("0x8086:0xa7a0", "0x1002:0x744c"));
+    assert_eq!(start(&["--if-changed"]).3, once);
+    build(true);
+    let (rc, built, _, record) = start(&["--if-changed"]);
+    assert_eq!((rc, built, record.as_str()), (0, true, done));
+    assert_eq!(start(&["--if-changed"]), (0, false, String::new(), done.into()));
 }
 
 /// While a driver cannot be had, each start looks for it, and leaves alone what the user has set otherwise since the first one.

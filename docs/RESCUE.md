@@ -1,7 +1,7 @@
 # Rescue from the USB stick
 
-When an installed Labyrinth OS no longer starts, the Labyrinth USB stick puts it right: it repairs the boot loader, rolls the
-system back to a snapshot, or opens a shell inside it. There is no second image: the stick that installs Labyrinth is the
+When an installed Labyrinth OS no longer starts, the Labyrinth USB stick puts it right: it repairs the boot loader, undoes the
+last rollback, rolls the system back to a snapshot, or opens a shell inside it. There is no second image: the stick that installs Labyrinth is the
 rescue medium. The boot loader is systemd-boot; systems installed before it (Labyrinth OS 1.0 and 1.1) start through GRUB,
 and the rescue repairs each the way it was installed.
 
@@ -214,11 +214,18 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    installed kernel, the list of its modules, and the files that its preset names. When something is missing all the same, it
    says what, and does not call the system repaired: mkinitcpio makes nothing for a kernel that an update left half unpacked,
    and says nothing either. The next step can take the system back to a snapshot from before that update.
-5. **Roll back to a snapshot.** The list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
+5. **Undo the last rollback, or roll back to a snapshot.** When the system was rolled back and the one from before that is
+   still kept, the rescue names it and offers to undo the rollback: `labyrinth-rollback --device DEV --dry-run undo` shows what
+   it will do, and after a yes `labyrinth-rollback --device DEV --yes undo` does it. It needs no snapshot, so it is offered also
+   when the snapshots cannot be read. A rollback made in the same session is not offered: say no to the restart and start the
+   rescue again. When only an older system is kept, `labyrinth-rollback undo` by hand takes that one, and says so.
+
+   Then the rollback: the list again, then the number to roll back to; `labyrinth-rollback --device DEV --dry-run N`
    shows what it will do, and after a yes `labyrinth-rollback --device DEV --yes N` does it: the current system is kept as
    `@broken-DATE`, a copy of the snapshot becomes the system, and `labyrinth-rollback undo` (on the installed system, or with
    `--device` from the stick) puts the previous one back, keeping the copy as `@rolled-back-DATE`. Home folders,
-   `/var/cache` and `/var/log` are not touched.
+   `/var/cache` and `/var/log` are not touched, but for the lines about it in `/var/log/labyrinth-rollback.log`. From the stick
+   too they go into the log of the installed system, with the stick's time zone.
    The copy leaves out pacman's lock (`/var/lib/pacman/db.lck`): the snapshots around an update are taken while pacman holds it, so a
    system made from one would refuse every package install and update. The snapshot keeps its lock; when the copy's cannot be
    removed, nothing changes.
