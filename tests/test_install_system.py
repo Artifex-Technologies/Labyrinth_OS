@@ -251,13 +251,20 @@ class Extras(unittest.TestCase):
         # a maker's id counts only for its kind of device where the maker makes other things too (Yggdrasil's device_offers)
         kinds = {e["id"]: e.get("usb_kind") for e in devices}
         self.assertEqual(kinds, {"logitech": "input", "gaming-mice": "mouse", "razer": None, "ckb-next": "input",
-                                 "xbox-controllers": "gamepad", "hp-printers": "printer", "firmware-updates": None},
+                                 "xbox-controllers": "gamepad", "xbox-wireless-adapter": None, "hp-printers": "printer", "firmware-updates": None},
                          "a Corsair fan controller is no keyboard, a HyperX mouse (HP's id) no printer, a webcam no mouse")
         mice = next(e for e in devices if e["id"] == "gaming-mice")["chosen_if_usb"]
         self.assertTrue({"046d", "1038", "1e7d", "0b05", "258a:0036"} <= set(mice), "libratbag's makers")
         # nothing of it is on the medium, so choosing it queues it for the first login (online)
         razer = self.comps["razer"]["packages"]
-        self.assertTrue({"dkms", "linux-cachyos-headers", "linux-cachyos-lts-headers"} <= set(razer), "a driver built on the machine brings what it needs")
+        built = {"dkms", "linux-cachyos-headers", "linux-cachyos-lts-headers"}
+        self.assertTrue(built <= set(razer), "a driver built on the machine brings what it needs")
+        # LAB-240: by the adapter itself, all four that xone knows: a controller or another thing of Microsoft's does not need it
+        stick = next(e for e in devices if e["id"] == "xbox-wireless-adapter")
+        self.assertEqual(stick["chosen_if_usb"], ["045e:02e6", "045e:02f9", "045e:02fe", "045e:091e"])
+        xone = self.comps["xbox-wireless-adapter"]
+        self.assertTrue(built | {"xone-dkms", "xone-dongle-firmware"} <= set(xone["packages"]))
+        self.assertTrue(xone["proprietary"] and "not free software" in stick["note"], "it says that the firmware is Microsoft's")
 
     def test_laptop_software_is_online_and_ticked_by_the_hardware(self):
         laptop = {e["id"]: e for e in self.cat if e.get("group") == "This laptop"}

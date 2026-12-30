@@ -130,6 +130,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **Gaming mice** | Piper: buttons, DPI and lights | `gaming-mice` (component) |
 | **Razer keyboards and mice** | Lighting, DPI and extra buttons | `razer` (component) |
 | **Xbox and 8BitDo controllers** | xpadneo: Xbox-mode controllers over Bluetooth | `xbox-controllers` (component) |
+| **Xbox Wireless Adapter** | xone: controllers and headsets on Microsoft's USB stick (its firmware is not free software) | `xbox-wireless-adapter` (component) |
 
 ## Security
 

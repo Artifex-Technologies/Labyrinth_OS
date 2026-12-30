@@ -570,6 +570,20 @@
       "notes": "Reconnect the controller after installing. USB Xbox controllers, and 8BitDo controllers over USB or in Switch mode, work without it."
     },
     {
+      "id": "xbox-wireless-adapter",
+      "name": "Xbox Wireless Adapter support (xone)",
+      "description": "xone, the driver for Microsoft's Xbox Wireless Adapter for Windows, the USB stick: Xbox One and Series controllers, chatpads and headsets without Bluetooth, with rumble and battery level. A kernel module built for your kernels (DKMS). The adapter's own firmware comes from Microsoft and is not free software. While this is installed, xone also drives Xbox One and Series controllers on a cable (Xbox 360 controllers keep the kernel's driver), and USB Wi-Fi sticks with MediaTek's MT7612U chip do not start.",
+      "proprietary": true,
+      "packages": [
+        "xone-dkms",
+        "xone-dongle-firmware",
+        "dkms",
+        "linux-cachyos-headers",
+        "linux-cachyos-lts-headers"
+      ],
+      "notes": "Restart after installing. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast."
+    },
+    {
       "id": "game-2048",
       "name": "2048",
       "description": "Slide the tiles and merge equal numbers to reach 2048: undo, stats, Classic, Fibonacci, Evil and Daily modes, boards from 3x3 to 6x6, colours from your accent. Built here with makepkg from Yggdrasil's repository (needs Rust once, to build).",
