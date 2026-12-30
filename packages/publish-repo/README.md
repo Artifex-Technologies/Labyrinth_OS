@@ -45,6 +45,8 @@ labyrinth-publish-repo sign ISO...          # NAME.iso.sig beside an image that 
   (`${YGGDRASIL_SRC:-https://github.com/Artifex-Technologies/Yggdrasil.git}`, as the store's apps do) is built from the
   publish's own fresh copy of it (`YGGDRASIL_SRC=file://.../src/Yggdrasil`), so each repository is downloaded once a
   publish.
+- The security bulletins (`src/bulletins.rs`), the pages in `security/`, go up as one signed list, `security.json`. A page that
+  cannot be read leaves the last list online and stops nothing else.
 - `sign` (`src/iso.rs`) signs an ISO only when it still has the checksum in `NAME.iso.sha256`, which `scripts/build.sh` writes with
   it, and checks the signature before the file gets its name. A good signature that is already there stays.
 - makepkg runs without `-s`: nothing is installed, and a missing build dependency is a failure that names it.

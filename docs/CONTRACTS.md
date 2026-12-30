@@ -18,6 +18,17 @@ tell the other side.
 - **Where:** `docs/PACKAGE_REPO.md`; `packages/publish-repo` (`labyrinth-publish-repo`); `packages/pkgbuilds/labyrinth-keyring`;
   `profile/pacman.conf`.
 
+## The security bulletins (`security.json`)
+
+- **What:** holes in our own packages that are fixed, as one list beside the package lists in the release `packages`:
+  `security.json`, and `security.json.sig`, a detached signature by the Labyrinth key that is made anew at each publish. The
+  list has the format of Arch's security tracker (`name`, `packages`, `status`, `severity`, `type`, `affected`, `fixed`,
+  `issues`), with `published` (a day) added. `name` is the bulletin's (`LSB-2027-001`), `type` its sentence, `status` always
+  `Fixed`, and `fixed` the first version with the fix as `pacman -Q` shows it. `[]` when there is no bulletin. A reader checks the signature first, and does
+  not take a list whose signature is older than the one it has.
+- **Who uses it:** Heimdall's package audit; Agora, for updates that close a hole.
+- **Where:** `security/` (the pages, and how to write one), `packages/publish-repo/src/bulletins.rs`.
+
 ## The reading fonts (`ttf-atkinson-hyperlegible-next`, `-mono`, `ttf-lexend`, `otf-opendyslexic`, `-mono`)
 
 - **What:** five font packages built in this repository and published in `[labyrinth]`, by these names, with their files where
