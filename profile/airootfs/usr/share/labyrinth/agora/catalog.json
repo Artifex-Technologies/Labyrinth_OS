@@ -260,6 +260,32 @@
    "publisher": "The Godot Engine Community"
   },
   {
+   "id": "artcraft",
+   "name": "ArtCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "AI pictures and video; records how you use it",
+   "description": "Makes pictures, video and 3D scenes with the online AI services that you connect. ArtCraft calls it ArtCraft Studio; its other apps do not need it.",
+   "category": "Create",
+   "subcategory": "Graphics & Design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "artcraft-bin"
+    ]
+   },
+   "icon": "artcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/artcraft/07ebde1454d4bc99f0d9add90618fb4d871f6b1d/crates/desktop/artcraft/icons/128x128.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "caution": "ArtCraft records what you do in its window with Microsoft Clarity, so that its makers can play it back. This begins when the app starts; it does not ask, and it has no switch for it. Once you sign in, it also tells its makers how long you use it and how much you make with it. What you write and the pictures you add go to the online AI services that you connect.",
+   "note": "Reviewed 2026-12-30: prebuilt release 0.41.1 from github.com/storytold with checksums; its source and files were read, it was not run. The code of Google Analytics and PostHog is in it too, but the app's own rules for its window do not let those two through. It loads its fonts from Google. Young software, largely AI-written.",
+   "launch": "ai.artcraft.app",
+   "appstream": "ai.artcraft.app",
+   "repo": "https://github.com/storytold/artcraft"
+  },
+  {
    "id": "designcraft",
    "name": "DesignCraft",
    "publisher": "ArtCraft",

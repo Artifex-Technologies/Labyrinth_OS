@@ -46,6 +46,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **FreeCAD** | Parametric 3D CAD | `freecad` |
 | **KiCad** | Electronics design | `kicad` |
 | **Godot Engine** | Game engine | `godot` |
+| **ArtCraft** | AI pictures and video; records how you use it, and Agora says so and asks before it installs it (ArtCraft) | `artcraft-bin` (AUR) |
 | **DesignCraft** | Page layout and publishing (ArtCraft) | `designcraft-bin` (AUR) |
 | **VectorCraft** | Vector illustration (ArtCraft) | `vectorcraft-bin` (AUR) |
 | **PhotoCraft** | Photo editing (ArtCraft) | `photocraft-bin` (AUR) |

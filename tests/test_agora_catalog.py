@@ -74,8 +74,17 @@ class Catalog(unittest.TestCase):
             self.assertTrue(m, a["id"])
             self.assertEqual(a.get("repo"), "https://github.com/" + m.group(1), a["id"] + ": the icon comes from the app's own repository")
         artcraft = [a["id"] for a in APPS if "artcraft" in a.get("tags", [])]
-        self.assertEqual(len(artcraft), 19)
+        self.assertEqual(len(artcraft), 20)
         self.assertTrue(all(a in {x["id"] for x in with_url} for a in artcraft), "every ArtCraft app names its icon")
+
+    def test_an_app_that_records_its_users_says_so_before_it_is_installed(self):
+        # Agora shows `caution` on the app's page and asks with it before the first install (Yggdrasil YGG-743)
+        artcraft = next(a for a in APPS if a["id"] == "artcraft")
+        for word in ("Microsoft Clarity", "does not ask", "online AI services"):
+            self.assertIn(word, artcraft["caution"])
+        self.assertIn("records how you use it", artcraft["subtitle"], "an older Agora does not know the key: the list says it too")
+        for a in APPS:
+            self.assertTrue(a.get("caution", "x").strip(), a["id"])
 
     def test_the_integration_points_at_this_catalog(self):
         conf = open(os.path.join(SHARE, "yggdrasil", "integrations", "labyrinth-packages.conf")).read()
