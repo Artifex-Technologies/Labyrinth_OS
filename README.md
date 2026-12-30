@@ -28,7 +28,8 @@ Take `labyrinth-full-1.1.0-2026.12.16-x86_64.iso` and check it before writing it
 ff910760c1009a270794c1d489b08d436e577a3edd7645ffa61e2220dfd9fd7d
 ```
 
-In the folder you saved it to, this prints the file's own, and the two must be the same (capital letters do not matter):
+In the folder you saved it to, this prints the file's own, and the two must be the same (capital letters do not matter). If your
+file has another name, write that one instead; only the number counts:
 
 - **Windows** (PowerShell): `Get-FileHash labyrinth-full-1.1.0-2026.12.16-x86_64.iso`
 - **macOS**: `shasum -a 256 labyrinth-full-1.1.0-2026.12.16-x86_64.iso`

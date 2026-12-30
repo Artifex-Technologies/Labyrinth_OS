@@ -24,8 +24,8 @@ fn sha256(p: &Path) -> R<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Refuses an ISO that does not have the checksum in NAME.iso.sha256, or whose list is about another file.
-fn as_built(iso: &Path) -> R<()> {
+/// The ISO's checksum. An ISO that does not have the one in NAME.iso.sha256, or whose list is about another file, is refused.
+fn as_built(iso: &Path) -> R<String> {
     let Some(name) = iso.file_name().filter(|n| Path::new(n).extension() == Some(OsStr::new("iso"))) else {
         return Err(format!("error: {} is not named like an ISO", iso.display()));
     };
@@ -36,10 +36,11 @@ fn as_built(iso: &Path) -> R<()> {
             list.display()
         )
     })?;
-    if line.trim_end() != format!("{}  {}", sha256(iso)?, name.to_string_lossy()) {
+    let sum = sha256(iso)?;
+    if line.trim_end() != format!("{sum}  {}", name.to_string_lossy()) {
         return Err(format!("error: {} does not have the checksum in {}: not signed", iso.display(), list.display()));
     }
-    Ok(())
+    Ok(sum)
 }
 
 /// Whether SIG is this key's own good signature of ISO: gpg's status line names the key, whatever else is in the keyring.
@@ -75,14 +76,15 @@ pub fn sign(isos: &[PathBuf], gnupg: &OsStr, key: &str) -> R<()> {
                     return Err(format!("error: the signature made for {} does not check", iso.display()));
                 }
                 // once more: another file may have taken its name since the first look
-                as_built(iso)?;
-                fs::rename(&part, &sig).map_err(|e| format!("error: cannot write {}: {e}", sig.display()))
+                let sum = as_built(iso)?;
+                fs::rename(&part, &sig).map_err(|e| format!("error: cannot write {}: {e}", sig.display()))?;
+                Ok(sum)
             });
         if made.is_err() {
             let _ = fs::remove_file(&part);
         }
-        made?;
-        say(&format!("signed: {}", sig.display()));
+        // (two images can have the same name: the checksum says which one it was)
+        say(&format!("signed: {} (the image's SHA-256: {})", sig.display(), made?));
     }
     Ok(())
 }
