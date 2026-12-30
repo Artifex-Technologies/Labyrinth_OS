@@ -104,6 +104,7 @@ The rest comes from the internet when it is wanted:
 - **The distress password**: a second password that quietly does something else when it is typed where your real one is asked
   for ([docs/DISTRESS_PASSWORD.md](docs/DISTRESS_PASSWORD.md)).
 - What an installed system talks to, and why: [docs/PHONE_HOME.md](docs/PHONE_HOME.md).
+- Holes found and fixed in Labyrinth's own programs: [security bulletins](security/README.md).
 
 ## See also
 

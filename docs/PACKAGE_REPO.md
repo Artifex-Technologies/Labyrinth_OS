@@ -198,7 +198,8 @@ file was not built under `/home` or `/root`.
 `labyrinth-publish-repo` (the Rust program in `packages/publish-repo`) builds from fresh copies of each repository's `main` on
 GitHub (never a working tree), in `/var/lib/labyrinth-publish` (made once with
 `sudo install -d -o $USER -g $USER /var/lib/labyrinth-publish`, or set `LABYRINTH_PUBLISH_DIR`), then signs, uploads the
-packages, uploads the database last, and removes the files of the publish before last. It uploads nothing when no repository
+packages, uploads the database last, together with the signed list of [security bulletins](../security/README.md), and removes the
+files of the publish before last. It uploads nothing when no repository
 changed and nothing was built (`--force` to build everything and publish anyway, `--dry-run` to build and sign without
 uploading). Builds run with `makepkg -c`, so no build files are left behind, and the store's apps build in a fixed folder, so
 an unchanged app is recognised as unchanged and not uploaded again. The source repositories are reset with `git clean`;
