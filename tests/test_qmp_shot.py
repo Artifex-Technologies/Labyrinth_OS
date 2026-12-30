@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""qmp-shot.py's pure parts: PPM parse, crop, diff, region text and the keyboard-layout map. No VM."""
+"""qmp-shot.py's pure parts: PPM parse, crop, diff, region text and the keys for a text. No VM."""
 import importlib.util
 import os
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("qmp_shot", os.path.join(HERE, "..", "scripts", "vm", "qmp-shot.py"))
@@ -55,7 +56,7 @@ class Diff(unittest.TestCase):
         self.assertIsNone(qs.image_diff(a, b))
 
 
-class Layout(unittest.TestCase):
+class Screen(unittest.TestCase):
     def test_screen_match_needs_the_same_screen_size(self):
         small = (4, 3, bytes(36))
         big = (8, 6, bytes(144))
@@ -83,14 +84,39 @@ class Layout(unittest.TestCase):
         self.assertFalse(qs.region_has_text(img, (0, 0, 12, 20), least=400))
         self.assertFalse(qs.region_has_text((w, h, bytes(w * h * 3)), (0, 0, 80, 20), least=1))
 
-    def test_german_swaps_y_and_z(self):
-        self.assertEqual("".join(qs.layout_char(c, "de") for c in "yxzy2025zxyz"), "zxyz2025yxzy")
 
-    def test_digits_unchanged(self):
-        self.assertEqual("".join(qs.layout_char(c, "de") for c in "0123456789"), "0123456789")
+# A keyboard's keys row by row, and what they give alone, with Shift and with AltGr (a space: nothing in ASCII, or a dead key).
+KEYS = [*"1234567890", "minus", "equal", *"qwertyuiop", "bracket_left", "bracket_right", *"asdfghjkl", "semicolon", "apostrophe", "backslash",
+        "less", *"zxcvbnm", "comma", "dot", "slash", "grave_accent"]
+US = {"": "1234567890-=qwertyuiop[]asdfghjkl;'\\ zxcvbnm,./`", "shift-": "!@#$%^&*()_+QWERTYUIOP{}ASDFGHJKL:\"| ZXCVBNM<>?~"}
+DE = {"": "1234567890  qwertzuiop +asdfghjkl  #<yxcvbnm,.- ", "shift-": "!\" $%&/()=? QWERTZUIOP *ASDFGHJKL  '>YXCVBNM;:_ ",
+      "alt_r-": "      {[]}\\ @          ~            |           "}
+DEAD = {"^": ["grave_accent", "spc"], "`": ["shift-equal", "spc"]}
+CONSOLE = {"\\": ["minus"], "^": ["grave_accent"], "`": ["shift-equal"]}
 
-    def test_us_is_untouched(self):
-        self.assertEqual("".join(qs.layout_char(c, "us") for c in "zyx"), "zyx")
+
+class Typing(unittest.TestCase):
+    def test_every_printable_character(self):
+        for layout, rows, others in (("us", US, {}), ("de", DE, DEAD), ("de-console", DE, CONSOLE)):
+            want = {" ": ["spc"], "\n": ["ret"], "\t": ["tab"]}
+            for held, row in rows.items():
+                self.assertEqual(len(row), len(KEYS))
+                want.update({ch: [held + key] for key, ch in zip(KEYS, row) if ch != " "})
+            want.update(others)
+            self.assertEqual(sorted(want), sorted(["\t", "\n", *map(chr, range(32, 127))]))
+            self.assertEqual({ch: qs.keys_for(ch, layout) for ch in want}, want, layout)
+
+    def test_what_cannot_be_typed_touches_nothing(self):
+        with unittest.mock.patch.object(qs, "connect") as connect:
+            for text, layout in (("abc\u00e9", "us"), ("abc", "fr"), ("a\u00df", "de"), ("a\u00a7", "de-console")):
+                with self.assertRaises(ValueError):
+                    qs.main(["out.png", "--cont", "--key", "ret", "--type", text, "--layout", layout])
+        connect.assert_not_called()
+
+    def test_the_keys_go_out_in_order(self):
+        with unittest.mock.patch.object(qs, "send_keys") as send, unittest.mock.patch.object(qs.time, "sleep"):
+            qs.press_all(None, qs.keys_for("a^\n", "de"))
+        self.assertEqual([c.args[1] for c in send.call_args_list], ["a", "grave_accent", "spc", "ret"])
 
 
 if __name__ == "__main__":
