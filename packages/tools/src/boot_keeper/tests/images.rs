@@ -722,6 +722,8 @@ fn a_start_with_all_as_it_was_asks_the_partition_nothing() {
     let mut k = Keeper { disk: &disk, ..keeper(&root, None, &plenty, &none) };
     assert_eq!((k.check(), k.said), (0, vec![]));
     assert_eq!(disk.said(), "");
+    // (the last shutdown may have ended a run of `sync`: the path unit has one started, which the start does not wait for)
+    assert!(sh::exists(&at(&root, CHANGED)));
     assert_eq!(fs::metadata(at(&root, placed::LIST)).unwrap().modified().unwrap(), list);
     assert_eq!([placed::take_checked(&root), placed::take_checked(&root)], [Some(vec![]), None], "what it found, once");
 }
@@ -909,6 +911,8 @@ fn a_start_leaves_alone_what_is_not_its_to_make() {
         let mut k = keeper(&root, None, &plenty, &none);
         assert_eq!(k.check(), 0, "{what}: {:?}", k.said);
         let _ = placed::take_checked(&root);
+        let follows = !["GRUB", "an older version"].contains(&what);
+        assert_eq!(fs::remove_file(at(&root, CHANGED)).is_ok(), follows, "{what}: the menu follows the snapshots");
         assert_eq!((tree(&root), read(&root, MAIN), placed::read(&root)), before, "{what}: {:?}", k.said);
         assert_eq!(k.said, Vec::<String>::new(), "{what}: the journal would have it at every start");
     }

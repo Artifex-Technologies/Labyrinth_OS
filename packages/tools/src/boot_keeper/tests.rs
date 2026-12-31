@@ -801,6 +801,46 @@ fn the_snapshots_are_gone_over_again_while_they_change() {
     );
 }
 
+/// Thirty snapshots deleted in one call: the five times were over before the last deletion, whose start had gone into the same run, and
+/// the menu kept that snapshot's entry (LAB-267).
+#[test]
+fn snapshots_that_change_until_the_last_time_leave_a_mark_for_another_run() {
+    // (the snapshots deleted while the keeper runs, one each time it goes over them)
+    for (deleted, marked) in [(0, false), (1, false), (4, false), (5, true), (9, true)] {
+        let t = TempDir::new();
+        let all: Vec<(u64, &str, &str)> = (1..=12).map(|n| (n, "pre", "pacman -S x")).collect();
+        let root = system(&t, &all);
+        put(&root, "/run/other", b"");
+        let next = std::cell::Cell::new(0);
+        let subvolumes = || {
+            if next.get() < deleted {
+                next.set(next.get() + 1);
+                fs::remove_dir_all(at(&root, &format!("{SNAPSHOTS}/{}", 13 - next.get()))).unwrap();
+            }
+            Some(vec![])
+        };
+        // (each time over the snapshots asks for the subvolumes once, for this folder)
+        put(&root, "/boot/rollback/@broken-1/x", b"");
+        let hold = || Some(subvolumes()?.into_iter().chain(["@broken-1".to_string()]).collect());
+        let mut k = keeper(&root, None, &plenty, &hold);
+        assert!(k.sync());
+        assert_eq!((next.get(), sh::exists(&at(&root, CHANGED))), (deleted.min(5), marked), "{deleted} deleted: {:?}", k.said);
+        // the run after it, as the path unit starts it: the menu has the two newest that are left
+        let _ = fs::remove_file(at(&root, CHANGED));
+        while next.get() < deleted {
+            subvolumes();
+        }
+        keeper(&root, None, &plenty, &hold).sync();
+        assert!(!sh::exists(&at(&root, CHANGED)), "{deleted} deleted: nothing changes any more");
+        let newest = 12 - deleted;
+        let now: Vec<String> = entries(&root).into_iter().filter(|f| f.starts_with("snapshots/")).collect();
+        let mut right: Vec<String> =
+            [newest, newest - 1].iter().flat_map(|n| ["", "-lts"].map(|k| format!("snapshots/{n}-linux-cachyos{k}.efi"))).collect();
+        right.sort();
+        assert_eq!(now, right, "{deleted} deleted");
+    }
+}
+
 #[test]
 fn a_snapshot_from_before_systemd_boot_gets_no_entry() {
     let t = TempDir::new();
@@ -1774,14 +1814,20 @@ fn a_snapshot_folder_is_young_by_when_it_was_made() {
     assert!(!s.complete && !s.young, "{s:?}");
 }
 
-/// What `plugin` does for snapper's call with ARGS when systemctl exits with CODE: its exit code and the commands it ran.
+/// What `plugin` does for snapper's call with ARGS when systemctl exits with CODE: its exit code and the commands it ran. The mark is
+/// there before the first of them, and only when there is one.
 fn plugin_calls(args: &[&str], code: i32) -> (i32, Vec<String>) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let t = TempDir::new();
+    let root = &t.p("root");
+    put(root, "/run/other", b"");
     let mut ran = vec![];
-    let exit = plugin(&args, &mut |argv| {
+    let exit = plugin(root, &args, &mut |argv| {
+        assert!(sh::exists(&at(root, CHANGED)), "{args:?}: no mark before {argv:?}");
         ran.push(argv.join(" "));
         code
     });
+    assert_eq!(sh::exists(&at(root, CHANGED)), !ran.is_empty(), "{args:?}");
     (exit, ran)
 }
 

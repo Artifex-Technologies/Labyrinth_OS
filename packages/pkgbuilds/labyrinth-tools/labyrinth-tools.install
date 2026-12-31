@@ -20,6 +20,9 @@
 # An install from before 2026-11-20 has labyrinth-distress's polkit file without that package. pacman installs no package over a
 # file that no package owns, so the file goes while the package's program is not there; the package brings it again.
 #
+# In an earlier version many snapshots deleted quickly could end the keeper's path unit as failed, and it stays so until a restart. It is
+# started again here, and the keeper with it, for what it has missed.
+#
 # labyrinth-snapshot takes the snapshots before and after each change of the packages. On a system that has snap-pac, which did that
 # before, its two hooks are switched off here (links to /dev/null in /etc/pacman.d/hooks, unless a person has own files there), and
 # on again before this package goes. pacman reads its hooks once more after the packages have changed, so in the update that brings
@@ -32,6 +35,10 @@ post_install() {
   usr/bin/labyrinth-os-release "$1" || true
   usr/bin/labyrinth-bluetooth-privacy || true
   usr/bin/labyrinth-boot-keeper preset || true
+  if [ -d run/systemd/system ] && systemctl --quiet is-failed labyrinth-boot-keeper.path; then
+    systemctl reset-failed labyrinth-boot-keeper.path labyrinth-boot-keeper.service || true
+    systemctl --no-block start labyrinth-boot-keeper.path labyrinth-boot-keeper.service || true
+  fi
   usr/bin/labyrinth-snapshot take-over || true
   [ -e usr/bin/labyrinth-distress ] || rm -f usr/share/polkit-1/actions/org.labyrinth.distress.policy
 }

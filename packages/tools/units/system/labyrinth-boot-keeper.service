@@ -2,14 +2,27 @@
 Description=Labyrinth: the boot menu's older versions follow the snapshots
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
 # started by labyrinth-boot-keeper.path and by snapper's plugin (labyrinth-boot-keeper under the name
-# /usr/lib/snapper/plugins/50-labyrinth-boot-keeper, which only asks for this start, without waiting): these conditions
-# decide whether it runs
+# /usr/lib/snapper/plugins/50-labyrinth-boot-keeper, which only makes the mark below and asks for this start, without
+# waiting): these conditions decide whether it runs.
+# No start limit: with systemd's own (5 starts in 10 seconds) many snapshots made or deleted one after the other could fail this
+# unit and the path unit with it, and the menu would follow no snapshot any more until a restart
+StartLimitIntervalSec=0
 ConditionPathExists=/etc/kernel/cmdline
 ConditionKernelCommandLine=!systemd.volatile=overlay
-RequiresMountsFor=/boot /.snapshots
+RequiresMountsFor=/.snapshots
+# wanted only: without /boot the keeper says so and changes nothing. With a start that fails for it the mark below would stay, and the
+# path unit would try again and again until its own limit ends it
+WantsMountsFor=/boot
+# the check of a start makes the mark and goes on: with this run beside it, it could wait for /boot until this one ends, and the units
+# after it too
+After=labyrinth-boot-check.service
 
 [Service]
 Type=oneshot
+# the mark that the snapshots have changed (/run/labyrinth-boot-keeper.changed, made by snapper's plugin and at each start) goes before the keeper
+# looks at them: one that is there after this run is of a later change, and the path unit starts this once more. Not the keeper's
+# own work, since one that cannot start would then be started again and again
+ExecStartPre=-/usr/bin/rm -f /run/labyrinth-boot-keeper.changed
 # exits 1 when it could not begin its work (a damaged /boot), which is no failed service: what it did and why not is in the journal
 ExecStart=/usr/bin/labyrinth-boot-keeper sync
 SuccessExitStatus=1

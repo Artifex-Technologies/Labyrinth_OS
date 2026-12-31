@@ -42,10 +42,12 @@
 //! starts it when an entry of /.snapshots changes, also when snapper is not the one that changed it (a snapshot's folder
 //! removed by hand). `sync` waits for a snapshot snapper is still making (a folder made less than a minute ago without its
 //! info.xml or subvolume; a folder kept after a delete is as old as its snapshot), and goes over the snapshots again while
-//! they changed during its run (made, deleted, or made again under a number): systemd merges a start asked for while the
-//! service runs into that run. Without /.snapshots it leaves the entries as they are: a rollback (or its undo) moves the
-//! collection out of the running system into the one that starts next and runs the keeper in that one, and the path unit
-//! starts the running system's keeper too.
+//! they changed during its run (made, deleted, or made again under a number), five times at most. systemd merges a start asked
+//! for while the service runs into that run, which may have looked for the last time already. So the plugin leaves a mark first
+//! (`CHANGED`), and so do a `sync` whose snapshots still change after the fifth time and `check` at each start: the service takes
+//! the mark away before it runs `sync`, and the path unit starts it again when there is one after a run. Without /.snapshots it
+//! leaves the entries as they are: a rollback (or its undo) moves the collection out of the running system into the one that
+//! starts next and runs the keeper in that one, and the path unit starts the running system's keeper too.
 //!
 //! `hide` takes the older versions out of the menu before the system hibernates, and `show` brings them back (boot_keeper/hidden.rs).
 //!
@@ -854,9 +856,11 @@ impl<'a> Keeper<'a> {
             let before = state(self);
             self.pass(&sound, &id);
             if state(self) == before {
-                break;
+                return Ok(());
             }
         }
+        // they change still: another run, since a start asked for meanwhile went into this one
+        mark(&self.root).unwrap_or_else(|why| self.say(why));
         Ok(())
     }
 }
@@ -1491,6 +1495,10 @@ pub const PLUGIN: &str = "/usr/lib/snapper/plugins/50-labyrinth-boot-keeper";
 pub const SERVICE: &str = "labyrinth-boot-keeper.service";
 /// systemd asked to start it, without waiting for it
 const START: [&str; 5] = ["systemctl", "start", "--no-block", "--no-ask-password", SERVICE];
+/// There when the snapshots have changed and no run of `SERVICE` has begun since: its path unit starts it while this is there,
+/// and each run takes it away first. In memory: `check` makes it at each start, for a run that was cut short. One that fails or
+/// is ended while the system runs is made up for by the next change or the next start.
+pub const CHANGED: &str = "/run/labyrinth-boot-keeper.changed";
 /// snapper's actions after which the menu may have to change, each run once the change is on the disk: a snapshot made, its
 /// description changed (an entry's title), a snapshot deleted. The deprecated names without `-post` run at the same moments
 /// and are left to these.
@@ -1506,11 +1514,21 @@ pub fn plugin_command(args: &[String]) -> Option<[&'static str; 5]> {
     }
 }
 
-/// snapper's plugin: ARGS as snapper gives them (after the program's name), START runs a command and gives its exit code.
+/// `CHANGED` in the system at ROOT.
+fn mark(root: &str) -> Result<(), String> {
+    fs::write(at(root, CHANGED), "").map_err(|e| format!("{CHANGED}: {e}"))
+}
+
+/// snapper's plugin in the system at ROOT: ARGS as snapper gives them (after the program's name), START runs a command and gives its
+/// exit code. The mark comes first: a run that ends just now does not take the start for one of its own.
 /// Always 0: snapper makes or deletes the snapshot whatever a plugin returns, but any other code makes its command fail and
 /// say so. The service's own conditions decide whether the keeper runs (on systemd-boot only, never in an older version).
-pub fn plugin(args: &[String], start: &mut dyn FnMut(&[&str]) -> i32) -> i32 {
+pub fn plugin(root: &str, args: &[String], start: &mut dyn FnMut(&[&str]) -> i32) -> i32 {
     if let Some(argv) = plugin_command(args) {
+        // (without it the start is asked for all the same)
+        if let Err(why) = mark(root) {
+            let _ = writeln!(std::io::stderr(), "{PROG}: {why}");
+        }
         let code = start(&argv);
         if code != 0 {
             // snapper keeps what a plugin says in its log; never eprintln!, which ends the program when snapper's end is gone
@@ -1533,7 +1551,7 @@ fn as_plugin(arg0: &str) -> bool {
 pub fn main(args: &[String]) -> i32 {
     sh::set_prog(PROG);
     if args.first().is_some_and(|a| as_plugin(a)) {
-        return plugin(&args[1..], &mut |argv| sh::run(argv, Io::Inherit, Io::Inherit));
+        return plugin("", &args[1..], &mut |argv| sh::run(argv, Io::Inherit, Io::Inherit));
     }
     match args.get(1..).unwrap_or_default() {
         [c] if c == "sync" => with_keeper(&|k| i32::from(!k.sync())),

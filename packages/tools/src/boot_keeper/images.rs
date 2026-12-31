@@ -333,8 +333,13 @@ impl Keeper<'_> {
         // (without it the look reads them itself)
         let _ = placed::checked(&self.root, &bad);
         // the system was hibernated and not taken up again: its older versions are out of the menu still (hidden.rs)
-        let out = !self.own(&id, true).is_empty();
-        code.max(i32::from(out && !self.sync()))
+        if !self.own(&id, true).is_empty() {
+            return code.max(i32::from(!self.sync()));
+        }
+        // a run that the last shutdown or a power cut ended has not brought the menu up to date, and nothing else tells of it: the
+        // path unit has another one started, which the start does not wait for
+        mark(&self.root).unwrap_or_else(|why| self.say(why));
+        code
     }
 
     /// The main images that this program made for kernels that are not installed any more. An update that was cut short can have taken the

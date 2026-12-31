@@ -12,6 +12,11 @@ ConditionKernelCommandLine=!systemd.volatile=overlay
 # changes or deletes (its plugin folder holds the keeper, /usr/lib/snapper/plugins/50-labyrinth-boot-keeper): deleting the
 # newest snapshot keeps its folder (snapper's UNIQUE_NUMBERS), which changes nothing here
 PathChanged=/.snapshots
+# the mark that snapper's plugin makes before it asks for a start, `labyrinth-boot-keeper check` at each start of the computer, and a
+# run whose snapshots still changed when it looked for the last time. systemd takes a start asked for during a run for that run, which
+# may have looked at the snapshots for the last time already; it looks for this mark again after each run (the service takes it away
+# before the keeper reads the snapshots)
+PathExists=/run/labyrinth-boot-keeper.changed
 Unit=labyrinth-boot-keeper.service
 
 [Install]

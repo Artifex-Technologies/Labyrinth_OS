@@ -106,7 +106,13 @@ class TheUnits(unittest.TestCase):
         self.assertIn("Type=oneshot", service)
         self.assertIn("ExecStart=/usr/bin/labyrinth-boot-keeper sync", service)
         self.assertIn("SuccessExitStatus=1", service, "a /boot that is damaged is no failed service")
-        self.assertIn("RequiresMountsFor=/boot /.snapshots", service)
+        self.assertIn("RequiresMountsFor=/.snapshots", service)
+        self.assertIn(f"After={CHECK}", service, "the check of a start makes the mark, and waits for no run")
+        self.assertIn("WantsMountsFor=/boot", service, "a start that fails for /boot leaves the mark, and the path unit goes round")
+        self.assertIn("StartLimitIntervalSec=0", service[:service.index("[Service]")], "as many starts as there are changes")
+        mark = re.search(r'pub const CHANGED: &str = "([^"]+)";', (TOOLS / "src" / "boot_keeper.rs").read_text(encoding="utf-8")).group(1)
+        self.assertIn(f"PathExists={mark}", path, "a change during a run brings another run")
+        self.assertIn(f"ExecStartPre=-/usr/bin/rm -f {mark}", service, "gone before the keeper looks")
         for name, text in zip(KEEPER, (path, service)):
             self.assertIn("ConditionPathExists=/etc/kernel/cmdline", text, name + ": systemd-boot only")
             self.assertIn("ConditionKernelCommandLine=!systemd.volatile=overlay", text, name + ": never in an older version")
@@ -377,6 +383,23 @@ class ThePackage(unittest.TestCase):
                     ran = [l.partition(" ")[2] for l in (Path(root) / "ran").read_text(encoding="utf-8").splitlines()
                            if l.startswith("labyrinth-boot-keeper ")]
                     self.assertEqual(ran, words, function)
+
+    def test_an_update_starts_the_path_unit_again_that_had_failed(self):
+        """Only on a system that runs, and only when it had failed: one that a person has stopped stays as it is."""
+        units = "labyrinth-boot-keeper.path labyrinth-boot-keeper.service"
+        for live, failed, asked in ((True, True, [f"reset-failed {units}", f"--no-block start {units}"]), (True, False, []),
+                                    (False, True, [])):
+            for code in (0, 1):
+                with tempfile.TemporaryDirectory() as root:
+                    if live:
+                        (Path(root) / "run" / "systemd" / "system").mkdir(parents=True)
+                    stand_in = (f'systemctl() {{ case "$*" in *is-failed*) return {0 if failed else 1};; esac; '
+                                f'echo "$*" >> "{root}/ran"; return {code}; }}')
+                    r = subprocess.run(["bash", "-c", f'. "{SCRIPTLET}"; sync() {{ :; }}; {stand_in}; cd "{root}" && post_upgrade 1.1.0-2'],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    ran = Path(root) / "ran"
+                    self.assertEqual(ran.read_text(encoding="utf-8").splitlines() if ran.exists() else [], asked)
 
     def test_snapper_starts_the_keeper_through_its_link_in_the_plugin_folder(self):
         """Deleting the newest snapshot changes no entry of /.snapshots (snapper keeps its folder, UNIQUE_NUMBERS), so the path
