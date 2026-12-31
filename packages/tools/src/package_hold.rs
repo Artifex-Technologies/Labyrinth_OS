@@ -703,7 +703,7 @@ fn wait(what: &str, a: &Around) -> i32 {
         }
         if held == Held::Yes && !told {
             if sh::exists(a.planned) {
-                eprintln!("{PROG}: a restart or shutdown was planned; cancelled, as it could come in the middle of this");
+                eprintln!("{PROG}: a restart or shutdown was planned; canceled, as it could come in the middle of this");
                 (a.run)(&["shutdown", "-c"]);
             }
             // pacman goes on now: it waits for `begin`, which waits for this

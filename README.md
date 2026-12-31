@@ -96,7 +96,7 @@ C9CE784C8BD9B661042075972D3BD4B1E7CD07A5
 | [Kairos](https://github.com/Artifex-Technologies/Kairos) | frame generation for games (a Vulkan layer) |
 | [Argus_App](https://github.com/Artifex-Technologies/Argus_App) | desktop console for the Flipper Zero (a qFlipper fork) |
 | [Argus_Firmware](https://github.com/Artifex-Technologies/Argus_Firmware) | Flipper Zero firmware fork |
-| [Daedalus_CAD](https://github.com/Artifex-Technologies/Daedalus_CAD) | 3D modelling and CAD (SketchUp-style) |
+| [Daedalus_CAD](https://github.com/Artifex-Technologies/Daedalus_CAD) | 3D modeling and CAD (SketchUp-style) |
 | [Icarus](https://github.com/Artifex-Technologies/Icarus) | vehicle diagnostics and tuning |
 
 How they fit together: Sarina's [ECOSYSTEM.md](https://github.com/Artifex-Technologies/Sarina/blob/main/docs/ECOSYSTEM.md).
