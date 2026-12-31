@@ -2071,6 +2071,21 @@
    "tags": ["font", "fonts", "japanese", "chinese", "korean", "cjk", "noto", "kanji", "hangul"]
   },
   {
+   "id": "text-recognition",
+   "name": "Text recognition",
+   "subtitle": "Copy text from anywhere on the screen",
+   "description": "Win + Shift + T freezes the screen; mark an area or click a window, and the words in it are copied, also from a video, a picture or a scan. Tesseract reads them on this computer, in a sealed box without a network. With English: 16 MB to download, 40 MB on the disk. For another language, install its package from Arch's repositories, such as tesseract-data-deu for German or tesseract-data-jpn for Japanese.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "pacman",
+    "packages": ["tesseract", "tesseract-data-eng"]
+   },
+   "icon": "accessories-character-map",
+   "reviewed": true,
+   "tags": ["ocr", "text", "extractor", "screenshot", "tesseract", "scan"]
+  },
+  {
    "id": "accessibility",
    "name": "Accessibility tools",
    "subtitle": "Screen reader and more",
