@@ -65,8 +65,8 @@
   {
    "id": "blender",
    "name": "Blender",
-   "subtitle": "3D modelling, animation and rendering",
-   "description": "Modelling, sculpting, rigging, animation, simulation, rendering and video editing in one package.",
+   "subtitle": "3D modeling, animation and rendering",
+   "description": "Modeling, sculpting, rigging, animation, simulation, rendering and video editing in one package.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -206,7 +206,7 @@
    "id": "freecad",
    "name": "FreeCAD",
    "subtitle": "Parametric 3D CAD",
-   "description": "Design real-world objects with a parametric modeller.",
+   "description": "Design real-world objects with a parametric modeler.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -1283,7 +1283,7 @@
    "name": "2048",
    "publisher": "Artifex Technologies",
    "subtitle": "Slide, merge, reach 2048",
-   "description": "The sliding-tile puzzle: move with the arrow keys (or WASD, hjkl, or by dragging), merge equal tiles and reach 2048. Undo, stats, board sizes from 3x3 to 6x6, and four modes: Classic, Fibonacci, Evil (the game picks the worst place for each new tile) and Daily (the same game for everyone each day). Colours follow your accent. Rewritten in Rust from Omarchy's 2048 plugin; works offline.",
+   "description": "The sliding-tile puzzle: move with the arrow keys (or WASD, hjkl, or by dragging), merge equal tiles and reach 2048. Undo, stats, board sizes from 3x3 to 6x6, and four modes: Classic, Fibonacci, Evil (the game picks the worst place for each new tile) and Daily (the same game for everyone each day). Colors follow your accent. Rewritten in Rust from Omarchy's 2048 plugin; works offline.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -2581,7 +2581,7 @@
    "name": "Controller support",
    "publisher": "Artifex Technologies",
    "subtitle": "Battery, lights and alerts for game controllers",
-   "description": "See your controller's battery in the top bar while it is connected; click it for a rumble test, disconnecting and the lightbar colour. You get a notification when it connects, runs low or is fully charged, and the lights you picked come back every time it connects. Works with PlayStation 4 and 5 controllers, Xbox controllers (add Xbox controller support for Bluetooth) and others Linux knows. Pair controllers in Settings > Bluetooth > Controllers. Rewritten in Rust from the ideas of Omarchy's Bluechip, bt-battery and DualSense plugins.",
+   "description": "See your controller's battery in the top bar while it is connected; click it for a rumble test, disconnecting and the lightbar color. You get a notification when it connects, runs low or is fully charged, and the lights you picked come back every time it connects. Works with PlayStation 4 and 5 controllers, Xbox controllers (add Xbox controller support for Bluetooth) and others Linux knows. Pair controllers in Settings > Bluetooth > Controllers. Rewritten in Rust from the ideas of Omarchy's Bluechip, bt-battery and DualSense plugins.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {

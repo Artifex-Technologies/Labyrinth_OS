@@ -85,5 +85,5 @@ The rest comes from the internet when it is wanted:
   [Limbo](https://github.com/Artifex-Technologies/Limbo) (disposable sandboxes),
   [Sarina](https://github.com/Artifex-Technologies/Sarina) (the local AI assistant),
   [Kairos](https://github.com/Artifex-Technologies/Kairos) (frame generation for games),
-  [Daedalus_CAD](https://github.com/Artifex-Technologies/Daedalus_CAD) (3D modelling and CAD),
+  [Daedalus_CAD](https://github.com/Artifex-Technologies/Daedalus_CAD) (3D modeling and CAD),
   [Icarus](https://github.com/Artifex-Technologies/Icarus) (vehicle diagnostics and tuning)

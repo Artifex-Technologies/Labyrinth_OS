@@ -101,7 +101,7 @@ snapshotted root; the rescue, the rollback and `labyrinth-selfcheck --fix-apparm
 | Heimdall | `heimdall-git`, plus `heimdall-private-mic-git` and `heimdall-multilink-git` on every install | the security watcher |
 | Limbo | `limbo-git` (needs libvirt, QEMU and KVM) | disposable virtual machines and sandboxes |
 | Kairos | `kairos-git` | frame generation for games (a Vulkan layer, a preview) |
-| Daedalus CAD | `daedalus-cad-git` (wgpu on Vulkan) | 3D modelling and CAD |
+| Daedalus CAD | `daedalus-cad-git` (wgpu on Vulkan) | 3D modeling and CAD |
 | Icarus | `icarus-git` | vehicle diagnostics and tuning |
 | Boreas | `boreas-git` | the weather and the northern lights |
 

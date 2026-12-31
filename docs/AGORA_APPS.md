@@ -19,7 +19,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 
 | App | What it is | Install | Picture |
 | --- | --- | --- | --- |
-| **Daedalus CAD** | SketchUp-style 3D modelling and CAD, with sheet metal; opens SketchUp files, saves STEP ([repository](https://github.com/Artifex-Technologies/Daedalus_CAD)) | `daedalus-cad` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Daedalus_CAD/main/docs/images/house.png" width="320" alt="A house drawn in Daedalus CAD"> |
+| **Daedalus CAD** | SketchUp-style 3D modeling and CAD, with sheet metal; opens SketchUp files, saves STEP ([repository](https://github.com/Artifex-Technologies/Daedalus_CAD)) | `daedalus-cad` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Daedalus_CAD/main/docs/images/house.png" width="320" alt="A house drawn in Daedalus CAD"> |
 | **Icarus** | Vehicle diagnostics and tuning ([repository](https://github.com/Artifex-Technologies/Icarus)) | `icarus` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Icarus/main/docs/screenshots/vehicle.png" width="320" alt="Icarus, the vehicle page"> |
 | **Boreas** | The weather, the northern lights tonight, and a map of them with the clouds; "Weather" in the menus ([repository](https://github.com/Artifex-Technologies/Boreas)) | `boreas` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Boreas/main/docs/screenshots/aurora.png" width="320" alt="Boreas, the Aurora page"> |
 | **Kairos frame generation** | More frames in your games: a Vulkan layer, chosen per game in Settings > Games (a preview; [repository](https://github.com/Artifex-Technologies/Kairos)) | `kairos` (component) | <img src="https://raw.githubusercontent.com/Artifex-Technologies/Yggdrasil/main/assets/screenshots/settings-games.png" width="320" alt="Settings > Games: frame generation per game at the bottom"> |
@@ -37,7 +37,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **Krita** | Digital painting and illustration | `krita` |
 | **GIMP** | Photo editing and image manipulation | `gimp` |
 | **Inkscape** | Vector graphics | `inkscape` |
-| **Blender** | 3D modelling, animation and rendering | `blender` |
+| **Blender** | 3D modeling, animation and rendering | `blender` |
 | **darktable** | RAW photo workflow | `darktable` |
 | **OBS Studio** | Recording and streaming | `obs-studio` |
 | **HandBrake** | Video converter | `handbrake` |
