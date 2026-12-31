@@ -6,6 +6,7 @@ the package's install ("exists in filesystem"); a rule in the list that matches 
 import fnmatch
 import os
 import shutil
+import re
 import subprocess
 import tempfile
 import unittest
@@ -146,6 +147,24 @@ class SystemFiles(unittest.TestCase):
         texts = {p: p.read_text(encoding="utf-8") for p in recipes}
         both = [f"{f} ({p.parent.name})" for f in listed() for p, t in texts.items() if f in t]
         self.assertEqual(both, [], "mark it recipe: in profile/not-packaged.txt, or take it out of the other recipe")
+
+    def test_a_recipe_and_its_copy_on_the_image_make_the_same_package(self):
+        """Agora builds from the copy when the package repository cannot be reached. Limbo's had an older list of files (LAB-266)."""
+        parts = [r"^package\(\) \{.*?^\}", r"^build\(\) \{.*?^\}", r"^depends=\(.*?\)$", r"^optdepends=\(.*?^\)", r"^(?:provides|conflicts|options)=.*?$"]
+        seen = 0
+        for copy in sorted((AIROOTFS / "usr" / "share" / "labyrinth" / "pkgbuilds").glob("*/*")):
+            own = ROOT / "packages" / "pkgbuilds" / copy.parent.name / copy.name
+            if not own.is_file():
+                continue
+            seen += 1
+            a, b = (p.read_text(encoding="utf-8") for p in (own, copy))
+            with self.subTest(file=f"{copy.parent.name}/{copy.name}"):
+                if copy.name != "PKGBUILD":
+                    self.assertEqual(a, b)
+                    continue
+                for part in parts:
+                    self.assertEqual(*(re.findall(part, t, re.M | re.S) for t in (a, b)))
+        self.assertGreater(seen, 5)
 
 
 if __name__ == "__main__":

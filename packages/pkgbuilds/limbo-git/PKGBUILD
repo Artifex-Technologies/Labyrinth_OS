@@ -23,16 +23,23 @@ makedepends=('git' 'rust')
 optdepends=(
   'libvirt: manages guests'
   'qemu-base: the hypervisor'
+  'qemu-ui-spice-core: the screen of a guest that has one, as Debian and Windows'
+  'qemu-audio-spice: the same screen, which QEMU does not start without it'
   'edk2-ovmf: the UEFI firmware of a new Windows guest'
   'swtpm: the TPM 2.0 of a new Windows guest'
   'dnsmasq: DHCP/DNS on each guest network'
   'nftables: each guest firewall'
-  'openssh: validation runs'
+  'openssh: validation runs, the keys of limbo new'
+  'gnupg: checks the signature of an image that limbo new fetches'
+  'polkit: the password window of limbo new and limbo instance open'
   'libisoburn: builds the cloud-init seed disk'
+  'cryptsetup: throwaway guests of which nothing can be read afterwards'
   'waypipe: seamless windows for Linux guests'
   'freerdp: seamless windows for Windows guests (RemoteApp)'
+  'virt-viewer: the screen of a guest whose profile has "display": true'
   'bubblewrap: the sandbox of the Wine backend (limbo wine refuses to run without it)'
   'wine: Windows programs on the desktop through limbo wine (or wine-staging)'
+  'passt: the internet and allow networks of limbo wine'
 )
 provides=('limbo')
 conflicts=('limbo')

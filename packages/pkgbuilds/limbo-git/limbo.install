@@ -1,27 +1,34 @@
 post_install() {
-	echo "==> Limbo is installed, but its runtime (libvirt, QEMU, ...) is not."
-	echo "    Check what is missing:   limbo doctor"
-	echo "    Install and enable it:   sudo limbo setup"
-	echo "    (If pacman reports a stale database, run: sudo pacman -Syu  first.)"
-	start_image_timer
+	if ! command -v virsh >/dev/null 2>&1; then
+		echo "==> Limbo is installed, but its runtime (libvirt, QEMU, ...) is not."
+		echo "    Check what is missing:   limbo doctor"
+		echo "    Install and enable it:   sudo limbo setup"
+		echo "    (If pacman reports a stale database, run: sudo pacman -Syu  first.)"
+	fi
+	start_timers
 }
 
 post_upgrade() {
-	if ! command -v virsh >/dev/null 2>&1; then
-		post_install
-	else
-		start_image_timer
-	fi
+	post_install
 }
 
 # (After an update limbo-after-update.hook, from Limbo's own list of files, restarts the service.)
 #
-# The weekly image re-check's timer is wanted by timers.target from the package; start it now rather than at the next
-# boot (as Yggdrasil's game time does with its catch-up timer). It does nothing until a start has proven an image.
+# The timers are wanted by timers.target from the package; start them now rather than at the next boot (as Yggdrasil's game
+# time does with its catch-up timer). The weekly image re-check does nothing until a start has proven an image, the renewal
+# of the image that files are opened in nothing until somebody has set that up (limbo viewer setup).
 # Inside a chroot (an ISO build) there is no running systemd, and the package's link enables it at boot.
-start_image_timer() {
+start_timers() {
 	if [ -d /run/systemd/system ]; then
 		systemctl daemon-reload >/dev/null 2>&1 || true
 		systemctl --no-block start limbo-image-verify.timer >/dev/null 2>&1 || true
+		systemctl --no-block start limbo-viewer-renew.timer >/dev/null 2>&1 || true
+	fi
+}
+
+# A throwaway guest runs on without Limbo, and then nothing would end it before its memory is written to the disk.
+pre_remove() {
+	if [ -d /run/systemd/system ]; then
+		systemctl stop limbo-throwaway.service || echo "==> A throwaway guest may still run: sudo virsh -c qemu:///system list"
 	fi
 }
