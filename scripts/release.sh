@@ -3,26 +3,28 @@
 #
 #   scripts/release.sh                       every project's version, and the version each package would be built as now,
 #                                            next to the one installed on this computer (read only: builds and changes nothing)
+#   scripts/release.sh week [PROJECT]        what changed in each project since its last release, for the weekly numbers (of
+#                                            PROJECT every change by its title); read only
 #   scripts/release.sh PROJECT NEW           a release: NEW is X.Y.Z, or patch / minor / major (raises that part of the
-#                                            current version). Writes the VERSION file (for the system also Yggdrasil's and
-#                                            the medium's /etc/os-release; for Sarina also its tarball recipe; the Rust
+#                                            current version). Writes the VERSION file (for the system also the
+#                                            medium's /etc/os-release; for Sarina also its tarball recipe; the Rust
 #                                            programs read VERSION when they are built, so nothing else names the number),
 #                                            commits only those, tags the commit vX.Y.Z and says how to push.
 #                                            Pushes nothing; every build number starts again at 1.
 #
-# PROJECT: system (Labyrinth OS: this repository and Yggdrasil), heimdall, limbo, sarina, kairos, argus (the app; the firmware
-# keeps its own ARG-... names), daedalus, saga, icarus, boreas; and private projects named in scripts/release.local (git-ignored, one
-# `name=folder` per line, the folder beside this repository's or absolute), listed after these.
+# PROJECT: system (Labyrinth OS: this repository), yggdrasil, heimdall, limbo, sarina, kairos, argus (the app; the firmware
+# keeps its own ARG-... names), daedalus, saga, icarus, boreas, apollo; and private projects named in scripts/release.local
+# (git-ignored, one `name=folder` per line, the folder beside this repository's or absolute), listed after these.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 parent="$(dirname "$root")"
 ygg="${YGGDRASIL_DIR:-$parent/Yggdrasil}"
-declare -A dirs=([system]="$root" [heimdall]="$parent/Heimdall" [limbo]="$parent/Limbo" [sarina]="$parent/Sarina"
+declare -A dirs=([system]="$root" [yggdrasil]="$ygg" [heimdall]="$parent/Heimdall" [limbo]="$parent/Limbo" [sarina]="$parent/Sarina"
                  [kairos]="$parent/Kairos" [argus]="$parent/Argus_App" [daedalus]="$parent/Daedalus_CAD"
                  [saga]="$parent/Saga" [icarus]="$parent/Icarus"
-                 [boreas]="$parent/Boreas")
-order=(system heimdall limbo sarina kairos argus daedalus saga icarus boreas)
+                 [boreas]="$parent/Boreas" [apollo]="$parent/Apollo")
+order=(system yggdrasil heimdall limbo sarina kairos argus daedalus saga icarus boreas apollo)
 # private projects: from a local file that is never committed, so this script names no private repository
 if [[ -f "$root/scripts/release.local" ]]; then
   while IFS='=' read -r name folder; do
@@ -86,6 +88,32 @@ list() {
   done
 }
 
+# --- the week ------------------------------------------------------------------------------------------------------------
+
+# changes DIR [FORMAT]: the commits since the release that touch more than texts, pictures and checks
+changes() {
+  local base
+  base=$(git -C "$1" log -1 --format=%H -- VERSION)
+  git -C "$1" log --no-merges --format="${2:-%h}" "$base..HEAD" -- . ':!*.md' ':!docs' ':!.github' ':!tests' ':!assets/screenshots'
+}
+
+week() {
+  local p d base
+  if [[ -n ${1:-} ]]; then
+    d=${dirs[$1]:-}
+    [[ -n $d ]] || die "unknown project '$1' (one of: ${order[*]})"
+    changes "$d" '%cs  %s'
+    return
+  fi
+  printf '%-10s %-8s %-11s %s\n' PROJECT VERSION SINCE CHANGES
+  for p in "${order[@]}"; do
+    d=${dirs[$p]}
+    git -C "$d" cat-file -e HEAD:VERSION 2>/dev/null || continue
+    base=$(git -C "$d" log -1 --format=%cs -- VERSION)
+    printf '%-10s %-8s %-11s %s\n' "$p" "$(git -C "$d" show HEAD:VERSION)" "$base" "$(changes "$d" | wc -l)"
+  done
+}
+
 # --- a release -------------------------------------------------------------------------------------------------------------
 
 release() {
@@ -104,43 +132,37 @@ release() {
   (($(vercmp "$new" "$cur") > 0)) || die "$new is not newer than $cur"
   tag=v$new
 
-  # every repository and file first, then the changes: nothing is half done
-  local repos=("$d") files
-  [[ $project == system ]] && repos+=("$ygg")
-  for r in "${repos[@]}"; do
-    [[ -d $r/.git ]] || die "$r is not a git checkout"
-    git -C "$r" symbolic-ref -q HEAD >/dev/null || die "$r is not on a branch"
-    git -C "$r" rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "$r already has the tag $tag"
-    [[ -z $(git -C "$r" status --porcelain -- VERSION) ]] || die "$r/VERSION has changes that are not committed"
-    [[ $(git -C "$r" show HEAD:VERSION 2>/dev/null) == "$cur" ]] || die "$r/VERSION is not $cur (the system's two must agree)"
-  done
+  # every file first, then the changes: nothing is half done
+  git -C "$d" symbolic-ref -q HEAD >/dev/null || die "$d is not on a branch"
+  git -C "$d" rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "$d already has the tag $tag"
+  [[ -z $(git -C "$d" status --porcelain -- VERSION) ]] || die "$d/VERSION has changes that are not committed"
   local osr=profile/airootfs/etc/os-release
   if [[ $project == system ]]; then
     [[ -z $(git -C "$root" status --porcelain -- "$osr") ]] || die "$osr has changes that are not committed"
   fi
 
-  local show=${new%.0}   # 1.1.0 is shown as 1.1, 1.1.1 as it is
-  for r in "${repos[@]}"; do
-    files=(VERSION)
-    echo "$new" > "$r/VERSION"
-    if [[ $r == "$root" && $project == system ]]; then
-      sed -i -e "s/^VERSION=.*/VERSION=\"$show\"/" -e "s/^VERSION_ID=.*/VERSION_ID=$new/" "$root/$osr"
-      files+=("$osr")
-    fi
-    # a recipe for a released tarball (Sarina's packaging/arch, for the AUR) names the version itself
-    local pb=packaging/arch/PKGBUILD
-    if [[ -f $r/$pb ]] && ! grep -q '_version' "$r/$pb" && grep -q '^pkgver=' "$r/$pb"; then
-      sed -i -e "s/^pkgver=.*/pkgver=$new/" -e "s/^pkgrel=.*/pkgrel=1/" "$r/$pb"
-      files+=("$pb")
-    fi
-    git -C "$r" commit -q -m "Release $new" -m "$(basename "$r") $cur -> $new (docs/VERSIONING.md in Labyrinth_OS)." -- "${files[@]}"
-    git -C "$r" tag -a "$tag" -m "$(basename "$r") $new"
-    echo "==> $(basename "$r"): $cur -> $new, committed and tagged $tag"
-    echo "    push: git -C $r push origin HEAD $tag"
-  done
+  local files=(VERSION) show=${new%.0}   # 1.1.0 is shown as 1.1, 1.1.1 as it is
+  echo "$new" > "$d/VERSION"
+  if [[ $project == system ]]; then
+    sed -i -e "s/^VERSION=.*/VERSION=\"$show\"/" -e "s/^VERSION_ID=.*/VERSION_ID=$new/" "$root/$osr"
+    files+=("$osr")
+  fi
+  # a recipe for a released tarball (Sarina's packaging/arch, for the AUR) names the version itself
+  local pb=packaging/arch/PKGBUILD
+  if [[ -f $d/$pb ]] && ! grep -q '_version' "$d/$pb" && grep -q '^pkgver=' "$d/$pb"; then
+    sed -i -e "s/^pkgver=.*/pkgver=$new/" -e "s/^pkgrel=.*/pkgrel=1/" "$d/$pb"
+    files+=("$pb")
+  fi
+  local name
+  name=$(basename "$d")
+  git -C "$d" commit -q -m "Release $new" -m "$name $cur -> $new (docs/VERSIONING.md in Labyrinth_OS)." -- "${files[@]}"
+  git -C "$d" tag -a "$tag" -m "$name $new"
+  echo "==> $name: $cur -> $new, committed and tagged $tag"
+  echo "    push: git -C $d push origin HEAD $tag"
 }
 
 if (($# == 0)); then list
+elif [[ $1 == week && $# -le 2 ]]; then week "${2:-}"
 elif (($# == 2)); then release "$1" "$2"
-else sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2
+else sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2
 fi
