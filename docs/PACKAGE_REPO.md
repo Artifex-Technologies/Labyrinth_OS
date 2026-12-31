@@ -191,8 +191,8 @@ through the **labyrinth-keyring** package (on the ISO; `pacman-init.service` pop
 
 ## Versions
 
-Every package has a version and a build number: the system version (Labyrinth OS 1.0) for Labyrinth's and Yggdrasil's own,
-each app's own for Sarina, Heimdall, Limbo, Kairos, Daedalus, Saga and Icarus, and as `pkgrel` the count of commits since that
+Every package has a version and a build number: the system version (Labyrinth OS 1.0) for Labyrinth's own, Yggdrasil's for
+the desktop, each app's own for Sarina, Heimdall, Limbo, Kairos, Daedalus, Saga, Icarus and Boreas, and as `pkgrel` the count of commits since that
 release which touch the package's source (`1.0.0-37`). Each recipe works them out itself; the whole scheme, and how to make a
 release, is in [VERSIONING.md](VERSIONING.md). A new build whose files and dependencies are the same as the published one, at
 the same version, is not published again; a release always is.

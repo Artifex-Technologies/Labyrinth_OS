@@ -210,8 +210,6 @@ class SystemVersion(unittest.TestCase):
         self.assertIn(f"\nVERSION_ID={v}\n", osr)
         self.assertIn(f'\nVERSION="{v[:-2] if v.endswith(".0") else v}"\n', osr)
         self.assertIn("\nID=labyrinth\n", osr)
-        if YGG.is_dir():
-            self.assertEqual((YGG / "VERSION").read_text().strip(), v, "Yggdrasil's VERSION is the system's")
 
     def test_labyrinth_tools_writes_it_on_an_update(self):
         # the writing itself is labyrinth-os-release's, tested in packages/tools/src/os_release.rs
@@ -254,11 +252,19 @@ class Release(unittest.TestCase):
         self.assertEqual(sh(["git", "-C", str(self.hei), "status", "--porcelain"]), "")
         self.assertEqual((self.lab / "VERSION").read_text(), "1.0.0\n", "the system is not touched")
 
-    def test_a_system_release_is_both_repositories_and_os_release(self):
+    def test_a_release_in_a_worktree(self):
+        sh(["git", "-C", str(self.hei), "worktree", "add", "-q", "-b", "side", str(self.tmp / "Limbo")])
+        self.release("limbo", "patch")
+        self.assertEqual(sh(["git", "-C", str(self.tmp / "Limbo"), "describe", "--exact-match"]), "v1.0.1")
+
+    def test_the_system_and_the_desktop_have_a_number_each(self):
+        self.release("yggdrasil", "1.5.0")
+        self.assertEqual(sh(["git", "-C", str(self.ygg), "describe", "--exact-match"]), "v1.5.0")
+        self.assertEqual((self.lab / "VERSION").read_text(), "1.0.0\n", "the system is not touched")
         self.release("system", "patch")
-        for r in (self.lab, self.ygg):
-            self.assertEqual((r / "VERSION").read_text(), "1.0.1\n")
-            self.assertEqual(sh(["git", "-C", str(r), "describe", "--exact-match"]), "v1.0.1")
+        self.assertEqual((self.ygg / "VERSION").read_text(), "1.5.0\n", "nor is the desktop")
+        self.assertEqual((self.lab / "VERSION").read_text(), "1.0.1\n")
+        self.assertEqual(sh(["git", "-C", str(self.lab), "describe", "--exact-match"]), "v1.0.1")
         osr = (self.lab / "profile/airootfs/etc/os-release").read_text()
         self.assertIn('VERSION="1.0.1"\nVERSION_ID=1.0.1\n', osr)
         self.release("system", "1.1.0")
@@ -294,10 +300,31 @@ class Release(unittest.TestCase):
             self.release("heimdall", bad, ok=False)
         self.release("nobody", "patch", ok=False)
         self.assertEqual((self.hei / "VERSION").read_text(), "1.0.0\n")
-        (self.ygg / "VERSION").write_text("1.0.5\n")
-        sh(["git", "-C", str(self.ygg), "commit", "-qam", "out of step"])
+        osr = self.lab / "profile/airootfs/etc/os-release"
+        osr.write_text(osr.read_text() + "# not committed\n")
         self.release("system", "patch", ok=False)
         self.assertEqual((self.lab / "VERSION").read_text(), "1.0.0\n", "nothing half done")
+
+    def test_the_changes_are_those_that_are_in_the_package(self):
+        def commit(file, title):
+            (self.hei / file).parent.mkdir(exist_ok=True)
+            (self.hei / file).write_text(title)
+            sh(["git", "-C", str(self.hei), "add", "-A"])
+            sh(["git", "-C", str(self.hei), "commit", "-qm", title])
+
+        def said(*args):
+            return [line.split() for line in self.release("changes", *args).stdout.splitlines()]
+
+        commit("README.md", "a text")
+        commit("tests/a.py", "a test")
+        commit("src/a.rs", "A new feature")
+        rows = {r[0]: r for r in said()}
+        self.assertEqual([rows[p][-1] for p in ("system", "yggdrasil", "heimdall")], ["0", "0", "1"])
+        self.assertNotIn("limbo", rows, "it is not beside this checkout")
+        self.assertEqual([r[1:] for r in said("heimdall")], [["A", "new", "feature"]])
+        self.release("heimdall", "minor")
+        self.assertEqual(said("heimdall"), [], "a release starts again")
+        self.release("changes", "nobody", ok=False)
 
 
 if __name__ == "__main__":
