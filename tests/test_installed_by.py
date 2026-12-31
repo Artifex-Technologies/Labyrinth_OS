@@ -23,6 +23,9 @@ ELSEWHERE = {
     "labyrinth-diffutils-rs": "swapped in by hand (pacman -S)",
     # Sarina's window needs two user units of Sarina's that no package ships yet; Agora offers it again with them (LAB-189)
     "yggdrasil-sarina": "waits for Sarina's app host",
+    # writes down when a screen stands still because of its graphics driver; new, and tried on a few computers before the ISO
+    # gets it (Yggdrasil's docs/PACKAGES.md)
+    "yggdrasil-screenwatch": "tried first (pacman -S)",
 }
 
 
