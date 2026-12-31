@@ -14,14 +14,14 @@ has one (1.0, 1.1, 1.1.1), Yggdrasil has another, and so has each app that stand
 
 ## The numbers
 
-`MAJOR.MINOR.PATCH`. A project's number goes up once a week if something in it changed that week:
+`MAJOR.MINOR.PATCH`. A project's number goes up when a piece of work in it is finished, whenever that is:
 
-- **PATCH** (1.0.0 to 1.0.1): only fixes.
-- **MINOR** (1.0.1 to 1.1.0): something new.
-- **MAJOR** (1.1.0 to 2.0.0): a big release. I decide each one; it does not come from the week.
+- **PATCH** (1.0.0 to 1.0.1): a set of fixes.
+- **MINOR** (1.0.1 to 1.1.0): a new feature.
+- **MAJOR** (1.1.0 to 2.0.0): a big release. I decide each one by itself.
 
-Changes to texts, pictures and checks alone raise nothing. **Labyrinth OS itself is not part of the week**: its number goes up
-when I make a release of the system, with a new image.
+A project that nobody worked on keeps its number, and changes to texts, pictures and checks alone raise nothing. **Labyrinth OS's
+own number** goes up when I make a release of the system, with a new image.
 
 Everything in between raises only the **build number**, which is pacman's `pkgrel`: `1.0.0-37` is the 37th build of 1.0.0. So the
 daily publish still reaches every installed system, and pacman always sees the newer build as an update. A release starts the
@@ -72,8 +72,8 @@ is wrong. Built with the same toolchain it warns: the recipe's `_version` line i
 ```
 scripts/release.sh                      # every project's version, and what each package would be built as now,
                                         # next to what is installed (changes nothing)
-scripts/release.sh week                 # how many changes each project has since its last release (changes nothing)
-scripts/release.sh week heimdall        # their titles: something new, or only fixes?
+scripts/release.sh changes              # how many changes each project has since its last release (changes nothing)
+scripts/release.sh changes heimdall     # their titles: something new, or only fixes?
 scripts/release.sh heimdall patch       # 1.0.0 -> 1.0.1: a fix release of Heimdall
 scripts/release.sh sarina minor         # 1.0.1 -> 1.1.0
 scripts/release.sh yggdrasil minor      # the desktop and the apps in its repository

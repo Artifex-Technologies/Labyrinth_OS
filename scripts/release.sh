@@ -3,8 +3,8 @@
 #
 #   scripts/release.sh                       every project's version, and the version each package would be built as now,
 #                                            next to the one installed on this computer (read only: builds and changes nothing)
-#   scripts/release.sh week [PROJECT]        what changed in each project since its last release, for the weekly numbers (of
-#                                            PROJECT every change by its title); read only
+#   scripts/release.sh changes [PROJECT]     how much changed in each project since its last release (of PROJECT every change
+#                                            by its title); read only
 #   scripts/release.sh PROJECT NEW           a release: NEW is X.Y.Z, or patch / minor / major (raises that part of the
 #                                            current version). Writes the VERSION file (for the system also the
 #                                            medium's /etc/os-release; for Sarina also its tarball recipe; the Rust
@@ -88,21 +88,21 @@ list() {
   done
 }
 
-# --- the week ------------------------------------------------------------------------------------------------------------
+# --- what changed --------------------------------------------------------------------------------------------------------
 
-# changes DIR [FORMAT]: the commits since the release that touch more than texts, pictures and checks
-changes() {
+# since_release DIR [FORMAT]: the commits since the release that touch more than texts, pictures and checks
+since_release() {
   local base
   base=$(git -C "$1" log -1 --format=%H -- VERSION)
   git -C "$1" log --no-merges --format="${2:-%h}" "$base..HEAD" -- . ':!*.md' ':!docs' ':!.github' ':!tests' ':!assets/screenshots'
 }
 
-week() {
+changes() {
   local p d base
   if [[ -n ${1:-} ]]; then
     d=${dirs[$1]:-}
     [[ -n $d ]] || die "unknown project '$1' (one of: ${order[*]})"
-    changes "$d" '%cs  %s'
+    since_release "$d" '%cs  %s'
     return
   fi
   printf '%-10s %-8s %-11s %s\n' PROJECT VERSION SINCE CHANGES
@@ -110,7 +110,7 @@ week() {
     d=${dirs[$p]}
     git -C "$d" cat-file -e HEAD:VERSION 2>/dev/null || continue
     base=$(git -C "$d" log -1 --format=%cs -- VERSION)
-    printf '%-10s %-8s %-11s %s\n' "$p" "$(git -C "$d" show HEAD:VERSION)" "$base" "$(changes "$d" | wc -l)"
+    printf '%-10s %-8s %-11s %s\n' "$p" "$(git -C "$d" show HEAD:VERSION)" "$base" "$(since_release "$d" | wc -l)"
   done
 }
 
@@ -162,7 +162,7 @@ release() {
 }
 
 if (($# == 0)); then list
-elif [[ $1 == week && $# -le 2 ]]; then week "${2:-}"
+elif [[ $1 == changes && $# -le 2 ]]; then changes "${2:-}"
 elif (($# == 2)); then release "$1" "$2"
 else sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2
 fi

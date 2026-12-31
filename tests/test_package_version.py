@@ -305,7 +305,7 @@ class Release(unittest.TestCase):
         self.release("system", "patch", ok=False)
         self.assertEqual((self.lab / "VERSION").read_text(), "1.0.0\n", "nothing half done")
 
-    def test_the_week_counts_what_is_in_the_package(self):
+    def test_the_changes_are_those_that_are_in_the_package(self):
         def commit(file, title):
             (self.hei / file).parent.mkdir(exist_ok=True)
             (self.hei / file).write_text(title)
@@ -313,7 +313,7 @@ class Release(unittest.TestCase):
             sh(["git", "-C", str(self.hei), "commit", "-qm", title])
 
         def said(*args):
-            return [line.split() for line in self.release("week", *args).stdout.splitlines()]
+            return [line.split() for line in self.release("changes", *args).stdout.splitlines()]
 
         commit("README.md", "a text")
         commit("tests/a.py", "a test")
@@ -324,7 +324,7 @@ class Release(unittest.TestCase):
         self.assertEqual([r[1:] for r in said("heimdall")], [["A", "new", "feature"]])
         self.release("heimdall", "minor")
         self.assertEqual(said("heimdall"), [], "a release starts again")
-        self.release("week", "nobody", ok=False)
+        self.release("changes", "nobody", ok=False)
 
 
 if __name__ == "__main__":
