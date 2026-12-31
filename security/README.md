@@ -2,6 +2,7 @@
 
 When a security hole in one of my own programs is fixed, it gets a page here: what was wrong, who is affected, and which version fixes
 it. A computer with Heimdall says so by itself while it still has an affected version, and is quiet again after the update.
+Agora marks the updates that close a hole, with the page's first sentence, also on a computer without Heimdall.
 
 There is no bulletin yet.
 

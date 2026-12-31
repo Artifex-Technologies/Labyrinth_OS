@@ -91,6 +91,18 @@ class Catalog(unittest.TestCase):
         self.assertIn("catalog = /usr/share/labyrinth/agora/catalog.json", conf)
         self.assertIn("kind = packages", conf)
 
+    def test_the_integration_names_the_list_the_publish_uploads(self):
+        """Agora marks the updates that close a security hole by that list and its signature."""
+        def text(*path):
+            with open(os.path.join(ROOT, *path)) as f:
+                return f.read()
+
+        conf = text("profile", "airootfs", "usr", "share", "yggdrasil", "integrations", "labyrinth-packages.conf")
+        name = re.search(r'pub const FILE: &str = "([^"]+)"', text("packages", "publish-repo", "src", "bulletins.rs")).group(1)
+        server = re.search(r"\[labyrinth\][^\[]*?\nServer = (\S+)", text("profile", "airootfs", "etc", "pacman.conf")).group(1)
+        self.assertIn(f"\nsecurity = {server}/{name}\n", conf)
+        self.assertIn("\nsecurity_key = /usr/share/pacman/keyrings/labyrinth.gpg\n", conf)
+
 
 if __name__ == "__main__":
     unittest.main()
