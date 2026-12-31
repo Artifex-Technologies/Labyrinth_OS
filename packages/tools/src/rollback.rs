@@ -59,6 +59,7 @@
 
 use crate::boot::fat::{self, Disk};
 use crate::boot::{self, at, Loader};
+use crate::boot_keeper;
 use crate::first_components;
 use crate::hibernation::{self, Found, Looked};
 use crate::own_disk;
@@ -349,24 +350,59 @@ fn last_set_aside(top: &str) -> Option<String> {
     Some(sh::base(&last).to_string())
 }
 
-/// The device of the btrfs that is mounted at MP; None when none is.
-fn btrfs_at(mp: &str) -> Option<String> {
-    let of = |what: &str| sh::output(&["findmnt", "-no", what, mp]);
+/// The device of the running system's btrfs; None when / is something else (in an older version from the boot menu it is an overlay).
+fn root_device() -> Option<String> {
+    let of = |what: &str| sh::output(&["findmnt", "-no", what, "/"]);
     let source = of("SOURCE");
     (of("FSTYPE") == "btrfs" && !source.is_empty()).then(|| source.split('[').next().unwrap_or("").to_string())
 }
 
-/// That of the running system.
-fn root_device() -> Option<String> {
-    btrfs_at("/")
+/// The btrfs partition that V names (as `root=` on the kernel's command line does), by the name findmnt has for it. A disk and its copy
+/// have one name, and udev's link of that name can lead to either, so it is the one that the kernel has mounted under that UUID (`mounted`):
+/// the root came first, and a copy that is mounted beside it gets a UUID of its own from btrfs.
+fn named_btrfs(v: &str) -> Option<String> {
+    let out = sh::output(&["lsblk", "-dnrpo", "FSTYPE,UUID", v]);
+    let uuid = out.strip_prefix("btrfs ")?;
+    let devices = fs::read_dir(format!("/sys/fs/btrfs/{uuid}/devices")).ok()?;
+    let node = fs::canonicalize(v).ok()?;
+    let mut names: Vec<String> = devices.flatten().map(|d| d.file_name().to_string_lossy().replace('!', "/")).collect();
+    let name = sh::output(&["lsblk", "-dnrpo", "NAME", &mounted(&node.to_string_lossy(), &mut names)?]);
+    (!name.is_empty()).then_some(name)
 }
 
-/// --device, else the btrfs that is /, else the one that holds /home (when booted into a snapshot, where / is an overlay), else the one
-/// btrfs partition on this computer that has @/.snapshots (the USB stick case).
-fn find_device() -> Res<String> {
-    if let Some(device) = root_device().or_else(|| btrfs_at("/home")) {
+/// Of the devices with these NAMES in the kernel, which one btrfs is mounted from: NODE when it is one of them (a btrfs can have several).
+fn mounted(node: &str, names: &mut [String]) -> Option<String> {
+    names.sort();
+    let of = |name: &String| format!("/dev/{name}");
+    names.iter().map(of).find(|dev| dev == node).or_else(|| names.first().map(of))
+}
+
+/// Without --device: the btrfs that is / (ROOT); else, in an older version started from the boot menu, where / is an overlay, the btrfs that
+/// its kernel's LINE names as the root (NAMED); else (the USB stick) the one btrfs partition on this computer that has @/.snapshots, of those that SCAN gives. Err: why
+/// it is not clear. What holds /home says nothing: it can be a btrfs on another disk (LAB-269), also one of another system.
+fn which_device(
+    root: Option<String>,
+    line: &str,
+    named: impl Fn(&str) -> Option<String>,
+    scan: impl FnOnce() -> Vec<String>,
+) -> Result<String, String> {
+    if let Some(device) = root.or_else(|| named(&boot_keeper::root_device(line)?)) {
         return Ok(device);
     }
+    let mut found = scan();
+    if found.len() != 1 {
+        let list = if found.is_empty() { "none".to_string() } else { found.join(" ") };
+        return Err(format!("found {} btrfs partitions with snapshots ({list}); say which with --device", found.len()));
+    }
+    Ok(found.remove(0))
+}
+
+fn find_device() -> Res<String> {
+    which_device(root_device(), &fs::read_to_string("/proc/cmdline").unwrap_or_default(), named_btrfs, scan).or_else(|why| die(&why))
+}
+
+/// The btrfs partitions on this computer that have @/.snapshots.
+fn scan() -> Vec<String> {
     let (_, out) = sh::capture(&["lsblk", "-rpno", "NAME,FSTYPE"], Io::Inherit);
     let mut found = vec![];
     // `while read -r name fstype`: whole lines only (read gives up on a last line without its newline)
@@ -383,11 +419,7 @@ fn find_device() -> Res<String> {
             found.push(name.to_string());
         }
     }
-    if found.len() != 1 {
-        let list = if found.is_empty() { "none".to_string() } else { found.join(" ") };
-        return die(&format!("found {} btrfs partitions with snapshots ({list}); say which with --device", found.len()));
-    }
-    Ok(found.remove(0))
+    found
 }
 
 /// The partition named with --device, else the one found.
@@ -1991,6 +2023,44 @@ fn put_last(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of the system's disk has its UUID, and udev's link may lead there: the mounted one counts.
+    #[test]
+    fn a_copy_of_the_disk_is_not_taken_for_it() {
+        let of = |node: &str, names: &[&str]| mounted(node, &mut names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(of("/dev/sdb2", &["sda2"]).as_deref(), Some("/dev/sda2"));
+        assert_eq!(of("/dev/sda2", &["sda2"]).as_deref(), Some("/dev/sda2"));
+        assert_eq!(of("/dev/dm-0", &["dm-0"]).as_deref(), Some("/dev/dm-0"));
+        // one btrfs on several devices
+        assert_eq!(of("/dev/sdc1", &["sdb1", "sdc1"]).as_deref(), Some("/dev/sdc1"));
+        assert_eq!(of("/dev/sdd1", &["sdc1", "sdb1"]).as_deref(), Some("/dev/sdb1"));
+        assert_eq!(of("/dev/sda2", &[]), None);
+    }
+
+    /// LAB-269: in an older version / is an overlay. With a btrfs /home of its own on another disk its partition was taken for the
+    /// system's; the kernel's command line names the right one, whichever others have snapshots (another system on this computer, say).
+    #[test]
+    fn an_older_version_is_on_the_disk_its_kernel_was_started_with() {
+        let older = "rootflags=subvol=@/.snapshots/7/snapshot ro systemd.volatile=overlay noresume";
+        let named = |v: &str| match v {
+            "/dev/mapper/labyrinth-root" => Some("/dev/mapper/labyrinth-root".to_string()),
+            "/dev/disk/by-uuid/1" => Some("/dev/sda2".into()),
+            _ => None,
+        };
+        let both = || vec!["/dev/sda2".to_string(), "/dev/sdb2".into()];
+        let of = |line: &str, scan: fn() -> Vec<String>| which_device(None, line, named, scan);
+        assert_eq!(of(&format!("quiet root=UUID=1 {older}"), both).as_deref(), Ok("/dev/sda2"));
+        assert_eq!(of(&format!("root=/dev/mapper/labyrinth-root {older}"), both).as_deref(), Ok("/dev/mapper/labyrinth-root"));
+        // the system as it always runs: / itself says it
+        assert_eq!(which_device(Some("/dev/sdb2".into()), "root=UUID=1", named, both).as_deref(), Ok("/dev/sdb2"));
+        // the stick, whose command line names no root, and a name that no btrfs has: the only one there is, or it refuses
+        for line in ["archisobasedir=arch archisosearchuuid=2026-12-25", &format!("root=UUID=9 {older}")] {
+            assert_eq!(of(line, || vec!["/dev/sda2".into()]).as_deref(), Ok("/dev/sda2"));
+            let said = "found 2 btrfs partitions with snapshots (/dev/sda2 /dev/sdb2); say which with --device";
+            assert_eq!(of(line, both), Err(said.into()));
+            assert_eq!(of(line, Vec::new), Err("found 0 btrfs partitions with snapshots (none); say which with --device".into()));
+        }
+    }
 
     mod left;
     mod swap;
