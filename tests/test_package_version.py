@@ -252,6 +252,11 @@ class Release(unittest.TestCase):
         self.assertEqual(sh(["git", "-C", str(self.hei), "status", "--porcelain"]), "")
         self.assertEqual((self.lab / "VERSION").read_text(), "1.0.0\n", "the system is not touched")
 
+    def test_a_release_in_a_worktree(self):
+        sh(["git", "-C", str(self.hei), "worktree", "add", "-q", "-b", "side", str(self.tmp / "Limbo")])
+        self.release("limbo", "patch")
+        self.assertEqual(sh(["git", "-C", str(self.tmp / "Limbo"), "describe", "--exact-match"]), "v1.0.1")
+
     def test_the_system_and_the_desktop_have_a_number_each(self):
         self.release("yggdrasil", "1.5.0")
         self.assertEqual(sh(["git", "-C", str(self.ygg), "describe", "--exact-match"]), "v1.5.0")

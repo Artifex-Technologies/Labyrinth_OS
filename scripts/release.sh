@@ -119,7 +119,7 @@ week() {
 release() {
   local project=$1 want=$2 d=${dirs[$1]:-} cur new tag
   [[ -n $d ]] || die "unknown project '$project' (one of: ${order[*]})"
-  [[ -d $d/.git ]] || die "$d is not a git checkout"
+  [[ -e $d/.git ]] || die "$d is not a git checkout"
   cur=$(git -C "$d" show HEAD:VERSION 2>/dev/null) || die "$d has no committed VERSION file"
   [[ $cur =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "$d/VERSION is '$cur', not MAJOR.MINOR.PATCH"
   case $want in
