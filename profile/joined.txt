@@ -45,3 +45,5 @@
 2026-12-23 swtpm
 2026-12-24 yggdrasil-wallpapers
 2026-12-30 yggdrasil-pictures
+2026-12-30 libisoburn
+2026-12-30 waypipe

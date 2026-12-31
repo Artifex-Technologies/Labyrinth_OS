@@ -151,6 +151,8 @@ edk2-ovmf
 swtpm
 dnsmasq
 nftables
+libisoburn
+waypipe
 limbo-git
 # component: steam
 steam
