@@ -8,7 +8,7 @@ menu's older versions.
   labyrinth-boot-keeper check    compare these images with what was put there last, and make again what is not so; the
                                  same with the memory tester; and keep the keys for Secure Boot out of the snapshots, and
                                  out of a system that a rollback has set aside (labyrinth-boot-check.service, at each start);
-                                 and sync, when hide's entries are still out of the menu
+                                 and a sync, for a run that the last shutdown ended
   labyrinth-boot-keeper removed  the images of kernels that are not installed any more go (a pacman hook)
   labyrinth-boot-keeper loader   whether the systemd-boot that the system has may be put on the EFI partition: exit code 0
                                  when it is whole and, with keys, signed with them. A copy that is not is signed again
@@ -40,7 +40,9 @@ menu's older versions.
 
 labyrinth-boot-keeper.service runs sync: its path unit starts it when /.snapshots changes, and snapper starts this program
 as its plugin (/usr/lib/snapper/plugins/50-labyrinth-boot-keeper, a link to it) after every snapshot it makes, changes or
-deletes; under that name it only starts the service, without waiting, and always exits 0.
+deletes; under that name it only makes the mark /run/labyrinth-boot-keeper.changed and starts the service, without waiting,
+and always exits 0. The service takes the mark away before sync, and runs once more when there is a new one after it. check
+makes the mark too, at each start: the shutdown may have ended a run.
 
 sync changes nothing on a /boot in which the file check (fsck.fat -n) finds a fault: it says which one, and ends with exit
 code 1. The next start checks /boot and repairs most faults, some of them only over two or three starts. But it repairs a

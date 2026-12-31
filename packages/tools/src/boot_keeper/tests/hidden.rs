@@ -84,17 +84,19 @@ fn a_start_that_did_not_take_the_system_up_again_brings_them_back() {
 }
 
 #[test]
-fn a_start_looks_at_the_snapshots_only_when_entries_are_out_of_the_menu() {
+fn a_start_looks_at_the_snapshots_itself_only_when_entries_are_out_of_the_menu() {
     let t = TempDir::new();
     let (root, whole) = with_menu(&t);
     add_snapshot(&root, 6, "pre", "pacman -Syu", true);
     let mut k = keeper(&root, None, &plenty, &none);
     k.check();
     assert_eq!(menu(&root), whole);
+    fs::remove_file(at(&root, CHANGED)).expect("the mark, for a run of its own after the start");
     k.hide();
     fs::remove_file(at(&root, HIBERNATING)).unwrap();
     let code = k.check();
     assert!(menu(&root).contains(&"snapshot-6-linux-cachyos.conf".to_string()), "what was asked for went with the memory");
+    assert!(!sh::exists(&at(&root, CHANGED)), "it has looked itself");
     // it cannot be done: the exit code says so
     k.hide();
     fs::remove_file(at(&root, HIBERNATING)).unwrap();

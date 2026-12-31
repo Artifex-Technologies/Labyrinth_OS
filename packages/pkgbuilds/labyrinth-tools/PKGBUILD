@@ -152,7 +152,8 @@ package() {
     done
   done
   # snapper runs the programs in its plugin folder after every snapshot it makes, changes or deletes: under this name the
-  # keeper only starts its service, without waiting (deleting the newest snapshot changes nothing the path unit sees)
+  # keeper only makes its mark in /run and starts its service, without waiting (deleting the newest snapshot changes nothing
+  # in /.snapshots that the path unit sees)
   install -dm755 "$pkgdir/usr/lib/snapper/plugins"
   ln -s ../../../bin/labyrinth-boot-keeper "$pkgdir/usr/lib/snapper/plugins/50-labyrinth-boot-keeper"
   install -Dm644 "$_src/hooks/labyrinth-bluetooth-privacy.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-bluetooth-privacy.hook"
