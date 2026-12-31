@@ -167,7 +167,8 @@ tell the other side.
   entry ids that Yggdrasil's
   Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
   when this computer's offers list it), `kairos` and `frame-generation` (Games), `east-asian-fonts` (Appearance > Fonts installs it with the component
-  command, under the name and description it has here).
+  command, under the name and description it has here). `yggdrasil-shot --text` opens Agora at `text-recognition` while no
+  tesseract is installed (YGG-61).
 - **Who uses it:** Yggdrasil (the installer, `yggdrasil-device-offers`, Settings).
 - **Where:** components.json, installer-extras.json and agora/catalog.json under `profile/airootfs/usr/share/labyrinth/`.
   Renaming one of those ids changes Yggdrasil's Settings in the same push.

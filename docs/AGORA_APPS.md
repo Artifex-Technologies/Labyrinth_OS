@@ -159,6 +159,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | **Flatpak apps** | Apps from Flathub | `flatpak` (component) |
 | **Accessibility tools** | Screen reader and more | `accessibility` (component) |
 | **Japanese, Chinese and Korean letters** | A font for these languages (Noto CJK) | `east-asian-fonts` (component) |
+| **Text recognition** | Copy text from anywhere on the screen (Win + Shift + T) | `tesseract`, `tesseract-data-eng` |
 | **Logitech devices** | Solaar: receivers, batteries, settings | `logitech` (component) |
 | **Fingerprint reader** | Enrol fingers, sudo with a finger | `fingerprint` (component) |
 | **Firmware updates** | BIOS, docks and devices from LVFS | `firmware-updates` (component) |
