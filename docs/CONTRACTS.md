@@ -290,7 +290,7 @@ tell the other side.
   `labyrinth-boot-menu-hide.service`). Their images stay, and `sync` leaves `/boot` alone until they are back; when the system
   is not taken up again, the next normal start brings them back (`check`). Those that an earlier install of the same system left
   on a `/boot` that was kept go with that install's other entries at the first `sync`; another system's stay, with their images.
-  On a system that starts through GRUB only `mounted` (below) and `look` do anything. At every start systemd asks `look`
+  On a system that starts through GRUB only `mounted`, `hold` (both below) and `look` do anything. At every start systemd asks `look`
   before its file check of the
   FAT partitions that fstab mounts at `/boot`, `/efi` and `/boot/efi`, and leaves the check out when it would not come to its end
   ([RESCUE.md](RESCUE.md)).
@@ -724,7 +724,9 @@ tell the other side.
     `/run/labyrinth-rollback-pending` says which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper
     hold`) refuses every package transaction, since the running system and the one that starts next share `/boot` until the
     restart, and `labyrinth-install-bootfinish hibernation` and `labyrinth-selfcheck --fix-apparmor`, which build the start-up
-    images again, refuse as well. A program that writes boot files has to look for it first. It is there from before the two systems
+    images again, refuse as well. (The same hook refuses in an older version started from the boot menu where pacman's
+    database is mounted from elsewhere: the database would keep the change, and the files would be gone at the restart. A snapshot whose
+    `labyrinth-tools` is from before this does not refuse.) A program that writes boot files has to look for it first. It is there from before the two systems
     change places, so that no package transaction comes in between, and a rollback that finds one at work then changes nothing.
     A run that fails takes the mark away, but not when the systems could not be put back or `/boot` has part of the new files:
     then something else than the system that runs may start next. An undo that puts back the system that runs takes it away too.

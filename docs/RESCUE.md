@@ -30,7 +30,9 @@ When the menu works, an older version from it and `labyrinth-rollback` on the in
 when they cannot be reached. An older version started from the menu is the system as the snapshot holds it, read-only: what
 changes in it is gone at the next start. To keep it, start normally and run `run0 labyrinth-rollback N` (or `last-update`)
 there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
-is read-only.
+is read-only. Where `/var` or `/var/lib/pacman` is mounted from elsewhere, do not install, update or remove a package in an older version: the
+package database there is today's and would keep the change for good, while the files are gone at the next start. pacman stops with that
+reason, but not in a snapshot whose `labyrinth-tools` is from before this check.
 
 ## A hibernated system
 
@@ -585,7 +587,7 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
 `run0 mount /boot`. When that fails, repair the boot loader from the stick.)
 
 Two hooks of Labyrinth's may stop pacman before it changes anything: `00-labyrinth-rollback-hold.hook` while a rollback waits
-for the restart, and `01-labyrinth-package-hold.hook` when the computer is already switching off. Both say so. When pacman ends
+for the restart (or in an older version that has this check and whose package database is mounted from elsewhere), and `01-labyrinth-package-hold.hook` when the computer is already switching off. Both say so. When pacman ends
 with `failed to run transaction hooks` right after `Checking that no rollback waits for a restart...` or `Holding back a restart
 until this is done...` and neither of them gave a reason, the shell they run in is broken: `/usr/bin/bash` or a library of its
 was cut short by a power cut, for instance. The line before says `command terminated by signal 11` then, `command failed to
