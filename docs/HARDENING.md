@@ -157,11 +157,12 @@ are whole and belong to its certificate. Others than its own stay there, unless 
 by an earlier version can have brought old keys back, and those in the system set aside are the right ones then. If the running
 system has none, it takes those of the system that was set aside last.
 
-When there are no keys anywhere, it depends on the firmware. With Secure Boot on, no image is made that would not start: the
-old one stays, and the update says why. With Secure Boot off, the images are made without a signature, and the update, the
-start and `labyrinth-selfcheck` say that Secure Boot has to stay off until it is set up anew, since the firmware may still
-have the old certificate. The installer's copy of that certificate, by which Settings knows that Secure Boot is set up, is
-called `/var/lib/yggdrasil-install/secure-boot.pem.no-keys` then. When the keys come back it gets its name back too.
+When there are no keys anywhere, it depends on the firmware. With Secure Boot on, no image is made that would not start: the old
+one stays, and the update says why. With Secure Boot off, the images are made without a signature, and the update, the start and
+`labyrinth-selfcheck` say that Secure Boot has to stay off until it is set up anew, since the firmware may still have the old
+certificate. With systemd-boot `labyrinth-boot-keeper new-keys` does that ([RESCUE.md](RESCUE.md#new-secure-boot-keys)), with
+GRUB only the installer. The installer's copy of that certificate, by which Settings knows that Secure Boot is set up, is called
+`/var/lib/yggdrasil-install/secure-boot.pem.no-keys` then. When the keys come back it gets its name back too.
 
 `labyrinth-boot-keeper new-keys` changes the keys ([RESCUE.md](RESCUE.md#new-secure-boot-keys)). The firmware is without any first, so
 that every moment of it is one from which the computer starts. The price is that it starts anything until the restart after that.

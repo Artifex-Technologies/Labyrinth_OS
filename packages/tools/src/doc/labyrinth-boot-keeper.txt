@@ -25,7 +25,8 @@ menu's older versions.
   labyrinth-boot-keeper new-keys other keys for Secure Boot in place of the present ones: the firmware gives up its keys, new
                                  ones are made, everything that the computer starts is signed with them, and the next start
                                  gives them to the firmware. Asks first; then restart twice. The same command goes on with a
-                                 change that was cut short
+                                 change that was cut short. Where the system has no keys it makes the first ones, once the
+                                 firmware's own are cleared in its settings
   labyrinth-boot-keeper preset   mkinitcpio's preset for each installed kernel that has none, with all that it needs (a pacman
                                  hook, and the package's scriptlet); one that mkinitcpio saved as <kernel>.preset.pacsave (a
                                  version change, or the kernel removed and installed again) is put back first

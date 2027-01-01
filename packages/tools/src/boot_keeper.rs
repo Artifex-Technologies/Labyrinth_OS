@@ -394,6 +394,8 @@ pub struct Keeper<'a> {
     pub sign: Option<boot::Signer<'a>>,
     /// What a signed image gets that tells the system's own disk from others
     pub own: own_disk::Find,
+    /// The same where nothing is to be written yet
+    pub would_own: own_disk::Find,
     /// The top-level subvolumes' names, None when they cannot be read
     pub subvolumes: &'a dyn Fn() -> Option<Vec<String>>,
     /// The bytes free on the file system of a path
@@ -1397,6 +1399,11 @@ fn a_start(root: &str, on: &dyn keys::Btrfs, with: &dyn Fn(Work) -> i32) -> i32 
 
 /// WORK by the keeper of this system, which root alone may have do anything; its exit code.
 fn with_keeper(work: Work) -> i32 {
+    keeper_with(keys::there(keys::DIR), work)
+}
+
+/// The same with KEYS: whether there are some to sign with.
+fn keeper_with(keys: bool, work: Work) -> i32 {
     if Loader::of("/") != Loader::SystemdBoot {
         return 0;
     }
@@ -1405,11 +1412,11 @@ fn with_keeper(work: Work) -> i32 {
         return 1;
     }
     let sign = |input: &str, out: &str| boot::sign(input, out);
-    let keys = keys::there(keys::DIR);
     work(&mut Keeper {
         root: String::new(),
         sign: if keys { Some(&sign) } else { None },
         own: own_disk::find,
+        would_own: own_disk::would,
         subvolumes: &subvolumes,
         free: &boot::free_bytes,
         disk: &fat::Real,
@@ -1430,7 +1437,8 @@ fn new_keys() -> i32 {
         let (code, said) = sh::combined(argv);
         (code, String::from_utf8_lossy(&said).into_owned())
     };
-    with_keeper(&|k| k.new_keys(&run, &sh::ask))
+    // (this makes some where there are none)
+    keeper_with(true, &|k| k.new_keys(&run, &sh::ask))
 }
 
 /// `show`, and the `sync` that was put off while the system hibernated.

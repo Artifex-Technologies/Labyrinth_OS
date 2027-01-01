@@ -257,9 +257,13 @@ fn kernel(root: &str, rel: &str) -> R<(Status, &'static str, String)> {
     })
 }
 
-/// The check of the Secure Boot keys of the system at ROOT; None: it never had any. (GRUB's own files are on /boot, and the installer has
+/// The check of the Secure Boot keys of the system at ROOT; None: it never had any, or it is an older version from the boot menu, which has
+/// none of them (they are in no snapshot). (GRUB's own files are on /boot, and the installer has
 /// sbctl sign them there.)
 fn secure_boot_keys(root: &str) -> Option<(Status, String)> {
+    if kernel_line::older(root, &std::fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default()) {
+        return None;
+    }
     if let Some(why) = keys::trouble(root) {
         return Some((Status::Warn, why + &new_keys::open(root)));
     }
@@ -958,9 +962,17 @@ mod tests {
         std::fs::rename(&db, format!("{db}.away")).unwrap();
         let why = secure_boot_keys(&root).unwrap().1;
         assert!(
-            why.starts_with("the system has no keys for Secure Boot now") && why.contains("The firmware has no keys now: this"),
+            why.starts_with("the keys for Secure Boot are gone")
+                && why.contains("labyrinth-boot-keeper new-keys. The firmware has no keys now: this"),
             "{why}"
         );
+        // (an older version from the menu has the certificate and no keys, and the system itself has them)
+        put("/proc/cmdline", "ro systemd.volatile=overlay\n");
+        assert_eq!(secure_boot_keys(&root), None);
+        put("/proc/cmdline", "ro\n");
+        put("/proc/self/mountinfo", "29 1 0:29 / / rw - overlay overlay rw\n");
+        assert_eq!(secure_boot_keys(&root), None);
+        std::fs::remove_file(at(&root, "/proc/self/mountinfo")).unwrap();
         std::fs::rename(format!("{db}.away"), &db).unwrap();
         // it was to get new ones, and has its maker's
         set_up(0);

@@ -583,20 +583,37 @@ pub struct Preset {
     pub unread: bool,
 }
 
+/// The lines of a preset (its TEXT) without the comments.
+fn preset_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    text.lines().map(|l| l.split(" #").next().unwrap_or_default().trim()).filter(|l| !l.starts_with('#'))
+}
+
+/// What a line of a preset sets a name to, without its quotes; V is the line after the `=`.
+fn preset_value(v: &str) -> Option<&str> {
+    match v.chars().next() {
+        Some(q @ ('"' | '\'')) => v[1..].split(q).next(),
+        _ => v.split(|c: char| c.is_whitespace() || c == ';').next(),
+    }
+}
+
+/// Every unified image that the preset of kernel BASE in the system at ROOT names, whatever the name that it has there (`default`,
+/// `fallback`). Not those that only bash can work out.
+pub fn named_images(root: &str, base: &str) -> Vec<String> {
+    let text = fs::read(at(root, &format!("{PRESETS}/{base}.preset"))).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let value = |l| ["_uki=", "_efi_image="].iter().find_map(|word| str::split_once(l, word)).and_then(|(_, v)| preset_value(v));
+    preset_lines(&text).filter_map(value).filter(|v| v.starts_with('/') && !v.contains(['$', '`'])).map(String::from).collect()
+}
+
 impl Preset {
     /// By the TEXT of kernel BASE's preset on a system with the ID.
     pub fn read(id: &str, base: &str, text: &str) -> Preset {
-        // (without the comments)
-        let lines = || text.lines().map(|l| l.split(" #").next().unwrap_or_default().trim()).filter(|l| !l.starts_with('#'));
+        let lines = || preset_lines(text);
         // as bash leaves it: the last one, without its quotes. Another word can stand before it, as `export` does.
         let line = |name: &str| {
             let value = |l: &str| {
                 let (_, v) = l.rsplit_once(&format!("{name}=")).filter(|(b, _)| b.is_empty() || b.ends_with([' ', '\t', ';']))?;
-                let v = match v.chars().next() {
-                    Some(q @ ('"' | '\'')) => v[1..].split(q).next(),
-                    _ => v.split(|c: char| c.is_whitespace() || c == ';').next(),
-                };
-                v.map(String::from)
+                preset_value(v).map(String::from)
             };
             lines().filter_map(value).next_back().filter(|v| !v.is_empty())
         };

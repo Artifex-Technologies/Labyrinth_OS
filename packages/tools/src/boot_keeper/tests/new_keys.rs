@@ -36,6 +36,9 @@ struct Computer {
     unsignable: Cell<Option<&'static str>>,
     /// the firmware shows its setup mode only after a restart
     late: Cell<bool>,
+    /// what the disk is found to be before the question, and after it
+    would_own: Cell<own_disk::Find>,
+    own: Cell<own_disk::Find>,
 }
 
 impl Computer {
@@ -79,7 +82,10 @@ impl Computer {
             target: Cell::new("graphical.target"),
             unsignable: Cell::new(None),
             late: Cell::new(false),
+            would_own: Cell::new(|_, _| Ok(None)),
+            own: Cell::new(|_, _| Ok(None)),
         };
+        put(&c.root, "/usr/bin/sbctl", b"");
         // its images as an update makes them
         c.keeper(&mut |k| assert_eq!((k.check(), k.sync()), (0, true)));
         assert!(c.unsigned(1).is_empty(), "{:?}", c.unsigned(1));
@@ -97,7 +103,8 @@ impl Computer {
         let free = |_: &str| Some(self.size.get().saturating_sub(self.used()));
         let mut disk = Fat::new();
         disk.away = self.away.get();
-        let mut k = Keeper { disk: &disk, ..keeper(&self.root, Some(&sign), &free, &none) };
+        let (own, would_own) = (self.own.get(), self.would_own.get());
+        let mut k = Keeper { disk: &disk, own, would_own, ..keeper(&self.root, Some(&sign), &free, &none) };
         work(&mut k);
         k.said
     }
@@ -125,6 +132,21 @@ impl Computer {
             }
             ["cryptsetup", .., "/dev/vda2"] => return (i32::from(self.header.starts_with("Dump operation")), self.header.clone()),
             ["cryptsetup", .., "/dev/vdb"] => return (0, r#"{"keyslots":{"0":{}},"tokens":{}}"#.into()),
+            ["sbctl", "sign", "-s", "-o", PROGRAM_SIGNED, PROGRAM] => {
+                assert!(!sh::exists(&at(&self.root, FILES_JSON)) && !sh::exists(&at(&self.root, PROGRAM_SIGNED)));
+                let signed = signed(read(&self.root, PROGRAM), &sbctl::certificate(&self.root).unwrap());
+                put(&self.root, PROGRAM_SIGNED, &signed);
+                let list = format!(r#"{{"{PROGRAM}":{{"file":"{PROGRAM}","output_file":"{PROGRAM_SIGNED}"}}}}"#);
+                put(&self.root, FILES_JSON, list.as_bytes());
+            }
+            ["labyrinth-fwupd-secure-boot"] => {
+                let text = String::from_utf8(read(&self.root, FILES_JSON)).unwrap();
+                let entry = format!(r#","{FWUPD}":{{"file":"{FWUPD}","output_file":"{FWUPD}.signed"}}}}"#);
+                if !text.contains(FWUPD) {
+                    put(&self.root, FILES_JSON, (text.strip_suffix('}').unwrap().to_string() + &entry).as_bytes());
+                }
+                put(&self.root, &format!("{FWUPD}.signed"), &signed(program("fwupd"), &sbctl::certificate(&self.root).unwrap()));
+            }
             ["systemctl", "enable", "yggdrasil-secure-boot-enroll.service"] => {}
             ["systemctl", "get-default"] => return (0, format!("{}\n", self.target.get())),
             _ => panic!("{line}"),
@@ -249,7 +271,7 @@ fn nothing_is_changed_where_it_cannot_be_done() {
         put(&c.root, file, program);
         listed(c, file);
     };
-    let cases: [Case; 30] = [
+    let cases: [Case; 33] = [
         ("no", "", &|_| {}, "nothing was changed"),
         (
             "the firmware does not do it",
@@ -291,7 +313,34 @@ fn nothing_is_changed_where_it_cannot_be_done() {
                 fs::remove_dir_all(at(&c.root, "/var/lib/sbctl/keys")).unwrap();
                 fs::remove_file(at(&c.root, SIGNED_WITH)).unwrap();
             },
-            "/var/lib/sbctl has no Secure Boot keys",
+            "the firmware has keys, and this system has none, so this system cannot take them out. Clear the Secure Boot keys in the",
+        ),
+        (
+            "no keys, and no start has looked for them yet",
+            "y",
+            &|c| {
+                fs::remove_dir_all(at(&c.root, "/var/lib/sbctl/keys")).unwrap();
+                put(&c.root, "/proc/self/mountinfo", b"32 29 0:30 /@ / rw - btrfs /dev/vda2 rw\n");
+            },
+            "the system has no keys for Secure Boot now, and nothing can be signed. The next start looks for them",
+        ),
+        (
+            "no keys, and no sbctl",
+            "y",
+            &|c| {
+                c.without_keys(true);
+                fs::remove_file(at(&c.root, "/usr/bin/sbctl")).unwrap();
+            },
+            "sbctl, which makes the keys and signs with them, is not installed: run0 pacman -S sbctl",
+        ),
+        (
+            "no keys, and a firmware without Secure Boot",
+            "y",
+            &|c| {
+                fs::remove_dir_all(at(&c.root, "/var/lib/sbctl")).unwrap();
+                [SIGNED_WITH, SECURE_BOOT, SETUP_MODE].iter().for_each(|file| fs::remove_file(at(&c.root, file)).unwrap());
+            },
+            "this computer's firmware has no Secure Boot",
         ),
         ("only the TPM opens the disk", "y", &|c| c.header = TPM.into(), "only the TPM opens the encrypted disk /dev/vda2, "),
         (
@@ -421,6 +470,7 @@ fn nothing_is_changed_where_it_cannot_be_done() {
 fn without_keys_to_go_on_with_it_does_not_say_to_run_it_again() {
     let c = Computer::new();
     fs::remove_dir_all(at(&c.root, "/var/lib/sbctl/keys")).unwrap();
+    put(&c.root, "/proc/self/mountinfo", b"32 29 0:30 /@ / rw - btrfs /dev/vda2 rw\n");
     put(&c.root, SETUP_MODE, &[6, 0, 0, 0, 1]);
     let (code, said) = c.change("y");
     assert!(code == 1 && said.contains("nothing can be signed") && !said.contains("run this again"), "{said}");
@@ -430,6 +480,151 @@ fn without_keys_to_go_on_with_it_does_not_say_to_run_it_again() {
     put(&c.root, "/var/lib/sbctl/keys/db/db.key", b"half");
     let (code, said) = c.change("y");
     assert!(code == 1 && said.contains("damaged") && !said.contains("run this again"), "{said}");
+}
+
+impl Computer {
+    /// As it is once its keys are lost and somebody has cleared those of the firmware. ALL: it never had any.
+    fn without_keys(&self, all: bool) {
+        put(&self.root, "/proc/self/mountinfo", b"32 29 0:30 /@ / rw - btrfs /dev/vda2 rw\n");
+        put(&self.root, SETUP_MODE, &[6, 0, 0, 0, 1]);
+        put(&self.root, FIRMWARE_DB, b"");
+        if all {
+            fs::remove_dir_all(at(&self.root, keys::DIR)).unwrap();
+            fs::remove_file(at(&self.root, SIGNED_WITH)).unwrap();
+            put(&self.root, "/opt/mine.efi", &signed(program("mine"), &pair(2).1));
+        } else {
+            fs::remove_dir_all(at(&self.root, &format!("{}/keys", keys::DIR))).unwrap();
+            fs::rename(at(&self.root, SIGNED_WITH), at(&self.root, keys::AWAY)).unwrap();
+        }
+    }
+}
+
+/// The first keys of a system that lost its own, or whose install set no Secure Boot up: the next start gives them to the firmware.
+#[test]
+fn a_system_without_keys_gets_some() {
+    for all in [false, true] {
+        let c = Computer::new();
+        c.without_keys(all);
+        put(&c.root, "/boot/EFI/fedora/grubx64.efi", b"MZ");
+        let (code, said) = c.change("y");
+        assert_eq!(code, 0, "{all}: {said}");
+        let asked = c.asked.borrow().clone();
+        assert!(asked.contains("gives them to the firmware, which has none.") && asked.contains("partition (fedora). With"), "{asked}");
+        assert!(c.has_keys(2) && c.unsigned(2).is_empty(), "{all}: {:?}", c.unsigned(2));
+        assert_eq!(read(&c.root, MARKER), marker_text("/boot").as_bytes());
+        assert_eq!(
+            (read(&c.root, SIGNED_WITH), sh::exists(&at(&c.root, keys::AWAY))),
+            (read(&c.root, "/var/lib/sbctl/keys/db/db.pem"), false)
+        );
+        assert!(sbctl::files(&String::from_utf8(read(&c.root, FILES_JSON)).unwrap()).contains(&PROGRAM.to_string()));
+        assert_eq!(c.ran.borrow().iter().any(|line| line.starts_with("sbctl sign -s")), all, "a good list stays");
+        c.enrolled(2);
+        // (between the two restarts: they are not the first ones any more)
+        c.change("n");
+        assert!(c.asked.borrow().contains("to the firmware in place of the old ones."), "{}", c.asked.borrow());
+        assert_eq!(keys::after_a_change(&c.root), ["the firmware has the Secure Boot keys"]);
+        assert!(!sh::exists(&at(&c.root, keys::OLD)));
+        // a rollback to a version from before them, which has no certificate, or the one of the keys that were lost
+        fs::remove_file(at(&c.root, SIGNED_WITH)).unwrap();
+        put(&c.root, keys::AWAY, b"another");
+        assert_eq!(keys::after_a_change(&c.root), [""; 0]);
+        assert_eq!(
+            (read(&c.root, SIGNED_WITH), sh::exists(&at(&c.root, keys::AWAY))),
+            (read(&c.root, "/var/lib/sbctl/keys/db/db.pem"), false)
+        );
+        // from then on they are changed as others are
+        c.next.set(1);
+        // (sbctl's first list has only what the command put there)
+        put(&c.root, "/opt/mine.efi", &signed(program("mine"), &pair(1).1));
+        let (code, said) = c.change("y");
+        assert!(code == 0 && c.has_keys(1) && c.unsigned(1).is_empty(), "{all}: {said} {:?}", c.unsigned(1));
+    }
+}
+
+/// A run that stops goes on with the keys that it made: what somebody signs in between stays signed.
+#[test]
+fn a_system_without_keys_gets_them_once() {
+    let c = Computer::new();
+    c.without_keys(false);
+    put(&c.root, FILES_JSON, b"{\"half");
+    put(&c.root, "/boot/EFI/Linux/mine.efi", &program("mine"));
+    let (code, said) = c.change("y");
+    assert!(code == 1 && said.contains("not signed with the new keys: /boot/EFI/Linux/mine.efi. ") && said.ends_with(ONCE_MORE), "{said}");
+    assert!(c.has_keys(2) && !sh::exists(&at(&c.root, MARKER)));
+    put(&c.root, "/boot/EFI/Linux/mine.efi", &signed(program("mine"), &pair(2).1));
+    c.next.set(3);
+    let (code, said) = c.change("y");
+    assert!(code == 0 && !said.contains("made new keys") && c.has_keys(2), "{said}");
+    // the power went before they were there
+    let c = Computer::new();
+    c.without_keys(false);
+    *c.fails.borrow_mut() = "sbctl --disable-landlock create-keys";
+    let (code, said) = c.change("y");
+    assert!(code == 1 && said.starts_with("sbctl made no new keys"), "{said}");
+    *c.fails.borrow_mut() = "nothing";
+    // somebody puts keys there by hand after that: they are not the ones that were to be made, also where those had their mark already
+    keys_in(&at(&c.root, "/run/made"), 3);
+    put(&c.root, &format!("{}/first.pem", keys::OLD), &read(&c.root, "/run/made/keys/db/db.pem"));
+    let list = read(&c.root, FILES_JSON);
+    keys_in(&at(&c.root, keys::DIR), 1);
+    put(&c.root, FILES_JSON, &list);
+    let (code, said) = c.change("y");
+    assert!(code == 0 && said.contains("made new keys") && c.has_keys(2), "{said}");
+}
+
+/// fwupd's program is signed also when it came while there were no keys, or a run was cut short right before it.
+#[test]
+fn a_list_without_fwupd_gets_it() {
+    let c = Computer::new();
+    c.without_keys(false);
+    put(&c.root, FILES_JSON, format!(r#"{{"{PROGRAM}":{{"file":"{PROGRAM}","output_file":"{PROGRAM_SIGNED}"}}}}"#).as_bytes());
+    fs::remove_file(at(&c.root, &format!("{FWUPD}.signed"))).unwrap();
+    let (code, said) = c.change("y");
+    assert!(code == 0 && pe::signed_with(&at(&c.root, &format!("{FWUPD}.signed")), &pair(2).1), "{said}");
+}
+
+/// Nobody is told to clear the firmware's keys for a system that cannot have any, and the disk gets nothing before the answer.
+#[test]
+fn a_disk_is_looked_at_before_the_first_keys() {
+    let c = Computer::new();
+    c.without_keys(true);
+    c.own.set(|_, _| Err("it was written to".into()));
+    assert_eq!(c.change("n"), (1, "nothing was changed".into()));
+    let before = c.all();
+    let (code, said) = c.change("y");
+    assert!(code == 1 && said.starts_with("nothing was changed: it was written to") && c.all() == before, "{said}");
+    c.would_own.set(|_, _| Err("the encrypted disk has ext4 on it".into()));
+    put(&c.root, SETUP_MODE, &[6, 0, 0, 0, 0]);
+    assert_eq!(c.change("y"), (1, "the keys stay as they are: the encrypted disk has ext4 on it".into()));
+}
+
+/// Another system's images on an EFI partition of its own are named, where none of this one's are.
+#[test]
+fn another_system_on_the_efi_partition_is_named() {
+    let c = Computer::new();
+    c.without_keys(true);
+    put(&c.root, "/boot/EFI/Linux/other/arch.efi", b"MZ");
+    assert_eq!(super::super::new_keys::other_loaders(&c.root, &[]), [""; 0]);
+    put(&c.root, "/etc/fstab", b"UUID=1 /boot vfat rw 0 2\nUUID=2 /efi vfat rw 0 2\n");
+    put(&c.root, "/efi/EFI/Linux/arch.efi", b"MZ");
+    put(&c.root, "/efi/EFI/Microsoft/Boot/bootmgfw.efi", b"MZ");
+    fs::create_dir_all(at(&c.root, "/efi/EFI/empty")).unwrap();
+    assert_eq!(super::super::new_keys::other_loaders(&c.root, &[]), ["Linux"]);
+    assert_eq!(c.change("n").0, 1);
+    assert!(c.asked.borrow().contains("on the EFI partition (Linux). With"), "{}", c.asked.borrow());
+    // one that a preset of this system makes there is its own, and has to be signed by hand
+    let preset = b"PRESETS=('default' 'fallback')\ndefault_uki=\"/efi/EFI/Linux/arch.efi\"\nfallback_uki='/efi/EFI/Linux/arch-fallback.efi' # more\n\
+                   #old_uki=/efi/EFI/Linux/old.efi\nother_uki=\"/efi/EFI/Linux/$name.efi\"\n";
+    put(&c.root, "/efi/EFI/Linux/arch-fallback.efi", b"MZ");
+    put(&c.root, "/etc/mkinitcpio.d/linux-mine.preset", preset);
+    put(&c.root, "/usr/lib/modules/6.19.1-mine/pkgbase", b"linux-mine\n");
+    put(&c.root, "/usr/lib/modules/6.19.1-mine/vmlinuz", &boot::test_kernel("6.19.1-mine"));
+    assert_eq!(c.change("n").0, 1);
+    let asked = c.asked.borrow();
+    assert!(!asked.contains("Other boot loaders") && asked.contains("/efi/EFI/Linux/arch.efi"), "{asked}");
+    assert!(asked.contains("/efi/EFI/Linux/arch-fallback.efi"), "{asked}");
+    let all = ["/efi/EFI/Linux/arch.efi", "/efi/EFI/Linux/arch-fallback.efi"];
+    assert_eq!(boot::named_images(&c.root, "linux-mine"), all);
 }
 
 /// What sbctl signs in its own place, a program for 32-bit firmware among it: signed, with the mode that it had.

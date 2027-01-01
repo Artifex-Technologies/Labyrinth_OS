@@ -103,6 +103,7 @@ fn keeper<'a>(
         root: root.to_string(),
         sign,
         own: |_, _| Ok(None),
+        would_own: |_, _| Ok(None),
         subvolumes,
         free,
         disk,
