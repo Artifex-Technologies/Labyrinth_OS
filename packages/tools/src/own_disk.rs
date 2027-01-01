@@ -87,6 +87,14 @@ enum Found {
     Nothing,
 }
 
+/// What to do about a disk that has no secret yet: nothing, and no image is made; say what it will be like; or give it one.
+#[derive(Clone, Copy, PartialEq)]
+enum Make {
+    No,
+    Later,
+    Now,
+}
+
 fn secret(block: &[u8]) -> Found {
     let whole = block.len() == BLOCK && block.starts_with(MARK) && Sha256::digest(&block[..64])[..] == block[64..96];
     if whole {
@@ -140,8 +148,8 @@ impl Disk {
     }
 
     /// What the images get whose command line is LINE, of a system with a file system of this KIND on the disk. DEVICE is the disk's
-    /// path, and PROGRAM that of the check. The disk gets its secret here when it has none and one is to be MADE.
-    fn own(&self, device: &str, kind: &str, line: &str, program: &str, make: bool) -> Result<Own, String> {
+    /// path, and PROGRAM that of the check. MAKE: what to do when the disk has no secret.
+    fn own(&self, device: &str, kind: &str, line: &str, program: &str, make: Make) -> Result<Own, String> {
         if !self.one_key() {
             return Err(Wrong::Parts.words().into());
         }
@@ -158,16 +166,20 @@ impl Disk {
         if !whole_program(&b) {
             return Err(format!("{program} is not whole"));
         }
-        Ok(Own { program: b, name, hash: self.secret(make.then_some(device))? })
+        Ok(Own { program: b, name, hash: self.secret(device, make)? })
     }
 
-    /// Its secret, as the SHA-256; where it has none that is whole, one is MADE. The disk has a btrfs, which leaves the place free.
-    fn secret(&self, make: Option<&str>) -> Result<String, String> {
+    /// The secret of the disk DEVICE, as the SHA-256; where it has none that is whole, MAKE. It has a btrfs, which leaves the place free.
+    fn secret(&self, device: &str, make: Make) -> Result<String, String> {
         let there = || self.block(AT).map(|b| secret(&b)).map_err(|e| format!("the disk's secret cannot be read: {e}"));
         if let Found::Secret(hash) = there()? {
             return Ok(hash);
         }
-        let device = make.ok_or("the disk has no secret yet that tells it from others: the running system makes one")?;
+        match make {
+            Make::Now => {}
+            Make::Later => return Ok("0".repeat(64)),
+            Make::No => return Err("the disk has no secret yet that tells it from others: the running system makes one".into()),
+        }
         let cannot = |e: io::Error| format!("the disk gets no secret that tells it from others: {e}");
         // (two programs may be here at once)
         if unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -272,15 +284,20 @@ pub type Find = fn(&str, &str) -> Result<Option<Own>, String>;
 
 /// `Find` for the disk that ROOT is on. It gets its secret here when it has none.
 pub fn find(root: &str, line: &str) -> Result<Option<Own>, String> {
-    on_the_disk(root, line, true)
+    on_the_disk(root, line, Make::Now)
 }
 
 /// The same, where nothing may be written.
 pub fn look(root: &str, line: &str) -> Result<Option<Own>, String> {
-    on_the_disk(root, line, false)
+    on_the_disk(root, line, Make::No)
 }
 
-fn on_the_disk(root: &str, line: &str, make: bool) -> Result<Option<Own>, String> {
+/// Whether `find` would do, with nothing written: where there is no secret yet, its SHA-256 here is none.
+pub fn would(root: &str, line: &str) -> Result<Option<Own>, String> {
+    on_the_disk(root, line, Make::Later)
+}
+
+fn on_the_disk(root: &str, line: &str, make: Make) -> Result<Option<Own>, String> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("/proc/self/mountinfo: {e}"))?;
     let root = fs::canonicalize(if root.is_empty() { "/" } else { root }).map_err(|e| format!("{root}: {e}"))?;
     let (kind, device) = mounted(&mounts, &root.to_string_lossy()).ok_or("it cannot be told which disk the system is on")?;
@@ -644,19 +661,20 @@ pub mod tests {
         let t = TempDir::new();
         let (path, d) = disk(&t, &[]);
         let before = fs::read(&path).unwrap();
-        assert!(d.secret(None).unwrap_err().contains("no secret yet"));
+        assert!(d.secret(&path, Make::No).unwrap_err().contains("no secret yet"));
+        assert_eq!((d.secret(&path, Make::Later), d.is_own("")), (Ok("0".repeat(64)), Err(Wrong::Other)), "nothing was written");
         assert_eq!(fs::read(&path).unwrap(), before, "asked only");
-        let made = d.secret(Some(&path)).unwrap();
+        let made = d.secret(&path, Make::Now).unwrap();
         let after = fs::read(&path).unwrap();
         assert_eq!(hash(&after[AT as usize..][..BLOCK]), made);
         assert_eq!((&after[..AT as usize], &after[AT as usize + BLOCK..]), (&before[..AT as usize], &before[AT as usize + BLOCK..]));
-        assert_eq!((d.secret(Some(&path)), d.secret(None)), (Ok(made.clone()), Ok(made.clone())), "it stays");
+        assert_eq!((d.secret(&path, Make::Now), d.secret(&path, Make::No)), (Ok(made.clone()), Ok(made.clone())), "it stays");
         assert_eq!(fs::read(&path).unwrap(), after);
         // a damaged one tells nothing any more
         let mut damaged = new(&[7; 32]);
         damaged[40] ^= 1;
         let (path, d) = disk(&t, &damaged);
-        assert_ne!(d.secret(Some(&path)).unwrap(), made);
+        assert_ne!(d.secret(&path, Make::Now).unwrap(), made);
     }
 
     /// The keeper's service and a rollback, for one: the second waits, and takes what the first has made.
@@ -666,7 +684,7 @@ pub mod tests {
         let (path, d) = disk(&t, &[]);
         let first = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
         assert_eq!(unsafe { libc::flock(first.as_raw_fd(), libc::LOCK_EX) }, 0);
-        let second = std::thread::spawn(move || d.secret(Some(&path)));
+        let second = std::thread::spawn(move || d.secret(&path, Make::Now));
         while !second.is_finished() && !waits_for_a_lock() {
             std::thread::yield_now();
         }
@@ -692,18 +710,18 @@ pub mod tests {
         let mut b = fs::read(&path).unwrap();
         b[65536 + 64] = b'x';
         fs::write(&path, &b).unwrap();
-        assert!(d.secret(Some(&path)).unwrap_err().ends_with("there is no btrfs on it"));
+        assert!(d.secret(&path, Make::Now).unwrap_err().ends_with("there is no btrfs on it"));
         assert_eq!(fs::read(&path).unwrap(), b);
         // a disk that cannot be read is not one without a secret
         let (path, d) = disk(&t, &[]);
         fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(AT + 100).unwrap();
-        assert!(d.secret(Some(&path)).unwrap_err().starts_with("the disk's secret cannot be read: "));
+        assert!(d.secret(&path, Make::Now).unwrap_err().starts_with("the disk's secret cannot be read: "));
         assert_eq!(fs::metadata(&path).unwrap().len(), AT + 100);
         // another disk under the same name
         let (path, d) = disk(&t, &[]);
         fs::rename(&path, t.p("away")).unwrap();
         fs::write(&path, vec![0; 1 << 20]).unwrap();
-        assert!(d.secret(Some(&path)).unwrap_err().ends_with("another disk came in its place"));
+        assert!(d.secret(&path, Make::Now).unwrap_err().ends_with("another disk came in its place"));
         assert!(fs::read(&path).unwrap().iter().all(|b| *b == 0));
     }
 
@@ -746,7 +764,7 @@ pub mod tests {
         let (path, d) = on_many(&t, 1);
         let line = "root=/dev/mapper/labyrinth-root noresume";
         let (program, before) = ("/proc/self/exe", fs::read(&path).unwrap());
-        let refused = |d: &Disk, kind, line, program| d.own(&path, kind, line, program, true).unwrap_err();
+        let refused = |d: &Disk, kind, line, program| d.own(&path, kind, line, program, Make::Now).unwrap_err();
         assert!(refused(&d, "ext4", line, program).contains("has ext4 on it"));
         assert!(refused(&d, "btrfs", "root=/dev/sda2 noresume", program).contains("root=/dev/sda2"));
         let cut = t.p("cut");
@@ -755,11 +773,11 @@ pub mod tests {
         assert!(refused(&d, "btrfs", line, "/none").starts_with("/none: "));
         let two = Disk { table: vec![crypt(0, 1024), crypt(1024, 1024)], sectors: 2048, file: d.file.try_clone().unwrap() };
         assert_eq!(refused(&two, "btrfs", line, program), Wrong::Parts.words());
-        assert!(d.own(&path, "btrfs", line, program, false).unwrap_err().contains("no secret yet"));
+        assert!(d.own(&path, "btrfs", line, program, Make::No).unwrap_err().contains("no secret yet"));
         assert_eq!(fs::read(&path).unwrap(), before, "nothing was written");
-        let own = d.own(&path, "btrfs", line, program, true).unwrap();
+        let own = d.own(&path, "btrfs", line, program, Make::Now).unwrap();
         assert_eq!((own.name.as_str(), d.is_own(&own.hash)), ("labyrinth-root", Ok(())));
-        assert_eq!(d.own(&path, "btrfs", line, program, false), Ok(own));
+        assert_eq!(d.own(&path, "btrfs", line, program, Make::No), Ok(own));
         let (_, d) = on_many(&t, 2);
         assert!(refused(&d, "btrfs", line, program).starts_with(MANY));
     }

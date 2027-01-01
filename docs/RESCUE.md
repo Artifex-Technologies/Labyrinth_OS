@@ -681,6 +681,18 @@ twice, right after it.
 4. From the second restart on the firmware checks, when Secure Boot is on in its settings, and what has only the old signature
    does not start any more. The old keys are deleted then.
 
+**Where the system has no keys** the same command makes its first ones: they were lost, or the install set no Secure Boot up.
+Nothing here can clear the firmware's keys then. So the command looks first whether Secure Boot can be had on this system, and
+says when it is time to clear them in the firmware's settings ("clear the Secure Boot keys", "reset to setup mode"), to start
+the system and to run it again. The rest is as above, and Secure Boot is switched on in the firmware's settings after the first
+restart. It names the boot loaders of other systems on the EFI partition, which start with Secure Boot on only when Microsoft
+has signed them. sbctl's list stays when it is whole, with fwupd's program added, and has systemd-boot and that one otherwise: a
+program of your own goes into it with `run0 sbctl sign -s FILE`, after the command and before the restart. It refuses when
+
+- the next start still looks for the keys in the systems that a rollback has set aside: restart first;
+- there are keys that are damaged: move them away as `labyrinth-selfcheck` says;
+- the disk is encrypted and `/` is not a btrfs on that one disk ([INSTALLER.md](INSTALLER.md)): Secure Boot is not possible there.
+
 `labyrinth-selfcheck` says when the firmware has no keys and nothing is on the way to change that, after a power cut for example,
 and when it has others than the new ones (`journalctl -u yggdrasil-secure-boot-enroll` has the reason). The same command goes on
 from there.

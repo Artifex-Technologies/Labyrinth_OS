@@ -197,7 +197,7 @@ fn edit_grub(text: &[u8], want: &Want) -> Result<Vec<u8>, String> {
 
 /// Whether the running system at ROOT, started with LINE, is an older version from the boot menu: one in memory over a snapshot, or a
 /// snapshot itself (GRUB's entries have no word for it, and the start-up image decides which of the two it is).
-fn older(root: &str, line: &str) -> bool {
+pub(super) fn older(root: &str, line: &str) -> bool {
     let snapshot = |s: String| s.trim_matches('/').split('/').any(|part| part == ".snapshots");
     let overlay = || running_root(root).is_some_and(|(_, kind)| kind == "overlay");
     boot::volatile_session(line) || boot::root_subvolume(line).is_some_and(snapshot) || overlay()

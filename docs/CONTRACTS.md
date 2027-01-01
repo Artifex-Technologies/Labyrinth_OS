@@ -395,7 +395,8 @@ tell the other side.
     program takes the marker away before it tries, once, and enrolls nothing when a file is not signed. `new-keys` looks at the
     same files before: systemd-boot on the EFI partition, its fallback copy there and its signed copy on the root, each `.efi`
     under `/boot/EFI/Linux` and `/boot/snapshots`, the memory tester, and what sbctl's list has. The installer's copy of the
-    certificate becomes the new one. Until the firmware has the new keys the old ones are in `/var/lib/sbctl/old`. The
+    certificate becomes the new one. Until the firmware has the new keys the old ones are in `/var/lib/sbctl/old`, or
+    the certificate of the new ones, `first.pem`, where the system had none before. The
     self-check warns when the firmware is in its setup mode, the system has keys and there is no marker, or one from before this
     start whose unit has no job any more, and when that folder is there and the firmware has other keys. At a start with the
     marker `check` brings `/boot/snapshots` up to date itself, and `labyrinth-boot-generator` orders

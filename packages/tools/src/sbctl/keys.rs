@@ -27,6 +27,8 @@ use std::path::Path;
 pub const DIR: &str = "/var/lib/sbctl";
 /// In it, while the keys are changed (`renewed`): the ones from before, until the firmware has the new ones
 pub const OLD: &str = "/var/lib/sbctl/old";
+/// The certificate of the new ones in it, where the system had no keys before them
+const FIRST: &str = "first.pem";
 /// And the new ones while they are made
 const NEW: &str = "/var/lib/sbctl/new";
 /// The name beside it of the one that is to take its place, and then of the one whose place was taken.
@@ -339,6 +341,18 @@ pub fn missing(root: &str) -> bool {
     [SIGNED_WITH, AWAY].iter().any(|p| sh::exists(&at(root, p)))
 }
 
+/// Whether the system at ROOT has no keys, and no start will find any: it never had some, or the one that looks for them in the systems
+/// that were set aside has (`certificate_note`).
+pub fn gone_for_good(root: &str) -> bool {
+    let looked = sh::exists(&at(root, AWAY)) || !sh::exists(&at(root, SIGNED_WITH)) || !a_start_looks(root);
+    looked && !there(&at(root, DIR)) && not_mounted(root).is_none()
+}
+
+/// Whether a start of the system at ROOT looks for lost keys: only one through systemd-boot does, and only a btrfs has other systems in it.
+fn a_start_looks(root: &str) -> bool {
+    boot::Loader::of(root) == boot::Loader::SystemdBoot && device(root).is_some()
+}
+
 /// The device of the btrfs that the system at ROOT runs from. None: it runs from something else.
 fn device(root: &str) -> Option<String> {
     let mounts = fs::read_to_string(at(root, "/proc/self/mountinfo")).ok()?;
@@ -379,15 +393,22 @@ pub fn at_install(on: &dyn Btrfs, root: &str) -> Option<String> {
 
 // ---- other keys in place of the present ones
 
-/// Whether the keys of the system at ROOT were made in place of those in `OLD`: `renewed` leaves them as they are then.
+/// Whether the keys of the system at ROOT were made in place of those in `OLD`, or where there were none: `renewed` leaves them as they are
+/// then.
 pub fn are_new(root: &str) -> bool {
     let (dir, old) = (at(root, DIR), at(root, OLD));
-    whole(&old) && whole(&dir) && !same_pair(&old, &dir)
+    whole(&dir) && (are_first(root) || whole(&old) && !same_pair(&old, &dir))
 }
 
-/// Other keys in place of those of the system at ROOT, which are in `OLD` then. MAKE has sbctl make them in the folder that it is given, with
-/// the owner's number in the file that it is given: its exit code, and what it said. Ok: whether that was done now, and not by a run
-/// that was cut short after it. Err: why not; the keys are the ones from before then.
+/// Whether `renewed` has made the keys of the system at ROOT where there were none, and nobody has seen yet that the firmware has them.
+pub fn are_first(root: &str) -> bool {
+    let first = fs::read_to_string(at(root, &format!("{OLD}/{FIRST}"))).ok().and_then(|text| pem(&text, "CERTIFICATE"));
+    first.is_some() && first == certificate_in(&at(root, DIR))
+}
+
+/// Other keys in place of those of the system at ROOT, which are in `OLD` then, or its first ones. MAKE has sbctl make them in the folder
+/// that it is given, with the owner's number in the file that it is given: its exit code, and what it said. Ok: whether that was done
+/// now, and not by a run that was cut short after it. Err: why not; the keys are the ones from before then.
 pub fn renewed(root: &str, make: &dyn Fn(&str, &str) -> (i32, String)) -> Result<bool, String> {
     let (dir, old, new) = (at(root, DIR), at(root, OLD), at(root, NEW));
     // (the old ones are whole there before the new ones take their place)
@@ -395,7 +416,7 @@ pub fn renewed(root: &str, make: &dyn Fn(&str, &str) -> (i32, String)) -> Result
         sh::rm_rf(&new).map_err(|e| format!("{NEW}: {e}"))?;
         return Ok(false);
     }
-    let keys = |dir: &str| format!("{dir}/keys");
+    let (keys, first) = (|dir: &str| format!("{dir}/keys"), !there(&dir));
     for folder in [&old, &new] {
         let made = sh::rm_rf(folder).and_then(|()| sh::mkdir_p_mode(folder, 0o700));
         made.map_err(|e| format!("{folder}: {e}"))?;
@@ -404,9 +425,17 @@ pub fn renewed(root: &str, make: &dyn Fn(&str, &str) -> (i32, String)) -> Result
     if code != 0 || !whole(&new) || same_pair(&new, &dir) {
         return Err(format!("sbctl made no new keys (exit code {code}, {})", said.trim()));
     }
-    copy(Path::new(&keys(&dir)), Path::new(&keys(&old)))?;
-    let wrong = |e: io::Error| format!("the new keys could not take the place of the old ones: {e}");
-    boot::sync_fs(&dir).and_then(|()| sh::rename_exchange(&keys(&dir), &keys(&new))).map_err(wrong)?;
+    let wrong = |e: io::Error| format!("the new keys could not take their place: {e}");
+    if first {
+        // (before they are in their place: a run after a power cut has to know whose they are)
+        let text = fs::read(format!("{new}/keys/db/db.pem")).map_err(wrong)?;
+        boot::write_synced(&format!("{old}/{FIRST}"), &text, 0o600).map_err(wrong)?;
+        // (what is left there signs nothing)
+        boot::sync_fs(&dir).and_then(|()| sh::rm_rf(&keys(&dir))).and_then(|()| fs::rename(keys(&new), keys(&dir))).map_err(wrong)?;
+    } else {
+        copy(Path::new(&keys(&dir)), Path::new(&keys(&old)))?;
+        boot::sync_fs(&dir).and_then(|()| sh::rename_exchange(&keys(&dir), &keys(&new))).map_err(wrong)?;
+    }
     boot::sync_fs(&dir).and_then(|()| sh::rm_rf(&new)).map_err(wrong)?;
     Ok(true)
 }
@@ -416,7 +445,9 @@ pub fn set_up_with(root: &str) -> Result<(), String> {
     let pem = fs::read(at(root, &format!("{DIR}/keys/db/db.pem"))).map_err(|e| format!("{DIR}/keys/db/db.pem: {e}"))?;
     let file = at(root, SIGNED_WITH);
     let folder = sh::mkdir_p(Path::new(&file).parent().and_then(Path::to_str).unwrap_or_default());
-    folder.and_then(|()| boot::write_synced(&file, &pem, 0o644)).map_err(|e| format!("{SIGNED_WITH}: {e}"))
+    folder.and_then(|()| boot::write_synced(&file, &pem, 0o644)).map_err(|e| format!("{SIGNED_WITH}: {e}"))?;
+    // (the one of keys that were gone)
+    sh::rm_f(&at(root, AWAY)).map_err(|e| format!("{AWAY}: {e}"))
 }
 
 /// Whether the keys of the system at ROOT were made in place of others, and the firmware has neither them nor none: some put their maker's
@@ -429,7 +460,7 @@ pub fn not_taken(root: &str) -> bool {
 }
 
 /// Once the firmware has the keys of the system at ROOT: the ones from before them go, and the installer's copy of the certificate is the
-/// one of these. (A rollback to a version from before the change brings back the old one.) What to say.
+/// one of these. (A rollback to a version from before the change brings back the old one, or none.) What to say.
 pub fn after_a_change(root: &str) -> Vec<String> {
     let (dir, old) = (at(root, DIR), at(root, OLD));
     if !whole(&dir) || boot::setup_mode(root) || super::enrolled(root) != Some(true) {
@@ -437,14 +468,16 @@ pub fn after_a_change(root: &str) -> Vec<String> {
     }
     let mut said = vec![];
     if sh::exists(&old) {
+        let first = are_first(root);
         let gone = [&at(root, NEW), &old].into_iter().try_for_each(|folder| sh::rm_rf(folder));
         said.push(match gone {
+            Ok(()) if first => "the firmware has the Secure Boot keys".to_string(),
             Ok(()) => "the firmware has the new Secure Boot keys: the old ones are deleted".to_string(),
             Err(e) => format!("the old Secure Boot keys in {OLD} could not be deleted: {e}"),
         });
     }
     let of_set_up = fs::read_to_string(at(root, SIGNED_WITH)).ok().and_then(|text| pem(&text, "CERTIFICATE"));
-    if of_set_up.is_some() && of_set_up != certificate_in(&dir) {
+    if of_set_up != certificate_in(&dir) {
         said.extend(set_up_with(root).err());
     }
     said
@@ -509,16 +542,24 @@ pub const AWAY: &str = "/var/lib/yggdrasil-install/secure-boot.pem.no-keys";
 pub const NOT_MOUNTED: &str = "/var/lib/sbctl is not mounted, though /etc/fstab names it";
 
 /// What is to be done at ROOT when nothing can be signed.
-fn way_out(root: &str) -> &'static str {
+fn way_out(root: &str) -> String {
+    let command = format!("{} labyrinth-boot-keeper new-keys", sh::AS_ROOT);
+    let anew = match boot::Loader::of(root) {
+        boot::Loader::Grub if boot::setup_mode(root) => return "Only the installer sets Secure Boot up anew".into(),
+        boot::Loader::Grub => "set up anew, which only the installer does".to_string(),
+        // (the old certificate is gone there)
+        boot::Loader::SystemdBoot if boot::setup_mode(root) => return format!("To set Secure Boot up anew: {command}"),
+        // (nobody is to clear the firmware's keys for a system that cannot have any)
+        boot::Loader::SystemdBoot => format!("set up anew: {command}, which says what has to be done first"),
+    };
     match boot::secure_boot(root) {
-        true => {
-            "It still starts what was signed before. Switch Secure Boot off in the firmware's settings, and leave it off until it is set up \
-             anew, which only the installer does"
-        }
-        false => {
-            "Leave Secure Boot off until it is set up anew, which only the installer does: the firmware may still have the old certificate, \
-             and then it starts nothing of this system"
-        }
+        true => format!(
+            "It still starts what was signed before. Switch Secure Boot off in the firmware's settings, and leave it off until it is {anew}"
+        ),
+        false => format!(
+            "The firmware may still have the old certificate, and then it starts nothing of this system with Secure Boot on. Leave that \
+             off until it is {anew}"
+        ),
     }
 }
 
@@ -534,9 +575,17 @@ pub fn trouble(root: &str) -> Option<String> {
         let odd = !hidden && !whole(&dir) && !elsewhere(&dir);
         let what = "the keys for Secure Boot are damaged, or of a kind that is not known here, so an update may have no signature for \
                     what it makes";
-        return odd.then(|| format!("{what}. {}", way_out(root)));
+        let away = format!("{} mv {DIR}/keys /root/secure-boot-keys", sh::AS_ROOT);
+        return odd.then(|| match boot::Loader::of(root) {
+            boot::Loader::Grub => format!("{what}. {}", way_out(root)),
+            _ if !a_start_looks(root) => format!("{what}. Move them away first: {away}. {}", way_out(root)),
+            _ => format!(
+                "{what}. Leave Secure Boot off, move them away ({away}) and restart: that start looks for whole ones in the systems that a \
+                 rollback has set aside. `labyrinth-selfcheck` says what to do when there are none"
+            ),
+        });
     }
-    if sh::exists(&at(root, AWAY)) {
+    if sh::exists(&at(root, AWAY)) || missing(root) && !a_start_looks(root) {
         return Some(format!("the keys for Secure Boot are gone, so nothing can be signed any more. {}", way_out(root)));
     }
     let not_looked = "the system has no keys for Secure Boot now, and nothing can be signed. The next start looks for them in the systems \
@@ -1415,10 +1464,36 @@ pub mod tests {
         let t = TempDir::new();
         let (on, root, [own, kept]) = two_systems(&t, None, None, Some(1));
         let there = || [SIGNED_WITH, AWAY].map(|p| sh::exists(&at(&root, p)));
+        running(&root, ["", ""]);
+        let line = at(&root, "/etc/kernel/cmdline");
+        sh::mkdir_p(line.rsplit_once('/').unwrap().0).unwrap();
+        fs::write(&line, "rw").unwrap();
         assert!(trouble(&root).unwrap().ends_with("in the systems that a rollback has set aside: delete none of those before"));
-        let gone = "the keys for Secure Boot are gone, so nothing can be signed any more. Leave Secure Boot off until it is set up anew, \
-                    which only the installer does: the firmware may still have the old certificate, and then it starts nothing of this \
-                    system";
+        assert!(!gone_for_good(&root));
+        // where no start looks: on another file system, and with GRUB
+        let (mounts, anew) =
+            (at(&root, "/proc/self/mountinfo"), "set up anew: run0 labyrinth-boot-keeper new-keys, which says what has to be done first");
+        let btrfs = fs::read(&mounts).unwrap();
+        fs::write(&mounts, "29 1 8:2 / / rw - ext4 /dev/x rw\n").unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(gone_for_good(&root) && why.starts_with("the keys for Secure Boot are gone") && why.ends_with(anew), "{why}");
+        keys_in(&own, 1);
+        fs::remove_file(format!("{own}/keys/db/db.pem")).unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(
+            why.contains(". Move them away first: run0 mv /var/lib/sbctl/keys /root/secure-boot-keys. ") && why.ends_with(anew),
+            "{why}"
+        );
+        fs::write(&mounts, btrfs).unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(why.contains("(run0 mv /var/lib/sbctl/keys /root/secure-boot-keys) and restart: that start looks"), "{why}");
+        fs::remove_file(&line).unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(!why.contains(" mv ") && why.ends_with("which only the installer does"), "{why}");
+        fs::remove_dir_all(format!("{own}/keys")).unwrap();
+        let gone = "the keys for Secure Boot are gone, so nothing can be signed any more. The firmware may still have the old \
+                    certificate, and then it starts nothing of this system with Secure Boot on. Leave that off until it is set up anew, \
+                    which only the installer does";
         assert_eq!(tidy(&on, &root, &t.p("")), [gone]);
         assert_eq!((there(), missing(&root), trouble(&root).as_deref()), ([false, true], true, Some(gone)));
         // it runs, so what was signed before still starts
@@ -1430,6 +1505,17 @@ pub mod tests {
             why.contains(" any more. It still starts what was signed before. Switch Secure Boot off in the firmware's settings"),
             "{why}"
         );
+        // (with systemd-boot the command does it, and the firmware has to have no keys for that)
+        fs::write(&line, "rw").unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(why.ends_with(anew), "{why}");
+        fs::write(at(&root, boot::SETUP_MODE), [6, 0, 0, 0, 1]).unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(why.ends_with("can be signed any more. To set Secure Boot up anew: run0 labyrinth-boot-keeper new-keys"), "{why}");
+        fs::remove_file(&line).unwrap();
+        let why = trouble(&root).unwrap();
+        assert!(why.ends_with("can be signed any more. Only the installer sets Secure Boot up anew"), "{why}");
+        fs::remove_file(at(&root, boot::SETUP_MODE)).unwrap();
         fs::write(&on_now, [6, 0, 0, 0, 0]).unwrap();
         assert_eq!(tidy(&on, &root, &t.p("")), [""; 0], "said once; the self-check says it from then on");
         // others than those that it belongs to
