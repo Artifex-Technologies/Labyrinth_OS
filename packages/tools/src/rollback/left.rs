@@ -59,9 +59,10 @@ pub fn stays(name: &str, place: &str, to: &str, command: &str) -> String {
         (
             format!("swap file stays in {place}/{SWAP}/swapfile"),
             format!("starts without it and cannot hibernate until it is moved into @, and deleting {place} would delete it too"),
-            match swap_files(to).is_empty() {
-                false => "Once it is moved, the next start turns it on.\n".to_string(),
-                true => format!("Its /etc/fstab does not name it. Once it is moved, this turns it on, in that system: {HIBERNATION}\n"),
+            match swap_files(to) {
+                Ok(files) if !files.is_empty() => "Once it is moved, the next start turns it on.\n".to_string(),
+                Ok(_) => format!("Its /etc/fstab does not name it. Once it is moved, this turns it on, in that system: {HIBERNATION}\n"),
+                Err(why) => format!("Whether the next start turns it on once it is moved is not known: its {why}.\n"),
             },
         )
     } else {
@@ -188,35 +189,36 @@ pub fn move_all(st: &mut St) -> Res<()> {
         st.ops.note(&format!("finish: {why}"));
         return die(&why);
     }
-    say(&match (all.iter().any(|l| l.name == SWAP), swap_files(&format!("{top}/@")).is_empty()) {
+    say(&match (all.iter().any(|l| l.name == SWAP), swap_files(&format!("{top}/@"))) {
         (false, _) => "Done.".into(),
-        (true, false) => "Done. The next start turns the swap file on.".into(),
-        (true, true) => {
+        (true, Ok(files)) if !files.is_empty() => "Done. The next start turns the swap file on.".into(),
+        (true, Ok(_)) => {
             format!("Done. The system's /etc/fstab does not name the swap file. This turns it on, in that system: {HIBERNATION}")
         }
+        (true, Err(why)) => format!("Done. Whether the next start turns the swap file on is not known: the system's {why}"),
     });
     let _ = write!(std::io::stdout(), "{}", other_kernels(st, ""));
     Ok(())
 }
 
 /// The swap files in the swap subvolume that the fstab of the system at ROOT names, by their paths in that system. (None where it mounts
-/// something else there: the file is in that.)
-pub fn swap_files(root: &str) -> Vec<String> {
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+/// something else there: the file is in that.) Err: why it cannot be read.
+pub fn swap_files(root: &str) -> Result<Vec<String>, String> {
+    let fstab = boot::fstab(root)?;
     if boot::fstab_fields(&fstab).any(|f| f.get(1).is_some_and(|point| *point == format!("/{SWAP}"))) {
-        return vec![];
+        return Ok(vec![]);
     }
     let swaps = boot::fstab_fields(&fstab).filter(|f| f.get(2).is_some_and(|kind| kind == "swap"));
-    swaps.map(|f| f[0].clone()).filter(|file| file.starts_with(&format!("/{SWAP}/"))).collect()
+    Ok(swaps.map(|f| f[0].clone()).filter(|file| file.starts_with(&format!("/{SWAP}/"))).collect())
 }
 
 /// What the system at ROOT goes by and does not have, of `NESTED`: the snapshot collection when snapper is set up for it, and the swap
-/// subvolume when its fstab names a file in there.
+/// subvolume when its fstab names a file in there. (Not when that cannot be read: nothing is moved without a question then.)
 pub fn lacks(root: &str, is_subvol: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
     // (the folder may be closed to who asks: the file is there then as far as anybody knows)
     let gone = |file: &String| fs::symlink_metadata(at(root, file)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     let snapshots = sh::exists(&at(root, "/etc/snapper/configs/root")) && !is_subvol(&at(root, "/.snapshots"));
-    let lacks = [snapshots, swap_files(root).iter().any(gone)];
+    let lacks = [snapshots, swap_files(root).unwrap_or_default().iter().any(gone)];
     NESTED.into_iter().zip(lacks).filter(|(_, lacks)| *lacks).map(|(one, _)| one).collect()
 }
 
@@ -251,7 +253,11 @@ impl Start<'_> {
         // (a line of /proc/swaps begins with the path; one that leads nowhere may be any file)
         let used = fs::read_to_string(self.swaps).unwrap_or_default();
         let used: Vec<String> = boot::fstab_fields(&used).filter(|f| f[1] == "file").map(|f| at(self.root, &f[0])).collect();
-        swap_files(self.root).iter().map(|file| at(dir, file)).find_map(|file| match head(&file, 0).map(|b| header(&b)) {
+        let files = match swap_files(self.root) {
+            Ok(files) => files,
+            Err(why) => return Some(why),
+        };
+        files.iter().map(|file| at(dir, file)).find_map(|file| match head(&file, 0).map(|b| header(&b)) {
             Ok(Header::Swap) => used.iter().any(|u| !sh::exists(u) || same(u, &file)).then(|| "it is in use".into()),
             Ok(Header::Image(_)) => Some("it holds the image of a hibernated system".into()),
             Ok(_) => Some("it does not start as a swap file does".into()),

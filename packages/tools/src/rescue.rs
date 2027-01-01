@@ -602,6 +602,8 @@ pub trait Sys {
     fn place(&self, path: &str) -> Option<String>;
     /// a file's text, empty when it cannot be read
     fn read_file(&self, p: &str) -> String;
+    /// the fstab of the system at ROOT (`boot::fstab`)
+    fn fstab(&self) -> Result<String, String>;
     /// the names in a folder
     fn names(&self, dir: &str) -> Vec<String>;
     fn mkdir(&mut self, p: &str) -> bool;
@@ -1094,8 +1096,9 @@ impl Session<'_> {
 
     /// What the system keeps of itself on partitions of their own (`its_own`), mounted inside it, also one marked noauto. The folders of
     /// those that could not be.
-    fn mount_its_own(&mut self, t: &Target) -> Res<Vec<String>> {
-        let mut all = entries(&self.sys.read_file(&format!("{ROOT}/etc/fstab")));
+    /// (FSTAB: the text of the system's.)
+    fn mount_its_own(&mut self, t: &Target, fstab: &str) -> Res<Vec<String>> {
+        let mut all = entries(fstab);
         all.retain(|e| its_own(&e.dir));
         all.sort_by_key(|e| depth(&e.dir));
         let mut missing = vec![];
@@ -1112,7 +1115,8 @@ impl Session<'_> {
     /// sector is damaged, unless that is put back (rescue/second.rs).
     fn place(&mut self, t: &Target, e: &Entry, repair: bool) -> Res<bool> {
         // a subvolume of the system's own file system, whatever its names for that are
-        let root = fstab(&self.sys.read_file(&format!("{ROOT}/etc/fstab"))).into_iter().find(|e| e.dir == "/");
+        // (E is from this fstab, so it could be read)
+        let root = fstab(&self.sys.fstab().unwrap_or_default()).into_iter().find(|e| e.dir == "/");
         if root.is_some_and(|root| root.spec == e.spec) {
             let own = self.devs.iter().find(|d| d.parent == t.part && d.kind == "crypt").map_or(t.part.clone(), |d| d.name.clone());
             return self.mount_inside(e, &own);
@@ -1195,7 +1199,15 @@ impl Session<'_> {
             return Ok(());
         }
         let loader = self.sys.loader(ROOT);
-        let missing = self.mount_its_own(t)?;
+        let fstab = match self.sys.fstab() {
+            Ok(fstab) => fstab,
+            Err(why) => {
+                self.say(&format!("The boot loader is not repaired: the system's {why}, and only that says which partitions are its own."));
+                self.say("The system does not start without it either. The shell step can repair that file; then start the rescue again.");
+                return Ok(());
+            }
+        };
+        let missing = self.mount_its_own(t, &fstab)?;
         // (GRUB's start-up images are in /boot: it can be written without them)
         if !missing.is_empty() && loader == Loader::SystemdBoot {
             self.say(&format!(
@@ -1204,7 +1216,7 @@ impl Session<'_> {
             ));
             return Ok(());
         }
-        let Some(esp) = self.boot_partitions(t, loader)? else {
+        let Some(esp) = self.boot_partitions(t, loader, &fstab)? else {
             return Ok(());
         };
         match loader {
@@ -1217,13 +1229,13 @@ impl Session<'_> {
     /// /boot/efi on GRUB; on systemd-boot at /efi beside a boot partition at /boot, else at /boot itself, `boot::esp_in`).
     /// When the fstab names no EFI partition there, this disk's goes there. The EFI partition's line; None when they could
     /// not all be mounted (said).
-    fn boot_partitions(&mut self, t: &Target, loader: Loader) -> Res<Option<Entry>> {
-        let text = self.sys.read_file(&format!("{ROOT}/etc/fstab"));
+    /// (TEXT: that fstab.)
+    fn boot_partitions(&mut self, t: &Target, loader: Loader, text: &str) -> Res<Option<Entry>> {
         let (name, esp) = match loader {
             Loader::Grub => ("GRUB", "/boot/efi"),
-            Loader::SystemdBoot => ("systemd-boot", boot::esp_in(&text)),
+            Loader::SystemdBoot => ("systemd-boot", boot::esp_in(text)),
         };
-        let mut boot: Vec<Entry> = fstab(&text).into_iter().filter(|e| matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi")).collect();
+        let mut boot: Vec<Entry> = fstab(text).into_iter().filter(|e| matches!(e.dir.as_str(), "/boot" | "/boot/efi" | "/efi")).collect();
         if !boot.iter().any(|e| e.dir == esp) {
             match esp_on(&self.devs, &t.disk) {
                 Some(p) => {
@@ -1597,7 +1609,8 @@ impl Session<'_> {
         if !self.mount_root(dev)? {
             return Ok(());
         }
-        let all = entries(&self.sys.read_file(&format!("{ROOT}/etc/fstab"))).into_iter();
+        let fstab = self.sys.fstab();
+        let all = entries(fstab.as_deref().unwrap_or_default()).into_iter();
         let mut rest: Vec<Entry> = all.filter(|e| e.dir != "/" && (e.at_start() || its_own(&e.dir))).collect();
         rest.sort_by_key(|e| depth(&e.dir));
         let mut missing = vec![];
@@ -1613,6 +1626,11 @@ impl Session<'_> {
                 in_words(&strs(&missing))
             ));
             self.say("Run neither pacman nor mkinitcpio nor sbctl in this shell: they would work as if nothing were installed.");
+        }
+        if let Err(why) = fstab {
+            self.say(&format!("Take care: the system's {why}, so nothing but its / is mounted here, and no /boot."));
+            self.say("Run neither pacman nor mkinitcpio nor sbctl in this shell: what they write could go to the wrong place.");
+            self.say(&format!("{}.", boot::FSTAB_AGAIN));
         }
         self.say("A shell inside the installed system, as its root. Type exit to come back to the rescue.");
         let a = v(&["arch-chroot", ROOT]);
@@ -1832,6 +1850,10 @@ impl Sys for Real {
         String::from_utf8_lossy(&fs::read(p).unwrap_or_default()).into_owned()
     }
 
+    fn fstab(&self) -> Result<String, String> {
+        boot::fstab(ROOT)
+    }
+
     fn names(&self, dir: &str) -> Vec<String> {
         match fs::read_dir(dir) {
             Ok(rd) => rd.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
@@ -2018,6 +2040,8 @@ mod tests {
         ctrl_c_at: Option<String>,
         dirs: Vec<String>,
         files: Vec<(String, String)>,
+        /// the system's fstab cannot be read
+        no_fstab: bool,
         names: Vec<(String, Vec<String>)>,
         /// where links of the system's lead inside it, and udev's; "": to nothing
         links: Vec<(String, String)>,
@@ -2195,6 +2219,13 @@ mod tests {
 
         fn read_file(&self, p: &str) -> String {
             self.files.iter().find(|(f, _)| f == p).map(|(_, t)| t.clone()).unwrap_or_default()
+        }
+
+        fn fstab(&self) -> Result<String, String> {
+            match self.no_fstab {
+                true => Err("/etc/fstab cannot be read (Input/output error (os error 5))".into()),
+                false => Ok(self.read_file(&format!("{ROOT}/etc/fstab"))),
+            }
         }
 
         fn names(&self, dir: &str) -> Vec<String> {
@@ -2731,6 +2762,24 @@ mod tests {
             ])
         );
         assert!(f.said("/home (/dev/vdb1) is on another disk, /dev/vdb: the rescue leaves it alone") && !f.said("Take care"));
+    }
+
+    /// With an fstab that cannot be read nobody knows which partitions are the system's: the boot loader is not written onto one that is only
+    /// guessed, and the shell opens, in which the file can be repaired.
+    #[test]
+    fn without_a_readable_fstab_no_partition_is_guessed() {
+        let mut f = sd(&[plain()], &["yes", "no", "yes", "no"], FSTAB_SD);
+        f.no_fstab = true;
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said("The boot loader is not repaired: the system's /etc/fstab cannot be read ("), "{:#?}", f.out);
+        assert!(
+            f.said("Take care: the system's /etc/fstab cannot be read (") && f.said("Run neither pacman nor mkinitcpio nor sbctl"),
+            "{:#?}",
+            f.out
+        );
+        let acts = f.acts();
+        assert!(acts.contains(&format!("run: arch-chroot {ROOT}").as_str()), "{acts:#?}");
+        assert!(!acts.iter().any(|a| a.contains("/boot") || a.contains("/efi") || a.contains("mkinitcpio")), "{acts:#?}");
     }
 
     /// Without /var nothing is repaired: the start-up images would be made without the system's keys, in the wrong place.

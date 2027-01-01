@@ -314,13 +314,20 @@ fn mounted(root: &str, point: &str) -> bool {
     mounts.lines().any(|l| l.split(' ').nth(4) == Some(point))
 }
 
-/// Whether a line of /etc/fstab at ROOT mounts something at `DIR`, or at a folder that this is in, and it is not mounted now: what is in
-/// the folder then is not what sbctl has.
-pub fn not_mounted(root: &str) -> bool {
+/// `NOT_MOUNTED` when a line of /etc/fstab at ROOT mounts something at `DIR`, or at a folder that this is in, and it is not mounted now:
+/// what is in the folder then is not what sbctl has. Where fstab cannot be read, why, when there are no keys and the system had some: they
+/// may only not be mounted.
+pub fn not_mounted(root: &str) -> Option<String> {
     let holds = |point: &str| point != "/" && Path::new(DIR).starts_with(point);
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let fstab = match boot::fstab(root) {
+        Ok(fstab) => fstab,
+        Err(why) => {
+            let gone = missing(root) && !there(&at(root, DIR));
+            return gone.then(|| format!("whether {DIR} is mounted is not known: {why}"));
+        }
+    };
     let mut points = boot::fstab_fields(&fstab).filter_map(|f| f.get(1).cloned());
-    points.any(|point| holds(&point) && !mounted(root, &point))
+    points.any(|point| holds(&point) && !mounted(root, &point)).then(|| NOT_MOUNTED.into())
 }
 
 /// Whether the system at ROOT, which has no keys, had some.
@@ -342,8 +349,8 @@ fn device(root: &str) -> Option<String> {
 /// system its keys. The lines to say.
 pub fn at_a_start(on: &dyn Btrfs, root: &str) -> Vec<String> {
     let Some(device) = device(root) else { return vec![] };
-    if not_mounted(root) {
-        return vec![format!("{NOT_MOUNTED}: the Secure Boot keys are not looked at")];
+    if let Some(why) = not_mounted(root).or_else(|| boot::fstab(root).err()) {
+        return vec![format!("{why}: the Secure Boot keys are not looked at")];
     }
     let mut said = vec![];
     // (while pacman works its hooks can write there)
@@ -440,8 +447,8 @@ fn way_out(root: &str) -> &'static str {
 /// What has to be known of the keys of the system at ROOT when they are not as they should be. None: they are, or it never had any.
 pub fn trouble(root: &str) -> Option<String> {
     let dir = at(root, DIR);
-    if not_mounted(root) {
-        return Some(NOT_MOUNTED.into());
+    if let Some(why) = not_mounted(root) {
+        return Some(why);
     }
     if there(&dir) {
         let odd = !whole(&dir) && !elsewhere(&dir);
@@ -1236,7 +1243,9 @@ pub mod tests {
         let mounts = "1 0 0:2 / / rw - rootfs rootfs rw\n29 1 0:29 /@ / rw shared:1 - btrfs /dev/mapper/x rw,subvol=/@\n\
                       31 29 8:1 / /boot rw - vfat /dev/y rw\n";
         fs::write(at(root, "/proc/self/mountinfo"), format!("{mounts}{}", more[0])).unwrap();
-        fs::write(at(root, "/etc/fstab"), format!("UUID=1 / btrfs subvol=/@ 0 0\n{}", more[1])).unwrap();
+        // (with a comment that is not UTF-8)
+        let fstab = format!("UUID=1 / btrfs subvol=/@ 0 0\n{}", more[1]);
+        fs::write(at(root, "/etc/fstab"), [b"# f\xfcr /\n", fstab.as_bytes()].concat()).unwrap();
     }
 
     #[test]
@@ -1292,6 +1301,24 @@ pub mod tests {
             assert_eq!(trouble(&root).as_deref(), Some(if waits { NOT_MOUNTED } else { &said[0] }), "{point} {mounted}");
             assert_eq!((said[0] == words, said.len(), sh::exists(&at(&root, SIGNED_WITH))), (waits, 1, waits));
         }
+        // nor one whose fstab cannot be read: nothing is done that cannot be taken back
+        let t = TempDir::new();
+        let (on, root, _) = two_systems(&t, None, None, Some(1));
+        running(&root, [""; 2]);
+        fs::remove_file(at(&root, "/etc/fstab")).unwrap();
+        fs::create_dir(at(&root, "/etc/fstab")).unwrap();
+        let why = not_mounted(&root).unwrap();
+        assert!(why.starts_with("whether /var/lib/sbctl is mounted is not known: ") && why.contains("cannot be read ("), "{why}");
+        assert_eq!(at_a_start(&on, &root), [format!("{why}: the Secure Boot keys are not looked at")]);
+        assert_eq!((trouble(&root), sh::exists(&at(&root, SIGNED_WITH))), (Some(why), true));
+        // one that never had any needs none, and one that has them has them
+        fs::remove_file(at(&root, SIGNED_WITH)).unwrap();
+        assert_eq!((not_mounted(&root), trouble(&root)), (None, None));
+        fs::write(at(&root, SIGNED_WITH), "").unwrap();
+        keys_in(&at(&root, DIR), 1);
+        assert_eq!((not_mounted(&root), trouble(&root)), (None, None));
+        let said = at_a_start(&on, &root);
+        assert!(said.len() == 1 && said[0].starts_with("/etc/fstab cannot be read ("), "{said:?}");
         // a system on something else than btrfs
         let t = TempDir::new();
         let (on, root, _) = two_systems(&t, None, Some(1), Some(1));
@@ -1299,7 +1326,7 @@ pub mod tests {
         assert_eq!(at_a_start(&on, &root), [""; 0]);
         fs::remove_file(at(&root, "/proc/self/mountinfo")).unwrap();
         assert_eq!(at_a_start(&on, &root), [""; 0]);
-        assert!(!not_mounted(&root), "the system's own line is not about the keys, also where nobody says what is mounted");
+        assert_eq!(not_mounted(&root), None, "the system's own line is not about the keys, also where nobody says what is mounted");
         assert!(on.log.take().is_empty());
     }
 

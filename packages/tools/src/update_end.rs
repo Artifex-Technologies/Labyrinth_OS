@@ -544,9 +544,10 @@ impl Start {
 }
 
 /// Whether the file system that /etc/fstab at ROOT names for /boot is mounted there, or it names none. Without it an update writes
-/// into the folder below, and the next start finds the files from before on the partition.
+/// into the folder below, and the next start finds the files from before on the partition. (Where fstab cannot be read, only what is
+/// mounted counts.)
 pub fn boot_is_there(root: &str) -> bool {
-    !boot::in_fstab(root, boot::BOOT) || boot::fat::Real.mounted(root, &at(root, boot::BOOT)).is_some()
+    boot::in_fstab(root, boot::BOOT) == Ok(false) || boot::fat::Real.mounted(root, &at(root, boot::BOOT)).is_some()
 }
 
 /// Everything an installed kernel at ROOT needs to start and that is not as it should be, by what pacman's LOG says of the images
@@ -625,7 +626,8 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
             let all = parts.concat().len();
             parts.iter_mut().for_each(|p| p.retain(|(file, _)| !file.starts_with("/boot/")));
             if parts.concat().len() < all {
-                bad(boot::BOOT, false, "is not mounted".into());
+                let why = boot::fstab(root).err();
+                bad(boot::BOOT, false, why.map_or("is not mounted".into(), |why| format!("may not be mounted: {why}").into()));
             }
         }
         let [copies, images, unified] = parts;
@@ -719,11 +721,13 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
 
 /// What the system at ROOT misses to start by itself, in words, before it starts next: it is not the one that runs, at RUNNING, and
 /// pacman's LOG is not in it. What lies on a partition of its own that is not mounted there (a snapshot's /boot) is not looked at; and nothing is
-/// when that is so of pacman's database, which says what kernels there are.
+/// when that is so of pacman's database, which says what kernels there are. An fstab that cannot be read is all there is to say: a start
+/// needs it, and what lies on a partition of its own is not known.
 pub fn misses(root: &str, running: &str, log: &str) -> Vec<String> {
-    // (a comment may be in any encoding)
-    let fstab = fs::read(at(root, "/etc/fstab")).unwrap_or_default();
-    let fstab = String::from_utf8_lossy(&fstab);
+    let fstab = match boot::fstab(root) {
+        Ok(fstab) => fstab,
+        Err(why) => return vec![format!("the system's {why}")],
+    };
     let mounts = boot::fstab_fields(&fstab).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/'))));
     let away: Vec<String> = mounts.filter(|m| m != "/" && boot::fat::Real.mounted(root, &at(root, m)).is_none()).collect();
     let elsewhere = |file: &str| away.iter().any(|m| format!("{file}/").starts_with(m.as_str()));
@@ -752,9 +756,12 @@ fn starts(bad: &[&Bad]) -> &'static str {
 }
 
 /// The words for the desktop: BAD and HALF are what is wrong, LEFT the packages that `repair` has to install again besides, and AWAY the
-/// partitions that this computer starts from and that are not mounted.
-fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str], unsaved: Option<&str>) -> Value {
-    let mut kernels: Vec<&str> = bad.iter().filter(|b| !b.spare).map(|b| b.kernel.as_str()).collect();
+/// partitions that this computer starts from and that are not mounted, or why that is not to be told.
+fn note(bad: &[&Bad], half: &[String], left: &[String], away: &Result<Vec<&str>, String>, unsaved: Option<&str>) -> Value {
+    let (away, unread) = (away.as_deref().unwrap_or_default(), away.as_ref().err());
+    // (what is wrong with /boot is then that nobody knows)
+    let known = |b: &&&Bad| !b.spare && !(unread.is_some() && b.file == boot::BOOT);
+    let mut kernels: Vec<&str> = bad.iter().filter(known).map(|b| b.kernel.as_str()).collect();
     kernels.dedup();
     let half: Vec<&str> = half.iter().map(String::as_str).collect();
     let mut why = vec![];
@@ -762,8 +769,11 @@ fn note(bad: &[&Bad], half: &[String], left: &[String], away: &[&str], unsaved: 
         why.push("No kernel is installed.".into());
     } else if !kernels.is_empty() {
         let (s, have) = if kernels.len() == 1 { ("", "does") } else { ("s", "do") };
-        let without = if bad.iter().any(|b| b.file == boot::BOOT) { ": /boot is not mounted" } else { "" };
+        let without = if unread.is_none() && bad.iter().any(|b| b.file == boot::BOOT) { ": /boot is not mounted" } else { "" };
         why.push(format!("The kernel{s} {} {have} not have all of the files to start with{without}.", in_words(&kernels)));
+    }
+    if let Some(unread) = unread {
+        why.push(format!("{unread}, so the next start may not find /boot and the other partitions. {}.", boot::FSTAB_AGAIN));
     }
     if !half.is_empty() {
         why.push(format!("An update was cut short in the middle of {}.", in_words(&half)));
@@ -876,17 +886,17 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
         End::Unbegun => {}
     }
     let left = in_order(left);
-    let well = bad.iter().all(|b| b.spare) && half.is_empty() && left.is_empty();
+    let away = boot::away(root);
+    let well = bad.iter().all(|b| b.spare) && half.is_empty() && left.is_empty() && away.is_ok();
     // (of one that changed nothing the log has no line, and what is the last one's there is an earlier update's: only a note that is there
     // already goes on about it)
     let last = end != End::Unbegun || path.is_some_and(sh::exists);
     let of_now = |b: &Bad| !b.spare || b.before || (b.now && last) || targets.contains(&b.kernel);
-    let away = boot::away(root);
     if let Some(path) = path {
         let bad: Vec<&Bad> = bad.iter().filter(|b| of_now(b) && !(b.spare && !b.before && end == End::Repaired)).collect();
         let unsaved = snapshot::failed(root);
         let text = format!("{}\n", note(&bad, &half, &left, &away, unsaved.as_deref()));
-        let nothing = well && bad.is_empty() && away.is_empty() && unsaved.is_none();
+        let nothing = well && bad.is_empty() && away.as_ref().is_ok_and(Vec::is_empty) && unsaved.is_none();
         let done = if nothing { sh::rm_f(path) } else { sh::replace_file(path, text.as_bytes(), 0o644, None) };
         if let Err(e) = done {
             say(&format!("{path}: {e}"));
@@ -906,8 +916,13 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
     }
     // (in the rescue's shell the person is root, and run0 would run it on the stick)
     let command = COMMAND[usize::from(path.is_none())..].join(" ");
-    for dir in away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)) {
-        say(&format!("{dir} is not mounted, and updates do not get there. This mounts it: {command}"));
+    match &away {
+        Ok(away) => {
+            for dir in away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)) {
+                say(&format!("{dir} is not mounted, and updates do not get there. This mounts it: {command}"));
+            }
+        }
+        Err(why) => say(&format!("{why}, so the next start may not find /boot and the other partitions. {}.", boot::FSTAB_AGAIN)),
     }
     for name in &half {
         say(&format!("{name}: is only half there"));
@@ -1037,6 +1052,10 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     // look whole.
     let mut before = vec![];
     if !boot_is_there(root) {
+        if let Err(why) = boot::fstab(root) {
+            (a.say)(&format!("{why}, and nothing is mounted at /boot, so nothing is repaired. {}.", boot::FSTAB_AGAIN));
+            return 1;
+        }
         before = kernels();
         if (a.run)(&["mount", boot::BOOT], false) != 0 {
             if (a.stopped)() {
@@ -1051,7 +1070,12 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     }
     // (a kernel can be made whole without the EFI partition beside /boot)
     let (mut mounted, mut stays) = (false, false);
-    for dir in boot::away(root).into_iter().filter(|dir| *dir != boot::BOOT) {
+    let away = boot::away(root).unwrap_or_else(|why| {
+        stays = true;
+        (a.say)(&format!("{why}, so this computer may not start again, whatever is repaired now. {}.", boot::FSTAB_AGAIN));
+        vec![]
+    });
+    for dir in away.into_iter().filter(|dir| *dir != boot::BOOT) {
         if (a.run)(&["mount", dir], false) == 0 {
             mounted = true;
             continue;
@@ -2270,6 +2294,18 @@ pub(crate) mod tests {
         put(&d, "/var/lib/a.img", "an image");
         assert_eq!(bad(&d), names(&["linux-one /boot is not mounted"]));
         assert_eq!(misses(&d.p(""), "/none", &at(&d.p(""), LOG)), Vec::<String>::new());
+        // an fstab that cannot be read is no empty one: nobody knows then whether /boot is a partition of its own
+        remove(&d, "/etc/fstab");
+        fs::create_dir(d.p("etc/fstab")).unwrap();
+        let said = bad(&d);
+        assert!(said.len() == 1 && said[0].starts_with("linux-one /boot may not be mounted: /etc/fstab cannot be read ("), "{said:?}");
+        let said = misses(&d.p(""), "/none", "");
+        assert!(said.len() == 1 && said[0].starts_with("the system's /etc/fstab cannot be read ("), "{said:?}");
+        let path = d.p("problem.json");
+        assert!(
+            !look(&d.p(""), End::Whole, &[], Some(&path)) && fs::read_to_string(&path).unwrap().contains("/etc/fstab cannot be read (")
+        );
+        fs::remove_dir(d.p("etc/fstab")).unwrap();
         // on GRUB /boot is a folder, and fstab names another one
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot/efi vfat umask=0077 0 2\n");
         assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is missing")]);
@@ -2720,7 +2756,7 @@ pub(crate) mod tests {
             Bad { kernel: kernel.into(), file, how: "".into(), spare, before: false, now: true }
         };
         let text = |bad: &[&Bad], left: &[&str]| {
-            let v = note(bad, &[], &names(left), &[], None);
+            let v = note(bad, &[], &names(left), &Ok(vec![]), None);
             format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap())
         };
         let (one, two, three) = (&bad("one", false), &bad("two", false), &bad("three", true));
@@ -2741,7 +2777,7 @@ pub(crate) mod tests {
         assert_eq!(text(&[three], &["a"]), format!("An update was cut short: Some programs may be only half updated. {stay}"));
         // a partition that is not mounted: by itself no reason against a restart, and /boot is not said twice
         let with = |bad: &[&Bad], left: &[&str], dirs: &[&str]| {
-            let v = note(bad, &[], &names(left), dirs, None);
+            let v = note(bad, &[], &names(left), &Ok(dirs.to_vec()), None);
             (format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap()), v["may_restart"] == true)
         };
         let efi = "The partition for /efi, which this computer starts from, is not mounted. Updates do not get there before it is.";
@@ -2749,9 +2785,20 @@ pub(crate) mod tests {
         assert_eq!(with(&[three], &[], &["/efi"]), (format!("{calm} {efi}"), true));
         assert_eq!(with(&[away], &[], &["/boot"]), (text_of_it.clone(), false));
         assert_eq!(with(&[away], &[], &["/boot", "/efi"]), (text_of_it.replace(stay, &format!("{efi} {stay}")), false));
+        // an fstab that cannot be read is serious, and /boot is not called missing then
+        let v = note(&[away], &[], &[], &Err("/etc/fstab cannot be read (x)".into()), None);
+        let text = v["text"].as_str().unwrap();
+        assert!(text.starts_with("/etc/fstab cannot be read (x), so ") && text.ends_with(stay), "{text}");
+        assert_eq!((v["title"].as_str(), v["may_restart"].is_null()), (Some("This computer may not start again"), true));
+        let v = note(&[one, away], &[], &[], &Err("/etc/fstab cannot be read (x)".into()), None);
+        let text = v["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("The kernel one does not have all of the files to start with. /etc/fstab cannot be read (x), so "),
+            "{text}"
+        );
         // no snapshot: by itself its own title and command, and never what makes another one mild or serious
         let unsaved = |bad: &[&Bad], dirs: &[&str]| {
-            let v = note(bad, &[], &[], dirs, Some("full"));
+            let v = note(bad, &[], &[], &Ok(dirs.to_vec()), Some("full"));
             assert!(v["text"].as_str().unwrap().ends_with(" there is no way back to before it: full"), "{v}");
             (v["title"].as_str().unwrap().to_string(), v["command"].as_str().unwrap().to_string(), v["may_restart"] == true)
         };

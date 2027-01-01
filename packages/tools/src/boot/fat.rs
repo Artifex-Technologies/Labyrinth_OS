@@ -216,8 +216,9 @@ pub struct Sound<'a> {
 pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>, String> {
     let folder = at(root, dir);
     let away = || match super::in_fstab(root, dir) {
-        true => format!("{dir} is not mounted"),
-        false => format!("there is no EFI partition at {dir}"),
+        Ok(true) => format!("{dir} is not mounted"),
+        Ok(false) => format!("there is no EFI partition at {dir}"),
+        Err(why) => format!("nothing is mounted at {dir}, and {why}"),
     };
     let (device, fat) = disk.mounted(root, &folder).ok_or_else(away)?;
     let sound = Sound { disk, dir: folder, fat, filled: Cell::new(0) };
@@ -993,6 +994,10 @@ pub mod tests {
         assert_eq!(why("/boot"), "there is no EFI partition at /boot");
         fs::write(d.p("root/etc/fstab"), "#UUID=1 /efi vfat\nUUID=2\t/boot/ vfat umask=0077 0 2\n").unwrap();
         assert_eq!((why("/boot").as_str(), why("/efi").as_str()), ("/boot is not mounted", "there is no EFI partition at /efi"));
+        fs::remove_file(d.p("root/etc/fstab")).unwrap();
+        fs::create_dir(d.p("root/etc/fstab")).unwrap();
+        let said = why("/boot");
+        assert!(said.starts_with("nothing is mounted at /boot, and ") && said.contains("/etc/fstab cannot be read ("), "{said}");
         let other = Fat { mounted: Some(false), ..Fat::new() };
         assert!(sound(&other, "", "/boot").is_ok() && other.asked.borrow().is_empty());
     }

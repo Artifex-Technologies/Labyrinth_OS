@@ -1425,6 +1425,13 @@ fn no_kernel_is_updated_while_boot_is_not_mounted() {
     assert_eq!(code, crate::package_hold::STOP);
     assert!(said.starts_with("/boot is not mounted, so nothing is changed") && said.contains("`run0 mount /boot`"), "{said}");
     assert!(!said.contains('\n'), "it is one line, which a program can show");
+    // one that cannot be read is no fstab without /boot
+    fs::remove_file(at(&root, "/etc/fstab")).unwrap();
+    fs::create_dir(at(&root, "/etc/fstab")).unwrap();
+    let (said, code) = mounted(&root, true);
+    let said = said.unwrap();
+    assert_eq!(code, crate::package_hold::STOP);
+    assert!(said.contains("/etc/fstab cannot be read (") && said.contains("nothing is changed") && !said.contains("mount /boot"), "{said}");
 }
 
 #[test]
