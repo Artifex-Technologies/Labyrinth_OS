@@ -113,6 +113,8 @@ fn keeper<'a>(
         game: &|| false,
         said: vec![],
         no_end: Default::default(),
+        waiting: None,
+        tidy: &|_| None,
     }
 }
 

@@ -70,22 +70,24 @@ impl Once<'_> {
     fn why_not(&self) -> Option<String> {
         let line = proc_cmdline(&self.root);
         if boot::volatile_session(&line) {
-            return Some("This is an older version already. Restart the computer first.".into());
+            return Some("You're already using a restore point. Restart your computer first.".into());
         }
         if sh::exists(&self.p(PENDING)) {
-            return Some("The system changes to another restore point at the next start. Restart the computer first.".into());
+            return Some(
+                "Your computer will switch to another version of the system when it restarts. Restart your computer first.".into(),
+            );
         }
         if sh::exists(&self.p(PACMAN)) {
-            return Some("Programs are being installed, updated or removed. Wait until that has ended.".into());
+            return Some("Software is being installed, updated, or removed. Wait until that's done.".into());
         }
         if sh::exists(&self.p(crate::kernel_modules::REPLACED)) {
-            return Some("An update waits for its restart. Restart the computer first.".into());
+            return Some("An update is waiting for a restart. Restart your computer first.".into());
         }
         let hibernated = match hibernation::noted(&self.root, Duration::ZERO) {
             Some(Ok(true)) => true,
-            Some(Err(_)) => return Some("It cannot be checked whether the system is hibernated.".into()),
+            Some(Err(_)) => return Some("Couldn't check whether your computer is hibernated.".into()),
             Some(Ok(false)) | None => match root_device(&line) {
-                None => return Some("It cannot be checked whether the system is hibernated.".into()),
+                None => return Some("Couldn't check whether your computer is hibernated.".into()),
                 Some(device) => {
                     let system = boot::root_subvolume(&line).unwrap_or_default();
                     match (self.look)(&device, system.trim_matches('/')) {
@@ -97,7 +99,9 @@ impl Once<'_> {
             },
         };
         if hibernated {
-            return Some("A hibernated system is waiting to come back, and an older version could damage its files.".into());
+            return Some(
+                "Your computer was hibernated and hasn't resumed yet. Starting a restore point now could damage your files.".into(),
+            );
         }
         if Loader::of(&self.root) == Loader::Grub {
             self.grub_why_not()
@@ -139,8 +143,8 @@ impl Once<'_> {
         match Loader::of(&self.root) {
             // (what is not in the menu any more can still start: GRUB does not look there)
             Loader::Grub => self.grub_chosen(),
-            // (a restore point that was deleted since has no entry, and is not what starts)
-            Loader::SystemdBoot => self.made().map(|m| m.0).filter(|n| self.entries().iter().any(|e| e.n == *n)),
+            // (one whose entry has left the menu since is not what starts, nor one that was deleted and whose entry is still there)
+            Loader::SystemdBoot => self.made().map(|m| m.0).filter(|_| self.in_menu()),
         }
     }
 
@@ -149,6 +153,68 @@ impl Once<'_> {
         let made: Value = serde_json::from_str(&sh::cat(&self.p(MADE))?).ok()?;
         let entry = made["entry"].as_str()?.to_ascii_lowercase();
         (chosen(&self.root, ONE_SHOT)? == entry).then_some((made["number"].as_u64()?, made["before"].as_str()?.to_string()))
+    }
+
+    /// Whether the menu still has the entry that the firmware has for the next start. (The one of another kernel of the same restore point
+    /// is not it.)
+    fn in_menu(&self) -> bool {
+        chosen(&self.root, ONE_SHOT).is_some_and(|next| self.has(&next))
+    }
+
+    /// Whether the keeper's entry NAME is in the menu and can start.
+    fn has(&self, name: &str) -> bool {
+        self.entries().iter().any(|e| entry_name(e.n, &e.base).eq_ignore_ascii_case(name))
+    }
+
+    /// The menu of the older versions follows the snapshots now. A choice that cannot start any more is taken back, but for one whose
+    /// entry is still to be made: WAITING has how the names of those begin. What it did, in a sentence. (On systemd-boot whoever calls this
+    /// has /boot locked: while a keeper is at work an entry can be away until its image is built anew.)
+    pub fn tidy(&self, waiting: &[String]) -> Option<String> {
+        match Loader::of(&self.root) {
+            Loader::Grub => self.grub_tidy(),
+            Loader::SystemdBoot => self.entry_gone(waiting),
+        }
+    }
+
+    /// The same on systemd-boot, where a choice starts nothing once its entry is gone: the firmware names one that is not there, and the
+    /// next start is the system itself. So this is for who asks what is chosen, and for an entry that gets the same name later. And for a
+    /// deleted restore point whose entry is still there, as on a /boot that cannot be changed: that start would fail.
+    /// (Those WAITING: a keeper that runs while this package is updated finds its own files missing for a moment and takes every entry out.
+    /// The run after it brings them back.)
+    fn entry_gone(&self, waiting: &[String]) -> Option<String> {
+        let waits = |entry: &str| waiting.iter().any(|w| entry.to_ascii_lowercase().starts_with(&w.to_ascii_lowercase()));
+        let gone = || self.made().filter(|_| !self.in_menu() && !chosen(&self.root, ONE_SHOT).is_some_and(|entry| waits(&entry)));
+        gone()?;
+        // (`hide` has taken all of them out, and `show` brings them back)
+        if sh::exists(&self.p(hidden::HIBERNATING)) {
+            return None;
+        }
+        // (a rollback has the snapshots elsewhere meanwhile, so none seems to be there, and the menu stays as it was. It decides on the
+        // choice itself when it is done: one that fails leaves it. Its note is there before it lets go of /boot, and goes only when the
+        // snapshots are back)
+        if sh::exists(&self.p(PENDING)) {
+            return None;
+        }
+        let _alone = self.alone().ok()?;
+        let (n, mut before) = gone()?;
+        // (an older version that has left the menu as well would not start either)
+        if of_keeper(&before).is_some() && !self.has(&before) && !waits(&before) {
+            before.clear();
+        }
+        let there = sh::is_dir(&self.p(&format!("/.snapshots/{n}/snapshot")));
+        let why = if there { "its entry is no longer in the boot menu" } else { "it was deleted" };
+        let was = format!("Snapshot {n} was chosen for the next restart, but {why}");
+        if !self.set(&before) {
+            return Some(format!(
+                "{was}. The firmware didn't save the change, so your normal system starts unless the restore point is back in the boot \
+                 menu by then."
+            ));
+        }
+        let _ = sh::rm_f(&self.p(MADE));
+        Some(match before.as_str() {
+            "" => format!("{was}. Your normal system starts instead."),
+            before => format!("{was}. What was set before it starts instead: {before}."),
+        })
     }
 
     /// Whether an older version may ask for the disk's password where the system itself does not: the TPM opens the disk, and only for what
@@ -204,7 +270,7 @@ impl Once<'_> {
         if let Some(why) = self.why_not() {
             return Err(why);
         }
-        let base = self.base(n).ok_or("The boot menu has no entry of this restore point.")?;
+        let base = self.base(n).ok_or("This restore point isn't in the boot menu.")?;
         if Loader::of(&self.root) == Loader::Grub {
             return self.grub_choose(n, &base);
         }
@@ -227,7 +293,7 @@ impl Once<'_> {
             Some(first) => sh::replace_file(&self.p(MADE), first.as_bytes(), 0o600, None),
             None => sh::rm_f(&self.p(MADE)).map(drop),
         };
-        Err("The computer's firmware did not take the choice.".into())
+        Err("Your computer's firmware didn't save the choice.".into())
     }
 
     /// What the firmware has now ("" for nothing), as it is written there.
@@ -249,7 +315,7 @@ impl Once<'_> {
         }
         if let Some((_, before)) = self.made() {
             if !self.set(&before) {
-                return Err("The choice could not be taken back: the computer's firmware did not take that.".into());
+                return Err("Couldn't cancel it: your computer's firmware didn't save the change.".into());
             }
         }
         sh::rm_f(&self.p(MADE)).map_err(|e| format!("{MADE}: {e}"))
@@ -268,7 +334,7 @@ impl Once<'_> {
         self.set(&before);
         // (what the firmware has decides: Ctrl+C in the rollback's terminal can end bootctl when its work is done)
         if older() {
-            return Err("the computer's firmware did not take that".into());
+            return Err("your computer's firmware didn't save the change".into());
         }
         let _ = sh::rm_f(&self.p(MADE));
         Ok(true)
@@ -287,18 +353,20 @@ fn here() -> Once<'static> {
     }
 }
 
-/// For `grub_snapshots`, which has just gone through the menu of the older versions. What it did, in a sentence.
-pub fn menu_changed() -> Option<String> {
-    here().tidy()
+/// For who has just changed the menu of the older versions: the keeper, with /boot locked, and `grub_snapshots` on GRUB. What it did, in a
+/// sentence.
+pub fn menu_changed(waiting: &[String]) -> Option<String> {
+    here().tidy(waiting)
 }
 
 /// For a rollback and its undo at their end, on systemd-boot (`Once::rolled_back`). What to say.
 pub fn rolled_back() -> Option<String> {
     match here().rolled_back() {
         Ok(false) => None,
-        Ok(true) => Some("The restore point chosen for the next start was taken back.".into()),
+        Ok(true) => Some("The one-time start of a restore point that you set up earlier was canceled.".into()),
         Err(e) => Some(format!(
-            "A restore point is chosen for the next start and could not be taken back: {e}. It starts once, before the system."
+            "Couldn't cancel the one-time start you set up earlier: {e}. That restore point starts first. Restart once more after that to \
+             get to the system you went back to."
         )),
     }
 }
@@ -348,7 +416,7 @@ pub fn main(args: &[String]) -> i32 {
             print!("{}", once.grub_block().unwrap_or_default());
             Ok(())
         },
-        ["set", n] if sh::digits(n) => &|| once.choose(n.parse().map_err(|_| "There is no such restore point.")?),
+        ["set", n] if sh::digits(n) => &|| once.choose(n.parse().map_err(|_| "There's no such restore point.")?),
         _ => {
             eprint!("{DOC}");
             return 2;

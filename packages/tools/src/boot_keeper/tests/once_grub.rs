@@ -139,12 +139,12 @@ fn another_grub_cfg_is_left_alone_and_the_list_says_why() {
     choose(&root, 7).unwrap();
     let whole = read(&root, CFG);
     let (begin, end) = (format!("### BEGIN {SCRIPT} ###\n"), format!("### END {SCRIPT} ###\n"));
-    let part =
-        "has a part of this that is not whole, or from another version. This writes it again: run0 grub-mkconfig -o /boot/grub/grub.cfg";
+    let part = "has a section for starting a restore point once that's incomplete or from another version. To write it again, run: run0 \
+                grub-mkconfig -o /boot/grub/grub.cfg";
     for (text, why) in [
-        ("menuentry 'mine' { echo }\n".into(), "was not written by grub-mkconfig, and nothing is added to it."),
-        (format!("\n{OWN_CFG}"), "was not written by grub-mkconfig, and nothing is added to it."),
-        (String::new(), "was not written by grub-mkconfig, and nothing is added to it."),
+        ("menuentry 'mine' { echo }\n".into(), "wasn't written by grub-mkconfig, so it's left alone."),
+        (format!("\n{OWN_CFG}"), "wasn't written by grub-mkconfig, so it's left alone."),
+        (String::new(), "wasn't written by grub-mkconfig, so it's left alone."),
         (whole.replace(&end, ""), part),
         (whole.replace(&begin, ""), part),
         (whole.replace("insmod fat\n", ""), part),
@@ -162,7 +162,7 @@ fn another_grub_cfg_is_left_alone_and_the_list_says_why() {
     fs::write(at(&root, &format!("{CFG}.sig")), "a signature").unwrap();
     for text in [OWN_CFG, &whole] {
         put(&root, CFG, text.as_bytes());
-        let why = format!("{CFG} is signed for GRUB, and what is written here would have no signature.");
+        let why = format!("{CFG} is signed, and GRUB wouldn't open the file for this choice, because that one has no signature.");
         let all = list(&root);
         assert_eq!((&all["why"], &all["points"]), (&json!(why), &json!([7, 5])));
         assert_eq!(choose(&root, 5), Err(why));
@@ -177,12 +177,12 @@ fn another_grub_cfg_is_left_alone_and_the_list_says_why() {
     fs::rename(&file, at(&root, "/boot/grub/mine.cfg")).unwrap();
     std::os::unix::fs::symlink("mine.cfg", &file).unwrap();
     let why = || list(&root)["why"].as_str().unwrap().to_string();
-    assert!(why().ends_with("is a link or no plain file, and nothing is added to it.") && choose(&root, 5).is_err());
+    assert!(why().ends_with("isn't a regular file, so it's left alone.") && choose(&root, 5).is_err());
     assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
     fs::remove_file(&file).unwrap();
     assert!(why().contains("No such file") && choose(&root, 5).is_err() && !sh::exists(&file));
     put(&root, CFG, &[OWN_CFG.as_bytes(), b"\xff\n"].concat());
-    assert!(why().ends_with("is no text in UTF-8.") && choose(&root, 5).is_err());
+    assert!(why().ends_with("isn't UTF-8 text.") && choose(&root, 5).is_err());
 }
 
 /// grub-mkconfig can write a new one while the check looks at ours.
@@ -204,7 +204,7 @@ fn a_grub_cfg_that_was_written_meanwhile_stays() {
         }
     };
     let why = Once { root: root.clone(), look: &|_, _| Found::Nothing, run: &run }.choose(7).unwrap_err();
-    assert!(why.contains("was written by another program meanwhile"), "{why}");
+    assert!(why.contains("Another app changed"), "{why}");
     assert_eq!((read(&root, CFG), names(&at(&root, "/boot/grub")).len()), (newer, 2), "nothing beside it, and no entry");
 }
 
@@ -262,7 +262,7 @@ fn a_choice_is_shown_as_long_as_grub_starts_it() {
 fn a_choice_that_cannot_start_any_more_is_taken_back_with_the_new_menu() {
     let t = TempDir::new();
     let root = grub(&t);
-    let tidy = || with(&root, "12AB-34CD", true, |o| o.tidy());
+    let tidy = || with(&root, "12AB-34CD", true, |o| o.tidy(&[]));
     let switched = |on: bool| {
         fs::set_permissions(at(&root, SCRIPT), std::os::unix::fs::PermissionsExt::from_mode(if on { 0o755 } else { 0o644 })).unwrap()
     };
@@ -278,7 +278,7 @@ fn a_choice_that_cannot_start_any_more_is_taken_back_with_the_new_menu() {
         switched(true);
         choose(&root, 5).unwrap();
         change();
-        assert!(tidy().is_some_and(|m| m.starts_with("snapshot 5 was chosen")));
+        assert!(tidy().is_some_and(|m| m.starts_with("Snapshot 5 was chosen")));
         assert_eq!((&list(&root)["chosen"], read(&root, NOTE), sh::exists(&at(&root, ENTRY))), (&Value::Null, note(""), false));
     }
     // what is no file of GRUB's is one again; an empty one and no file stay so
@@ -299,7 +299,7 @@ fn with_a_boot_of_its_own_nothing_can_be_chosen_and_the_list_says_why() {
     let root = grub(&t);
     put(&root, MENU, (apart(7) + &apart(5)).as_bytes());
     let all = list(&root);
-    assert!(all["why"].as_str().is_some_and(|w| w.starts_with("/boot is on a partition of its own here, ")), "{all}");
+    assert!(all["why"].as_str().is_some_and(|w| w.starts_with("/boot is on its own partition, ")), "{all}");
     assert_eq!((&all["points"], choose(&root, 7)), (&json!([7, 5]), Err(all["why"].as_str().unwrap().to_string())));
     assert_eq!((read(&root, CFG), sh::exists(&at(&root, ENTRY)), sh::exists(&at(&root, NOTE))), (OWN_CFG.into(), false, false));
     // one from before that has its own
@@ -336,7 +336,7 @@ fn what_follows_a_new_menu_waits_for_a_choice_that_is_being_made() {
     put(&root, NOTE, b"odd");
     let look = std::thread::spawn({
         let root = root.clone();
-        move || with(&root, "12AB-34CD", true, |o| o.tidy())
+        move || with(&root, "12AB-34CD", true, |o| o.tidy(&[]))
     });
     std::thread::sleep(Duration::from_millis(200));
     assert!(!look.is_finished() && read(&root, NOTE) == "odd");
@@ -365,7 +365,7 @@ fn a_choice_is_taken_back_also_when_the_partition_cannot_be_written() {
     // in an older version the entry would go only from the layer
     choose(&root, 7).unwrap();
     put(&root, "/proc/cmdline", b"rootflags=subvol=@/.snapshots/5/snapshot systemd.volatile=overlay\n");
-    assert!(with(&root, "", true, |o| o.cancel()).unwrap_err().starts_with("The choice could not be taken back"));
+    assert!(with(&root, "", true, |o| o.cancel()).unwrap_err().starts_with("Couldn't cancel it"));
 }
 
 #[test]
@@ -416,7 +416,7 @@ fn a_file_that_grub_does_not_take_is_not_put_there() {
     let t = TempDir::new();
     let root = grub(&t);
     let why = with(&root, "12AB-34CD", false, |o| o.choose(7)).unwrap_err();
-    assert_eq!(why, "GRUB does not take what was made of /boot/grub/grub.cfg.");
+    assert_eq!(why, "GRUB didn't accept the new /boot/grub/grub.cfg.");
     assert_eq!((read(&root, CFG), list(&root)["chosen"].clone()), (OWN_CFG.to_string(), Value::Null));
     assert_eq!(names(&at(&root, "/boot/grub")), ["grub-btrfs.cfg", "grub.cfg"]);
     // its mode stays as it was

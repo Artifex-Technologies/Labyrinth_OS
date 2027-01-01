@@ -17,7 +17,7 @@
 //! first choice puts it at the end, as grub-mkconfig would have: nothing else in the file changes. Without that file the computer has no
 //! menu, so this is done only to one that grub-mkconfig wrote and that has nothing of this yet (`Once::cfg`), and `list` says so for any
 //! other. What is not as it should be at a start, the block passes over without a word. There is one thing that GRUB says a word to, a file on
-//! the EFI partition that is none of its own, and only while `ENTRY` is there; `Once::tidy` writes that file anew.
+//! the EFI partition that is none of its own, and only while `ENTRY` is there; `Once::grub_tidy` writes that file anew.
 
 use super::*;
 use crate::grub_snapshots;
@@ -31,9 +31,9 @@ pub const ENTRY: &str = "/boot/grub/labyrinth-start-once.cfg";
 const NOTE_LEN: usize = 1024;
 const SIGN: &str = "# GRUB Environment Block\n";
 const WORD: &str = "labyrinth_once=";
-const AGAIN: &str = "This writes it again: run0 grub-mkconfig -o /boot/grub/grub.cfg";
-const SHARED_BOOT: &str = "/boot is on a partition of its own here, and GRUB cannot see from there whether a restore point still exists. \
-                           Older versions start from the boot menu.";
+const AGAIN: &str = "To write it again, run: run0 grub-mkconfig -o /boot/grub/grub.cfg";
+const SHARED_BOOT: &str = "/boot is on its own partition, so this can't be set from here. Choose a restore point in the boot menu \
+                           while your computer starts.";
 
 /// An older version in the menu that grub-btrfs wrote and that starts with a layer in memory (`grub_snapshots`).
 struct Older {
@@ -173,10 +173,12 @@ fn with_block(text: &str, block: &str) -> Result<Option<String>, String> {
     }
     // (its first lines are in the language that grub-mkconfig was run in, and name it in each)
     if !text.lines().take_while(|l| l.starts_with('#')).any(|l| l.contains("grub-mkconfig")) {
-        return Err(format!("{GRUB_CFG} was not written by grub-mkconfig, and nothing is added to it."));
+        return Err(format!("{GRUB_CFG} wasn't written by grub-mkconfig, so it's left alone."));
     }
     if parts > 0 {
-        return Err(format!("{GRUB_CFG} has a part of this that is not whole, or from another version. {AGAIN}"));
+        return Err(format!(
+            "{GRUB_CFG} has a section for starting a restore point once that's incomplete or from another version. {AGAIN}"
+        ));
     }
     let gap = if text.ends_with('\n') { "" } else { "\n" };
     Ok(Some(format!("{text}{gap}{whole}\n")))
@@ -247,7 +249,7 @@ impl Once<'_> {
     /// The menu of the older versions was written anew. A choice whose restore point is gone is taken back, and so is one that waits while
     /// the script is switched off. A file on the EFI partition that is none of GRUB's is one again. (The menu itself says nothing of a
     /// choice: it has only the newest ones, and GRUB does not look there.)
-    pub fn tidy(&self) -> Option<String> {
+    pub(super) fn grub_tidy(&self) -> Option<String> {
         let note = self.note()?;
         let _alone = self.alone().ok()?;
         if fs::read(&note.path).is_ok_and(|t| !t.is_empty() && !t.starts_with(SIGN.as_bytes())) {
@@ -258,7 +260,7 @@ impl Once<'_> {
             return None;
         }
         self.grub_cancel().ok()?;
-        Some(format!("snapshot {n} was chosen for the next start and cannot start any more: the next start is the system itself"))
+        Some(format!("Snapshot {n} was chosen for the next restart, but it can't start anymore. Your normal system starts instead."))
     }
 
     /// VALUE in the file on the EFI partition.
@@ -271,13 +273,15 @@ impl Once<'_> {
         let path = self.p(GRUB_CFG);
         let wrong = |e: io::Error| format!("{GRUB_CFG}: {e}");
         if !fs::symlink_metadata(&path).map_err(wrong)?.is_file() {
-            return Err(format!("{GRUB_CFG} is a link or no plain file, and nothing is added to it."));
+            return Err(format!("{GRUB_CFG} isn't a regular file, so it's left alone."));
         }
         // (a GRUB that checks signatures opens no file without one: neither this one once it has changed, nor `ENTRY`)
         if fs::symlink_metadata(format!("{path}.sig")).is_ok() {
-            return Err(format!("{GRUB_CFG} is signed for GRUB, and what is written here would have no signature."));
+            return Err(format!(
+                "{GRUB_CFG} is signed, and GRUB wouldn't open the file for this choice, because that one has no signature."
+            ));
         }
-        let text = String::from_utf8(fs::read(&path).map_err(wrong)?).map_err(|_| format!("{GRUB_CFG} is no text in UTF-8."))?;
+        let text = String::from_utf8(fs::read(&path).map_err(wrong)?).map_err(|_| format!("{GRUB_CFG} isn't UTF-8 text."))?;
         let new = with_block(&text, block)?;
         Ok((text, new))
     }
@@ -302,10 +306,10 @@ impl Once<'_> {
             };
             sh::replace_file(&new, text.as_bytes(), mode, owner).map_err(wrong)?;
             if (self.run)(&["grub-script-check", &new]).0 != 0 {
-                return Err(format!("GRUB does not take what was made of {file}."));
+                return Err(format!("GRUB didn't accept the new {file}."));
             }
             if had.is_some_and(|had| !fs::read(&path).is_ok_and(|now| now == had.as_bytes())) {
-                return Err(format!("{file} was written by another program meanwhile. Try it again."));
+                return Err(format!("Another app changed {file} at the same time. Try again."));
             }
             fs::rename(&new, &path).and_then(|()| boot::sync_renamed(&path)).map_err(wrong)
         };
@@ -313,7 +317,7 @@ impl Once<'_> {
     }
 
     pub(super) fn grub_choose(&self, n: u64, base: &str) -> Result<(), String> {
-        let gone = "The boot menu has no entry of this restore point.";
+        let gone = "This restore point isn't in the boot menu.";
         let older = self.in_grub().into_iter().find(|o| o.n == n && o.base == base).ok_or(gone)?;
         let note = self.note().ok_or(gone)?;
         // (the entry of the one before this is not to be started with the new number, nor this one with the old number)
@@ -327,7 +331,7 @@ impl Once<'_> {
             return Ok(());
         }
         let _ = self.grub_cancel();
-        kept.and(Err("The choice could not be kept on the EFI partition.".into()))
+        kept.and(Err("Couldn't save the choice on the EFI partition.".into()))
     }
 
     /// No entry, and nothing in the file on the EFI partition, when there is one: nobody else has a use for it. Without its entry a number
@@ -339,13 +343,13 @@ impl Once<'_> {
         let cleared = match self.note() {
             Some(note) if fs::read(&note.path).is_ok_and(|t| t != note_text("").as_bytes()) => self.put_note(&note, ""),
             Some(_) => Ok(()),
-            None => Err("the EFI partition is not mounted".into()),
+            None => Err("the EFI partition isn't mounted".into()),
         };
         let layer = boot::volatile_session(&proc_cmdline(&self.root));
         if gone.is_ok() && !layer {
             return Ok(());
         }
-        cleared.map_err(|e| format!("The choice could not be taken back: {e}"))
+        cleared.map_err(|e| format!("Couldn't cancel it: {e}"))
     }
 
     /// For grub-mkconfig: what stands in grub.cfg, on a system that starts through GRUB and has an EFI partition.

@@ -248,7 +248,7 @@ These need root, a built ISO, a VM or real hardware:
   2. `scripts/vm/run-iso.sh iso` for the install. On the live system before the install, none of `/var/lib/sbctl/keys`,
      `/etc/sbctl/sbctl.conf` and `/usr/share/secureboot` exists (the repository test checks `profile/airootfs`;
      `/var/lib/sbctl` itself is there with sbctl's empty lists, from its pacman hook, and does not count). After the install, its
-     log says `Secure Boot: keys made and N boot files signed` and no `WARN Secure Boot is not set up` follows it.
+     log says `Secure Boot: keys made and N boot files signed` and no `WARN Secure Boot isn't set up` follows it.
   3. `scripts/vm/run-iso.sh disk` for every start of the installed system. At the first start
      `yggdrasil-secure-boot-enroll.service` enrolls the keys; `sbctl status` then shows them enrolled, and `sudo sbctl verify`
      shows systemd-boot's program, the fallback copy, every image in `/boot/EFI/Linux` and `/boot/snapshots` and memtest
