@@ -21,9 +21,10 @@
 
 use std::ops::Range;
 
+use super::kernel_line::{self, write_menu};
 use super::Status;
 use crate::boot::{self, at, Loader};
-use crate::{rollback, sh};
+use crate::sh;
 
 /// A line of grub.cfg that starts a menu entry (`^[[:space:]]*menuentry `).
 pub(super) fn menuentry(line: &[u8]) -> bool {
@@ -338,6 +339,9 @@ pub fn fix(root: &str, run: Run, ask: Ask) -> Result<String, String> {
         (true, true) => return Ok("AppArmor is on already; nothing changed".into()),
         (true, false) => {}
     }
+    if let Some(why) = kernel_line::not_now(root) {
+        return Err(format!("{why}; nothing changed"));
+    }
     if !sh::exists(&format!("{root}/usr/bin/apparmor_parser")) {
         return Err("the apparmor package is not installed: sudo pacman -S --needed apparmor, then run this again; nothing changed".into());
     }
@@ -372,11 +376,8 @@ fn still_off(root: &str) -> Result<(), String> {
 /// the installer's /etc/kernel/cmdline is written for nothing else) after a yes, and [`APPARMOR_WORD`] in /etc/cmdline.d/[`DROP_IN`]
 /// unless the merged line has it already; then `mkinitcpio -P`, after which every preset's UKI must carry the whole line. Once the
 /// files are written they stay, also when the build fails: the line is what the system is to have, and the next build that succeeds
-/// puts it into the images. While a rollback waits for the restart, /boot is the next system's, and nothing is built.
+/// puts it into the images.
 fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
-    if let Some(why) = rollback::restart_first(&at(root, rollback::PENDING)) {
-        return Err(format!("{why}; nothing changed"));
-    }
     let unread = |e: std::io::Error| format!("the kernel's command line cannot be read ({e}); nothing changed");
     let line = boot::cmdline(root).map_err(unread)?;
     let (mut took, mut files) = (vec![], vec![]);
@@ -452,8 +453,7 @@ fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
 }
 
 /// The fix on GRUB: the word on GRUB_CMDLINE_LINUX_DEFAULT, and after a yes those in its way out ([`edit_grub`]), then GRUB's menu
-/// written to grub.cfg.new and put in place only when it has menu entries and the word ([`menu_has_word`]); when that fails,
-/// /etc/default/grub goes back to what it was.
+/// ([`write_menu`]), only with the word in it ([`menu_has_word`]); when that fails, /etc/default/grub goes back to what it was.
 fn fix_grub(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     let (grub, cfg) = (format!("{root}/etc/default/grub"), format!("{root}/boot/grub/grub.cfg"));
     if !sh::is_file(&cfg) {
@@ -468,18 +468,11 @@ fn fix_grub(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     } else {
         still_off(root)?;
     }
-    let new = format!("{cfg}.new");
-    let placed = if run(&["grub-mkconfig", "-o", new.as_str()]) != 0 {
-        Err("grub-mkconfig failed".to_string())
-    } else if !sh::grep(&new, menuentry) {
-        Err("grub-mkconfig wrote no menu entries".to_string())
-    } else if !menu_has_word(&std::fs::read(&new).unwrap_or_default()) {
-        Err(format!("no entry of the new menu has {APPARMOR_WORD} alone: see what the files in /etc/default/grub.d set"))
-    } else {
-        std::fs::rename(&new, &cfg).map_err(|e| e.to_string())
+    let has_word = |new: &str| match menu_has_word(&std::fs::read(new).unwrap_or_default()) {
+        true => Ok(()),
+        false => Err(format!("no entry of the new menu has {APPARMOR_WORD} alone: see what the files in /etc/default/grub.d set")),
     };
-    if let Err(e) = placed {
-        let _ = sh::rm_f(&new);
+    if let Err(e) = write_menu(root, run, &has_word) {
         let back = if changed && replace(&grub, &old).is_err() {
             format!("; {grub} is changed, and could not be put back")
         } else {
@@ -501,8 +494,9 @@ pub fn fix_main() -> i32 {
         eprintln!("labyrinth-selfcheck: --fix-apparmor changes the kernel's command line and the boot files: {FIX}");
         return 1;
     }
-    let mut ask = |question: &str| sh::stdin_is_terminal() && matches!(sh::ask(question).to_ascii_lowercase().as_str(), "y" | "yes");
-    super::told(fix("", &mut |argv: &[&str]| sh::status(argv), &mut ask))
+    // (a Ctrl+C or a closed terminal ends grub-mkconfig, and then /etc/default/grub is put back)
+    sh::catch_signals();
+    super::told(fix("", &mut |argv: &[&str]| sh::status(argv), &mut kernel_line::yes))
 }
 
 #[cfg(test)]
@@ -790,14 +784,35 @@ mod tests {
     #[test]
     fn the_fix_keeps_the_grub_file_when_grub_mkconfig_fails() {
         // grub-mkconfig fails; then one that writes a menu without entries
-        for body in ["exit 1", "printf '' > \"$2\""] {
+        // (the first has written beside that file already, as grub-mkconfig itself does)
+        for body in ["printf x > \"$2\".new; exit 1", "printf '' > \"$2\""] {
             let (d, mk) = system(GRUB, body);
             let why = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err();
             assert!(why.ends_with(&format!("{} is as it was", d.p("etc/default/grub"))), "{why}");
             assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), GRUB);
             assert_eq!(std::fs::read_to_string(d.p("boot/grub/grub.cfg")).unwrap(), "the installer's menu\n");
-            assert!(!sh::exists(&d.p("boot/grub/grub.cfg.new")));
+            assert_eq!(std::fs::read_dir(d.p("boot/grub")).unwrap().count(), 1, "nothing is left beside the menu");
         }
+    }
+
+    /// A rollback has put another system in the place of this one (GRUB has no note of it), and an older version runs: the menu is theirs.
+    #[test]
+    fn the_fix_changes_nothing_while_another_system_starts_next() {
+        let on = |line: &str, mounted: &str| {
+            let (d, mk) = system(GRUB, MENU);
+            std::fs::create_dir_all(d.p("proc/self")).unwrap();
+            std::fs::write(d.p("proc/cmdline"), format!("BOOT_IMAGE=/vmlinuz-linux-cachyos root=UUID=1 {line} quiet\n")).unwrap();
+            std::fs::write(d.p("proc/self/mountinfo"), format!("30 1 0:26 {mounted} / rw - btrfs /dev/sda2 rw\n")).unwrap();
+            let done = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked);
+            let same = std::fs::read_to_string(d.p("etc/default/grub")).unwrap() == GRUB && !sh::exists(&d.p("mkconfig-ran"));
+            assert_eq!(done.is_err(), same, "{done:?}");
+            done
+        };
+        let why = on("rootflags=subvol=@", "/@broken-2026-12-31-200000").unwrap_err();
+        assert!(why.starts_with("restart first: a rollback has put another system") && why.ends_with("; nothing changed"), "{why}");
+        let why = on("rootflags=subvol=@/.snapshots/7/snapshot", "/@/.snapshots/7/snapshot").unwrap_err();
+        assert!(why.starts_with("this is an older version started from the boot menu"), "{why}");
+        on("rootflags=subvol=@", "/@").unwrap();
     }
 
     #[test]
