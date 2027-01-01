@@ -683,7 +683,10 @@ tell the other side.
     second alone on a system in use, and leaves `resume=` or `noresume` in any other file as it is: beside another file's
     `resume=` it removes its own.
     `labyrinth-apparmor.conf` is from `labyrinth-selfcheck --fix-apparmor`, which after a yes also takes `apparmor=0` and any
-    other `lsm=` list out of `/etc/kernel/cmdline` and the drop-ins. Another program that adds words writes a drop-in
+    other `lsm=` list out of `/etc/kernel/cmdline` and the drop-ins. `labyrinth-start.conf` is from
+    `labyrinth-selfcheck --fix-kernel-line`, on a system installed before `kernel_options` had `systemd.import_credentials=no`,
+    `systemd.imds=no` and `systemd.gpt_auto=no`: those of the three that no file has. It also writes `noresume` into
+    `labyrinth-resume.conf`, and the opened disk in the place of its UUID into the file that has the `resume=`. Another program that adds words writes a drop-in
     of its own name, then runs `mkinitcpio -P`.
   - **memtest86+'s entry**, `/boot/loader/entries/memtest86+.conf` (`efi /memtest86+/memtest86x64.efi`), written when the
     installer copied memtest86+'s program from the medium, and otherwise by `labyrinth-boot-keeper programs` or `check` once the
@@ -730,7 +733,7 @@ tell the other side.
   - **The wait for the restart.** After a rollback or an undo on the running system, when it starts through systemd-boot,
     `/run/labyrinth-rollback-pending` says which; while it is there, `00-labyrinth-rollback-hold.hook` (`labyrinth-boot-keeper
     hold`) refuses every package transaction, since the running system and the one that starts next share `/boot` until the
-    restart, and `labyrinth-install-bootfinish hibernation` and `labyrinth-selfcheck --fix-apparmor`, which build the start-up
+    restart, and `labyrinth-install-bootfinish hibernation` and `labyrinth-selfcheck` with `--fix-apparmor` or `--fix-kernel-line`, which build the start-up
     images again, refuse as well. (The same hook refuses in an older version started from the boot menu where pacman's
     database is mounted from elsewhere: the database would keep the change, and the files would be gone at the restart. A snapshot whose
     `labyrinth-tools` is from before this does not refuse.) A program that writes boot files has to look for it first. It is there from before the two systems

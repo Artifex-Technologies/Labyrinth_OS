@@ -1,4 +1,4 @@
-//! labyrinth-selfcheck's AppArmor line, and `labyrinth-selfcheck --fix-apparmor`, the one step of the program that changes
+//! labyrinth-selfcheck's AppArmor line, and `labyrinth-selfcheck --fix-apparmor`, one of the two steps of the program that change
 //! something.
 //!
 //! The line (LAB-11, LAB-94): AppArmor on or off; on, how many profiles are loaded in each mode, and a warning for a profile
@@ -26,7 +26,7 @@ use crate::boot::{self, at, Loader};
 use crate::{rollback, sh};
 
 /// A line of grub.cfg that starts a menu entry (`^[[:space:]]*menuentry `).
-fn menuentry(line: &[u8]) -> bool {
+pub(super) fn menuentry(line: &[u8]) -> bool {
     sh::lstrip(line).starts_with(b"menuentry ")
 }
 
@@ -129,7 +129,7 @@ fn profiles(dir: &str) -> Option<Vec<(String, String)>> {
 }
 
 /// The words of a kernel command line as the kernel splits them (a blank inside "..." is part of its word), as places in LINE.
-fn words(line: &[u8]) -> Vec<Range<usize>> {
+pub(super) fn words(line: &[u8]) -> Vec<Range<usize>> {
     let (mut out, mut start, mut quoted) = (vec![], None, false);
     for (i, &c) in line.iter().enumerate() {
         if sh::space(c) && !quoted {
@@ -188,7 +188,7 @@ pub struct GrubEdit {
 /// The value of NAME in /etc/default/grub's `lines`: its line and its place there, without its quotes. Err: why it cannot be read
 /// for certain, which takes one assignment (not commented out), its value in quotes on that line, no shell expansion in it, and
 /// nothing after it but a comment.
-fn grub_value(lines: &[&[u8]], name: &str) -> Result<(usize, Range<usize>), String> {
+pub(super) fn grub_value(lines: &[&[u8]], name: &str) -> Result<(usize, Range<usize>), String> {
     let key = format!("{name}=");
     let at: Vec<usize> = (0..lines.len()).filter(|&i| sh::lstrip(lines[i]).starts_with(key.as_bytes())).collect();
     let i = match at[..] {
@@ -277,7 +277,7 @@ fn by_hand(dropped: &[String]) -> String {
 }
 
 /// `> P` by a new file beside it renamed over it, with P's mode: never half written.
-fn replace(p: &str, data: &[u8]) -> std::io::Result<()> {
+pub(super) fn replace(p: &str, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(p)?.permissions().mode() & 0o7777;
     let tmp = format!("{p}.labyrinth-new");
@@ -502,16 +502,7 @@ pub fn fix_main() -> i32 {
         return 1;
     }
     let mut ask = |question: &str| sh::stdin_is_terminal() && matches!(sh::ask(question).to_ascii_lowercase().as_str(), "y" | "yes");
-    match fix("", &mut |argv: &[&str]| sh::status(argv), &mut ask) {
-        Ok(done) => {
-            println!("{done}");
-            0
-        }
-        Err(why) => {
-            eprintln!("labyrinth-selfcheck: {why}");
-            1
-        }
-    }
+    super::told(fix("", &mut |argv: &[&str]| sh::status(argv), &mut ask))
 }
 
 #[cfg(test)]

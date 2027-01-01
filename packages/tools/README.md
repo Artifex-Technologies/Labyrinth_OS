@@ -15,7 +15,7 @@ installs them in `/usr/bin` with their units, hooks and scriptlet; it is in the 
 | `labyrinth-first-components` | at the first sign-in, the optional parts chosen in the installer that the medium did not carry: the session's part asks and tells, `labyrinth-first-install.service` does the work | `first_components.rs` |
 | `labyrinth-stable-driver` | asks once whether the stable 32-bit graphics driver shall take the place of a development version that came with Steam, and changes it after a yes ([COMPONENTS.md](../../docs/COMPONENTS.md)) | `stable_driver.rs` |
 | `labyrinth-package-hold` | no restart, shutdown or sleep while pacman changes packages, how far it is for the top bar, and a note when a kernel cannot start afterwards (`update_end.rs`), again after each start until it is repaired, also after a power cut (`unfinished.rs`); a pacman hook starts `labyrinth-package-hold@.service`, each start `labyrinth-update-look.service` ([CONTRACTS.md](../../docs/CONTRACTS.md)) | `package_hold.rs` |
-| `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
+| `labyrinth-selfcheck` | is the system in a sane state (after an upgrade, or when something looks off); `--fix-apparmor` and `--fix-kernel-line` ([HARDENING.md](../../docs/HARDENING.md)) | `selfcheck.rs` |
 | `labyrinth-install`, `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` | the installer from the live desktop, and the two steps Yggdrasil's installer runs inside the new system ([INSTALLER.md](../../docs/INSTALLER.md)); the last also sets hibernation up later (`labyrinth-install-bootfinish hibernation`), and at the install it enables `units/system/labyrinth-boot-menu.service`, which removes systemd-boot's one-shot timeout once a start reaches the login screen, so the next start hides the menu as `loader.conf` says (labyrinth-system-files' `labyrinth-boot-menu-initrd.service`, in the start-up image, sets it to 2 s early in every start), and sets that one-shot timeout for the first start | `small.rs`, `install_cleanup.rs`, `bootfinish.rs` |
 | `labyrinth-hardware-setup` | only the drivers and device tools this computer needs; `--named` prints each graphics chip with its driver, for the installer | `hardware.rs` |
 | `labyrinth-rollback` | the whole system back to a snapshot in one command, and undone if needed; on systemd-boot with boot files made from the kernels of the system that starts next; the swap file and the snapshots that a rollback left in another system moved back, by a command or at a start (`units/system/labyrinth-rollback-finish.service`) ([RESCUE.md](../../docs/RESCUE.md)) | `rollback.rs`, `rollback/boot_files.rs`, `rollback/left.rs`, `rollback/swap.rs` |
@@ -45,8 +45,8 @@ run other programs share: every program is started by argv, never through a shel
 stripping and splitting, the regular expressions' `\w`, `\d` and `\s`); `src/pycompat` is a copy of Yggdrasil's
 `packages/pycompat`.
 
-`src/boot.rs` holds what the boot programs (the keeper, the finishing step, the rollback, the rescue and `--fix-apparmor`)
-share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
+`src/boot.rs` holds what the boot programs (the keeper, the finishing step, the rollback, the rescue, `--fix-apparmor` and
+`--fix-kernel-line`) share on a system that starts through systemd-boot: which boot loader a system uses, the kernel command line merged as
 mkinitcpio merges it and the drop-ins in `/etc/cmdline.d`, `loader.conf`'s lines, the kernels' presets, and unified
 kernel images built by its own PE writer (`src/boot/pe.rs`: labyrinth-boot-stub's stub with the sections after it, laid out as ukify
 lays them out, so no binutils at run time), signed with `sbctl sign -o` when the Secure Boot keys are there, away from `/boot`.

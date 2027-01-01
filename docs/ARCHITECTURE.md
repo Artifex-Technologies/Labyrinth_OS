@@ -91,7 +91,7 @@ its place on the disk, and so its resume offset. When the swap file was made ane
 command line does not fit any more: `labyrinth-install-bootfinish hibernation` writes it again.
 
 Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the
-snapshotted root; the rescue, the rollback and `labyrinth-selfcheck --fix-apparmor` still handle them the GRUB way.
+snapshotted root; the rescue, the rollback and `labyrinth-selfcheck` with `--fix-apparmor` or `--fix-kernel-line` still handle them the GRUB way.
 
 ## 5. Artifex apps
 

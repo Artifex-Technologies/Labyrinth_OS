@@ -23,7 +23,9 @@ use std::time::Duration;
 pub const DOC: &str = include_str!("doc/labyrinth-selfcheck.txt");
 
 mod apparmor;
+mod kernel_line;
 use apparmor::apparmor;
+use kernel_line::kernel_line;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -406,6 +408,9 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     add(status, name, &detail);
     let (status, detail) = apparmor("/sys");
     add(status, "AppArmor", &detail);
+    if let Some((status, detail)) = kernel_line("") {
+        add(status, "the kernel's command line", &detail);
+    }
     if let Some((status, detail)) = secure_boot_keys("") {
         add(status, "Secure Boot keys", &detail);
     }
@@ -579,6 +584,20 @@ pub fn worst(results: &[(Status, String, String)]) -> i32 {
     }
 }
 
+/// What a fix did, or why it did not; the exit code.
+fn told(done: Result<String, String>) -> i32 {
+    match done {
+        Result::Ok(done) => {
+            println!("{done}");
+            0
+        }
+        Err(why) => {
+            eprintln!("labyrinth-selfcheck: {why}");
+            1
+        }
+    }
+}
+
 pub fn main(argv: &[String]) -> i32 {
     if argv.iter().skip(1).any(|a| a == "-h" || a == "--help") {
         print!("{DOC}");
@@ -586,6 +605,9 @@ pub fn main(argv: &[String]) -> i32 {
     }
     if argv.iter().skip(1).any(|a| a == "--fix-apparmor") {
         return apparmor::fix_main();
+    }
+    if argv.iter().skip(1).any(|a| a == "--fix-kernel-line") {
+        return kernel_line::fix_main();
     }
     let quiet = argv.iter().skip(1).any(|a| a == "--quiet");
     let results = match checks() {

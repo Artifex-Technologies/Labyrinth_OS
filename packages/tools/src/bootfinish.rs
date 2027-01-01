@@ -66,7 +66,7 @@ const USB_TEXT: &str = "# labyrinth-install-bootfinish: USB power saving off, fo
 pub const RESUME: &str = "labyrinth-resume.conf";
 /// The drop-in where hibernation is not set up. Without a word on the line the start-up image would take a memory image from
 /// wherever the firmware variable HibernateLocation says, and that can be any drive.
-const NO_RESUME_TEXT: &str = "# labyrinth-install-bootfinish: hibernation is not set up, so no memory image is ever taken up\n\
+pub const NO_RESUME_TEXT: &str = "# labyrinth-install-bootfinish: hibernation is not set up, so no memory image is ever taken up\n\
                               noresume\n";
 /// The swap file that a hibernated system's memory is written into, on a subvolume of its own (no snapshot holds it).
 const SWAP_FILE: &str = "/swap/swapfile";
