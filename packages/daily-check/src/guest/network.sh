@@ -1,5 +1,9 @@
-# Two pages with their certificates checked. One is enough: the other one's server may be down.
-for page in https://archlinux.org/ https://github.com/; do
-  curl -fsS --max-time 30 -o /dev/null "$page" && exit 0
+# Two pages with their certificates checked, for about 90 s: one connection can break off, and the next one is well. One page is enough:
+# the other one's server may be down.
+while :; do
+  for page in https://archlinux.org/ https://github.com/; do
+    curl -fsS --connect-timeout 10 --max-time 15 -o /dev/null "$page" && exit 0
+  done
+  [ "$SECONDS" -lt 75 ] || exit 1
+  sleep 5
 done
-exit 1
