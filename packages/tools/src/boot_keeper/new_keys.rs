@@ -217,7 +217,7 @@ impl Keeper<'_> {
         let begun = || !open(&root).is_empty() && usable();
         let stay = |why| format!("the keys stay as they are: {why}{}", if begun() { AGAIN } else { "" });
         let disks = self.may_change(run).map_err(stay)?;
-        let mine = || self.main_images(&boot::os_id(&root).unwrap_or_default());
+        let mine = || main_images(&root, &boot::os_id(&root).unwrap_or_default());
         let first = self.first().then(|| other_loaders(&root, &mine()));
         let question = question(&disks, boot::setup_mode(&root), &self.others(), first.as_deref());
         if !["y", "yes"].contains(&ask(&question).to_ascii_lowercase().as_str()) {
@@ -409,24 +409,6 @@ impl Keeper<'_> {
         fs::read_to_string(self.p(sbctl::FILES_JSON)).unwrap_or_default()
     }
 
-    /// The images that this program makes for the installed kernels.
-    fn made_here(&self, id: &str) -> Vec<String> {
-        let kernels = boot::kernels(&self.root).into_iter().map(|(base, _)| base);
-        kernels.filter(|base| Preset::of(&self.root, id, base).keeper).map(|base| boot::main_uki(id, &base)).collect()
-    }
-
-    /// The images that the system itself may start with: those, and all others that the menu finds by itself. (What somebody's own preset
-    /// makes cannot always be read, and it can lie on the EFI partition.)
-    fn main_images(&self, id: &str) -> Vec<String> {
-        let mut all = [self.made_here(id), programs_in(&self.root, IN_MENU)].concat();
-        let of = |base: &str| Preset::of(&self.root, id, base).uki.into_iter().chain(boot::named_images(&self.root, base));
-        let named = boot::kernels(&self.root).into_iter().flat_map(|(base, _)| of(&base).collect::<Vec<_>>());
-        all.extend(named.filter(|uki| sh::exists(&self.p(uki))));
-        all.sort();
-        all.dedup();
-        all
-    }
-
     /// Whether each kernel that the computer may start with is whole, and there is an image that what gives the firmware the keys takes.
     fn all_there(&self) -> Result<(), String> {
         let (root, id) = (&self.root, boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?);
@@ -443,7 +425,7 @@ impl Keeper<'_> {
             ));
         }
         let gone = self.gone(&id);
-        if self.made_here(&id).is_empty() && images.iter().all(|image| gone.contains(image)) {
+        if made_here(&self.root, &id).is_empty() && images.iter().all(|image| gone.contains(image)) {
             return Err(format!(
                 "the program that gives the firmware the keys wants the image of a kernel in {IN_MENU}, and the presets in {} make none there",
                 boot::PRESETS
@@ -456,7 +438,7 @@ impl Keeper<'_> {
     /// signature yet.
     fn others(&self) -> Vec<String> {
         let (id, list) = (boot::os_id(&self.root).unwrap_or_default(), self.signs_list());
-        let mut known = self.made_here(&id);
+        let mut known = made_here(&self.root, &id);
         known.extend(sbctl::files(&list));
         known.extend(sbctl::copies(&list).into_iter().map(|(_, copy)| copy));
         // (one of a kernel that is gone goes)
@@ -464,7 +446,7 @@ impl Keeper<'_> {
         // (where this goes on with a change, the keys are the new ones already)
         let goes_on = self.goes_on();
         let signed = |image: &str| goes_on && sbctl::signed(&self.root, &self.p(image));
-        self.main_images(&id).into_iter().filter(|image| !known.contains(image) && !signed(image)).collect()
+        main_images(&self.root, &id).into_iter().filter(|image| !known.contains(image) && !signed(image)).collect()
     }
 
     /// Whether /boot, and the EFI partition where that is another one, are there and can be written to. The caller has /boot locked.
@@ -630,7 +612,7 @@ impl Keeper<'_> {
         let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
         let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
         let (sound, mut some) = (self.sound()?, false);
-        if !self.main_images(&id).iter().all(|image| self.signed(&self.p(image))) {
+        if !main_images(&self.root, &id).iter().all(|image| self.signed(&self.p(image))) {
             return Ok(false);
         }
         for name in names(&self.p(ENTRIES)).into_iter().filter(|name| is_entry(name)) {
@@ -653,11 +635,7 @@ impl Keeper<'_> {
     fn all_signed(&self) -> Result<(), String> {
         let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
         let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
-        let [first, fallback] = loaders(&self.root);
-        let mut all = [self.main_images(&id), vec![first, PROGRAM_SIGNED.to_string()]].concat();
-        all.extend(Some(fallback).filter(|path| pe::section(&self.p(path), ".sdmagic").is_ok()));
-        all.extend(programs_in(&self.root, FILES));
-        all.extend(Some(MEMTEST.to_string()).filter(|path| sh::exists(&self.p(path))));
+        let all = [main_images(&self.root, &id), programs_beside(&self.root), programs_in(&self.root, FILES)].concat();
         let mut not: Vec<String> = all.into_iter().filter(|path| !sbctl::signed(&self.root, &self.p(path))).collect();
         if not.iter().any(|path| !path.starts_with(FILES)) {
             // (the older versions wait for the others: `only_signed_versions`)
@@ -674,6 +652,139 @@ impl Keeper<'_> {
             )),
         }
     }
+}
+
+/// The images that the keeper makes for the installed kernels of the system at ROOT, which has this ID.
+fn made_here(root: &str, id: &str) -> Vec<String> {
+    let kernels = boot::kernels(root).into_iter().map(|(base, _)| base);
+    kernels.filter(|base| Preset::of(root, id, base).keeper).map(|base| boot::main_uki(id, &base)).collect()
+}
+
+/// The images that the system itself may start with: those, and all others that the menu finds by itself. (What somebody's own preset
+/// makes cannot always be read, and it can lie on the EFI partition.)
+fn main_images(root: &str, id: &str) -> Vec<String> {
+    let mut all = [of_its_kernels(root, id), programs_in(root, IN_MENU)].concat();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// The images of the installed kernels: those that the keeper makes, and those there that a preset names.
+fn of_its_kernels(root: &str, id: &str) -> Vec<String> {
+    let of = |base: &str| Preset::of(root, id, base).uki.into_iter().chain(boot::named_images(root, base));
+    let named = boot::kernels(root).into_iter().flat_map(|(base, _)| of(&base).collect::<Vec<_>>());
+    made_here(root, id).into_iter().chain(named.filter(|uki| sh::exists(&at(root, uki)))).collect()
+}
+
+/// Whether FILE is the image of another system than the one with this ID, as it says itself: several can keep theirs in the same folder.
+/// (A boot loader has an ID of its own, and no kernel.)
+fn of_another(file: &str, id: &str) -> bool {
+    let release = pe::section(file, ".osrel").unwrap_or_default();
+    let release = String::from_utf8_lossy(&release);
+    boot::os_field(release.trim_end_matches('\0'), "ID").is_some_and(|its| its != id) && pe::section(file, ".linux").is_ok()
+}
+
+/// The partitions of the system at ROOT that the boot menu looks at.
+fn in_the_menu(root: &str) -> Vec<&'static str> {
+    let mut all = vec![boot::BOOT, boot::esp(root)];
+    all.dedup();
+    all
+}
+
+/// The programs that the entries of the boot menu of the system at ROOT start, each with the word that names it there. Not those that are
+/// gone: such an entry starts nothing anyway.
+fn in_entries(root: &str) -> Vec<(String, &'static str)> {
+    let mut found = vec![];
+    for partition in in_the_menu(root) {
+        let dir = at(root, &format!("{partition}/loader/entries"));
+        for name in names(&dir).into_iter().filter(|name| is_entry(name)) {
+            let text = fs::read(format!("{dir}/{name}")).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            for word in ["linux", "efi", "uki"] {
+                let named = entry_values(&text, word).map(|v| format!("{partition}/{}", v.replace('\\', "/").trim_start_matches('/')));
+                found.extend(named.filter(|file| sh::exists(&at(root, file))).map(|file| (file, word)));
+            }
+        }
+    }
+    found
+}
+
+/// The programs beside its images that the firmware or the boot menu of the system at ROOT starts, and the signed copy that the next start
+/// puts onto the EFI partition.
+fn programs_beside(root: &str) -> Vec<String> {
+    let [first, fallback] = loaders(root);
+    let mut all = vec![first, PROGRAM_SIGNED.to_string()];
+    all.extend(Some(fallback).filter(|path| pe::section(&at(root, path), ".sdmagic").is_ok()));
+    all.extend(Some(MEMTEST.to_string()).filter(|path| sh::exists(&at(root, path))));
+    all
+}
+
+/// Whether the system at ROOT starts while Secure Boot is on, each of its images and all beside them: the firmware has its keys, each
+/// program is to its last byte what was signed with them, and no image was made for another disk. FIRMWARE: where that computer's
+/// variables are (the running system, when ROOT is one that it has mounted). Ok: the folders of other boot loaders on its EFI partition and
+/// the images of other systems, which nobody has looked at. Err: what is not so, or cannot be told.
+pub fn starts_with_secure_boot(root: &str, firmware: &str, own: own_disk::Find) -> Result<Vec<String>, String> {
+    let (dir, id) = (at(root, keys::DIR), boot::os_id(root).map_err(|e| format!("the system's ID cannot be read: {e}"))?);
+    // (one in the TPM cannot be told to be whole)
+    if !keys::whole(&dir) && !keys::elsewhere(&dir) {
+        return Err(format!("the keys in {} are not whole", keys::DIR));
+    }
+    if boot::setup_mode(firmware) || sbctl::takes(firmware, &dir) != Some(true) {
+        return Err("the firmware is not known to have the system's keys".into());
+    }
+    let unknown = |(base, _): &(String, String)| Preset::of(root, &id, base).unread || boot::names_an_unknown_image(root, base);
+    if let Some((base, _)) = boot::kernels(root).into_iter().find(unknown) {
+        return Err(format!("what {base} starts with cannot be told from {}/{base}.preset", boot::PRESETS));
+    }
+    let of_kernels = of_its_kernels(root, &id);
+    let another = |path: &String| !of_kernels.contains(path) && of_another(&at(root, path), &id);
+    let mut all = main_images(root, &id);
+    all.extend(in_the_menu(root).iter().flat_map(|partition| programs_in(root, &format!("{partition}/EFI/Linux"))));
+    all.sort();
+    all.dedup();
+    let (mut theirs, main): (Vec<_>, Vec<_>) = all.iter().cloned().partition(another);
+    if main.is_empty() {
+        return Err("there is no start-up image".into());
+    }
+    let mut images = [main, programs_in(root, FILES)].concat();
+    let signed = |path: &str| {
+        let file = at(root, path);
+        pe::whole(&file) && sbctl::signed(root, &file) && pe::as_signed(&file)
+    };
+    if let Some(path) = images.iter().chain(&programs_beside(root)).find(|path| !signed(path)) {
+        return Err(format!("{path} is not there, damaged, or not signed with the system's keys"));
+    }
+    for (path, word) in in_entries(root) {
+        // (the entries of the older versions name what is known already)
+        if images.contains(&path) {
+            continue;
+        } else if signed(&path) {
+            images.push(path);
+        } else if another(&path) || word == "efi" && pe::signed_file(&at(root, &path)) && !sbctl::signed(root, &at(root, &path)) {
+            // (a boot loader that somebody else has signed: the firmware may have that key)
+            theirs.push(path);
+        } else {
+            return Err(format!(
+                "{path}, which an entry of the boot menu starts, is damaged or not signed with the system's keys. (When it is another \
+                 system's, this one starts all the same: then switch it on if you can do without that one)"
+            ));
+        }
+    }
+    theirs.sort();
+    theirs.dedup();
+    for path in &images {
+        // (one of somebody's own looks at no disk, and then refuses none)
+        let image = pe::section(&at(root, path), ".initrd").unwrap_or_default();
+        if !own_disk::looks(&image) {
+            continue;
+        }
+        let line = pe::section(&at(root, path), ".cmdline")?;
+        let line = String::from_utf8_lossy(&line).trim_matches(['\0', '\n']).to_string();
+        if !own(root, &line)?.is_some_and(|own| own_disk::knows(&image, &own)) {
+            return Err(format!("{path} was made for another disk than the one that the system is on"));
+        }
+    }
+    Ok([other_loaders(root, &all), theirs].concat())
 }
 
 /// The folders of other boot loaders on the EFI partition of the system at ROOT, whose own images are MINE. (Microsoft's own is signed.)

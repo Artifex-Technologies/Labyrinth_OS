@@ -69,10 +69,15 @@ update in the stick's shell (step 6).
 ## The stick
 
 The Labyrinth ISO, written as [FIRST_BOOT.md](FIRST_BOOT.md#1-flash-the-usb-stick-on-windows) says. Start it through UEFI
-from the firmware's boot menu (F12 on Dell, F11 or F8 on many others), with Secure Boot off: the stick is not signed for it.
+from the firmware's boot menu (F12 on Dell, F11 or F8 on many others), with Secure Boot off: the stick is not signed for it, since a
+signed one would start anything on a computer that is to start only its own system
+([HARDENING.md](HARDENING.md#the-secure-boot-keys)).
 The installed system's keys stay in the firmware. On systemd-boot a repair or a rollback from the stick signs inside the
-installed system with its own keys, so it starts under Secure Boot again: switch Secure Boot back on afterwards only if the
-install set it up, its keys enrolled (`sbctl status` says so); otherwise leave it off. A repair of GRUB signs nothing (step 4).
+installed system with its own keys, so it starts under Secure Boot again. The rescue looks at that and says when Secure Boot can be on
+again ([step 7](#the-steps)). When it does not say so, run `run0 labyrinth-selfcheck --secure-boot` in the installed system:
+while Secure Boot is set up and off, it says whether to switch it on. Otherwise leave it off. On GRUB neither says anything
+about it, and a repair signs nothing (step 4): with keys of your own there, switch it on again once GRUB's files are signed
+again.
 The stick's menu counts down from 15 seconds, with a beep. It starts at 2 seconds instead, once, when the installed system
 left systemd-boot a request for a 2-second menu at the next start: right after the install, or after a start that ran the
 early step of its start-up image (INSTALLER.md, "The hidden menu") but did not reach the login screen. The stick's
@@ -383,6 +388,16 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
        mount /var
 7. **Restart.** Everything the rescue mounted is unmounted (`umount -R`; lazily when something still uses it) and the
    partitions it opened are closed (`cryptsetup close labyrinth-root`) first.
+
+   Before it asks, after a repair, a rollback, its undo or the shell, and while Secure Boot is off, the rescue mounts the system
+   once more, read-only, and looks whether it starts with Secure Boot on. It says so only when all of this is known: the system
+   starts through systemd-boot, it has its keys and the firmware has their certificate, systemd-boot, each start-up image (those of
+   the older versions too), what any entry in the menu starts, and the memory tester are signed with them and have not changed by
+   one byte since, no image was made for [another disk](HARDENING.md#the-computers-own-disk), and the system misses nothing that it
+   needs to start by itself. When one of these is not so, or cannot be told, it says nothing about Secure Boot. It does not look at
+   other systems' boot loaders and unified images: they start with Secure Boot on when the firmware has the key that signed them. A
+   bare kernel does not say whose it is. When an entry in the menu starts one that is not signed with this system's keys, another
+   Linux's too, the rescue says nothing, and `run0 labyrinth-selfcheck --secure-boot` names it.
 
 Each step unmounts what it mounted when it ends. On every way out of the session (a no, an error, the end of input, Ctrl+C at
 a question or while a program runs) the rescue unmounts and closes everything it mounted and opened before it stops; Ctrl+C

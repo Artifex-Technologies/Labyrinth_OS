@@ -53,7 +53,7 @@ impl Session<'_> {
         };
         self.say(&format!("{} ({}) cannot be mounted: its first sector, which says how the file system is laid out, is", e.dir, d.name));
         self.say("damaged. This is what differs from the second copy of that sector, which the file system has:");
-        s.differs().iter().for_each(|l| self.sys.say(&format!("    {l}")));
+        s.differs().iter().for_each(|l| self.say(&format!("    {l}")));
         self.say(&format!("The copy is whole, its ID is {}, and the file system's tables are where it says.", s.id));
         if !repair {
             self.say("The boot loader's repair can put it back.");

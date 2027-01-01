@@ -11,6 +11,7 @@
 //! rather than rewritten. `matches` tells whether a file is what `write` would write now, signed since or not; `section` reads
 //! one section of a file (mkinitcpio's UKIs too).
 
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -171,6 +172,37 @@ pub fn signed_with(path: &str, cert: &[u8]) -> bool {
         Ok(table)
     };
     signed_file(path) && !cert.is_empty() && read().is_ok_and(|table| table.windows(cert.len()).any(|w| w == cert))
+}
+
+/// The SHA-256 of the PE program B whose signature comes from byte END on, as Authenticode has it: without its checksum, the place that
+/// names the signature, and the signature. HEAD: its first bytes, the headers among them.
+fn digest(head: &[u8], b: &mut (impl Read + Seek), end: u64) -> io::Result<[u8; 32]> {
+    let wrong = |e: String| io::Error::other(e);
+    let checksum = u64::from(u32_at(head, 0x3c).map_err(wrong)?) + 24 + 64;
+    let entry = certificate_entry(head).map_err(wrong)?.ok_or_else(|| wrong("it has no place for a signature".into()))? as u64;
+    let mut sum = Sha256::new();
+    for (from, to) in [(0, checksum), (checksum + 4, entry), (entry + 8, end)] {
+        let len = to.checked_sub(from).ok_or_else(|| wrong("its headers are not in order".into()))?;
+        b.seek(SeekFrom::Start(from))?;
+        io::copy(&mut b.take(len), &mut sum)?;
+    }
+    Ok(sum.finalize().into())
+}
+
+/// Whether the PE program at PATH is, to its last byte, what was signed: its SHA-256 is in its signature. The firmware refuses it otherwise.
+pub fn as_signed(path: &str) -> bool {
+    let read = || -> io::Result<bool> {
+        let (mut f, mut head) = (fs::File::open(path)?, vec![]);
+        (&mut f).take(HEADERS_MAX).read_to_end(&mut head)?;
+        let (at, size) = certificates(&head).map_err(io::Error::other)?;
+        let (mut table, sum) = (vec![], digest(&head, &mut f, at.into())?);
+        f.seek(SeekFrom::Start(at.into()))?;
+        f.read_to_end(&mut table)?;
+        // (something behind the signature would count as well. Its size may be without the zeros that fill it up)
+        let all = (size as usize..size as usize + 8).contains(&table.len());
+        Ok(all && table.windows(sum.len()).any(|w| w == sum))
+    };
+    read().unwrap_or(false)
 }
 
 /// Section NAME of the PE program at PATH as the firmware loads it: its virtual size, at most its raw size (a virtual size of
@@ -449,10 +481,12 @@ pub mod tests {
 
     /// The same with the certificate CERT in it.
     pub fn sign_with(b: &mut Vec<u8>, cert: &[u8]) {
-        let (at, size) = (b.len() as u32, 8 + cert.len() as u32);
+        let sum = digest(b, &mut io::Cursor::new(&b[..]), b.len() as u64).unwrap();
+        let (at, size) = (b.len() as u32, 8 + (cert.len() + sum.len()) as u32);
         b.extend_from_slice(&size.to_le_bytes());
         b.extend_from_slice(&[0, 2, 2, 0]);
         b.extend_from_slice(cert);
+        b.extend_from_slice(&sum);
         let entry = certificate_entry(b).unwrap().unwrap();
         put_u32(b, entry, at);
         put_u32(b, entry + 4, size);
@@ -508,6 +542,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_signed_program_is_known_to_its_last_byte() {
+        let t = crate::testutil::TempDir::new();
+        let file = t.p("a.efi");
+        let is = |b: &[u8]| {
+            fs::write(&file, b).unwrap();
+            as_signed(&file)
+        };
+        let mut b = stub();
+        assert!(!is(&b), "not signed");
+        sign_with(&mut b, b"a certificate");
+        assert!(is(&b) && is(&[&b[..], &[0; 7]].concat()));
+        assert!(!is(&[&b[..], &[0; 8]].concat()) && !is(&b[..b.len() - 1]) && !is(b"MZ") && !as_signed(&t.p("gone")));
+        // (its checksum and the place of the signature are not part of what is signed)
+        let (checksum, entry) = (u32_at(&b, 0x3c).unwrap() as usize + 24 + 64, certificate_entry(&b).unwrap().unwrap());
+        let end = u32_at(&b, entry).unwrap() as usize;
+        for at in (0..end).filter(|at| !(entry..entry + 8).contains(at)) {
+            let mut other = b.clone();
+            other[at] ^= 1;
+            assert_eq!(is(&other), (checksum..checksum + 4).contains(&at), "byte {at}");
+        }
+    }
+
+    #[test]
     fn the_certificate_that_signed_it_is_in_the_signature() {
         let t = crate::testutil::TempDir::new();
         let file = t.p("a.efi");
@@ -519,7 +576,7 @@ pub mod tests {
         put(&b);
         assert!(signed_with(&file, b"my certificate"));
         assert!(!signed_with(&file, b"another certificate") && !signed_with(&file, b"") && !signed_with(&t.p("none"), b"my"));
-        put(&b[..b.len() - 4]);
+        put(&b[..b.len() - 32 - 4]);
         assert!(!signed_with(&file, b"my certificate"), "cut short in it");
     }
 

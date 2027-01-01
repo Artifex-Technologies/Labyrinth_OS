@@ -297,10 +297,11 @@ firmware's Secure Boot option is on.
   Removing fwupd-efi takes it out of sbctl's list (a second hook). A third one makes the signed copy anew, at an upgrade of
   fwupd-efi and right before every other run of sbctl's hook: sbctl reads the copy that is there first, and one that a power cut has
   damaged made it fail at every update, or crash before it had signed the rest of its list.
-- **Rescue and rollback.** The stick needs Secure Boot off, and the keys stay in the firmware. A repair from it, and a rollback
+- **Rescue and rollback.** The stick needs Secure Boot off ([why it is not signed](HARDENING.md#the-secure-boot-keys)), and the keys
+  stay in the firmware. A repair from it, and a rollback
   from it or from the installed system, sign inside the installed system with its own keys ([RESCUE.md](RESCUE.md)), so it
-  starts again once Secure Boot is back on. Switch Secure Boot back on after using the stick only if the install set it up
-  (its keys are enrolled: `sbctl status` says so); otherwise leave it off.
+  starts again once Secure Boot is back on. The rescue says when it can be, and while it is set up and off `labyrinth-selfcheck` warns
+  and, as root with `--secure-boot`, says the same (both on systemd-boot only). Where the install did not set it up, leave it off.
 - **Games.** Whether Linux anti-cheat (EAC and BattlEye through Proton) accepts a game with Secure Boot on has not been tried.
 
 Secure Boot is set up on encrypted and unencrypted installs alike. It checks what the firmware starts, not the files the

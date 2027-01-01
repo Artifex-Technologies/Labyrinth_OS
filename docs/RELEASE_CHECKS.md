@@ -269,10 +269,11 @@ These need root, a built ISO, a VM or real hardware:
   4. The rescue: start the stick (`iso`) with Secure Boot switched off in OVMF's menu (the VM waits 5 s at the start with `SECBOOT=1`: `QMP_SOCK="$OUT/qmp.sock"
      scripts/vm/qmp-shot.py shot.png --key esc` in that time opens its boot device menu, `--key ret` on EFI Firmware Setup the
      setup, then Device Manager > Secure Boot Configuration), delete `EFI/systemd` and a unified kernel image and repair them
-     with `labyrinth-rescue`. OVMF keeps that switch in `$OUT/OVMF_VARS.fd`, so a `disk` start now would also run with Secure
-     Boot off and pass whether or not the repaired files are signed. Switch Secure Boot on again in the same menu, start the
-     installed system again (`disk`, as before), and check that systemd-boot, the image and the desktop start and that
-     `sbctl verify` (step 3's command for the layout) shows what step 3 lists, signed and unsigned.
+     with `labyrinth-rescue`, which says before its last question that Secure Boot can be on again. OVMF keeps that switch in
+     `$OUT/OVMF_VARS.fd`, so a `disk` start now would also run with Secure Boot off and pass whether or not the repaired files
+     are signed. Switch Secure Boot on again in the same menu, start the installed system again (`disk`, as before), and check
+     that systemd-boot, the image and the desktop start and that `sbctl verify` (step 3's command for the layout) shows what
+     step 3 lists, signed and unsigned.
   5. The same with a rollback from the stick in place of the repair: after Secure Boot is back on, the system starts with the
      snapshot's kernel and `sbctl verify` shows what step 3 lists. Then the undo that `labyrinth-rescue` offers from the stick, with
      the same result for the system that it puts back. `/var/log/labyrinth-rollback.log` of the installed system has the lines of
