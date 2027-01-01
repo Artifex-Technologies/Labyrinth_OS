@@ -884,6 +884,10 @@ impl Session<'_> {
         for (k, t) in c.iter().enumerate() {
             self.sys.say(&format!("  {}. {}", k + 1, t.shown()));
         }
+        // (its label may be its owner's, and LUKS1 has none: `beside` does not know it then)
+        if c.iter().any(|t| t.luks) {
+            self.say("An encrypted one may also be a /home, /var, /srv or /opt that was kept when the system was installed.");
+        }
         loop {
             let a = self.answer("Which one? Type its number (Enter alone stops): ")?;
             if a.is_empty() {
@@ -3986,6 +3990,29 @@ mod tests {
                 &[CLOSE]
             ])
         );
+    }
+
+    /// LAB-278: one that an install kept has its owner's label or none, and is in the list beside the system itself.
+    #[test]
+    fn the_list_says_what_an_encrypted_partition_may_be() {
+        let line = "An encrypted one may also be a /home, /var, /srv or /opt that was kept when the system was installed.";
+        let other = |fstype: &str, label: &str| {
+            PLAIN
+                .replace("vda2", "vda3")
+                .replace("b7f3", "77aa")
+                .replace("\"btrfs\"", &format!("\"{fstype}\""))
+                .replace("\"label\":null", label)
+        };
+        for (part, listed, said) in [
+            (other("crypto_LUKS", r#""label":"my own""#), true, true),
+            (other("crypto_LUKS", r#""label":null"#), true, true),
+            (other("btrfs", r#""label":null"#), true, false),
+            (other("crypto_LUKS", r#""label":"Labyrinth-home-crypt""#), false, false),
+        ] {
+            let mut f = Fake::new(&[tree(&format!("{PLAIN},{part}"))], &["", "", "", "", "", ""]);
+            go(&mut f, &[]);
+            assert_eq!((f.said("Found more than one partition"), f.said(line)), (listed, said), "{part}: {:#?}", f.out);
+        }
     }
 
     #[test]

@@ -644,8 +644,13 @@ tell the other side.
   - `/dev/mapper/NAME`, the name in that line, in `/etc/fstab`;
   - a LUKS label that ends in `-home-crypt`, `-var-crypt`, `-srv-crypt`, `-opt-crypt` or `-swap-crypt` (`-swap2-crypt` for a second
     one). The label of `/` ends in `-crypt` with none of these words before it.
+
+  One that was there before the system and was kept at its install (`/home`, `/var`, `/srv` or `/opt`) can differ in two of them: its
+  label may be one of its owner's, or there is none (LUKS1 has no labels); and in a system whose `/` is not encrypted the crypttab
+  has `none` in place of the key file, so that each start asks for the password.
 - **What Labyrinth does by it:** the rescue takes no partition with such a label for the system, and opens the others with their
-  keys (`cryptsetup open` with the key file, else with the password after a yes). A line may also be written by hand: without a key
+  keys (`cryptsetup open` with the key file, else with the password after a yes). One without such a label is in its list beside `/`,
+  and the person chooses; the list says what it may be. A line may also be written by hand: without a key
   the file is `/etc/cryptsetup-keys.d/NAME.key`, where systemd looks too, and `keyfile-size=` and `keyfile-offset=` count. The key
   has to be a plain file inside that system, and links are followed inside it. A swap like that which is not open counts as
   one without a hibernated system in it for `labyrinth-rescue`, `labyrinth-rollback`, `labyrinth-boot-keeper guard` and
