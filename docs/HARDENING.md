@@ -248,8 +248,32 @@ image would take from beside it: systemd credentials, partitions, and a memory i
 
 The words of the first two rows are in `kernel_options` (`labyrinth-installer.conf`), those of the third in
 `/etc/cmdline.d/labyrinth-resume.conf` (`labyrinth-install-bootfinish`). An older version from the menu has the first ones from
-its own copy of the line, and always `noresume`. A system installed before the installer wrote these words keeps the line it was
-installed with, without them.
+its own copy of the line, and always `noresume`.
+
+A system installed before the installer wrote these words keeps the line it was installed with: updates do not touch it.
+`labyrinth-selfcheck` says so, and `run0 labyrinth-selfcheck --fix-kernel-line` adds what is missing and says to restart:
+
+- **On systemd-boot** the words of the first two rows go into a file of their own, `/etc/cmdline.d/labyrinth-start.conf`, and
+  `mkinitcpio -P` builds the images once (signed when the Secure Boot keys are there). Each image has to carry the whole line.
+  **On GRUB** they go at the end of `GRUB_CMDLINE_LINUX_DEFAULT`, and GRUB's menu is written again.
+- **`resume=`** is changed only on an encrypted system, where it has the UUID of the system's own file system: it then names the
+  opened disk, and `resume_offset=` stays. `noresume` is added only where neither word is there and no swap is on a disk. With such
+  a swap and neither word nothing is changed about it, and the check says that the firmware's variable counts there:
+  `labyrinth-install-bootfinish hibernation` (on systemd-boot) sets hibernation up, and a `resume=` or `noresume` of your own
+  settles it too.
+- **A word that says otherwise**, `systemd.gpt_auto=yes` for one, is somebody's own choice and stays.
+- **It refuses** where the system would lose something: a file system or swap that is in use only because of its partition's type
+  (it names each; a line in `/etc/fstab` keeps it), and a root found that way. When this start took credentials, it names them
+  and goes on only after a yes; to keep them, put `systemd.import_credentials=yes` on the line yourself. It also refuses without
+  room on `/boot` for the new image beside the old one, in an older version from the menu, and while a rollback waits for the
+  restart.
+- **When the build fails**, the old line is put back, and images that were already built with the new one are built again. Only
+  when every image has the new line and `mkinitcpio` still ends with an error, as for an image of your own that nothing signs,
+  the line stays, and the message says what to put right. A run that was cut short, by a power cut for one, is finished by the
+  next.
+
+On systemd-boot, older versions in the menu keep the line they were made with, so these words are missing in them until newer
+ones take their place. On GRUB their entries are written again with the menu, and have the new words too.
 
 ## The firewall
 

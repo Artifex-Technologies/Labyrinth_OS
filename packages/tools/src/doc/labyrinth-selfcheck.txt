@@ -2,8 +2,10 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
 
   labyrinth-selfcheck            print a list of checks: ok, warn or FAIL, with what to do
   labyrinth-selfcheck --quiet    print only warnings and failures; exit status 1 on any FAIL, 2 on a warning
+Two options change something, each only when asked for, as root:
+
   run0 labyrinth-selfcheck --fix-apparmor
-                                 the one option that changes something: AppArmor off on an install made before the
+                                 AppArmor off on an install made before the
                                  installer put its kernel word on the kernel's command line. Adds lsm=landlock,lockdown,
                                  yama,integrity,apparmor,bpf (one word) and says to restart. On systemd-boot the word goes
                                  into its own file, /etc/cmdline.d/labyrinth-apparmor.conf, and mkinitcpio -P builds the
@@ -15,6 +17,22 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
                                  out, or when GRUB's line is not one it can read for certain; on GRUB it puts the file back
                                  when grub-mkconfig fails. When mkinitcpio fails, it says so (exit status 1) and keeps the
                                  files, so its next build puts the word in.
+  run0 labyrinth-selfcheck --fix-kernel-line
+                                 an install made before the installer closed the start to what comes from outside. Adds
+                                 those of systemd.import_credentials=no, systemd.imds=no and systemd.gpt_auto=no that are
+                                 missing; names the opened disk (resume=/dev/mapper/NAME) where resume= has the UUID of
+                                 the encrypted system's own file system; adds noresume where there is no swap on a disk and
+                                 neither word. On systemd-boot the words go into /etc/cmdline.d/labyrinth-start.conf,
+                                 noresume into labyrinth-resume.conf beside it, and mkinitcpio -P builds the start-up images
+                                 once. On GRUB they go into GRUB_CMDLINE_LINUX_DEFAULT, and grub-mkconfig writes the menu.
+                                 A word that says otherwise (systemd.gpt_auto=yes) is somebody's choice and stays. Changes
+                                 nothing (exit status 1, and says why) while a rollback waits for the restart, in an older
+                                 version from the menu, without room on /boot, where a file system or swap is in use only
+                                 because of its partition's type, and, when this start took credentials, without a yes to
+                                 the list of them. When the build fails, the old line is put back; when every image has the
+                                 words and mkinitcpio still ends with an error, they stay, and it says what to put right. A
+                                 run that was cut short is finished by the next. Older versions in the menu keep the line
+                                 they have on systemd-boot; on GRUB their entries get the words too.
 
 What it looks at (read-only, nothing is changed):
   * the session needs a log out: the compositor started before it or Yggdrasil's session, lock screen or panel were last
@@ -22,6 +40,8 @@ What it looks at (read-only, nothing is changed):
   * the running kernel is not the newest installed one (reboot)
   * AppArmor is on (the kernel word lsm=...,apparmor,...), and how many profiles are loaded in enforce and in complain mode;
     a profile in enforce mode that is not on Labyrinth's list of enforcing profiles (empty) is a warning
+  * the start takes nothing from outside: the kernel's command line has systemd.import_credentials=no, systemd.imds=no and
+    systemd.gpt_auto=no, and its resume= names the opened disk on an encrypted system
   * where Secure Boot is set up: its keys are there, and sbctl's list names no file on /boot or /efi, where any other system
     on the computer could put a program of its own to be signed
   * the snapshot collection and the swap file are in this system, and not in one that a rollback set aside

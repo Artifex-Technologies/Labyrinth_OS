@@ -68,8 +68,8 @@ fail; every other step may fail with a warning only.
 | Root account | locked; the account made in the installer is in `wheel` and uses sudo |
 
 Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the root:
-updates leave their boot loader as it is, and `labyrinth-rescue`, `labyrinth-rollback` and `labyrinth-selfcheck
---fix-apparmor` still repair, roll back and change them the GRUB way.
+updates leave their boot loader as it is, and `labyrinth-rescue`, `labyrinth-rollback` and `labyrinth-selfcheck`
+with `--fix-apparmor` or `--fix-kernel-line` still repair, roll back and change them the GRUB way.
 
 ### Hibernation later
 

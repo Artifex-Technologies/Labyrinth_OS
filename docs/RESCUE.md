@@ -326,7 +326,7 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    package update in between would write the running system's kernel and images over the new ones. So after a rollback or an
    undo on the installed system, every package install, update or removal waits for the restart (pacman's hook
    `00-labyrinth-rollback-hold.hook` refuses it and says why), and so does what builds the start-up images again
-   (`labyrinth-install-bootfinish hibernation`, `labyrinth-selfcheck --fix-apparmor`). Nothing waits after a rollback from the
+   (`labyrinth-install-bootfinish hibernation`, `labyrinth-selfcheck` with `--fix-apparmor` or `--fix-kernel-line`). Nothing waits after a rollback from the
    stick, or after an undo that puts back the very system that runs. While pacman is at work on the installed system, a
    rollback there is refused.
 
