@@ -53,7 +53,7 @@ pub fn look<G: Guest>(guest: &mut G, name: &str, before: Option<&Health>) -> Res
     }
     must(guest, Step::Window, WINDOW, 2)?;
     lock_screen(guest, name)?;
-    if let Err(stop) = must(guest, Step::Network, NETWORK, 2) {
+    if let Err(stop) = must(guest, Step::Network, NETWORK, 3) {
         let ours = matches!(stop, Stop::At(..)) && !guest.online();
         return Err(if ours { Stop::Trouble(Trouble::Computer("this computer is not online itself".into())) } else { stop });
     }
@@ -123,4 +123,35 @@ pub fn step_or_computer(step: Step, t: Trouble) -> Stop {
 pub fn last_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(15)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NETWORK;
+
+    /// How the look at the network ends, how often it asks for a page, and how long it takes, when the page comes at the try GOOD and each one
+    /// that fails takes ITS seconds. (The time is made up: nothing waits, and nothing goes out.)
+    fn network(good: u32, its: u32) -> (Option<i32>, u32, u32) {
+        let around = format!(
+            "n=0; curl() {{ n=$((n + 1)); [ $n -ge {good} ] && return; SECONDS=$((SECONDS + {its})); return 28; }}
+             sleep() {{ SECONDS=$((SECONDS + $1)); }}; trap 'echo $n $SECONDS' EXIT\n"
+        );
+        let out = std::process::Command::new("bash").args(["-c", &(around + NETWORK)]).output().unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let (tries, seconds) = said.trim().split_once(' ').unwrap();
+        (out.status.code(), tries.parse().unwrap(), seconds.parse().unwrap())
+    }
+
+    #[test]
+    fn the_network_has_more_than_one_try() {
+        assert_eq!(network(1, 0).0, Some(0));
+        let (code, tries, seconds) = network(3, 15);
+        assert_eq!((code, tries), (Some(0), 3), "a break-off and a timeout, then a page");
+        assert!((35..40).contains(&seconds), "{seconds}");
+        // it ends before `must` takes the guest for one that does not answer, whether the tries fail at once or take their whole time
+        for its in [0, 15] {
+            let (code, tries, seconds) = network(u32::MAX, its);
+            assert!(code == Some(1) && tries >= 6 && (75..=115).contains(&seconds), "{its}: {code:?} {tries} {seconds}");
+        }
+    }
 }
