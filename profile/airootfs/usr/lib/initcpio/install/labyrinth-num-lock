@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# labyrinth-num-lock: Num Lock is on when the start-up image asks for the disk's password, as it is at the login screen and on
+# the desktop, so digits typed on the number pad arrive. The firmware's own setting does not reach Linux on a computer that
+# starts through UEFI: the kernel begins with Num Lock off. labyrinth-num-lock.service, which this puts in the image, sets it on
+# the console. The boot screen (Plymouth) reads the keyboards itself and starts with Num Lock off whatever the console says, so for
+# it the unit exchanges the image's /etc/vconsole.conf, where it finds its layout, for the copy that this makes: with the xkb
+# option numpad:mac the number pad types digits with Num Lock on and off. This system's own file stays as it is. The unit is this
+# hook's own (labyrinth-system-files ships both), kept in /usr/lib/initcpio/labyrinth, so that a new version of it builds the
+# images again. Nothing is added when Num Lock is off at the login screen at the time the image is made: the choice in Settings >
+# Keyboard, which Yggdrasil keeps in /var/lib/yggdrasil/greeter/numlock.conf, goes before `numlock` in
+# /etc/yggdrasil/greeter.conf, as it does there.
+# Added by /etc/mkinitcpio.conf.d/labyrinth-num-lock.conf to an image built with the systemd hook.
+
+build() {
+    local unit=labyrinth-num-lock.service handed=/var/lib/yggdrasil/greeter/numlock.conf conf=/etc/yggdrasil/greeter.conf numlock=
+    local keys=/etc/vconsole.conf options
+    # the login screen's own terms: a plain file of root's that nobody else may write, with this line and comments only
+    if [[ $(find "$handed" -maxdepth 0 -type f -user root ! -perm /022 -size -257c 2>/dev/null) ]]; then
+        numlock=$(grep -v '^#' "$handed")
+    fi
+    case $numlock in
+        'numlock = on') ;;
+        'numlock = off') return 0 ;;
+        *)
+            # the first line that names it, without its comment
+            numlock=$(sed -n 's/#.*//; s/[[:space:]]*$//; /^[[:space:]]*numlock[[:space:]]*=[[:space:]]*/{s///p;q}' "$conf" 2>/dev/null)
+            case ${numlock,,} in off | no | false | 0) return 0 ;; esac
+            ;;
+    esac
+    add_file "/usr/lib/initcpio/labyrinth/$unit" "/usr/lib/systemd/system/$unit"
+    add_symlink "/usr/lib/systemd/system/initrd.target.wants/$unit" "/usr/lib/systemd/system/$unit"
+    add_binary /usr/bin/setleds
+    # (another numpad: option would win over this one)
+    options=$(sed -n 's/^[[:space:]]*XKBOPTIONS=//p' "$keys" 2>/dev/null | tail -n 1 | tr -d "\"' " | sed 's/numpad:[^,]*,*//g; s/,$//')
+    {
+        grep -v '^[[:space:]]*XKBOPTIONS=' "$keys" 2>/dev/null
+        echo "XKBOPTIONS=${options:+$options,}numpad:mac"
+    } >"$BUILDROOT/etc/vconsole.conf.num-lock"
+}
+
+help() {
+    cat <<HELPEOF
+Switches Num Lock on before the start-up image asks for the disk's password, on a computer that is no laptop, unless
+Num Lock is switched off for the login screen.
+HELPEOF
+}

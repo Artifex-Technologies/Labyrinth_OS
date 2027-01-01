@@ -702,6 +702,8 @@ BOOT_FAT = "labyrinth-boot-fat.conf"
 # LAB-174: the hook that keeps the boot screen's text from logging fc-match errors, in every image (tests/test_plymouth_font_hook.sh)
 PLYMOUTH_FONT = "labyrinth-plymouth-font.conf"
 DISK_LINK = "labyrinth-disk-link.conf"
+# LAB-277: Num Lock on at the disk's password prompt (tests/test_num_lock_hook.sh)
+NUM_LOCK = "labyrinth-num-lock.conf"
 
 
 class SystemdBoot(unittest.TestCase):
@@ -871,6 +873,26 @@ printf '%s\n' "$status" "${list[@]}"
                 status, hooks = self.resolve(drop_ins)
                 self.assertEqual((status, hooks.count("labyrinth-disk-link")), (0, 1))
                 self.assertEqual([h for h in hooks if h != "labyrinth-disk-link"], self.resolve(without)[1], "the others stay")
+
+    def test_every_image_gets_the_num_lock_hook_once_and_keeps_its_hooks(self):
+        """LAB-277: with GRUB and with systemd-boot, encrypted or not (the unit leaves laptops alone, and the login screen's
+        choice can switch it off: tests/test_num_lock_hook.sh)."""
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        for path in ("/etc/mkinitcpio.conf.d/" + NUM_LOCK, "/usr/lib/initcpio/install/labyrinth-num-lock",
+                     "/usr/lib/initcpio/labyrinth/labyrinth-num-lock.service"):
+            self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
+        for systemd_boot in (True, False):
+            for encrypted in (True, False):
+                with self.subTest(systemd_boot=systemd_boot, encrypted=encrypted):
+                    drop_ins = self.image_drop_ins(systemd_boot=systemd_boot)
+                    self.assertIn(NUM_LOCK, drop_ins)
+                    if encrypted:
+                        drop_ins["labyrinth-encrypt.conf"] = ENCRYPT_DROP_IN
+                    without = {n: t for n, t in drop_ins.items() if n != NUM_LOCK}
+                    status, hooks = self.resolve(drop_ins)
+                    self.assertEqual((status, hooks.count("labyrinth-num-lock")), (0, 1))
+                    self.assertEqual([h for h in hooks if h != "labyrinth-num-lock"], self.resolve(without)[1], "the others stay")
 
     def test_every_image_gets_the_plymouth_font_hook_after_plymouth_and_keeps_its_hooks(self):
         """LAB-174: appended to every image's list, once, so that it runs after plymouth's wherever that is; nothing else

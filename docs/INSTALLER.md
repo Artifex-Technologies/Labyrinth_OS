@@ -206,6 +206,26 @@ kernel update, has made the images again. If you plug in a copy of your own disk
 such as `/dev/sdb2` or those in `/dev/disk/by-id`, and not in `/dev/disk/by-uuid`. `tests/test_disk_link_hook.sh` (the hook,
 the drop-in and the rule) and `tests/test_install_system.py`.
 
+An eighth, `/etc/mkinitcpio.conf.d/labyrinth-num-lock.conf`, appends the hook **`labyrinth-num-lock`** to every image built
+with the `systemd` hook. Linux starts with Num Lock off on a computer that starts through UEFI, whatever the firmware's own
+setting is, so digits typed on the number pad were missing from the disk's password, while the login screen and the desktop
+have Num Lock on. The hook puts `setleds` and `labyrinth-num-lock.service` in the image, and the unit switches Num Lock on
+for the console before the password is asked for. The boot screen (Plymouth) does not ask the console: it reads the keyboards
+itself, with the layout from the image's `/etc/vconsole.conf`, and starts with Num Lock off. For it the unit puts a copy of
+that file in its place, made by the hook, with the option `numpad:mac`: the number pad then types digits whether Num Lock is on
+or off. The system's own `/etc/vconsole.conf` stays as it is. Two kinds of computer stay as they were:
+
+- a laptop, or any other portable computer, as its firmware describes it, and one whose firmware says "unknown": on some
+  laptops the letters in the middle of the keyboard type digits while Num Lock is on. The Num Lock key works at the prompt as
+  before;
+- one whose login screen has Num Lock off: the choice in Settings > Keyboard > Num Lock at sign-in
+  (`/var/lib/yggdrasil/greeter/numlock.conf`), and without one `numlock = off` in `/etc/yggdrasil/greeter.conf`. The image
+  holds the choice from when it was made, so after a change the password prompt follows at the next kernel update, or after
+  `sudo mkinitcpio -P`.
+
+On a system that starts through GRUB with an encrypted `/boot`, GRUB asks for the password first, and this changes nothing
+there. `tests/test_num_lock_hook.sh` (the hook, the drop-in and the unit) and `tests/test_install_system.py`.
+
 ## How it is tested
 
 - `tests/test_install_system.py`: Labyrinth's installer settings, lists and image files; with
