@@ -35,6 +35,13 @@ fn a_file_that_moved_while_it_was_on_is_switched_off_where_it_is_now() {
     assert_eq!(moved(KEPT), Ok(vec![]), "it was not on, only another one that did not move");
     beside(&t, "@", "/mine file 8 0 1\n/ file 8 0 0\n", 5_000_000);
     assert_eq!(moved(KEPT), Ok(vec!["/swap/swapfile".into()]));
+    // without a list nobody knows which one it was, and without one that is on that is no matter
+    let fstab = t.p(&format!("{KEPT}/etc/fstab"));
+    std::fs::remove_file(&fstab).unwrap();
+    std::fs::create_dir(&fstab).unwrap();
+    assert!(moved(KEPT).unwrap_err().starts_with("/etc/fstab cannot be read ("));
+    put(&t.p("swaps"), &format!("{HEAD}/mine file 8 0 1\n"));
+    assert_eq!(moved(KEPT), Ok(vec![]));
     let t = TempDir::new();
     beside(&t, KEPT, "/swap/swapfile file 8 0 1\n", 5_000_000);
     assert_eq!(at_running(&t, KEPT, |s| s.moved(&t.p("@"))), Ok(vec![]), "it stayed behind");

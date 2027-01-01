@@ -40,8 +40,8 @@ fn is_whole(file: &str) -> bool {
 /// what is not signed, a signed one goes that is not of the program: `bootctl` would take it for ever. Ok: yes, with what there is to say.
 /// Err: no, and why.
 pub fn loader(root: &str, sign: Option<(&str, Signer)>) -> Result<Vec<String>, String> {
-    if sign.is_none() && keys::not_mounted(root) {
-        return Err(keys::NOT_MOUNTED.into());
+    if let Some(why) = keys::not_mounted(root).filter(|_| sign.is_none()) {
+        return Err(why);
     }
     if sign.is_some() && boot::secure_boot(root) && sbctl::enrolled(root) == Some(false) {
         return Err(sbctl::NOT_ENROLLED.into());

@@ -1,8 +1,10 @@
 # No package transaction while a rollback or its undo waits for the restart (labyrinth-boot-keeper hold, src/boot_keeper.rs;
 # the mark is /run/labyrinth-rollback-pending, which labyrinth-rollback writes on a system that starts through systemd-boot):
 # until then the running system and the one that starts next share /boot, and an update here (a kernel, mkinitcpio, systemd,
-# firmware) would write the running system's kernel and start-up images over those of the system that starts next. Named to
-# run before the snapshot (05-labyrinth-snapshot.hook). Without the mark it does nothing. The program ends with 75 to stop pacman;
+# firmware) would write the running system's kernel and start-up images over those of the system that starts next. Nor in an older
+# version started from the boot menu when pacman's database is mounted from elsewhere (/var on a partition of its own, say): it would keep the
+# change for good, while the packages' files are gone at the restart. Named to
+# run before the snapshot (05-labyrinth-snapshot.hook). In any other case it does nothing. The program ends with 75 to stop pacman;
 # whatever else is wrong with it, also when it does not run at all, pacman goes on, so that an update can repair it: hence the shell.
 # (Only a broken shell stops pacman too, whose repair is in docs/RESCUE.md.)
 [Trigger]

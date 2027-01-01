@@ -1425,6 +1425,13 @@ fn no_kernel_is_updated_while_boot_is_not_mounted() {
     assert_eq!(code, crate::package_hold::STOP);
     assert!(said.starts_with("/boot is not mounted, so nothing is changed") && said.contains("`run0 mount /boot`"), "{said}");
     assert!(!said.contains('\n'), "it is one line, which a program can show");
+    // one that cannot be read is no fstab without /boot
+    fs::remove_file(at(&root, "/etc/fstab")).unwrap();
+    fs::create_dir(at(&root, "/etc/fstab")).unwrap();
+    let (said, code) = mounted(&root, true);
+    let said = said.unwrap();
+    assert_eq!(code, crate::package_hold::STOP);
+    assert!(said.contains("/etc/fstab cannot be read (") && said.contains("nothing is changed") && !said.contains("mount /boot"), "{said}");
 }
 
 #[test]
@@ -1759,6 +1766,38 @@ fn a_rollback_waiting_for_the_restart_holds_every_package_transaction() {
          system and the one that starts next share /boot, and an update here would write this system's kernel and start-up \
          images over those of the system that starts next"
     );
+}
+
+/// LAB-274: what an older version changes is gone at the restart, but not a package database that is mounted from elsewhere.
+#[test]
+fn an_older_version_leaves_a_package_database_alone_that_would_keep_the_change() {
+    let t = TempDir::new();
+    fs::create_dir_all(t.p("etc")).unwrap();
+    let hold = |line: &str, thrown_away: bool| {
+        fs::write(t.p("etc/fstab"), format!("UUID=r / btrfs subvol=/@ 0 0\nUUID=r /var/log btrfs subvol=/@log 0 0\n{line}\n")).unwrap();
+        database_stays(&t.p(""), thrown_away)
+    };
+    for (line, dir) in [("UUID=v /var ext4 defaults 0 2", "/var"), ("UUID=r /var/lib/pacman btrfs subvol=/@pacman 0 0", "/var/lib/pacman")]
+    {
+        let (said, code) = hold(line, true);
+        assert_eq!(code, crate::package_hold::STOP, "{line}");
+        assert!(said.as_ref().unwrap().contains(&format!("but {dir} is mounted from elsewhere")), "{said:?}");
+        assert_eq!(hold(line, false), (None, 0), "the system itself: {line}");
+        for mark in ["run/systemd/container", "run/.containerenv", ".dockerenv"] {
+            let mark = t.p(mark);
+            fs::create_dir_all(std::path::Path::new(&mark).parent().unwrap()).unwrap();
+            fs::write(&mark, "").unwrap();
+            assert_eq!(hold(line, true), (None, 0), "{mark}: {line}");
+            fs::remove_file(&mark).unwrap();
+        }
+    }
+    assert_eq!(hold("UUID=h /home ext4 defaults 0 2", true), (None, 0), "the database goes with the restart as well");
+    fs::remove_file(t.p("etc/fstab")).unwrap();
+    fs::create_dir_all(t.p("var/lib")).unwrap();
+    assert_eq!(database_stays(&t.p(""), true), (None, 0), "the live medium");
+    // (mounted by a unit: nothing in fstab, but on another device)
+    std::os::unix::fs::symlink("/proc", t.p("var/lib/pacman")).unwrap();
+    assert!(database_stays(&t.p(""), true).0.unwrap().contains("but /var/lib/pacman is mounted from elsewhere"));
 }
 
 /// Snapshot N deleted as snapper 0.13.2 deletes the highest-numbered one with UNIQUE_NUMBERS (Snapshot.cc:846-880): its

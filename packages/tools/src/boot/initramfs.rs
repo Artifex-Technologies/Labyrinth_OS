@@ -2,7 +2,7 @@
 //! as they are (processor updates, and what is compressed already), the last one compressed. mkinitcpio writes it straight over the
 //! old one when room is short, so one that was cut short has the right name and a new date: only its end tells.
 
-use super::{at, fstab_fields};
+use super::{at, fstab, fstab_fields};
 use crate::{own_disk, sh};
 use std::collections::HashMap;
 use std::fs;
@@ -85,7 +85,8 @@ pub fn whole(data: &[u8]) -> bool {
 pub fn starts(root: &str, version: &str, line: &str, data: &[u8]) -> Result<(), String> {
     let files = files(data).ok_or("is not whole, or cannot be unpacked here")?;
     let folder = format!("/usr/lib/modules/{version}");
-    let read = |path: &str| fs::read_to_string(at(root, path)).unwrap_or_default();
+    // (a comment in crypttab may be in any encoding)
+    let read = |path: &str| String::from_utf8_lossy(&fs::read(at(root, path)).unwrap_or_default()).into_owned();
     let [builtin, list, order] = ["builtin", "dep", "order"].map(|l| read(&format!("{folder}/modules.{l}")));
     // the module's file as the package has it: mkinitcpio goes on when it had no room for one, or only for a part of it
     let whole = |file: &str| {
@@ -100,7 +101,7 @@ pub fn starts(root: &str, version: &str, line: &str, data: &[u8]) -> Result<(), 
     let listed = |name: &str| list.lines().filter_map(|l| l.split_once(':')).find(|l| is(l.0, name));
     let there = |name: &str| listed(name).is_none_or(|(file, needs)| whole(file) && needs.split_whitespace().all(whole));
     let program = |names: &[&str]| files.keys().any(|f| names.contains(&sh::base(f)));
-    let kind = fstab_fields(&read("/etc/fstab")).find(|f| f[1] == "/").and_then(|f| f.get(2).cloned()).unwrap_or_default();
+    let kind = fstab_fields(&fstab(root).unwrap_or_default()).find(|f| f[1] == "/").and_then(|f| f.get(2).cloned()).unwrap_or_default();
     let mut lacks = vec![];
     // Without depmod's lists none of the modules is found. It stops at the first that it has no room for (a full /tmp), and mkinitcpio
     // goes on with what is there: softdep comes right after the names of the devices (alias.bin), and says that these are whole. The
@@ -402,8 +403,10 @@ pub mod tests {
             fs::write(d.p("etc/fstab"), fstab).unwrap();
             assert_eq!(less(&["ext4.ko.zst"]), Ok(()), "{fstab}");
         }
-        fs::write(d.p("etc/fstab"), "UUID=1 / xfs rw 0 1\n").unwrap();
-        assert_eq!(less(&[]), Err("lacks the module xfs".into()));
+        for fstab in [&b"UUID=1 / xfs rw 0 1\n"[..], b"# f\xfcr /\nUUID=1 / xfs rw 0 1\n"] {
+            fs::write(d.p("etc/fstab"), fstab).unwrap();
+            assert_eq!(less(&[]), Err("lacks the module xfs".into()));
+        }
     }
 
     #[test]

@@ -93,7 +93,8 @@
 //! restart (labyrinth-rollback's mark, `rollback::PENDING`, in /run), it says so and exits 75 (`package_hold::STOP`), the one end
 //! that stops the transaction. The running system and the one that starts next share /boot until then, and an update here would
 //! write the running system's kernel and start-up images over those of the system that starts next. The mark is written on
-//! systemd-boot only.
+//! systemd-boot only. It does the same in an older version started from the boot menu, with either boot loader, where
+//! pacman's database is mounted from elsewhere (`database_stays`).
 //!
 //! `mounted` runs from a pacman hook before a transaction that has a kernel's files or other ones for /boot. A start goes on without a
 //! /boot that cannot be mounted (`go_on_without`). An update would then take the old kernel away and write into the empty folder below, and
@@ -105,7 +106,7 @@
 //! When that does not come to its end, systemd leaves its own out and mounts the partition as it is, which it also does with damage that
 //! its check gives up on. So the computer starts, and everything of ours that writes there finds the damage again (`fat::sound`).
 //!
-//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look` and `mounted` does nothing and exits 0. In a session from
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look`, `mounted` and `hold` does nothing and exits 0. In a session from
 //! a snapshot entry (systemd.volatile on the kernel command line) only `hold`, `mounted`, `guard` and `look` do their work;
 //! labyrinth-boot-generator (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services
 //! from failing for that and for the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does
@@ -674,12 +675,15 @@ impl<'a> Keeper<'a> {
     fn cannot_sign(&self) -> Result<(), String> {
         let on = boot::secure_boot(&self.root);
         match self.sign {
-            None if keys::not_mounted(&self.root) => Err(keys::NOT_MOUNTED.into()),
-            None if on => {
-                Err("Secure Boot is on, and there are no keys to sign it with. Switch Secure Boot off in the firmware's settings, \
-                               then update again"
-                    .into())
-            }
+            None => match keys::not_mounted(&self.root) {
+                Some(why) => Err(why),
+                None if on => {
+                    Err("Secure Boot is on, and there are no keys to sign it with. Switch Secure Boot off in the firmware's settings, \
+                                   then update again"
+                        .into())
+                }
+                None => Ok(()),
+            },
             Some(_) if on && sbctl::enrolled(&self.root) == Some(false) => Err(sbctl::NOT_ENROLLED.into()),
             _ => Ok(()),
         }
@@ -1067,9 +1071,9 @@ fn look(device: &str) -> i32 {
 
 /// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): `LOOK_FIRST`; and
 /// in an older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them, and `OLDER_SERVICES`.
+/// /efi as fstab mounts them, and `OLDER_SERVICES`. (Nothing for the mounts when fstab cannot be read: systemd makes none then either.)
 pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let fstab = boot::fstab(root).unwrap_or_default();
     // (systemd's own word for a start without file checks: then its check ends at once, and nothing is to be asked before it)
     let mode = cmdline.split_whitespace().filter_map(|w| w.strip_prefix("fsck.mode=")).next_back();
     let checks = if mode == Some("skip") { vec![] } else { checks(&fstab) };
@@ -1130,7 +1134,11 @@ pub fn generator_main(args: &[String]) -> i32 {
             eprintln!("labyrinth-boot-generator: {}: {e}", path.display());
         }
     }
-    let dirs = boot::needed(&fs::read_to_string("/etc/fstab").unwrap_or_default());
+    let fstab = boot::fstab("").unwrap_or_else(|why| {
+        eprintln!("labyrinth-boot-generator: {why}");
+        String::new()
+    });
+    let dirs = boot::needed(&fstab);
     if let Some(Err(e)) = args.get(2).map(|early| go_on_without(&dirs, out, early)) {
         eprintln!("labyrinth-boot-generator: the mounts of the boot partitions: {e}");
     }
@@ -1459,8 +1467,23 @@ pub fn held(mark: &str) -> (Option<String>, i32) {
     }
 }
 
-/// `mounted` for the system at ROOT: what to say and `package_hold::STOP` when its fstab names /boot and nothing is mounted there; else
-/// nothing and 0. (Whoever has no such line has /boot in the system itself, as in a container, or in one that is being installed.)
+/// `hold` in the system at ROOT when what is changed there is THROWN_AWAY at the restart, as in an older version started from the boot menu:
+/// what to say and `package_hold::STOP` when pacman's database is mounted from elsewhere, by fstab or by a unit of its own. That one would
+/// keep the change for good, and the packages' files would be gone. Else nothing and 0, also when fstab cannot be read, and in a container,
+/// whose / is an overlay as well.
+pub fn database_stays(root: &str, thrown_away: bool) -> (Option<String>, i32) {
+    let container = ["/run/systemd/container", "/run/.containerenv", "/.dockerenv"].iter().any(|mark| sh::exists(&at(root, mark)));
+    let Some(dir) = crate::rollback::packages_outside(root).ok().flatten().filter(|_| thrown_away && !container) else { return (None, 0) };
+    let said = format!(
+        "this is an older version started from the boot menu, so nothing is installed, updated or removed here: what changes in the packages' \
+         files is gone at the restart, but {dir} is mounted from elsewhere, and the package database there would keep the change for good. \
+         Start the system itself first. When it does not start, the rescue on the Labyrinth USB stick can repair it"
+    );
+    (Some(said), crate::package_hold::STOP)
+}
+
+/// `mounted` for the system at ROOT: what to say and `package_hold::STOP` when its fstab names /boot, or cannot be read, and nothing is
+/// mounted there; else nothing and 0. (Whoever has no such line has /boot in the system itself, as in a container, or in one that is being installed.)
 /// RUNS: it is the system that runs, and not one in the rescue's shell, where there is no run0.
 pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
     if crate::update_end::boot_is_there(root) {
@@ -1470,10 +1493,17 @@ pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
         true => (format!("{} ", sh::AS_ROOT), "the rescue on the Labyrinth USB stick can repair it"),
         false => (String::new(), "leave this shell with `exit` and have the rescue repair the boot loader"),
     };
-    let said = format!(
-        "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount it \
-         with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
-    );
+    let said = match boot::fstab(root) {
+        Ok(_) => format!(
+            "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount \
+             it with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
+        ),
+        Err(why) => format!(
+            "{why}, and nothing is mounted at /boot, so nothing is changed: the new files might not reach the partition that this computer \
+             starts from. {}",
+            boot::FSTAB_AGAIN
+        ),
+    };
     (Some(said), crate::package_hold::STOP)
 }
 
@@ -1568,7 +1598,10 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "preset" => preset(),
         [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),
-        [c] if c == "hold" => stop(held(crate::rollback::PENDING)),
+        [c] if c == "hold" => match held(crate::rollback::PENDING) {
+            (None, _) => stop(database_stays("", crate::kernel_modules::running_system() && crate::package_hold::thrown_away())),
+            waits => stop(waits),
+        },
         [c] if c == "mounted" => stop(mounted("", crate::kernel_modules::running_system())),
         [c, device] if c == "look" => look(device),
         [h] if h == "-h" || h == "--help" => {
