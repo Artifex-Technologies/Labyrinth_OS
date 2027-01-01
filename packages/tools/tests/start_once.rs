@@ -7,8 +7,8 @@ use common::{code, err, out, stub, write, TempDir};
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_labyrinth-start-once");
-const HIBERNATED: &str = "{\"points\":[7],\"why\":\"A hibernated system is waiting to come back, and an older version could damage \
-its files.\",\"chosen\":null,\"password\":false}\n";
+const HIBERNATED: &str = "{\"points\":[7],\"why\":\"Your computer was hibernated and hasn't resumed yet. Starting a restore point now \
+could damage your files.\",\"chosen\":null,\"password\":false}\n";
 /// In a shell: what starts the program after it as one that does not want to know how its programs end.
 const IGNORING: &str =
     "python3 -c 'import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])'";

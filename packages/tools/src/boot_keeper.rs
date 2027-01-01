@@ -48,7 +48,8 @@
 //! (`CHANGED`), and so do a `sync` whose snapshots still change after the fifth time and `check` at each start: the service takes
 //! the mark away before it runs `sync`, and the path unit starts it again when there is one after a run. Without /.snapshots it
 //! leaves the entries as they are: a rollback (or its undo) moves the collection out of the running system into the one that
-//! starts next and runs the keeper in that one, and the path unit starts the running system's keeper too.
+//! starts next and runs the keeper in that one, and the path unit starts the running system's keeper too. When the older version that
+//! was chosen for the next start alone (boot_keeper/once.rs) is not in the menu any more, a `sync` cancels that choice at its end.
 //!
 //! `hide` takes the older versions out of the menu before the system hibernates, and `show` brings them back (boot_keeper/hidden.rs).
 //!
@@ -437,6 +438,13 @@ pub struct Keeper<'a> {
     pub said: Vec<String>,
     /// The file check of /boot did not come to its end in this run
     pub no_end: Cell<bool>,
+    /// The entries that are to be in the menu and could not be made in the last look, each by how its name begins: a later run may make
+    /// them. Not those for which /boot has too little room. With a /boot that cannot be changed, those of every snapshot that is there.
+    /// None: the snapshots were not looked at
+    pub waiting: Option<Vec<String>>,
+    /// A choice for the next start taken back when it can't start any more, but not one of those WAITING (`once::menu_changed`). What it
+    /// did, in a sentence. It runs while /boot is locked, so it must not lock it
+    pub tidy: &'a dyn Fn(&[String]) -> Option<String>,
 }
 
 impl<'a> Keeper<'a> {
@@ -547,6 +555,9 @@ impl<'a> Keeper<'a> {
         let images = self.images();
         let snaps = self.settled();
         let want = self.wanted(id, &snaps);
+        let all_of = |n: u64| format!("snapshot-{n}-");
+        // (all of them, should this not come to its end)
+        self.waiting = Some(keep(&snaps).into_iter().map(all_of).collect());
         let entries = self.p(ENTRIES);
         // the entries: ours that are not wanted, or whose image is not the snapshot's now, go
         let mut alone = true;
@@ -617,13 +628,17 @@ impl<'a> Keeper<'a> {
         }
         self.room(sound, id, &want, &mut have);
         // what is missing, the newest snapshot first
+        let mut waiting: Vec<String> = keep(&snaps).into_iter().filter(|n| !want.iter().any(|w| w.n == *n)).map(all_of).collect();
         for w in want.iter().filter(|w| !have.contains(&(w.n, w.base.clone()))) {
             // (`hide` waits for the end of this run)
             if self.put_off() {
                 return;
             }
-            self.add(sound, id, w, false);
+            if !self.add(sound, id, w, false) {
+                waiting.push(entry_name(w.n, &w.base));
+            }
         }
+        self.waiting = Some(waiting);
         for w in no_word.into_iter().filter(|w| have.contains(&(w.n, w.base.clone()))) {
             if self.put_off() {
                 return;
@@ -754,26 +769,30 @@ impl<'a> Keeper<'a> {
 
     /// A wanted entry that is not there: its UKI built, signed when it must be, placed on the SOUND /boot; then the entry. OVER one that
     /// starts as it is: that stays until the new one is whole on the disk, and for good where there is no room or nothing to sign with.
-    fn add(&mut self, sound: &Sound, id: &str, w: &Want, over: bool) {
+    /// False: it has none, and /boot is not known to have too little room for it.
+    fn add(&mut self, sound: &Sound, id: &str, w: &Want, over: bool) -> bool {
         if over && self.cannot_sign().is_err() {
-            return;
+            return true;
         }
         let what = format!("snapshot {} ({})", w.n, w.base);
-        let uki = match self.cannot_sign().and_then(|()| self.uki(w)) {
-            Ok(u) => u,
-            Err(e) => return self.say(format!("{what}: no entry: {e}")),
-        };
-        let size = match uki.size() {
-            Ok(s) => s,
-            Err(e) => return self.say(format!("{what}: no entry: {e}")),
+        let made = self.cannot_sign().and_then(|()| self.uki(w)).and_then(|uki| Ok((uki.size().map_err(|e| e.to_string())?, uki)));
+        let (size, uki) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                self.say(format!("{what}: no entry: {e}"));
+                return false;
+            }
         };
         let boot_dir = self.p(boot::BOOT);
         // (and for its entry: what is left is the next update's)
         let need = size + boot::MORE + boot::reserve(&self.root, id, size);
         match (self.free)(&boot_dir) {
             Some(free) if free >= need => {}
-            _ if over => return,
-            free => return self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need))),
+            _ if over => return true,
+            free => {
+                self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need)));
+                return free.is_some();
+            }
         }
         let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
         let folder = |()| sound.folder(&self.p(FILES)).map_err(|e| format!("{FILES}: {e}"));
@@ -782,7 +801,8 @@ impl<'a> Keeper<'a> {
         let sign = self.sign.map(|sign| (work.as_str(), sign));
         let image = |()| sound.make(&dest, &|f| uki.finish(sign, f).map(drop));
         if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(image) {
-            return self.say(format!("{what}: {}: {e}", if over { "its image stays as it was" } else { "no entry" }));
+            self.say(format!("{what}: {}: {e}", if over { "its image stays as it was" } else { "no entry" }));
+            return over;
         }
         let entries = self.p(ENTRIES);
         let entry = format!("{entries}/{}", entry_name(w.n, &w.base));
@@ -797,8 +817,10 @@ impl<'a> Keeper<'a> {
             Err(e) => {
                 let _ = sound.remove(&dest, &self.images());
                 self.say(format!("{what}: the entry could not be written ({e}); its image was removed"));
+                return false;
             }
         }
+        true
     }
 
     /// Whether the kernel VERSION is the one in the unified image UKI.
@@ -892,12 +914,24 @@ impl<'a> Keeper<'a> {
         // one keeper at a time (the service, which snapper's plugin and the path unit start, and the finishing step or a
         // rollback may start one each)
         let _locked = boot::lock(&self.root, &mut || {}, &|| false)?;
+        self.waiting = None;
+        let done = self.look(&id);
+        // (before another keeper can change the menu: WAITING is what this one saw. That lock first and then the one of the choice, as in a
+        // rollback: one that waits for the second never has what the other one waits for)
+        if let Some(said) = self.waiting.as_ref().and_then(|waiting| (self.tidy)(waiting)) {
+            self.say(said);
+        }
+        done
+    }
+
+    /// The same with /boot locked, for the system ID.
+    fn look(&mut self, id: &str) -> Result<(), String> {
         if self.put_off() {
             self.say("the system hibernates: the boot menu follows the snapshots once it is back".into());
             return Ok(());
         }
         // (left by a hibernation whose system was not taken up again)
-        self.bring_back(&id);
+        self.bring_back(id);
         // a rollback (or its undo) moves the collection out of the running system into the one that starts next, and runs the
         // keeper in that one; the path unit then starts this one too, which must not take the entries for gone. A system
         // without snapper's configuration has none either.
@@ -908,13 +942,17 @@ impl<'a> Keeper<'a> {
             ));
             return Ok(());
         }
+        // (a /boot that cannot be changed keeps the entries of a snapshot that is gone, and those can't start. Of the others nobody knows.
+        // snapper leaves the newest number's folder behind, with nothing in it)
+        let there = snapshots(&self.p(SNAPSHOTS), SystemTime::now()).into_iter().filter(|s| s.complete);
+        self.waiting = Some(there.map(|s| format!("snapshot-{}-", s.n)).collect());
         let sound = self.sound().map_err(|why| format!("nothing was changed: {why}"))?;
         // a snapshot made, completed, deleted, or deleted and made again under its number (its date tells)
         let state =
             |k: &Self| snapshots(&k.p(SNAPSHOTS), SystemTime::now()).into_iter().map(|s| (s.n, s.complete, s.date)).collect::<Vec<_>>();
         for _ in 0..5 {
             let before = state(self);
-            self.pass(&sound, &id);
+            self.pass(&sound, id);
             if state(self) == before {
                 return Ok(());
             }
@@ -1485,6 +1523,8 @@ fn keeper_with(keys: bool, work: Work) -> i32 {
         game: &game,
         said: vec![],
         no_end: Cell::new(false),
+        waiting: None,
+        tidy: &once::menu_changed,
     })
 }
 

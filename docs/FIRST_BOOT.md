@@ -64,7 +64,7 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
      you connect in Settings > Wi-Fi & Network. With a network cable already connected, or on a computer without Wi-Fi, this
      page is not shown (the summary says when you are offline). The page shows each Wi-Fi adapter's address (MAC) with a Copy
      button, for a network that reserves addresses or lets only known ones in. Heimdall gives each network a private address,
-     so the join form has **Use this computer's real address**: tick it for such a network, and on the installed system make it
+     so the join form has **Use your computer's real address**: select it for such a network, and on the installed system make it
      a home network with the real address in Heimdall (`sudo heimdall-wifi-guard trust --home --real-address` while connected)
      so it keeps using the real one. Heimdall's levels: plain `sudo heimdall-wifi-guard trust` makes a network **trusted** (no
      "untrusted" notices, every protection kept, a private address); `trust --home` makes it your home network (the device list

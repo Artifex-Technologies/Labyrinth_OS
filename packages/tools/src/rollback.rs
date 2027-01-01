@@ -1430,7 +1430,7 @@ fn take_back(st: &mut St, sd: bool, aside: &str) -> Option<String> {
         let failed = entries.each_ref().map(|entry| sh::rm_f(entry).err().map(|e| format!("could not remove {entry}: {e}")));
         match failed.into_iter().flatten().next() {
             // (GRUB clears the number at a start and leaves the entry, so there may have been no choice any more)
-            None if was => "No restore point is chosen for the next start any more.".into(),
+            None if was => "No restore point is set to start once anymore.".into(),
             None => return None,
             Some(why) => plain(&st.top, &format!("{why}. A restore point that is chosen for the next start stays so")),
         }
@@ -3562,7 +3562,7 @@ mod tests {
     /// and a snapshot that was taken while it waited has one too.
     #[test]
     fn on_grub_what_was_chosen_for_the_next_start_goes_from_both_systems() {
-        const GONE: &str = "No restore point is chosen for the next start any more.";
+        const GONE: &str = "No restore point is set to start once anymore.";
         for undo in [false, true] {
             let (next, aside) = if undo { (KEPT.to_string(), ASIDE) } else { ("@/.snapshots/1/snapshot".to_string(), KEPT) };
             let run = |fake: Fake, entries: &[&str]| {

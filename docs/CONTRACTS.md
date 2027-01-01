@@ -353,16 +353,24 @@ tell the other side.
   None of them restarts anything. The choice holds for the next start, also after a shutdown, and for that one only: it is
   systemd-boot's `LoaderEntryOneShot`, which systemd-boot deletes before it starts the entry. With the entry gone by then the
   system itself starts. A package change before the restart can do that: it makes a new snapshot, and the older of the two in the menu
-  leaves it. `chosen` is null then, so whoever restarts for a choice asks for `list` once more right before. `cancel` leaves a choice
-  alone that another program set since, and brings back what was set before.
+  leaves it. On systemd-boot `chosen` is null from the moment that the entry is gone (that of the chosen kernel: another kernel's of the
+  same snapshot does not count) or the snapshot is, so whoever restarts for a choice asks for `list` once more right before.
+  `labyrinth-boot-keeper sync`, also as a part of `check` and `new-keys`, takes the choice out of the firmware after it has changed the
+  menu, and that of a deleted snapshot also when it cannot change `/boot`. It brings back what was set before, unless that is an older
+  version that has left the menu too, and says so in the journal. It leaves the choice alone while the system hibernates, while a rollback
+  waits for its restart, and while the snapshot still belongs in the menu and only its entry could not be made (as in the middle of an
+  update of labyrinth-tools itself; too little room on `/boot` doesn't count): `chosen` is null until a later run has made the entry, and
+  the same number again then. So null right after a package change can be for the moment only: whoever would give up a restart because of it
+  asks again once `labyrinth-boot-keeper.service` is no longer active, or after a few seconds, and runs `cancel` only when it is null still.
+  `cancel` leaves a choice alone that another program set since, and brings back what was set before.
   polkit lets the session in front run `list` and `cancel` without a question, and one behind it `cancel`; `set` asks for an administrator.
   Each of the three words is a polkit action of its own, and every new one has to be: pkexec takes the first action that fits the program,
   in no order, and an action that names no word fits them all.
-- **Two at once** come one after the other: `set`, `cancel`, the end of a rollback on systemd-boot and the look after a new GRUB menu lock
-  `/run/labyrinth-start-once.lock` (flock; only root can open it). `list` does not wait, and in the middle of a change it can say that
-  nothing is chosen. `list` and `set` look for a hibernated system in a mount namespace of their own. Where that is refused, as in a
-  container, they end with 1. `cancel` and `--grub` need none. But for `--grub`, no key in the terminal and no timer that was set before
-  the start ends or stops the program.
+- **Two at once** come one after the other: `set`, `cancel`, the end of a rollback on systemd-boot and the look after a change of the menu
+  lock `/run/labyrinth-start-once.lock` (flock; only root can open it). Who locks `/boot` too does that first. `list` does not wait, and in
+  the middle of a change it can say that nothing is chosen. `list` and `set` look for a hibernated system in a mount namespace of their own.
+  Where that is refused, as in a container, they end with 1. `cancel` and `--grub` need none. But for `--grub`, no key in the terminal and
+  no timer that was set before the start ends or stops the program.
 - **A rollback or its undo** (`labyrinth-rollback`, also from the USB stick) takes a choice back when it has come to its end, and says so in
   one line; one that fails leaves it. On systemd-boot it goes by the firmware: when `LoaderEntryOneShot` names an entry
   `snapshot-N-<pkgbase>.conf`, whoever set it, that goes, and what `set` found there before comes back. Any other value stays. On GRUB it

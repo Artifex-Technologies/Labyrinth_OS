@@ -18,7 +18,10 @@ menu's older versions.
   labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest snapshots
                                  from before an update (the fresh-install snapshot fills in), but not for a kernel whose
                                  start-up image could not start; entries no longer wanted go, and the older one of the two
-                                 when /boot has too little room for the next update
+                                 when /boot has too little room for the next update. When the restore point chosen for the
+                                 next start alone (labyrinth-start-once) has left the menu by this, that choice is canceled, but
+                                 not while a rollback waits for its restart, nor when its image could not be made now and a later
+                                 sync may make it
   labyrinth-boot-keeper hide     before the system hibernates (labyrinth-boot-menu-hide.service): those entries out of the menu,
                                  because an older version must not run meanwhile; their images stay
   labyrinth-boot-keeper show     after it: the entries in the menu again, and the sync that was asked for meanwhile

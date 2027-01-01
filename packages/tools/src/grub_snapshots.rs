@@ -380,7 +380,7 @@ fn check(file: &str) -> i32 {
 fn through(file: &str) {
     match run("", file, &writable, &|f| check(f) == 0) {
         Ok(said) => {
-            said.into_iter().chain(crate::boot_keeper::once::menu_changed()).for_each(|m| say(&m));
+            said.into_iter().chain(crate::boot_keeper::once::menu_changed(&[])).for_each(|m| say(&m));
         }
         Err(why) => say(&format!("the older versions in the boot menu stay as grub-btrfs wrote them: {why}")),
     }
