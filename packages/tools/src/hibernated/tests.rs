@@ -1,4 +1,5 @@
 use super::*;
+use crate::crypttab::Table;
 use crate::hibernation::Place;
 use crate::testutil::TempDir;
 use std::cell::RefCell;
@@ -15,7 +16,7 @@ fn closed() -> Found {
 
 /// A system with ID and FOUND, whose fstab has these lines beside its root.
 fn system(id: &str, found: Found, fstab: &str) -> System {
-    System { id: Some(id.into()), fstab: format!("UUID=root / btrfs subvol=/@ 0 0\n{fstab}"), found }
+    System { id: Some(id.into()), fstab: format!("UUID=root / btrfs subvol=/@ 0 0\n{fstab}"), crypttab: Table::default(), found }
 }
 
 fn ours(found: Found) -> System {
@@ -32,6 +33,8 @@ struct Computer {
     open: Vec<&'static str>,
     /// what encrypted disks hold
     inner: Vec<&'static str>,
+    /// and the encrypted partitions that some of that is on
+    under: BTreeMap<&'static str, &'static str>,
     uuids: BTreeMap<&'static str, &'static str>,
     /// the other disks that a device is on
     also_on: Vec<(&'static str, &'static str)>,
@@ -62,6 +65,7 @@ impl Computer {
             hotplug: device.starts_with("/dev/u") || device.starts_with("/dev/w"),
             open: self.open.contains(device),
             inner: self.inner.contains(device),
+            under: self.under.get(device).copied().unwrap_or_default().into(),
             links: vec![
                 format!("/dev/disk/by-uuid/{}", self.uuids.get(device).copied().unwrap_or(&device[5..])),
                 "/dev/disk/by-label/Labyrinth_OS".into(),
@@ -80,8 +84,11 @@ impl Computer {
                 mounted: &|d| self.mounted.get(d).copied(),
                 wait: &|d| self.waited.borrow_mut().last_mut().unwrap().push(d.into()),
                 see: &|d, kind, named| {
-                    assert_eq!(named("UUID=a1"), if self.kinds.contains_key("/dev/a1") { vec!["/dev/a1"] } else { vec![] });
+                    assert_eq!(named("UUID=a1", None), if self.kinds.contains_key("/dev/a1") { vec!["/dev/a1"] } else { vec![] });
                     assert_eq!(self.kinds[d], kind);
+                    // what a system calls /dev/mapper/NAME is on the partition in its own crypttab
+                    let line = Table::of("x UUID=no-such-disk none");
+                    assert_eq!(named("/dev/mapper/x", line.get("/dev/mapper/x")), Vec::<String>::new());
                     self.seen.borrow_mut().push(d.into());
                     self.waited.borrow_mut().push(vec![]);
                     self.systems[d].clone()
@@ -123,7 +130,7 @@ fn what_holds_no_system_of_ours_is_other() {
     // the damage is the same, whoever's system it is
     assert!(matches!(arch(closed()), Answer::Unknown(_)));
     assert!(matches!(arch(image()), Answer::Image(_)));
-    let nameless = System { id: None, fstab: String::new(), found: Found::Nothing };
+    let nameless = System::default();
     for system in [None, Some(nameless)] {
         assert_eq!(Computer::new(&[("/dev/a2", "btrfs", system)]).ask("/dev/a2"), Answer::Other);
     }
@@ -353,6 +360,7 @@ fn an_encrypted_disk_may_be_open_under_another_name() {
         id: Some("debian".into()),
         fstab: format!("/dev/mapper/sda3_crypt / btrfs subvol=@ 0 0\n/dev/mapper/{home} /home btrfs subvol=@home 0 0\n"),
         found: closed(),
+        ..System::default()
     };
     for (home, doubt) in [("sda3_crypt", false), ("sda5_crypt", true)] {
         let mut c = Computer::new(&[("/dev/dm-2", "btrfs", Some(own(home))), ("/dev/dm-1", "btrfs", None)]);
@@ -365,6 +373,56 @@ fn an_encrypted_disk_may_be_open_under_another_name() {
     let mut c = Computer::new(&[("/dev/a2", "btrfs", Some(both)), ("/dev/dm-1", "ext4", None)]);
     c.inner = vec!["/dev/dm-1"];
     assert!(matches!(c.ask("/dev/dm-1"), Answer::Image(_)));
+}
+
+/// LAB-272: every Labyrinth has the same names for what it opens, so a name leads where the system's own crypttab says, never to what is
+/// open under it here.
+#[test]
+fn another_systems_name_for_an_encrypted_disk_is_its_own() {
+    let uses = |found| System {
+        crypttab: Table::of("labyrinth-home UUID=a3 /etc/cryptsetup-keys.d/labyrinth-home.key\n"),
+        ..system("labyrinth", found, "/dev/mapper/labyrinth-home /home ext4 defaults 0 2\n")
+    };
+    let computer = |found| {
+        // the running system's /home is on b1, open as labyrinth-home; that of the hibernated one is on a3, open as dm-3
+        let mut c = Computer::new(&[
+            ("/dev/a2", "btrfs", Some(uses(found))),
+            ("/dev/a3", "crypto_LUKS", None),
+            ("/dev/dm-3", "ext4", None),
+            ("/dev/b1", "crypto_LUKS", None),
+            ("/dev/mapper/labyrinth-home", "ext4", None),
+        ]);
+        c.inner = vec!["/dev/dm-3", "/dev/mapper/labyrinth-home"];
+        c.under = [("/dev/dm-3", "/dev/a3"), ("/dev/mapper/labyrinth-home", "/dev/b1")].into();
+        c.open = vec!["/dev/a3", "/dev/b1"];
+        c
+    };
+    let a = computer(image()).ask("/dev/dm-3");
+    assert!(matches!(a, Answer::Image(_)) && says(&a, "is hibernated and has it open as /home"), "{a:?}");
+    let a = computer(closed()).ask("/dev/dm-3");
+    assert!(matches!(a, Answer::Unknown(_)) && says(&a, "mounts it as /home"), "{a:?}");
+    assert_eq!(computer(Found::Nothing).ask("/dev/dm-3"), Answer::Other);
+    // the running one's is not it, not even perhaps
+    assert_eq!(computer(image()).ask("/dev/mapper/labyrinth-home"), Answer::Other);
+    // cryptsetup has a device of its own in between (LUKS with integrity)
+    let mut c = computer(image());
+    c.kinds.insert("/dev/dm-4", "");
+    c.inner.push("/dev/dm-4");
+    c.under.extend([("/dev/dm-4", "/dev/a3"), ("/dev/dm-3", "/dev/dm-4")]);
+    assert!(matches!(c.ask("/dev/dm-3"), Answer::Image(_)));
+    // a crypttab that names the partition as the kernel counts them: that number is another one's today
+    let mut c = computer(image());
+    let mut uses = uses(image());
+    uses.crypttab = Table::of("labyrinth-home /dev/sdb1 none\n");
+    c.systems.insert("/dev/a2", Ok(Some(uses)));
+    c.kinds.insert("/dev/sdb1", "crypto_LUKS");
+    c.kinds.insert("/dev/dm-9", "ext4");
+    c.systems.insert("/dev/dm-9", Ok(None));
+    c.inner.push("/dev/dm-9");
+    c.under.insert("/dev/dm-9", "/dev/sdb1");
+    c.open.push("/dev/sdb1");
+    let a = c.ask("/dev/dm-3");
+    assert!(matches!(a, Answer::Unknown(_)) && says(&a, "may have it open as /home, under another name"), "{a:?}");
 }
 
 #[test]
@@ -388,7 +446,8 @@ fn the_kernel_counts_its_disks_anew_at_every_start() {
         assert_eq!(ask(spec, device, image()), Answer::Other, "{spec} {device}");
     }
     // the name of the disk that the system is on itself
-    let own = System { id: None, fstab: "/dev/sdb2 / btrfs subvol=@ 0 0\n/dev/sdb2 /home btrfs subvol=@home 0 0\n".into(), found: image() };
+    let fstab = "/dev/sdb2 / btrfs subvol=@ 0 0\n/dev/sdb2 /home btrfs subvol=@home 0 0\n".into();
+    let own = System { fstab, found: image(), ..System::default() };
     assert_eq!(Computer::new(&[("/dev/a2", "btrfs", Some(own)), ("/dev/sda1", "ext4", None)]).ask("/dev/sda1"), Answer::Other);
 }
 
@@ -470,6 +529,12 @@ fn the_list_of_disks() {
              "children":[{"kname":"/dev/dm-0","fstype":"btrfs","type":"crypt","hotplug":false,"uuid":"77","label":"a/b"}]},
             {"kname":"/dev/nvme0n1p3","fstype":"crypto_LUKS","type":"part","hotplug":false}]}]}"#;
     let disk = |device: &str, kind: &str, whole: &str, hotplug, open, links: &[&str]| Disk {
+        under: match device {
+            "/dev/dm-0" => "/dev/nvme0n1p2",
+            _ if device == whole => "",
+            _ => whole,
+        }
+        .into(),
         device: device.into(),
         kind: kind.into(),
         whole: whole.into(),

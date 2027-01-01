@@ -611,11 +611,43 @@ tell the other side.
   - Windows, hibernated or shut down with its fast startup.
 - **What it does to a disk:** nothing. The file systems are mounted read-only without their log, an ext4 or xfs through a loop
   device that takes no writes, where no other program sees it (a mount namespace of its own, so the mounts go when it ends, also
-  when it is killed). Of the system on it only its os-release, its fstab and the first page of its swap areas are read.
+  when it is killed). Of the system on it only its os-release, its fstab, its crypttab, its kernel command line
+  (`/etc/kernel/cmdline`, `/usr/lib/kernel/cmdline`, `/etc/cmdline.d`, `/etc/default/grub`, `/boot/grub/grub.cfg`), mkinitcpio's presets and the first page of
+  its swap areas are read, and which program makes its start-up images.
+- **Encrypted partitions:** what the other system's fstab calls `/dev/mapper/NAME` is what its own crypttab opens under this name,
+  not what is open under it here ([below](#encrypted-partitions-beside-the-system-etccrypttab)).
 - **Who uses it:** Yggdrasil's Minos, before it mounts a disk.
 - **Where:** `packages/tools/src/hibernated.rs`, `packages/tools/src/hibernation.rs` and
   `packages/tools/polkit/org.labyrinth.hibernated.policy`, all in `labyrinth-tools`; `tests/test_hibernated.py`, and
   `tests/test_hibernated.sh` with real file systems (it needs root).
+
+## Encrypted partitions beside the system (`/etc/crypttab`)
+
+- **What:** `/`, encrypted, is `labyrinth-root` in the crypttab of a system on systemd-boot, with `x-initrd.attach`: the
+  start-up image opens it. (With GRUB the kernel's command line says so, and the crypttab has no line for it.) Any other
+  partition of the system that is encrypted has these three things:
+  - a line in `/etc/crypttab` without `x-initrd.attach`, whose key is a file right in `/etc/cryptsetup-keys.d/` (on `/`, for root
+    alone), and whose partition is named by `UUID=`;
+  - `/dev/mapper/NAME`, the name in that line, in `/etc/fstab`;
+  - a LUKS label that ends in `-home-crypt`, `-var-crypt`, `-srv-crypt`, `-opt-crypt` or `-swap-crypt` (`-swap2-crypt` for a second
+    one). The label of `/` ends in `-crypt` with none of these words before it.
+- **What Labyrinth does by it:** the rescue takes no partition with such a label for the system, and opens the others with their
+  keys (`cryptsetup open` with the key file, else with the password after a yes). A line may also be written by hand: without a key
+  the file is `/etc/cryptsetup-keys.d/NAME.key`, where systemd looks too, and `keyfile-size=` and `keyfile-offset=` count. The key
+  has to be a plain file inside that system, and links are followed inside it. A swap like that which is not open counts as
+  one without a hibernated system in it for `labyrinth-rescue`, `labyrinth-rollback`, `labyrinth-boot-keeper guard` and
+  `labyrinth-hibernated`: no system comes back from what the start-up image does not open. They go by it only where the name
+  ends in `-swap` or `-swap2` and the key file has the same name, `/etc/mkinitcpio.conf` is there and neither
+  `/etc/crypttab.initramfs` nor `/etc/dracut.conf` is, no line for the partition has `x-initrd.attach` (however it writes the
+  UUID; one that names its partition otherwise may be for any), no preset in `/etc/mkinitcpio.d` has a command line of its own, and
+  neither the partition's UUID nor the name nor a `resume=` other than that of `/` is in `/etc/kernel/cmdline`,
+  `/usr/lib/kernel/cmdline`, `/etc/cmdline.d`, `/boot/grub/grub.cfg` or `/etc/default/grub`. Otherwise they ask, as before, and
+  also when none of the first four is there (GRUB's package leaves the last one behind): the command line is then in files on the
+  boot partition, which they do not read. An image in a swap that is open under that name counts always, also with a copy of the
+  disk in the computer. That there is none in it counts only when the line can mean no other partition that is not open;
+  `labyrinth-hibernated` also finds one that is open under another. (Asked about a partition, that program still answers
+  `unknown` while any encrypted partition on the same disk is not open: whatever is in there may have it open.)
+- **Where:** `packages/tools/src/crypttab.rs`, and who uses it: `rescue.rs`, `hibernation.rs`, `hibernated.rs`.
 
 ## Labyrinth's boot files on systemd-boot (`labyrinth-install-bootfinish`, `labyrinth-rollback`, `labyrinth-rescue`)
 

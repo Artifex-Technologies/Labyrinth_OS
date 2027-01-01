@@ -17,6 +17,7 @@
 //! the system's kernel line names that area. The btrfs is mounted read-only without its log replayed (`READ_ONLY`: a plain read-only
 //! mount writes that log into the file system), and another file system through a device that takes no writes (`shield`). What cannot be
 //! read (an encrypted swap that is not open, a swap file that is not there) is `Found::Unknown` with the reason, never "no image".
+//! A swap that only the running system opens (`opened_late`) needs no question while it is closed: no start-up image takes up what is in it.
 //! labyrinth-hibernated (LAB-207) runs all this as root for anybody at the computer and on any disk, also one made up to do harm.
 //! So a file of the system is opened only when it is a plain file of its own file system (`Files`), and what fstab calls a swap
 //! partition only when it is a disk (`named_device`): opening some other devices does something, /dev/watchdog restarts the
@@ -28,6 +29,7 @@
 
 use crate::boot::{self, at};
 use crate::boot_keeper::{self, efi_string};
+use crate::crypttab::{self, Table};
 use crate::pycompat::json;
 use crate::rollback;
 use crate::sh::{self, Io};
@@ -234,6 +236,27 @@ impl Files {
         }
         Ok(Some(String::from_utf8_lossy(&text).into_owned()))
     }
+
+    /// The text of all files in the folder PATH, which need not be there. An error: also when that is too much for a system's own.
+    fn drop_ins(&self, path: &str) -> io::Result<String> {
+        let dir = match openat2(&self.0, path, libc::O_PATH | libc::O_DIRECTORY, libc::RESOLVE_IN_ROOT) {
+            Err(e) if missing(&e) => return Ok(String::new()),
+            dir => dir?,
+        };
+        let names: Vec<_> = fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?.take(SWAPS + 1).collect::<io::Result<_>>()?;
+        if names.len() > SWAPS {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "it has too many files"));
+        }
+        let mut all = String::new();
+        for name in names {
+            all += &self.text(&format!("{path}/{}", name.file_name().to_string_lossy()))?.unwrap_or_default();
+            all.push('\n');
+            if all.len() as u64 > TEXT {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "its files are too large"));
+            }
+        }
+        Ok(all)
+    }
 }
 
 fn missing(e: &io::Error) -> bool {
@@ -273,8 +296,9 @@ fn opened(dir: &fs::File, path: &str, flags: i32, resolve: u64) -> io::Result<fs
     }
 }
 
-/// The disks or partitions that SPEC, the first field of a line in an fstab, may mean.
-pub type Named<'a> = &'a dyn Fn(&str) -> Vec<String>;
+/// The disks or partitions that the first field of a line in an fstab may mean. For a /dev/mapper/NAME, the line for it in the crypttab of
+/// the same system comes with it: every Labyrinth has the same names, so what is open here under one may be another system's.
+pub type Named<'a> = &'a dyn Fn(&str, Option<&crypttab::Line>) -> Vec<String>;
 
 /// udev's link for SPEC, the first field of a line in an fstab. As blkid reads it, a value may be in quotes: UUID="...".
 pub fn udev_link(spec: &str) -> Option<String> {
@@ -285,11 +309,63 @@ pub fn udev_link(spec: &str) -> Option<String> {
     }
 }
 
-/// The one that udev's link leads to, under ROOT/dev, waited for until UNTIL.
-fn linked(root: &str, spec: &str, until: Instant) -> Vec<String> {
+/// The one that udev's link leads to, under ROOT/dev, waited for until UNTIL, and with a LINE, as in `Named`, all that it may mean (`meant`).
+fn linked(root: &str, spec: &str, line: Option<&crypttab::Line>, until: Instant) -> Vec<String> {
     let device = udev_link(spec).map(|d| at(root, &d)).filter(|d| there(d, until));
     // the tests' devices are files
-    device.and_then(|d| if root.is_empty() { named_device(&d) } else { Some(d) }).into_iter().collect()
+    let device = device.and_then(|d| if root.is_empty() { named_device(&d) } else { Some(d) });
+    match (device, line) {
+        (Some(d), Some(l)) if root.is_empty() => meant("/sys/class/block", "/run/udev/data", &d, l),
+        (device, _) => device.into_iter().collect(),
+    }
+}
+
+/// The opened disk DEVICE, unless it is another one than LINE opens, and each partition that LINE may mean as well and that is not open
+/// there. A disk and its copy have one name and one link of udev's, which leads to either of them: an image in the opened one counts, but
+/// that there is none in it says nothing of the other, which reads as encrypted. For a UUID the one counts that cryptsetup gave the
+/// opened disk (`CRYPT-LUKS2-`, the UUID without its dashes, `-NAME`). SYS as in `is_on`, UDEV where udev keeps what it knows of each.
+fn meant(sys: &str, udev: &str, device: &str, line: &crypttab::Line) -> Vec<String> {
+    let link = udev_link(&line.device).unwrap_or_default();
+    let found = named_device(&link);
+    let under = |p: &String| is_on(sys, device, p);
+    let all: Vec<String> = match line.uuid() {
+        Some(uuid) => {
+            let note = fs::read_to_string(format!("{sys}/{}/dm/uuid", device.trim_start_matches("/dev/"))).unwrap_or_default();
+            if note.split('-').nth(2) != Some(&uuid.replace('-', "")) && !found.as_ref().is_some_and(under) {
+                return vec![];
+            }
+            with_uuid(sys, udev, &uuid).into_iter().chain(found).collect()
+        }
+        // (one that is not there is a doubt, too)
+        None => vec![found.unwrap_or(link)],
+    };
+    [device.to_string()].into_iter().chain(all.into_iter().filter(|p| !under(p))).collect()
+}
+
+/// The disks and partitions in which udev found UUID. Nothing is read from them for it. SYS and UDEV as in `meant`.
+fn with_uuid(sys: &str, udev: &str, uuid: &str) -> Vec<String> {
+    let has = |name: &String| {
+        let number = fs::read_to_string(format!("{sys}/{name}/dev")).unwrap_or_default();
+        let known = fs::read_to_string(format!("{udev}/b{}", number.trim())).unwrap_or_default();
+        known.lines().any(|l| l.strip_prefix("E:ID_FS_UUID=").is_some_and(|id| id.eq_ignore_ascii_case(uuid)))
+    };
+    let names = fs::read_dir(sys).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into_owned());
+    names.filter(has).map(|name| format!("/dev/{}", name.replace('!', "/"))).collect()
+}
+
+/// The opened disk DEVICE is on PARTITION, directly or with others of cryptsetup's in between. SYS is where the kernel lists what is on what.
+fn is_on(sys: &str, device: &str, partition: &str) -> bool {
+    let name = |d: &str| d.trim_start_matches("/dev/").replace('/', "!");
+    let (mut on, partition) = (vec![name(device)], name(partition));
+    // (more than two in between are none of cryptsetup's)
+    for _ in 0..4 {
+        let under = on.iter().flat_map(|d| fs::read_dir(format!("{sys}/{d}/slaves"))).flatten().flatten();
+        on = under.map(|d| d.file_name().to_string_lossy().into_owned()).collect();
+        if on.contains(&partition) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where the swap file PATH of the system in SUBVOLUME with these lines in its FSTAB is: the subvolume of its file system, and the path
@@ -350,13 +426,18 @@ fn others(top: &str) -> Vec<String> {
 }
 
 /// The swap partition that an fstab names by SPEC, as NAMED finds it. One that holds nothing known is read again until UNTIL.
-fn partition(spec: &str, named: Named, until: Instant) -> Found {
+/// LINE as in `Named`; LATE: nothing is lost in one that is not open (`opened_late`).
+fn partition(spec: &str, line: Option<&crypttab::Line>, late: bool, named: Named, until: Instant) -> Found {
     let area = format!("the swap partition {spec}");
     // (a disk and its copy have one name, and which of them the system uses nobody knows)
-    let all = named(spec).into_iter().map(|d| settled(&d, until)).map(|(d, found)| said(area.clone(), Place::Device(d), found));
+    let all = named(spec, line).into_iter().map(|d| settled(&d, until)).filter(|(_, found)| !(late && matches!(found, Ok(Header::Luks))));
+    let all = all.map(|(d, found)| said(area.clone(), Place::Device(d), found));
     // (the same words for a path that leads to something else: whoever wrote the fstab may not be allowed to know)
-    gravest(all).unwrap_or_else(|| {
-        Found::Unknown(format!("{area} that its /etc/fstab names cannot be found: it is encrypted and not open, or not on this computer"))
+    gravest(all).unwrap_or_else(|| match late {
+        true => Found::Nothing,
+        false => Found::Unknown(format!(
+            "{area} that its /etc/fstab names cannot be found: it is encrypted and not open, or not on this computer"
+        )),
     })
 }
 
@@ -400,6 +481,49 @@ fn alone(top: &str, subvolume: &str) -> Swaps {
     Swaps::of(top, subvolume, &[])
 }
 
+/// Those of the swap areas SPECS in its fstab that the installer encrypted with a key file on / and that no start-up image of the system of
+/// these FILES opens: one that is not open has nothing to come back from, since the kernel takes up only what the start-up image has
+/// opened. That is so where mkinitcpio makes the images from this CRYPTTAB, and the command line names neither the partition
+/// (`rd.luks.name=`) nor what it opens as, nor anything to resume from but ROOT, which has the swap file (a hook of one's own can open the
+/// partition). In any doubt it is none of these: also when no file here has the command line that it starts with, since it is on the boot
+/// partition then (systemd-boot's /loader/entries), or when a preset names one of its own. (dracut's and Debian's images can open what
+/// they resume from by themselves.)
+fn opened_late(files: &Files, crypttab: &Table, root: &str, specs: &[String]) -> Vec<String> {
+    let own = |spec: &&String| crypttab.get(spec).filter(|l| l.is_own_swap() && !crypttab.is_early(l));
+    if !specs.iter().any(|spec| own(&spec).is_some()) {
+        return vec![];
+    }
+    let words = || {
+        let text = |path: &str| files.text(path).ok();
+        let other = ["/etc/crypttab.initramfs", "/etc/dracut.conf"].iter().any(|f| text(f) != Some(None));
+        if other || text("/etc/mkinitcpio.conf")?.is_none() {
+            return None;
+        }
+        let presets = files.drop_ins("/etc/mkinitcpio.d").ok()?;
+        if presets.lines().any(|l| l.contains("cmdline") && !l.trim_start().starts_with('#')) {
+            return None;
+        }
+        let mut found = vec![files.drop_ins("/etc/cmdline.d").ok()?];
+        found.retain(|words| words.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with('#')));
+        for file in [boot::CMDLINE, boot::CMDLINE_USR, "/boot/grub/grub.cfg"] {
+            found.extend(text(file)?);
+        }
+        // (what the next grub.cfg is made from: the package leaves it behind on a system that GRUB does not start)
+        let grub = text("/etc/default/grub")?.unwrap_or_default();
+        (!found.is_empty()).then(|| format!("{}\n{grub}", found.join("\n")).to_lowercase())
+    };
+    let Some(words) = words() else { return vec![] };
+    // (wherever it stands, and one in quotes of its own reads as empty, which is a doubt)
+    let end = [' ', '\t', '\n', '"', '\'', '\\'];
+    let values = |key: &str| words.split(key).skip(1).map(|rest| rest.split(end).next().unwrap_or("")).collect::<Vec<_>>();
+    let (root, named) = (root.to_lowercase(), values("root="));
+    if values("resume=").iter().any(|from| from.is_empty() || *from != root && !named.contains(from)) {
+        return vec![];
+    }
+    let unnamed = |l: &crypttab::Line| l.uuid().is_some_and(|id| ![id, l.name.to_lowercase()].iter().any(|name| words.contains(name)));
+    specs.iter().filter(|spec| own(spec).is_some_and(unnamed)).cloned().collect()
+}
+
 /// More swap areas than a system has (Linux takes 32 at most). For each file among them all lines of the fstab are gone through, each
 /// partition is read, and an fstab made up to do harm may have a hundred thousand lines.
 const SWAPS: usize = 64;
@@ -410,15 +534,21 @@ const SWAPS: usize = 64;
 struct Swaps {
     files: Found,
     partitions: Vec<String>,
+    /// those among them that only the running system opens (`opened_late`)
+    late: Vec<String>,
+    crypttab: Table,
 }
 
 impl Swaps {
     /// Those of the system in SUBVOLUME of the file system at TOP; OTHERS as in `file`.
     fn of(top: &str, subvolume: &str, others: &[String]) -> Swaps {
-        let cannot = |why| Swaps { files: Found::Unknown(why), partitions: vec![] };
-        let read = |files: Files| files.text("/etc/fstab")?.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT));
-        let fstab: Vec<Vec<String>> = match Files::of(top, subvolume).and_then(read) {
-            Ok(fstab) => boot::fstab_fields(&fstab).collect(),
+        let cannot = |why| Swaps { files: Found::Unknown(why), partitions: vec![], late: vec![], crypttab: Table::default() };
+        let read = |system: Files| {
+            let fstab = system.text("/etc/fstab")?.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
+            Ok((boot::fstab_fields(&fstab).collect(), system))
+        };
+        let (fstab, system): (Vec<Vec<String>>, Files) = match Files::of(top, subvolume).and_then(read) {
+            Ok(read) => read,
             Err(e) => return cannot(format!("the /etc/fstab of the system (/{subvolume}), which names its swap, cannot be read: {e}")),
         };
         // zram is memory: nothing in it outlasts a shutdown
@@ -428,18 +558,24 @@ impl Swaps {
             return cannot(format!("its /etc/fstab names more than {SWAPS} swap areas"));
         }
         let files = gravest(files.into_iter().map(|spec| file(top, &fstab, subvolume, spec, others))).unwrap_or_default();
-        Swaps { files, partitions: partitions.into_iter().cloned().collect() }
+        let partitions: Vec<String> = partitions.into_iter().cloned().collect();
+        let crypttab = crypttab_of(&system);
+        let root = fstab.iter().find(|f| f.get(1).is_some_and(|at| at == "/")).map_or("", |f| &f[0]);
+        Swaps { files, late: opened_late(&system, &crypttab, root, &partitions), partitions, crypttab }
     }
 
-    /// What they hold, the partitions found by udev's links under ROOT/dev and waited for, PATIENCE for all of them together.
+    /// What they hold, the partitions found by udev's links under ROOT/dev and waited for, PATIENCE for all of them together. (Not those that
+    /// only the running system opens: it may not have come to that yet.)
     fn look(self, root: &str, patience: Duration) -> Found {
-        let until = Instant::now() + patience;
-        self.hold(&|spec| linked(root, spec, until), until)
+        let now = Instant::now();
+        let (until, late) = (now + patience, self.late.clone());
+        self.hold(&|spec, line| linked(root, spec, line, if late.iter().any(|l| l == spec) { now } else { until }), until)
     }
 
     /// What they hold, the partitions as NAMED finds them.
     fn hold(self, named: Named, until: Instant) -> Found {
-        let partitions = self.partitions.iter().map(|spec| partition(spec, named, until));
+        let one = |spec: &String| partition(spec, self.crypttab.get(spec), self.late.contains(spec), named, until);
+        let partitions = self.partitions.iter().map(one);
         gravest([self.files].into_iter().chain(partitions)).unwrap_or_default()
     }
 }
@@ -672,7 +808,14 @@ pub struct System {
     /// ID in its os-release; None when that has none
     pub id: Option<String>,
     pub fstab: String,
+    /// empty as well when it cannot be read
+    pub crypttab: Table,
     pub found: Found,
+}
+
+/// The crypttab of the system of these FILES; one that cannot be read is an empty one.
+fn crypttab_of(files: &Files) -> Table {
+    Table::of(&files.text("/etc/crypttab").ok().flatten().unwrap_or_default())
 }
 
 /// The system on a disk, or None; Err: why it cannot be said whether one is there.
@@ -695,7 +838,8 @@ fn system_in(top: &str, subvolume: &str) -> io::Result<Option<(System, Swaps)>> 
     }
     let id = release.and_then(|r| boot::os_field(&r, "ID"));
     let others = if subvolume == SYSTEM { others(top) } else { vec![] };
-    Ok(Some((System { id, fstab: fstab.unwrap_or_default(), found: Found::Nothing }, Swaps::of(top, subvolume, &others))))
+    let system = System { id, fstab: fstab.unwrap_or_default(), crypttab: crypttab_of(&files), found: Found::Nothing };
+    Ok(Some((system, Swaps::of(top, subvolume, &others))))
 }
 
 /// What `system_in` has READ, with what the swap areas hold, whose partitions are as NAMED finds them.
@@ -839,7 +983,7 @@ pub mod tests {
     }
 
     fn system_of(top: &str, root: &str, subvolume: &str) -> Seen {
-        whole(system_in(top, subvolume), &|spec| linked(root, spec, Instant::now()))
+        whole(system_in(top, subvolume), &|spec, line| linked(root, spec, line, Instant::now()))
     }
 
     fn unknown_with(f: Found, what: &str) {
@@ -1113,7 +1257,7 @@ pub mod tests {
         }
         let shared = format!("/dev/shm/labyrinth-tools-unit-{}", std::process::id());
         if std::os::unix::fs::symlink(&disk, &shared).is_ok() {
-            let found = (named_device(&shared), linked("", &shared, Instant::now()));
+            let found = (named_device(&shared), linked("", &shared, None, Instant::now()));
             fs::remove_file(&shared).unwrap();
             assert_eq!(found, (None, vec![]));
         }
@@ -1242,7 +1386,7 @@ pub mod tests {
         }
         // at the top, as on ext4 and xfs, and with nothing that says whose it is
         put(&format!("{top}/etc/fstab"), b"");
-        assert_eq!(seen(""), Some(System { id: None, fstab: String::new(), found: Found::Nothing }));
+        assert_eq!(seen(""), Some(System::default()));
         // whoever asks for this waits for the answer, not for a swap area that may still be made
         put(&t.p("dev/disk/by-uuid/5a10"), &[0; 4096]);
         put(&format!("{top}/etc/fstab"), b"UUID=5a10 none swap defaults 0 0\nUUID=77 none swap defaults 0 0\n");
@@ -1259,7 +1403,7 @@ pub mod tests {
         assert_eq!(looking("xfs"), Some("ro,norecovery,nouuid"));
         for kind in ["vfat", "ntfs", "ext3", "crypto_LUKS", "swap", ""] {
             assert_eq!(looking(kind), None, "{kind}");
-            assert!(see("/dev/null", kind, "/nowhere", &|_| vec![]).is_err(), "{kind}: not mounted");
+            assert!(see("/dev/null", kind, "/nowhere", &|_, _| vec![]).is_err(), "{kind}: not mounted");
         }
         // an ext4 and an xfs are mounted from the device that takes no writes, never from the disk
         let shield = Shield { device: "/dev/loop7".into(), _open: fs::File::open("/dev/null").unwrap() };
@@ -1337,7 +1481,7 @@ pub mod tests {
         }
         put(&t.p("closed"), b"LUKS\xba\xbe\x00\x02");
         let look = |names: &[&str]| {
-            let named = |spec: &str| {
+            let named = |spec: &str, _: Option<&crypttab::Line>| {
                 assert_eq!(spec, "UUID=a");
                 names.iter().map(|n| t.p(n)).collect()
             };
@@ -1390,6 +1534,147 @@ pub mod tests {
         let start = Instant::now();
         unknown_with(waited(&top, &root, SYSTEM, Duration::from_millis(300)), "UUID=5a10 that its /etc/fstab names cannot be found");
         assert!((300..5000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+    }
+
+    /// The one that is open here under this name may be on another partition than the one in the system's crypttab.
+    #[test]
+    fn what_an_opened_disk_is_on() {
+        let t = TempDir::new();
+        for (device, under) in [("dm-1", "sda3"), ("dm-2", "dm-4"), ("dm-4", "nvme0n1p5"), ("dm-7", "dm-7")] {
+            put(&t.p(&format!("{device}/slaves/{under}/dev")), b"");
+        }
+        let on = |device, partition| is_on(&t.p(""), device, partition);
+        assert!(on("/dev/dm-1", "/dev/sda3") && on("/dev/dm-2", "/dev/nvme0n1p5"));
+        assert!(!on("/dev/dm-1", "/dev/sda4") && !on("/dev/dm-7", "/dev/sda3") && !on("/dev/sdb1", "/dev/sda3"));
+        // a disk and its copy: udev's link leads to one of them, and the opened disk is the other one's
+        let line = |device: &str| Table::of(&format!("swap {device} none")).get("/dev/mapper/swap").unwrap().clone();
+        put(&t.p("dm-9/dm/uuid"), b"CRYPT-LUKS2-5b5b0000aaaa4bbb8cccdddddddddddd-labyrinth-swap\n");
+        let of = |device: &str| meant(&t.p(""), &t.p("udev"), "/dev/dm-9", &line(device));
+        let uuid = "UUID=5b5b0000-aaaa-4bbb-8ccc-dddddddddddd";
+        assert_eq!([of(uuid), of("UUID=\"5B5B0000-aaaa-4bbb-8ccc-dddddddddddd\"")], [["/dev/dm-9"]; 2]);
+        assert_eq!(of("UUID=5b5b0000-aaaa-4bbb-8ccc-ddddddddddde"), [""; 0], "another one");
+        // the one that is not open may have the image: it is looked at, too
+        put(&t.p("dm-9/slaves/sda5/dev"), b"");
+        for (name, number, id) in [("sda5", "8:5", "5b5b0000-aaaa-4bbb-8ccc-dddddddddddd"), ("sda6", "8:6", "x")] {
+            put(&t.p(&format!("{name}/dev")), format!("{number}\n").as_bytes());
+            put(&t.p(&format!("udev/b{number}")), format!("S:disk/x\nE:ID_FS_UUID={id}\n").as_bytes());
+        }
+        assert_eq!(of(uuid), ["/dev/dm-9"]);
+        put(&t.p("sdb5/dev"), b"8:21\n");
+        put(&t.p("udev/b8:21"), b"E:ID_FS_UUID=5b5b0000-aaaa-4bbb-8ccc-dddddddddddd\n");
+        assert_eq!(of(uuid), ["/dev/dm-9", "/dev/sdb5"]);
+        // and so is what a line names without a UUID, whatever is open under its name
+        assert_eq!(of("PARTUUID=gone"), ["/dev/dm-9", "/dev/disk/by-partuuid/gone"]);
+        assert_eq!(of("UUID="), ["/dev/dm-9", ""], "no name at all: nothing that can be read");
+        for (open, closed) in [(true, [true, true]), (false, [false, true])] {
+            let (swap_in, luks) = (t.p("open"), t.p("closed"));
+            put(&swap_in, &swap(4096, open));
+            put(&luks, &[&b"LUKS\xba\xbe"[..], &[0; 8192]].concat());
+            let named = |_: &str, _: Option<&crypttab::Line>| vec![swap_in.clone(), luks.clone()];
+            let late = [false, true].map(|late| partition("/dev/mapper/swap", None, late, &named, Instant::now()));
+            assert_eq!([matches!(late[0], Found::Image(..)), matches!(late[1], Found::Image(..)) || late[1] == Found::Nothing], closed);
+            assert_eq!(matches!(late[0], Found::Unknown(_)), !open, "{late:?}");
+        }
+        // whoever looks for a system's swap gets the line of its crypttab with the name
+        let (top, _) = system(&t, "/dev/mapper/labyrinth-swap none swap defaults 0 0\n");
+        put(&format!("{top}/@/etc/crypttab"), b"labyrinth-swap UUID=5b none x-initrd.attach\n");
+        let named = |spec: &str, line: Option<&crypttab::Line>| {
+            assert_eq!((spec, line.unwrap().device.as_str()), ("/dev/mapper/labyrinth-swap", "UUID=5b"));
+            vec![]
+        };
+        unknown_with(Swaps::of(&top, SYSTEM, &[]).hold(&named, Instant::now()), "it is encrypted and not open");
+    }
+
+    /// Text that is too much for the command line's files is a doubt, not a reason to use up the memory.
+    #[test]
+    fn a_folder_of_drop_ins_made_up_to_do_harm() {
+        let t = TempDir::new();
+        let (top, _) = system(&t, "");
+        let files = Files::of(&top, SYSTEM).unwrap();
+        assert_eq!(files.drop_ins("/etc/cmdline.d").unwrap(), "");
+        for i in 0..3 {
+            put(&format!("{top}/@/etc/cmdline.d/{i}.conf"), &vec![b'x'; TEXT as usize / 3]);
+        }
+        assert!(files.drop_ins("/etc/cmdline.d").is_err());
+        (0..=SWAPS).for_each(|i| put(&format!("{top}/@/etc/many.d/{i}"), b""));
+        assert!(files.drop_ins("/etc/many.d").is_err());
+    }
+
+    /// LAB-272: nothing takes up what is in a swap that no start-up image opens, so there is no question while it is closed. That is known
+    /// for the installer's own lines where mkinitcpio makes the images. An image that can be read counts, whatever the files say.
+    #[test]
+    fn a_swap_that_only_the_running_system_opens_holds_no_image() {
+        let key = "/etc/cryptsetup-keys.d/labyrinth-swap.key";
+        let (line, conf) = (format!("labyrinth-swap UUID=5b {key}\n"), "/@/etc/mkinitcpio.conf");
+        let on = |crypttab: &str, files: &[&str]| {
+            let t = TempDir::new();
+            let (top, root) = system(&t, "/dev/mapper/labyrinth-swap none swap defaults 0 0\n");
+            put(&format!("{top}/@/etc/crypttab"), crypttab.as_bytes());
+            for f in files {
+                let (path, text) = f.split_once('=').unwrap_or((f, ""));
+                put(&format!("{top}{path}"), text.as_bytes());
+            }
+            let closed = found(&top, &root);
+            put(&t.p("dev/mapper/labyrinth-swap"), &swap(4096, true));
+            (closed, found(&top, &root))
+        };
+        let (kernel, preset) = ("/@/etc/kernel/cmdline=rw", "/@/etc/mkinitcpio.d/linux.preset");
+        for files in
+            [&[conf, kernel][..], &[conf, "/@/usr/lib/kernel/cmdline=rw"], &[conf, kernel, &format!("{preset}=#ALL_cmdline=x\nPRESETS=()")]]
+        {
+            let (closed, open) = on(&line, files);
+            assert!(closed == Found::Nothing && matches!(open, Found::Image(..)), "{closed:?} {open:?}");
+        }
+        assert_eq!(on(&format!("labyrinth-swap UUID=\"5B\" {key}\n"), &[conf, kernel]).0, Found::Nothing);
+        assert_eq!(on(&line, &[conf, "/@/etc/kernel/cmdline", "/@/etc/cmdline.d/x.conf", "/@/etc/default/grub"]).0, Found::Nothing);
+        let file =
+            ["/@/etc/kernel/cmdline=root=/dev/mapper/labyrinth-root rw", "/@/etc/cmdline.d/r.conf=resume=/dev/mapper/labyrinth-root"];
+        assert_eq!(on(&line, &[conf, file[0], file[1]]).0, Found::Nothing, "the swap file on / is what it resumes from");
+        let menu = "/@/boot/grub/grub.cfg=linux /vmlinuz root=UUID=r rw noresume";
+        let of_root = format!("/@/etc/default/grub=GRUB_CMDLINE_LINUX=\"resume={}\"", ROOT_LINE.split(' ').next().unwrap());
+        assert_eq!(on(&line, &[conf, menu, &of_root]).0, Found::Nothing);
+        let early = format!("labyrinth-swap UUID=5b {key} x-initrd.attach\n");
+        let (after, before) =
+            (format!("{line}again UUID=5b none x-initrd.attach\n"), format!("labyrinth-swap UUID=6c none x-initrd.attach\n{line}"));
+        let quoted = format!("labyrinth-swap UUID=\"5B\" {key}\n");
+        let linked = format!("{line}again /dev/disk/by-uuid/5b none x-initrd.attach\n");
+        for (crypttab, files) in [
+            (&after[..], &[conf, kernel][..]),
+            (&before, &[conf, kernel]),
+            (&line, &[conf, kernel, "/@/etc/dracut.conf"]),
+            (&line, &[conf, "/@/etc/kernel/cmdline=rd.luks.name=5B=labyrinth-swap"]),
+            (&line, &[conf, "/@/etc/cmdline.d/x.conf=rd.luks.uuid=5b"]),
+            (&line, &[conf, menu, "/@/etc/default/grub=GRUB_CMDLINE_LINUX=\"rd.luks.uuid=luks-5b\""]),
+            (&line, &[conf, menu, "/@/etc/default/grub=GRUB_CMDLINE_LINUX=\"resume=/dev/mapper/labyrinth-swap\""]),
+            (&line, &[conf, "/@/etc/kernel/cmdline=root=UUID=r resume=UUID=what-is-in-it"]),
+            (&line, &[conf, "/@/etc/kernel/cmdline=root=\"UUID=r\" resume=\"UUID=what-is-in-it\""]),
+            (&line, &[conf, menu, "/@/etc/default/grub=GRUB_CMDLINE_LINUX=\"root=\\\"UUID=r\\\" resume=\\\"UUID=what-is-in-it\\\"\""]),
+            (&line, &[conf, menu, "/@/etc/default/grub=GRUB_CMDLINE_LINUX=resume=UUID=what-is-in-it"]),
+            ("labyrinth-swap /dev/sda5 /etc/cryptsetup-keys.d/labyrinth-swap.key\n", &[conf, kernel]),
+            ("labyrinth-swap UUID=5b /etc/cryptsetup-keys.d/mine.key\n", &[conf, kernel]),
+            (&line, &[kernel]),
+            (&line, &[conf, kernel, "/@/etc/crypttab.initramfs"]),
+            (&early, &[conf, kernel]),
+            ("labyrinth-swap UUID=5b none\n", &[conf, kernel]),
+            ("other UUID=5b /etc/cryptsetup-keys.d/other.key\n", &[conf, kernel]),
+            ("", &[conf, kernel]),
+            // its command line is on the boot partition, or a file that a preset names
+            (&line, &[conf]),
+            (&line, &[conf, "/@/etc/cmdline.d/x.conf=\n"]),
+            (&line, &[conf, "/@/etc/cmdline.d/x.conf=# nothing yet\n"]),
+            (&line, &[conf, "/@/etc/default/grub=GRUB_CMDLINE_LINUX=\"rw\""]),
+            (&line, &[conf, "/@/boot/grub/grub.cfg=linux /vmlinuz rd.luks.name=5b=labyrinth-swap"]),
+            (&line, &[conf, kernel, "/@/etc/mkinitcpio.d/linux.preset=PRESETS=('default')\ndefault_options=\"--cmdline /etc/mine\""]),
+            (&line, &[conf, kernel, "/@/etc/mkinitcpio.d/linux.preset=ALL_cmdline=/etc/mine"]),
+            (&line, &[conf, "/@/usr/lib/kernel/cmdline=rd.luks.uuid=5b"]),
+            // the same partition written in another way
+            (&quoted, &[conf, "/@/etc/kernel/cmdline=rd.luks.uuid=5b"]),
+            (&linked, &[conf, kernel]),
+        ] {
+            let (closed, open) = on(crypttab, files);
+            unknown_with(closed, "it is encrypted and not open");
+            assert!(matches!(open, Found::Image(..)), "{crypttab:?} {files:?}: {open:?}");
+        }
     }
 
     #[test]

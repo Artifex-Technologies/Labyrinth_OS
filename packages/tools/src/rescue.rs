@@ -51,7 +51,8 @@
 //! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
 use crate::boot::{self, anew::World, fat, Loader};
-use crate::boot_keeper::programs;
+use crate::boot_keeper::{self, programs};
+use crate::crypttab::{self, Table};
 use crate::hibernation::{self, place, Found, Looked};
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
@@ -60,6 +61,7 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::rc::Rc;
 
 mod anew;
@@ -87,7 +89,11 @@ const GONE: &str = ": a file it names may be gone, and `sbctl remove-file FILE` 
 /// The same when a signed copy beside its program could not be made anew: that is more likely why.
 const OLD_COPY: &str =
     ": a signed copy could not be made anew, as said above. Once that is mended, `sbctl sign-all` in the shell step signs the rest";
-pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"];
+pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE"];
+
+fn strs(a: &[String]) -> Vec<&str> {
+    a.iter().map(String::as_str).collect()
+}
 
 fn v(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
@@ -111,6 +117,7 @@ pub struct Dev {
     pub uuid: String,
     pub partuuid: String,
     pub label: String,
+    pub partlabel: String,
     pub size: String,
     /// the whole disk (itself for a disk)
     pub disk: String,
@@ -134,6 +141,7 @@ pub fn devices(json: &str) -> Vec<Dev> {
             uuid: s(v, "uuid"),
             partuuid: s(v, "partuuid").to_ascii_lowercase(),
             label: s(v, "label"),
+            partlabel: s(v, "partlabel"),
             size: s(v, "size"),
             disk: disk.clone(),
             parent: parent.to_string(),
@@ -203,7 +211,15 @@ fn target_of(devs: &[Dev], d: &Dev) -> Option<Target> {
 /// The partitions that may hold the installed system: btrfs or encrypted, on a disk other than the medium.
 pub fn candidates(devs: &[Dev]) -> Vec<Target> {
     let medium = medium(devs);
-    devs.iter().filter(|d| d.kind == "part" && !medium.contains(&d.disk.as_str())).filter_map(|d| target_of(devs, d)).collect()
+    let may = |d: &&Dev| d.kind == "part" && !medium.contains(&d.disk.as_str()) && !(d.fstype == "crypto_LUKS" && beside(&d.label));
+    devs.iter().filter(may).filter_map(|d| target_of(devs, d)).collect()
+}
+
+/// An encrypted partition with this LABEL holds something else of a system, as Yggdrasil's installer names them (YGG-785):
+/// Labyrinth-home-crypt beside Labyrinth-crypt, which is /; Labyrinth-swap2-crypt is a second swap partition.
+fn beside(label: &str) -> bool {
+    let role = label.strip_suffix("-crypt").and_then(|l| l.rsplit_once('-')).map(|(_, r)| r.trim_end_matches(|c: char| c.is_ascii_digit()));
+    role.is_some_and(|r| ["home", "var", "srv", "opt", "swap"].contains(&r))
 }
 
 /// The partition given with --device: a btrfs or encrypted partition, or an opened encrypted one with btrfs inside.
@@ -237,40 +253,55 @@ pub struct Entry {
     pub opts: String,
 }
 
-/// The file systems in an fstab, without swap and those marked noauto; a mount point without a "/" at its end.
+/// The file systems in an fstab, without swap and those marked noauto (but for one that is mounted when somebody uses it); a mount point
+/// without a "/" at its end.
 pub fn fstab(text: &str) -> Vec<Entry> {
-    text.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            if f.len() < 3 || f[0].starts_with('#') || !f[1].starts_with('/') || f[2] == "swap" {
-                return None;
-            }
-            let opts = f.get(3).copied().unwrap_or("defaults");
-            if opts.split(',').any(|o| o == "noauto") {
-                return None;
-            }
-            let dir = match f[1].trim_end_matches('/') {
-                "" => "/",
-                d => d,
-            };
-            Some(Entry { spec: f[0].to_string(), dir: dir.to_string(), fstype: f[2].to_string(), opts: opts.to_string() })
-        })
-        .collect()
+    entries(text).into_iter().filter(Entry::at_start).collect()
 }
 
-/// The device an fstab line names (UUID=, PARTUUID=, LABEL= or a path).
-pub fn resolve<'a>(devs: &'a [Dev], spec: &str) -> Option<&'a Dev> {
-    let unq = |s: &str| s.trim_matches('"').to_string();
-    let (key, val) = match spec.split_once('=') {
-        Some((k, v)) if ["UUID", "PARTUUID", "LABEL"].contains(&k) => (k, unq(v)),
-        _ => ("", unq(spec)),
+impl Entry {
+    /// Mounted at the start, or when somebody uses it.
+    fn at_start(&self) -> bool {
+        let has = |option: &str| self.opts.split(',').any(|o| o == option);
+        !has("noauto") || has("x-systemd.automount")
+    }
+}
+
+/// The same with all that are marked noauto.
+fn entries(text: &str) -> Vec<Entry> {
+    let entry = |f: Vec<String>| {
+        let [spec, dir, fstype] = [0, 1, 2].map(|n| f.get(n).cloned());
+        let (spec, dir, fstype) = (spec?, dir.filter(|d| d.starts_with('/'))?, fstype.filter(|t| t != "swap")?);
+        let dir = match dir.trim_end_matches('/') {
+            "" => "/".to_string(),
+            d => d.to_string(),
+        };
+        Some(Entry { spec, dir, fstype, opts: f.get(3).cloned().unwrap_or("defaults".into()) })
     };
-    devs.iter().find(|d| match key {
-        "UUID" => d.uuid.eq_ignore_ascii_case(&val),
-        "PARTUUID" => d.partuuid.eq_ignore_ascii_case(&val),
-        "LABEL" => d.label == val,
-        _ => d.name == val,
-    })
+    boot::fstab_fields(text).filter_map(entry).collect()
+}
+
+/// The first device an fstab line names (UUID=, PARTUUID=, LABEL=, PARTLABEL=, or udev's link for one of these, or its own path).
+pub fn resolve<'a>(devs: &'a [Dev], spec: &str) -> Option<&'a Dev> {
+    named(devs, spec).next()
+}
+
+/// All of them: a disk and its copy have the same names. (One over two disks is listed below each.)
+fn named<'a>(devs: &'a [Dev], spec: &str) -> impl Iterator<Item = &'a Dev> {
+    // (a UUID in large or small letters is the same)
+    let plain = |link: String| if link.contains("uuid/") { link.to_lowercase() } else { link };
+    let link = hibernation::udev_link(spec).map(plain);
+    let has = move |d: &Dev, link: &str| {
+        let names = [("UUID", &d.uuid), ("PARTUUID", &d.partuuid), ("LABEL", &d.label), ("PARTLABEL", &d.partlabel)];
+        d.name == link
+            || names.iter().any(|(tag, value)| boot_keeper::device(&format!("{tag}={value}")).map(plain).as_deref() == Some(link))
+    };
+    devs.iter().filter(move |d| link.as_ref().is_some_and(|link| has(d, link)))
+}
+
+/// The one of ALL, which have one name, that the system on T means: the one on its own disk, also when a copy of the disk is listed first.
+fn own(all: &[Dev], t: &Target) -> Option<Dev> {
+    all.iter().find(|d| d.disk == t.disk).or(all.first()).cloned()
 }
 
 fn depth(dir: &str) -> usize {
@@ -285,6 +316,36 @@ fn open_cmd(part: &str) -> Vec<String> {
 
 fn root_mount(dev: &str) -> Vec<String> {
     v(&["mount", "-o", "subvol=@", dev, ROOT])
+}
+
+/// The mount of what E names, which is on DEVICE, on the folder DIR.
+fn mount_args(e: &Entry, device: &str, dir: &str) -> Vec<String> {
+    let mut a = v(&["mount"]);
+    if e.fstype != "auto" {
+        a.extend(v(&["-t", &e.fstype]));
+    }
+    a.extend(v(&["-o", &e.opts, device, dir]));
+    a
+}
+
+/// The system keeps in DIR what belongs to its own /usr: pacman's database, the start-up images, the Secure Boot keys. Not what else
+/// people mount below /var/lib (Docker's or libvirt's folder on a data disk): nothing here needs that.
+fn its_own(dir: &str) -> bool {
+    ["/var", "/var/lib"].contains(&dir)
+        || ["/var/lib/pacman", "/var/lib/sbctl", "/var/lib/labyrinth"].iter().any(|own| Path::new(dir).starts_with(own))
+}
+
+/// SPEC names one certain partition on any disk. Not a path like /dev/sdb1 or /dev/mapper/NAME, which is another one's with other disks
+/// there, nor a label: each Labyrinth's btrfs has the same. (udev has a link by-id for the name of each opened or joined disk, too.)
+fn certain(spec: &str) -> bool {
+    ["UUID=", "PARTUUID=", "/dev/disk/by-uuid/", "/dev/disk/by-partuuid/", "/dev/disk/by-id/"].iter().any(|kind| spec.starts_with(kind))
+        && !["dm-name-", "md-name-"].iter().any(|chosen| spec.starts_with(&format!("/dev/disk/by-id/{chosen}")))
+}
+
+/// SPEC is a name that the kernel counts out at each start, like /dev/sdb3: with the stick there it may be any partition's, also one on the
+/// system's own disk.
+fn counted(spec: &str) -> bool {
+    spec.strip_prefix("/dev/").is_some_and(|name| !name.contains('/'))
 }
 
 fn rollback_args(dev: &str, rest: &[&str]) -> Vec<String> {
@@ -521,6 +582,10 @@ pub trait Sys {
     fn efi(&self) -> bool;
     fn exists(&self, p: &str) -> bool;
     fn is_dir(&self, p: &str) -> bool;
+    /// a file, and no device or pipe
+    fn is_file(&self, p: &str) -> bool;
+    /// where PATH of the system at ROOT is, each link on the way followed as that system follows it (`hibernation::place`)
+    fn place(&self, path: &str) -> Option<String>;
     /// a file's text, empty when it cannot be read
     fn read_file(&self, p: &str) -> String;
     /// the names in a folder
@@ -635,8 +700,16 @@ impl Session<'_> {
 
     /// A command shown as it starts, then run; Ctrl+C during it stops the session.
     fn exec(&mut self, argv: &[String]) -> Res<i32> {
+        self.exec_undone(argv, None)
+    }
+
+    /// The same for one that UNDO takes back, also when it came to its end in spite of Ctrl+C.
+    fn exec_undone(&mut self, argv: &[String], undo: Option<Undo>) -> Res<i32> {
         self.say(&format!("  running: {}", shown(argv)));
         let code = self.sys.run(argv);
+        if code == 0 {
+            self.undo.extend(undo);
+        }
         self.check()?;
         Ok(code)
     }
@@ -661,10 +734,8 @@ impl Session<'_> {
 
     /// A mount (its folder last); unmounted again when the step or the session ends.
     fn mount(&mut self, argv: Vec<String>) -> Res<bool> {
-        let code = self.exec(&argv)?;
-        if code == 0 {
-            self.undo.push(Undo::Umount(argv.last().cloned().unwrap_or_default()));
-        } else {
+        let code = self.exec_undone(&argv, argv.last().cloned().map(Undo::Umount))?;
+        if code != 0 {
             self.say(&format!("  that failed (exit code {code})"));
         }
         Ok(code == 0)
@@ -691,6 +762,8 @@ impl Session<'_> {
                     self.say(&format!("  running: {}", shown(&a)));
                     if self.sys.run(&a) != 0 {
                         self.sys.warn(&format!("labyrinth-rescue: {n} is still open (cryptsetup close {n})"));
+                    } else {
+                        self.devs.retain(|d| d.name != format!("/dev/mapper/{n}"));
                     }
                 }
                 Some(Undo::Rmdir(p)) => self.sys.rmdir(&p),
@@ -822,12 +895,11 @@ impl Session<'_> {
         if !self.yes("Open it?")? {
             return self.die("the rescue needs it open; stopped, nothing was changed");
         }
-        while self.exec(&cmd)? != 0 {
+        while self.exec_undone(&cmd, Some(Undo::Close(MAPPER.to_string())))? != 0 {
             if !self.yes("It did not open. Try again?")? {
                 return self.die("stopped; nothing was changed");
             }
         }
-        self.undo.push(Undo::Close(MAPPER.to_string()));
         // the opened partition's file system as the kernel sees it (the system's /etc/fstab names it by its UUID)
         self.sys.read(&v(&["udevadm", "settle"]));
         self.devs = self.lsblk();
@@ -878,28 +950,181 @@ impl Session<'_> {
         Ok(ok)
     }
 
-    /// One of the system's file systems from its /etc/fstab, mounted inside it when it is on the same disk. REPAIR: a boot partition whose
-    /// damage the file check cannot repair is made anew, after a yes, and without it is not mounted. So is one whose first sector is
-    /// damaged, unless that is put back (rescue/second.rs).
-    fn place(&mut self, t: &Target, e: &Entry, repair: bool) -> Res<bool> {
-        let found = resolve(&self.devs, &e.spec).cloned();
-        if let Some(d) = found.as_ref().filter(|d| d.disk != t.disk) {
-            self.say(&format!("{} ({}) is on another disk, {}: the rescue leaves it alone", e.dir, d.name, d.disk));
+    /// All that SPEC names of the devices that lsblk listed, each once; another link of udev's (/dev/disk/by-id, a volume of LVM's) leads to
+    /// one of them.
+    fn named(&mut self, spec: &str) -> Vec<Dev> {
+        let mut all: Vec<Dev> = vec![];
+        for d in named(&self.devs, spec) {
+            if !all.iter().any(|a| a.name == d.name) {
+                all.push(d.clone());
+            }
+        }
+        let link = hibernation::udev_link(spec).filter(|link| all.is_empty() && self.sys.exists(link));
+        if let Some(link) = link {
+            let (_, name) = self.sys.read(&v(&["lsblk", "-dnrpo", "NAME", &link]));
+            all.extend(self.devs.iter().find(|d| d.name == name.trim()).cloned());
+        }
+        all
+    }
+
+    /// The other partitions that have the UUID of the system's own on T, or of the btrfs in it: its copies, or what it is a copy of. (The
+    /// disks of one btrfs are none.)
+    fn copies(&mut self, t: &Target) -> Vec<Dev> {
+        let own: Vec<Dev> = self.devs.iter().filter(|d| [&t.part, &t.dev()].contains(&&d.name)).cloned().collect();
+        let mut copies = vec![];
+        for o in own.iter().filter(|o| !o.uuid.is_empty()) {
+            let same = self.named(&format!("UUID={}", o.uuid));
+            if same.len() > 1 && !self.one_btrfs(&same) {
+                copies.extend(same.into_iter().filter(|d| d.name != o.name));
+            }
+        }
+        copies
+    }
+
+    /// What SPEC names of the system on T, to be mounted on DIR; None, said: the rescue leaves it alone, or it is not there. On another disk
+    /// than the system's all is left alone but what the system keeps of itself (`its_own`), and that too when the name does not make it
+    /// certain, a second disk has it, or the system has a copy: nobody knows then whose it is, and the other one may be hibernated.
+    fn pick(&mut self, t: &Target, dir: &str, spec: &str) -> Option<Dev> {
+        if its_own(dir) && counted(spec) {
+            self.say(&format!("The system calls {dir} {spec}, a name that another partition may have now: the rescue leaves it alone"));
+            return None;
+        }
+        let all = self.named(spec);
+        // the system's own file system, also with a copy of its disk there
+        if let Some(own) = all.iter().find(|d| d.name == t.part || d.parent == t.part) {
+            return Some(own.clone());
+        }
+        let Some(first) = own(&all, t) else {
+            let closed = |d: &Dev| d.fstype == "crypto_LUKS" && !self.devs.iter().any(|on| on.parent == d.name);
+            let or = if self.devs.iter().any(closed) { ", or in an encrypted partition that is not open" } else { "" };
+            self.say(&format!("{dir} ({spec}) is not on this computer{or}: not mounted"));
+            return None;
+        };
+        let elsewhere = first.disk != t.disk;
+        let why = if elsewhere && !(its_own(dir) && certain(spec)) {
+            format!("{dir} ({}) is on another disk, {}", first.name, first.disk)
+        } else if its_own(dir) && all.len() > 1 && !self.one_btrfs(&all) {
+            let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+            format!("{dir} may be on any of {}, which have the same name", in_words(&names))
+        } else if let Some(copy) = elsewhere.then(|| self.copies(t)).and_then(|copies| copies.into_iter().next()) {
+            format!(
+                "{dir} ({}) is on another disk, {}, and may belong to {} instead, which is a copy of this system or the one it was copied from",
+                first.name, first.disk, copy.name
+            )
+        } else {
+            return Some(first);
+        };
+        self.say(&format!("{why}: the rescue leaves it alone"));
+        None
+    }
+
+    /// ALL are the disks of one btrfs, and not a disk and its copy.
+    fn one_btrfs(&mut self, all: &[Dev]) -> bool {
+        all.iter().all(|d| d.fstype == "btrfs") && {
+            let (_, out) = self.sys.read(&v(&["btrfs", "filesystem", "show", &all[0].uuid]));
+            out.contains(&format!("Total devices {} ", all.len()))
+        }
+    }
+
+    /// The device to mount on DIR of what LINE of the system's crypttab opens: open already, or opened here with the system's key file or
+    /// a password, and closed again at the end. None: it is not open (said).
+    fn open(&mut self, t: &Target, dir: &str, line: &crypttab::Line) -> Res<Option<String>> {
+        let Some(part) = self.pick(t, dir, &line.device) else { return Ok(None) };
+        let mut open = &part.name;
+        while let Some(d) = self.devs.iter().find(|d| d.parent == *open && d.kind == "crypt") {
+            open = &d.name;
+        }
+        if *open != part.name {
+            return Ok(Some(open.clone()));
+        }
+        let (part, opened) = (part.name, format!("/dev/mapper/{}", line.name));
+        if resolve(&self.devs, &opened).is_some() {
+            self.say(&format!("{dir} ({part}) cannot be opened as {}: another disk is open under this name", line.name));
+            return Ok(None);
+        }
+        let close = || Some(Undo::Close(line.name.clone()));
+        let mut done = false;
+        let key = line.key_file().and_then(|key| self.sys.place(&key)).filter(|key| self.sys.is_file(key));
+        if let Some(key) = key {
+            self.say(&format!("{dir} is encrypted. The system has a key for it:"));
+            let mut open = v(&["cryptsetup", "open", "--key-file", &key]);
+            open.extend(line.key_part());
+            open.extend(v(&[&part, &line.name]));
+            done = self.exec_undone(&open, close())? == 0;
+            if !done {
+                self.say(&format!("  that key did not open {part}"));
+            }
+        } else {
+            self.say(&format!("{dir} ({part}) is encrypted, and the system has no key file for it."));
+        }
+        if !done {
+            let password = v(&["cryptsetup", "open", &part, &line.name]);
+            if !self.yes("Open it with its password?")? || self.exec_undone(&password, close())? != 0 {
+                self.say(&format!("{dir} ({part}) is not open: not mounted"));
+                return Ok(None);
+            }
+        }
+        self.sys.read(&v(&["udevadm", "settle"]));
+        self.devs = self.lsblk();
+        Ok(Some(opened))
+    }
+
+    /// What E names, which is on DEVICE, mounted on its folder in the system.
+    fn mount_inside(&mut self, e: &Entry, device: &str) -> Res<bool> {
+        let Some(dir) = self.sys.place(&e.dir) else {
+            self.say(&format!("The system has no folder {}: not mounted", e.dir));
             return Ok(false);
+        };
+        self.mount(mount_args(e, device, &dir))
+    }
+
+    /// What the system keeps of itself on partitions of their own (`its_own`), mounted inside it, also one marked noauto. The folders of
+    /// those that could not be.
+    fn mount_its_own(&mut self, t: &Target) -> Res<Vec<String>> {
+        let mut all = entries(&self.sys.read_file(&format!("{ROOT}/etc/fstab")));
+        all.retain(|e| its_own(&e.dir));
+        all.sort_by_key(|e| depth(&e.dir));
+        let mut missing = vec![];
+        for e in all {
+            if !self.place(t, &e, false)? {
+                missing.push(e.dir);
+            }
+        }
+        Ok(missing)
+    }
+
+    /// One of the system's file systems from its /etc/fstab, mounted inside it unless the rescue leaves it alone (`pick`). REPAIR: a boot
+    /// partition whose damage the file check cannot repair is made anew, after a yes, and without it is not mounted. So is one whose first
+    /// sector is damaged, unless that is put back (rescue/second.rs).
+    fn place(&mut self, t: &Target, e: &Entry, repair: bool) -> Res<bool> {
+        // a subvolume of the system's own file system, whatever its names for that are
+        let root = fstab(&self.sys.read_file(&format!("{ROOT}/etc/fstab"))).into_iter().find(|e| e.dir == "/");
+        if root.is_some_and(|root| root.spec == e.spec) {
+            let own = self.devs.iter().find(|d| d.parent == t.part && d.kind == "crypt").map_or(t.part.clone(), |d| d.name.clone());
+            return self.mount_inside(e, &own);
+        }
+        let crypttab = Table::of(&self.sys.read_file(&format!("{ROOT}/etc/crypttab")));
+        if let Some(line) = crypttab.get(&e.spec) {
+            return match self.open(t, &e.dir, line)? {
+                Some(device) => self.mount_inside(e, &device),
+                None => Ok(false),
+            };
         }
         // the system may not have started since the power went, and only a start makes the file check (a person's own FAT partition is
         // left as it is: nobody asked for a repair of that)
         let boot = boot::STARTS_FROM.contains(&e.dir.as_str());
+        let there = !self.named(&e.spec).is_empty();
+        let found = if boot && !there { None } else { self.pick(t, &e.dir, &e.spec) };
+        if there && found.is_none() {
+            return Ok(false);
+        }
         let mut d = match found {
             Some(d) if !boot || !d.fstype.is_empty() => d,
             found if boot => match self.first_sector(t, e, found, repair)? {
                 Some(d) => d,
                 None => return Ok(false),
             },
-            _ => {
-                self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec));
-                return Ok(false);
-            }
+            _ => return Ok(false),
         };
         if boot && d.fstype == "vfat" && self.sys.in_use(&d.name) {
             if repair && self.damage(&d.name).is_some() {
@@ -941,12 +1166,7 @@ impl Session<'_> {
                 }
             }
         }
-        let mut a = v(&["mount"]);
-        if e.fstype != "auto" {
-            a.extend(v(&["-t", &e.fstype]));
-        }
-        a.extend(v(&["-o", &e.opts, &d.name, &format!("{ROOT}{}", e.dir)]));
-        self.mount(a)
+        self.mount_inside(e, &d.name)
     }
 
     /// The boot loader written again as the installer wrote it, after a yes: the system mounted with its boot partitions
@@ -961,12 +1181,21 @@ impl Session<'_> {
             return Ok(());
         }
         let loader = self.sys.loader(ROOT);
+        let missing = self.mount_its_own(t)?;
+        // (GRUB's start-up images are in /boot: it can be written without them)
+        if !missing.is_empty() && loader == Loader::SystemdBoot {
+            self.say(&format!(
+                "The boot loader is not repaired: the system keeps its start-up images and its Secure Boot keys in {}, which is not mounted.",
+                in_words(&strs(&missing))
+            ));
+            return Ok(());
+        }
         let Some(esp) = self.boot_partitions(t, loader)? else {
             return Ok(());
         };
         match loader {
-            Loader::Grub => self.grub(),
-            Loader::SystemdBoot => self.systemd_boot(&esp),
+            Loader::Grub => self.grub(&missing),
+            Loader::SystemdBoot => self.systemd_boot(t, &esp),
         }
     }
 
@@ -1017,14 +1246,23 @@ impl Session<'_> {
     /// GRUB written again, on a system installed with it (before systemd-boot): `grub_commands`, the fallback copy only when
     /// the EFI partition holds no other system. Nothing is signed; a system with sbctl's keys (Secure Boot set up by hand,
     /// in sbctl's folder now or its older one) is told so.
-    fn grub(&mut self) -> Res<()> {
+    /// (MISSING: the partitions of the system's own below /var that are not mounted. What the folder there holds is not the system's.)
+    fn grub(&mut self, missing: &[String]) -> Res<()> {
+        let hidden = |folder: &str| missing.iter().any(|m| Path::new(folder).starts_with(m) || Path::new(m).starts_with(folder));
         let others = self.others("/boot/efi", &["BOOT", LOADER_ID]);
         let cmds = grub_commands(others.is_empty());
         self.say(
             "The system starts through GRUB. These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:",
         );
-        if [sbctl::KEYS, "/usr/share/secureboot/keys"].iter().any(|k| self.sys.is_dir(&format!("{ROOT}{k}"))) {
+        // (sbctl's older folder is on /)
+        if [sbctl::KEYS, "/usr/share/secureboot/keys"].iter().any(|k| !hidden(k) && self.sys.is_dir(&format!("{ROOT}{k}"))) {
             self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on. When sbctl crashes, a signed copy beside a program is damaged: delete it, for fwupd /usr/lib/fwupd/efi/fwupdx64.efi.signed, and run that again.");
+        } else if hidden(sbctl::KEYS) {
+            self.say(&format!(
+                "Whether the system has Secure Boot keys cannot be seen, since {} is not mounted.",
+                in_words(&strs(missing))
+            ));
+            self.say("GRUB is written unsigned: when the computer does not start then, turn Secure Boot off in the firmware.");
         }
         for c in &cmds {
             self.show(c);
@@ -1050,8 +1288,16 @@ impl Session<'_> {
             self.say(&format!("  that failed (exit code {code}), so what follows it was not run; the shell step can look into it"));
             return Ok(());
         }
-        let misses = self.sys.misses(ROOT);
+        // (which kernels are installed is in pacman's database)
+        let hidden = hidden("/var/lib/pacman");
+        let misses = if hidden { vec![] } else { self.sys.misses(ROOT) };
         self.ended(&misses, "GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.", WRITTEN);
+        if hidden {
+            self.say(&format!(
+                "Whether each kernel has all it starts with cannot be checked, since {} is not mounted.",
+                in_words(&strs(missing))
+            ));
+        }
         Ok(())
     }
 
@@ -1071,9 +1317,8 @@ impl Session<'_> {
     /// The firmware's boot entry systemd-boot's repair writes for the EFI partition (ESP, its line in the system's fstab):
     /// (disk, partition number). Err why none is written: the firmware already has one that starts systemd-boot from it
     /// (efibootmgr's list, `entry_listed`), or the partition's number is not in its device's name.
-    fn firmware_entry(&mut self, esp: &Entry) -> Result<(String, String), String> {
-        let d = resolve(&self.devs, &esp.spec)
-            .cloned()
+    fn firmware_entry(&mut self, t: &Target, esp: &Entry) -> Result<(String, String), String> {
+        let d = own(&self.named(&esp.spec), t)
             .ok_or(format!("The firmware's boot entry is not written: {} is not a device lsblk lists", esp.spec))?;
         let (_, listed) = self.sys.read(&v(&["efibootmgr"]));
         if entry_listed(&listed, &d.partuuid) {
@@ -1086,9 +1331,9 @@ impl Session<'_> {
 
     /// systemd-boot written again on a system that has /etc/kernel/cmdline, its EFI partition (ESP, its line in the system's
     /// fstab) and boot partition mounted: `SdBoot::steps`, read from the system first and shown, then run after a yes.
-    fn systemd_boot(&mut self, esp: &Entry) -> Res<()> {
+    fn systemd_boot(&mut self, t: &Target, esp: &Entry) -> Res<()> {
         let e = esp.dir.clone();
-        let entry = self.firmware_entry(esp);
+        let entry = self.firmware_entry(t, esp);
         let at = |p: &str| format!("{ROOT}{p}");
         // (one without content is none: `keys::there`)
         let keys = !self.sys.read_file(&at(&format!("{}/db/db.key", sbctl::KEYS))).is_empty();
@@ -1338,11 +1583,22 @@ impl Session<'_> {
         if !self.mount_root(dev)? {
             return Ok(());
         }
-        let mut rest: Vec<Entry> = fstab(&self.sys.read_file(&format!("{ROOT}/etc/fstab"))).into_iter().filter(|e| e.dir != "/").collect();
+        let all = entries(&self.sys.read_file(&format!("{ROOT}/etc/fstab"))).into_iter();
+        let mut rest: Vec<Entry> = all.filter(|e| e.dir != "/" && (e.at_start() || its_own(&e.dir))).collect();
         rest.sort_by_key(|e| depth(&e.dir));
+        let mut missing = vec![];
         for e in &rest {
             // one that cannot be mounted is said; the shell opens anyway
-            self.place(t, e, false)?;
+            if !self.place(t, e, false)? && its_own(&e.dir) {
+                missing.push(e.dir.clone());
+            }
+        }
+        if !missing.is_empty() {
+            self.say(&format!(
+                "Take care: pacman's database and what is made at an update are in {}, not mounted.",
+                in_words(&strs(&missing))
+            ));
+            self.say("Run neither pacman nor mkinitcpio nor sbctl in this shell: they would work as if nothing were installed.");
         }
         self.say("A shell inside the installed system, as its root. Type exit to come back to the rescue.");
         let a = v(&["arch-chroot", ROOT]);
@@ -1375,6 +1631,7 @@ impl Session<'_> {
             self.say("    (not from here: this computer did not start the stick through UEFI, and Labyrinth's boot loader starts through UEFI only)");
         } else {
             self.show(&root_mount(&dev));
+            self.say("    (a /var of its own too, also from another disk: without it systemd-boot is not repaired)");
             self.say("    (then the system's own files decide: systemd-boot when it has /etc/kernel/cmdline, else GRUB)");
             match esp_on(&self.devs, &t.disk).and_then(|e| self.devs.iter().find(|d| d.name == e).cloned()) {
                 None => self.say("    (no EFI partition on this disk: the boot loader would not be repaired)"),
@@ -1439,6 +1696,7 @@ impl Session<'_> {
         self.say(
             "    (and the system's other file systems on this disk, as its /etc/fstab names them; a boot partition gets fsck.fat -a first)",
         );
+        self.say("    (an encrypted one is opened with the key file that the system's /etc/crypttab names, and closed at the end)");
         self.show(&v(&["arch-chroot", ROOT]));
         self.show(&v(&["umount", "-R", ROOT]));
         self.say("At the end:");
@@ -1496,7 +1754,7 @@ impl Sys for Real {
     }
 
     fn run(&mut self, argv: &[String]) -> i32 {
-        sh::run(argv, Io::Inherit, Io::Inherit)
+        sh::run_at_terminal(argv)
     }
 
     fn run_alone(&mut self, argv: &[&str]) -> i32 {
@@ -1545,6 +1803,14 @@ impl Sys for Real {
 
     fn is_dir(&self, p: &str) -> bool {
         sh::is_dir(p)
+    }
+
+    fn is_file(&self, p: &str) -> bool {
+        sh::is_file(p)
+    }
+
+    fn place(&self, path: &str) -> Option<String> {
+        hibernation::place(ROOT, path).ok()
     }
 
     fn read_file(&self, p: &str) -> String {
@@ -1739,9 +2005,13 @@ mod tests {
         dirs: Vec<String>,
         files: Vec<(String, String)>,
         names: Vec<(String, Vec<String>)>,
+        /// where links of the system's lead inside it, and udev's; "": to nothing
+        links: Vec<(String, String)>,
         not_root: bool,
         bios: bool,
         stop: bool,
+        /// what `btrfs filesystem show` says
+        btrfs: String,
         /// what efibootmgr lists
         efibootmgr: String,
         /// the kernels installed in the system, what sbctl's list names, and what the system misses once it is repaired
@@ -1817,8 +2087,14 @@ mod tests {
             if argv[0] == "efibootmgr" {
                 return (0, self.efibootmgr.clone());
             }
+            if argv[0] == "btrfs" {
+                return (0, self.btrfs.clone());
+            }
             if argv[0] != "lsblk" {
                 return (0, String::new());
+            }
+            if argv[1] == "-dnrpo" {
+                return (0, self.links.iter().find(|(link, _)| *link == argv[3]).map(|(_, to)| format!("{to}\n")).unwrap_or_default());
             }
             let out = if self.lsblk.len() > 1 { self.lsblk.remove(0) } else { self.lsblk.first().cloned().unwrap_or_default() };
             (0, out)
@@ -1892,6 +2168,15 @@ mod tests {
 
         fn is_dir(&self, p: &str) -> bool {
             self.dirs.iter().any(|d| d == p)
+        }
+
+        fn is_file(&self, p: &str) -> bool {
+            self.files.iter().any(|(f, _)| f == p)
+        }
+
+        fn place(&self, path: &str) -> Option<String> {
+            let to = self.links.iter().find(|(link, _)| link == path).map_or(path, |(_, to)| to);
+            (!to.is_empty()).then(|| format!("{ROOT}{to}"))
         }
 
         fn read_file(&self, p: &str) -> String {
@@ -2098,6 +2383,8 @@ mod tests {
             Entry { spec: "UUID=ABCD-1234".into(), dir: "/boot/efi".into(), fstype: "vfat".into(), opts: "umask=0077".into() }
         );
         assert_eq!(t[5].opts, "defaults");
+        // one that is mounted when somebody uses it is there for whoever does
+        assert_eq!(fstab("UUID=x /var ext4 noauto,x-systemd.automount 0 2\n").len(), 1);
         let devs = devices(&luks(true));
         assert_eq!(resolve(&devs, "UUID=b7f3-btrfs").map(|d| d.name.as_str()), Some("/dev/mapper/labyrinth-root"));
         assert_eq!(resolve(&devs, "UUID=abcd-1234").map(|d| d.name.as_str()), Some("/dev/vda1"), "UUIDs without case");
@@ -2105,6 +2392,23 @@ mod tests {
         assert_eq!(resolve(&devs, "LABEL=\"LABYRINTH_202612\"").map(|d| d.name.as_str()), Some("/dev/sr0"));
         assert_eq!(resolve(&devs, "/dev/vda1").map(|d| d.name.as_str()), Some("/dev/vda1"));
         assert_eq!(resolve(&devs, "UUID=gone"), None);
+        assert_eq!(resolve(&devs, "LABEL="), None);
+        // a label as udev writes it in its link, with its own large and small letters
+        let part = r#"{"name":"/dev/sda1","type":"part","label":"My data","partlabel":"Var one","uuid":"5B-c","partuuid":"AA-01"}"#;
+        let devs = devices(&format!(r#"{{"blockdevices":[{part}]}}"#));
+        for spec in [
+            "PARTLABEL=\"Var one\"",
+            "/dev/disk/by-label/My\\x20data",
+            "/dev/disk/by-partlabel/Var\\x20one",
+            "/dev/disk/by-uuid/5b-C",
+            "UUID='5b-c'",
+            "/dev/disk/by-partuuid/aa-01",
+        ] {
+            assert_eq!(resolve(&devs, spec).map(|d| d.name.as_str()), Some("/dev/sda1"), "{spec}");
+        }
+        for spec in ["LABEL=my data", "PARTLABEL=My data", "/dev/sda", "/dev/disk/by-id/x"] {
+            assert_eq!(resolve(&devs, spec), None, "{spec}");
+        }
     }
 
     #[test]
@@ -2128,8 +2432,8 @@ mod tests {
         assert_eq!(
             f.log,
             seq(&[
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, COPY, LIST],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE", OPEN, "read: udevadm settle"],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE", LOOK, COPY, LIST],
                 &DIRS,
                 &[MNT, CHECK, ESP_MNT, INSTALL, FALLBACK, MENU, UMNT_ESP, UMNT],
                 &RMDIRS,
@@ -2325,12 +2629,471 @@ mod tests {
         );
     }
 
+    /// A computer whose system has partitions of its own beside / on /dev/vda2, each encrypted: /var (vda3), /srv (vda4) and, on a
+    /// second disk, /home (vdb1). OPEN: those that are open.
+    fn apart(open: &[&str]) -> String {
+        let one = |part: &str, role: &str, uuid: &str| {
+            let (name, label) = match role {
+                "" => ("root".to_string(), "Labyrinth-crypt".to_string()),
+                role => (role.to_string(), format!("Labyrinth-{role}-crypt")),
+            };
+            let kids = if open.contains(&name.as_str()) {
+                format!(
+                    r#","children":[{{"name":"/dev/mapper/labyrinth-{name}","type":"crypt","fstype":"btrfs","uuid":"{uuid}","label":"x","size":"9G"}}]"#
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"{{"name":"/dev/{part}","type":"part","fstype":"crypto_LUKS","uuid":"{uuid}-luks","label":"{label}","size":"9G"{kids}}}"#
+            )
+        };
+        let system = [one("vda2", "", "b7f3-btrfs"), one("vda3", "var", "v"), one("vda4", "srv", "s")].join(",");
+        let second = format!(r#"{{"name":"/dev/vdb","type":"disk","size":"40G","children":[{}]}}]}}"#, one("vdb1", "home", "h"));
+        format!("{},{second}", tree(&system).strip_suffix("]}").unwrap())
+    }
+
+    const APART: &str = "/dev/mapper/labyrinth-root / btrfs compress=zstd:1,noatime,subvol=/@ 0 0\n\
+        /dev/mapper/labyrinth-home /home btrfs noatime 0 0\n\
+        /dev/mapper/labyrinth-srv /srv btrfs noatime 0 0\n\
+        /dev/mapper/labyrinth-var /var btrfs noatime 0 0\n\
+        UUID=ABCD-1234 /boot vfat umask=0077 0 2\n\
+        /dev/mapper/labyrinth-swap none swap defaults 0 0\n";
+    const CRYPTTAB: &str = "labyrinth-root UUID=b7f3-btrfs-luks none x-initrd.attach\n\
+        labyrinth-home UUID=h-luks /etc/cryptsetup-keys.d/labyrinth-home.key\n\
+        labyrinth-srv UUID=s-luks /etc/cryptsetup-keys.d/labyrinth-srv.key\n\
+        labyrinth-var UUID=v-luks /etc/cryptsetup-keys.d/labyrinth-var.key\n\
+        labyrinth-swap UUID=w-luks /etc/cryptsetup-keys.d/labyrinth-swap.key\n";
+
+    fn with_apart(lsblk: &[String], answers: &[&str]) -> Fake {
+        let mut f = sd(lsblk, answers, APART);
+        f.files.extend(["home", "srv", "var"].map(|n| (format!("{ROOT}/etc/cryptsetup-keys.d/labyrinth-{n}.key"), String::new())));
+        f.files.push((format!("{ROOT}/etc/crypttab"), CRYPTTAB.into()));
+        f.efibootmgr = listed("0a0b0c0d-01");
+        f
+    }
+
+    fn by_key(part: &str, role: &str) -> String {
+        format!("run: cryptsetup open --key-file {ROOT}/etc/cryptsetup-keys.d/labyrinth-{role}.key /dev/{part} labyrinth-{role}")
+    }
+
+    fn mounted(device: &str, role: &str) -> String {
+        format!("run: mount -t btrfs -o noatime {device} {ROOT}/{role}")
+    }
+
+    /// LAB-272: the system is found by its label, its /var is opened with the system's own key and mounted before the boot loader is
+    /// repaired, and all goes back in the right order. The shell has /srv too; /home is on another disk.
+    #[test]
+    fn encrypted_partitions_beside_the_system_are_opened_with_its_keys() {
+        let states = [&[][..], &["root"], &["root", "var"], &["root", "srv"], &["root", "srv", "var"]].map(apart);
+        let mut f = with_apart(&states, &["yes", "yes", "yes", "no", "yes", "no"]);
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said("Found the installed system: /dev/vda2 (9G, encrypted, on the disk /dev/vda)"), "{:#?}", f.out);
+        let (var, srv) = (mounted("/dev/mapper/labyrinth-var", "var"), mounted("/dev/mapper/labyrinth-srv", "srv"));
+        let (off_var, off_srv) = (format!("run: umount -R {ROOT}/var"), format!("run: umount -R {ROOT}/srv"));
+        let shell = format!("run: arch-chroot {ROOT}");
+        assert_eq!(
+            f.acts(),
+            seq(&[
+                &[OPEN, LIST],
+                &DIRS,
+                &[MNT, &by_key("vda3", "var"), &var, CHECK, BOOT_MNT, PROGRAM, BOOTCTL],
+                &[PRESET, MKINITCPIO, KEEPER, UMNT_BOOT, &off_var, "run: cryptsetup close labyrinth-var", UMNT],
+                &RMDIRS,
+                &DIRS,
+                &[MNT, &by_key("vda4", "srv"), &srv, &by_key("vda3", "var"), &var, CHECK, BOOT_MNT, &shell, UMNT_BOOT],
+                &[&off_var, "run: cryptsetup close labyrinth-var", &off_srv, "run: cryptsetup close labyrinth-srv", UMNT],
+                &RMDIRS,
+                &[CLOSE],
+            ])
+        );
+        assert!(f.said("/home (/dev/vdb1) is on another disk, /dev/vdb: the rescue leaves it alone") && !f.said("Take care"));
+    }
+
+    /// Without /var nothing is repaired: the start-up images would be made without the system's keys, in the wrong place.
+    #[test]
+    fn without_its_var_the_system_is_not_repaired() {
+        let refused =
+            "The boot loader is not repaired: the system keeps its start-up images and its Secure Boot keys in /var, which is not mounted.";
+        let states = || [&[][..], &["root"]].map(apart);
+        // (the key is wrong, and nobody knows the password)
+        let mut f = with_apart(&states(), &["yes", "yes", "no", "no", "yes", "no", "no", "no"]);
+        f.fail.push(("cryptsetup open --key-file".into(), 2));
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said(refused) && !f.acts().contains(&MKINITCPIO) && !f.acts().contains(&PROGRAM), "{:#?}", f.out);
+        assert!(f.said("Take care: pacman's database") && f.said("Run neither pacman nor mkinitcpio nor sbctl in this shell"));
+        assert!(f.acts().contains(&format!("run: arch-chroot {ROOT}").as_str()), "the shell opens all the same");
+        // the password opens it instead
+        let states = [&[][..], &["root"], &["root", "var"]].map(apart);
+        let mut f = with_apart(&states, &["yes", "yes", "yes", "yes", "no", "no", "no"]);
+        f.fail.push(("cryptsetup open --key-file".into(), 2));
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        let open = "run: cryptsetup open /dev/vda3 labyrinth-var";
+        assert!(f.acts().contains(&open) && f.said("systemd-boot is repaired") && !f.said(refused), "{:#?}", f.out);
+        // it is on no disk, or on two
+        let there = apart(&["root"]);
+        let copy = there.replace(r#""name":"/dev/vda4""#, r#""name":"/dev/vdc1""#).replace("s-luks", "v-luks");
+        for (now, why) in [
+            (
+                there.replace("v-luks", "gone"),
+                "/var (UUID=v-luks) is not on this computer, or in an encrypted partition that is not open: not mounted",
+            ),
+            (copy, "/var may be on any of /dev/vda3 and /dev/vdc1, which have the same name: the rescue leaves it alone"),
+        ] {
+            let mut f = with_apart(&[now], &["yes", "no", "no", "no"]);
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            assert!(f.said(why) && f.said(refused) && !f.acts().iter().any(|a| a.contains("--key-file")), "{:#?}", f.out);
+        }
+    }
+
+    /// The computer of `apart` with /var on the second disk.
+    fn elsewhere(open: &[&str]) -> String {
+        let s = apart(open).replace("/dev/vda3", "/dev/vdb3");
+        let (disk, var) = (s.find(r#"{"name":"/dev/vdb3""#).unwrap(), s.find(r#",{"name":"/dev/vda4""#).unwrap());
+        let part = s[disk..var].to_string();
+        s.replacen(&format!("{part},"), "", 1).replacen(r#"{"name":"/dev/vdb1""#, &format!(r#"{part},{{"name":"/dev/vdb1""#), 1)
+    }
+
+    /// /var on another disk is the system's all the same, encrypted or not; one that is open already stays open.
+    #[test]
+    fn a_var_on_another_disk_is_mounted() {
+        let var = mounted("/dev/mapper/labyrinth-var", "var");
+        let mut f = with_apart(&[elsewhere(&["root"]), elsewhere(&["root", "var"])], &["yes", "yes", "no", "no", "no"]);
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().contains(&by_key("vdb3", "var").as_str()) && f.acts().contains(&var.as_str()), "{:#?}", f.log);
+        assert!(f.said("systemd-boot is repaired"));
+        // open already
+        let mut f = with_apart(&[elsewhere(&["root", "var"])], &["yes", "yes", "no", "no", "no"]);
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().contains(&var.as_str()) && !f.acts().iter().any(|a| a.contains("cryptsetup")), "{:#?}", f.log);
+        // not encrypted (a btrfs may be the system itself, so it is asked for)
+        let plain = elsewhere(&["root"]).replace(r#""fstype":"crypto_LUKS","uuid":"v-luks""#, r#""fstype":"btrfs","uuid":"v""#);
+        let mut f = with_apart(&[plain], &["1", "yes", "yes", "no", "no", "no"]);
+        f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", "UUID=v");
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().contains(&mounted("/dev/vdb3", "var").as_str()) && f.said("systemd-boot is repaired"), "{:#?}", f.out);
+    }
+
+    /// The system's disk was copied, and /var is on another one: it may belong to the system that was not chosen, which may be hibernated.
+    #[test]
+    fn a_var_on_another_disk_is_left_alone_when_the_system_has_a_copy() {
+        let with = |uuid: &str, inside: &str| {
+            let copy = format!(
+                r#"{{"name":"/dev/vdc","type":"disk","size":"40G","children":[{{"name":"/dev/vdc2","type":"part","fstype":"crypto_LUKS","uuid":"{uuid}","label":"Labyrinth-crypt","size":"9G"{inside}}}]}}"#
+            );
+            [&["root"][..], &["root", "var"]].map(|open| format!("{},{copy}]}}", elsewhere(open).strip_suffix("]}").unwrap()))
+        };
+        let open = |uuid: &str| {
+            format!(
+                r#","children":[{{"name":"/dev/mapper/other","type":"crypt","fstype":"btrfs","uuid":"{uuid}","label":"x","size":"9G"}}]"#
+            )
+        };
+        for (states, copy) in [
+            (with("b7f3-btrfs-luks", ""), Some("/dev/vdc2")),
+            // encrypted anew, and the same btrfs in it
+            (with("another-luks", &open("b7f3-btrfs")), Some("/dev/mapper/other")),
+            (with("another-luks", &open("another")), None),
+        ] {
+            // (what is refused asks nothing more)
+            let answers = ["yes", "yes", "no", "no", "no"];
+            let mut f = with_apart(&states, &answers[usize::from(copy.is_some())..]);
+            assert_eq!(go(&mut f, &["--device", "/dev/vda2"]), 0, "{:#?}", f.out);
+            let opened = f.acts().iter().any(|a| a.contains("--key-file"));
+            assert_eq!((opened, f.said("The boot loader is not repaired")), (copy.is_none(), copy.is_some()), "{:#?}", f.out);
+            if let Some(copy) = copy {
+                let why = "which is a copy of this system or the one it was copied from: the rescue leaves it alone";
+                assert!(
+                    f.said(&format!("/var (/dev/vdb3) is on another disk, /dev/vdb, and may belong to {copy} instead, {why}")),
+                    "{:#?}",
+                    f.out
+                );
+            }
+        }
+    }
+
+    /// The system's own disk counts, though a copy of it is listed first.
+    #[test]
+    fn a_copy_that_is_listed_first_does_not_hide_the_system_s_own() {
+        let copy = r#"{"name":"/dev/sda","type":"disk","size":"40G","children":[{"name":"/dev/sda4","type":"part","fstype":"crypto_LUKS","uuid":"s-luks","label":"Labyrinth-srv-crypt","size":"9G"}]},"#;
+        let states = [&["root", "var"][..], &["root", "var", "srv"]].map(|open| apart(open).replacen('[', &format!("[{copy}"), 1));
+        let mut f = with_apart(&states, &["yes", "no", "no", "yes", "no"]);
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().contains(&by_key("vda4", "srv").as_str()), "{:#?}", f.out);
+        assert!(f.acts().contains(&mounted("/dev/mapper/labyrinth-srv", "srv").as_str()), "{:#?}", f.log);
+    }
+
+    /// The firmware's boot entry is for the partition that was mounted and written, not for the copy's that has the same name in the fstab, and
+    /// also when only a link of udev's has that name.
+    #[test]
+    fn the_boot_entry_is_for_the_system_s_own_disk() {
+        let boot = r#"{"name":"/dev/sda1","type":"part","fstype":"vfat","uuid":"ABCD-1234","partuuid":"c09e-01","size":"1G"}"#;
+        let copy = format!(r#"[{{"name":"/dev/sda","type":"disk","size":"40G","children":[{boot}]}},"#);
+        let copied = [&["root"][..], &["root", "var"]].map(|open| apart(open).replacen('[', &copy, 1));
+        let alone = [&["root"][..], &["root", "var"]].map(apart);
+        for (states, spec) in [(copied, "UUID=ABCD-1234"), (alone, "/dev/disk/by-id/virtio-x-part1")] {
+            let mut f = with_apart(&states, &["yes", "yes", "no", "no", "no"]);
+            f.files[0].1 = APART.replace("UUID=ABCD-1234", spec);
+            f.files.push((spec.into(), String::new()));
+            f.links.push((spec.into(), "/dev/vda1".into()));
+            f.efibootmgr = listed("c09e-01");
+            assert_eq!(go(&mut f, &["--device", "/dev/vda2"]), 0, "{:#?}", f.out);
+            assert!(f.acts().iter().any(|a| a.contains("efibootmgr -q -c -d /dev/vda -p 1 ")), "{spec}: {:#?}", f.out);
+            assert!(f.said("systemd-boot is repaired") && !f.acts().iter().any(|a| a.contains("/dev/sda")), "{spec}: {:#?}", f.log);
+        }
+    }
+
+    /// The other names that a partition can have: by its GPT name, and by a link of udev's that lsblk does not list.
+    #[test]
+    fn a_var_by_another_of_its_names() {
+        let named = |spec: &str, to: &str, there: bool| {
+            let s = apart(&["root"])
+                .replace(r#""fstype":"crypto_LUKS","uuid":"v-luks""#, r#""fstype":"ext4","uuid":"v","partlabel":"var one""#);
+            let answers = ["yes", "yes", "no", "no", "no"];
+            let mut f = with_apart(&[s], &answers[usize::from(!there)..]);
+            f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var /var btrfs", &format!("{spec} /var ext4"));
+            f.files.push((spec.into(), String::new()));
+            f.links.push((spec.into(), to.into()));
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            let mounted = f.acts().contains(&format!("run: mount -t ext4 -o noatime /dev/vda3 {ROOT}/var").as_str());
+            assert_eq!(mounted, there, "{spec}: {:#?}", f.out);
+        };
+        named("PARTLABEL=var\\040one", "", true);
+        named("/dev/disk/by-partlabel/var\\x20one", "", true);
+        for (to, there) in [("/dev/vda3", true), ("/dev/gone", false)] {
+            named("/dev/disk/by-id/virtio-x-part3", to, there);
+        }
+        named("/dev/vg/var", "/dev/vda3", true);
+    }
+
+    /// The key: where systemd looks for one that the crypttab does not name, a part of a file, and no way out of the system by a link.
+    #[test]
+    fn the_key_of_a_partition_is_the_system_s_own_file() {
+        let own = "/etc/cryptsetup-keys.d/labyrinth-var.key";
+        let run = |line: &str, link: Option<(&str, &str)>| {
+            let mut f = with_apart(&[&["root"][..], &["root", "var"]].map(apart), &["yes", "yes", "no", "no", "no", "no"]);
+            f.files.last_mut().unwrap().1 = CRYPTTAB.replace(own, line);
+            f.files.push((format!("{ROOT}/root/var.key"), String::new()));
+            f.links.extend(link.map(|(from, to)| (from.to_string(), to.to_string())));
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            let open = f.acts().iter().find(|a| a.contains("--key-file")).map(|a| a.replace(ROOT, "ROOT"));
+            open.map(|a| a.strip_prefix("run: cryptsetup open --key-file ").unwrap().to_string())
+        };
+        let plain = Some(format!("ROOT{own} /dev/vda3 labyrinth-var"));
+        for line in [own, "none", "-", "", "none luks,discard"] {
+            assert_eq!(run(line, None), plain, "{line}");
+        }
+        let part = run(&format!("{own} luks,keyfile-size=512,keyfile-offset=8"), None);
+        assert_eq!(part, Some(format!("ROOT{own} --keyfile-size 512 --keyfile-offset 8 /dev/vda3 labyrinth-var")));
+        assert_eq!(run(own, Some((own, "/root/var.key"))), Some("ROOT/root/var.key /dev/vda3 labyrinth-var".into()), "a link inside it");
+        for nothing in ["/dev/watchdog", "", "/root/gone.key"] {
+            assert_eq!(run(own, Some((own, nothing))), None, "{nothing}");
+        }
+        // the folder that it is mounted on is found in the same way
+        let mut f = with_apart(&[apart(&["root", "var", "srv"])], &["yes", "no", "yes", "no"]);
+        f.links.extend([("/srv", "/data/srv"), ("/var", "")].map(|(from, to)| (from.to_string(), to.to_string())));
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().contains(&mounted("/dev/mapper/labyrinth-srv", "data/srv").as_str()), "{:#?}", f.log);
+        assert!(f.said("The system has no folder /var: not mounted") && f.said("Take care: pacman's database"), "{:#?}", f.out);
+    }
+
+    /// A line marked noauto is none that the repair may pass over in silence: the folder on / is not what the system has there.
+    #[test]
+    fn a_var_that_is_not_mounted_at_the_start_counts() {
+        for (opts, device, repaired) in
+            [("noauto,x-systemd.automount", "v-luks", true), ("noauto", "v-luks", true), ("noauto", "gone", false)]
+        {
+            let answers = ["yes", "yes", "no", "no", "no"];
+            let mut f = with_apart(&[&["root"][..], &["root", "var"]].map(apart), &answers[usize::from(!repaired)..]);
+            f.files[0].1 = APART.replace("/var btrfs noatime", &format!("/var btrfs {opts}"));
+            f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", &format!("UUID={device}"));
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            assert_eq!(
+                (f.said("systemd-boot is repaired"), f.said("The boot loader is not repaired")),
+                (repaired, !repaired),
+                "{:#?}",
+                f.out
+            );
+            // the shell has it, too, or says that it has not
+            f = with_apart(&[&["root"][..], &["root", "srv"], &["root", "srv", "var"]].map(apart), &["no", "no", "yes", "no"]);
+            f.files[0].1 = APART.replace("/var btrfs noatime", &format!("/var btrfs {opts}"));
+            f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", &format!("UUID={device}"));
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            let there = f.acts().iter().any(|a| a.starts_with("run: mount") && a.ends_with(&format!("{ROOT}/var")));
+            assert_eq!((there, f.said("Take care")), (repaired, !repaired), "{opts} {device}: {:#?}", f.out);
+        }
+    }
+
+    /// Only what the repair needs of /var stops it: a line for something else below /var/lib is none of its business, there or not.
+    #[test]
+    fn what_else_is_mounted_below_var_lib_does_not_stop_the_repair() {
+        let lines = "/data/docker /var/lib/docker none bind 0 0\ntmpfs /var/lib/x tmpfs defaults 0 0\n\
+            UUID=gone /var/lib/libvirt/images ext4 nofail 0 2\nUUID=h-luks /var/lib/labyrinth-data btrfs nofail 0 0\n";
+        let mut f = with_apart(&[apart(&["root", "var"])], &["yes", "yes", "no", "yes", "no"]);
+        f.files[0].1 += lines;
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said("systemd-boot is repaired") && !f.said("Take care"), "{:#?}", f.out);
+        assert!(!f.acts().iter().any(|a| a.contains("/dev/vdb1")), "{:#?}", f.log);
+        for own in ["/var", "/var/lib", "/var/lib/pacman", "/var/lib/pacman/local", "/var/lib/sbctl", "/var/lib/labyrinth/boot"] {
+            assert!(its_own(own), "{own}");
+        }
+        assert!(!["/var/lib/docker", "/var/lib/pacman2", "/var/log", "/", "/home", "/var/library"].into_iter().any(its_own));
+    }
+
+    /// A name that another disk may have today is no reason to write to that disk.
+    #[test]
+    fn a_var_whose_name_is_not_certain_is_left_alone_on_another_disk() {
+        let refused = "The boot loader is not repaired";
+        let second = |fstab: &str, crypttab: &str, open: &[&str]| {
+            let mut f = with_apart(&[apart(open)], &["yes", "no", "no", "no"]);
+            f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", fstab);
+            f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", crypttab);
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            assert!(f.said(refused) && !f.acts().iter().any(|a| a.contains("mount -t btrfs") || a.contains("--key-file")), "{:#?}", f.out);
+            f
+        };
+        let alone = "/var (/dev/vdb1) is on another disk, /dev/vdb: the rescue leaves it alone";
+        assert!(second("LABEL=Labyrinth-home-crypt", "UUID=v-luks", &["root"]).said(alone));
+        // a counted name, which is not even certain on the system's own disk
+        for counted in ["/dev/vdb1", "/dev/vda4"] {
+            let said = format!("The system calls /var {counted}, a name that another partition may have now: the rescue leaves it alone");
+            assert!(second(counted, "UUID=v-luks", &["root"]).said(&said));
+            assert!(second("/dev/mapper/labyrinth-var", counted, &["root"]).said(&said));
+        }
+        // udev's link for the name of an opened disk is no more certain than that name
+        for (link, left_alone) in [("dm-name-vg-var", true), ("md-name-any:var", true), ("virtio-second-part1", false)] {
+            let spec = format!("/dev/disk/by-id/{link}");
+            let mut f = with_apart(&[apart(&["root"])], &["yes", "no", "no", "no", "no"]);
+            f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", &spec);
+            f.files.push((spec.clone(), String::new()));
+            f.links.push((spec, "/dev/vdb1".into()));
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            assert_eq!((f.said(alone), f.said(refused)), (left_alone, left_alone), "{link}: {:#?}", f.out);
+        }
+        // what is open under a name is not what this system's crypttab opens as that
+        let mut f = with_apart(&[apart(&["root", "home"])], &["yes", "no", "no", "no"]);
+        f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", "/dev/mapper/labyrinth-home");
+        f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=h-luks /etc/cryptsetup-keys.d/labyrinth-home.key", "UUID=gone none");
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said(refused) && f.said("/var (UUID=gone) is not on this computer"), "{:#?}", f.out);
+        assert!(!f.acts().iter().any(|a| a.contains("mount -t btrfs")), "{:#?}", f.log);
+    }
+
+    /// One over two disks (a RAID, a btrfs) has one name on both, as a disk and its copy have. The system's own btrfs is always known.
+    #[test]
+    fn a_var_over_two_disks_is_one() {
+        let md = r#"{"name":"/dev/md0","type":"raid1","fstype":"ext4","uuid":"m","size":"9G"}"#;
+        let on = |part: &str, kids: &str| {
+            format!(r#"{{"name":"{part}","type":"part","fstype":"linux_raid_member","uuid":"raid","size":"9G","children":[{kids}]}}"#)
+        };
+        let three = format!("{},{}", on("/dev/vda5", md), r#"{"name":"/dev/vda3""#);
+        let raid = apart(&["root"]).replacen(r#"{"name":"/dev/vda3""#, &three, 1);
+        let raid = raid.replacen(r#"{"name":"/dev/vdb1""#, &format!("{},{}", on("/dev/vdb5", md), r#"{"name":"/dev/vdb1""#), 1);
+        let mut f = with_apart(&[raid], &["yes", "yes", "no", "no", "no"]);
+        f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var /var btrfs", "UUID=m /var ext4");
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().contains(&format!("run: mount -t ext4 -o noatime /dev/md0 {ROOT}/var").as_str()), "{:#?}", f.out);
+
+        let two = |total: &str, answers: &[&str]| {
+            let s = apart(&["root"]).replace(r#""fstype":"crypto_LUKS","uuid":"v-luks""#, r#""fstype":"btrfs","uuid":"two""#);
+            let s = s.replace(r#""fstype":"crypto_LUKS","uuid":"h-luks""#, r#""fstype":"btrfs","uuid":"two""#);
+            let mut f = with_apart(&[s], answers);
+            f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", "UUID=two");
+            f.btrfs = total.into();
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            f
+        };
+        assert!(two("\tTotal devices 2 FS bytes used 1.00GiB\n", &["1", "yes", "yes", "no", "no", "no"])
+            .acts()
+            .contains(&mounted("/dev/vda3", "var").as_str()));
+        assert!(two("\tTotal devices 1 FS bytes used 1.00GiB\n", &["1", "yes", "no", "no", "no"])
+            .said("/var may be on any of /dev/vda3 and /dev/vdb1, which have the same name"));
+
+        // a subvolume of the system's own btrfs, and a copy of the whole disk beside it
+        let copy = apart(&["root", "var"]).replace(r#""name":"/dev/vdb1""#, r#""name":"/dev/vdb2""#).replace("h-luks", "b7f3-btrfs-luks");
+        for spec in ["UUID=b7f3-btrfs", "/dev/disk/by-uuid/b7f3-btrfs", "/dev/mapper/labyrinth-root"] {
+            let mut f = with_apart(std::slice::from_ref(&copy), &["yes", "yes", "no", "no", "no"]);
+            f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", spec);
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            assert!(f.acts().contains(&mounted("/dev/mapper/labyrinth-root", "var").as_str()), "{spec}: {:#?}", f.out);
+        }
+    }
+
+    /// The system's own / has whatever name its crypttab gives it, and GRUB can be repaired without /var.
+    #[test]
+    fn a_subvolume_of_the_open_system_needs_no_name() {
+        for by in ["PARTLABEL=Labyrinth", "/dev/disk/by-id/x-part2", "/dev/vdb1"] {
+            let mut f = with_apart(&[apart(&["root"])], &["yes", "yes", "no", "no", "no"]);
+            f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", "/dev/mapper/labyrinth-root");
+            f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=b7f3-btrfs-luks", by);
+            assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+            assert!(f.acts().contains(&mounted("/dev/mapper/labyrinth-root", "var").as_str()), "{by}: {:#?}", f.out);
+        }
+        let mut f = with_apart(&[apart(&["root"])], &["yes", "yes", "no", "no", "no"]);
+        f.files.retain(|(name, _)| !name.ends_with(boot::CMDLINE));
+        f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", "UUID=gone");
+        f.misses = v(&["what the empty folder on / makes of it"]);
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.acts().iter().any(|a| a.contains("grub-install")) && !f.said("is not repaired"), "{:#?}", f.out);
+        assert!(f.said("Whether the system has Secure Boot keys cannot be seen, since /var is not mounted."), "{:#?}", f.out);
+        assert!(f.said("GRUB is repaired") && !f.said("still misses something"), "{:#?}", f.out);
+        // (sbctl's older folder is on /, where it can be seen)
+        let mut f = with_apart(&[apart(&["root"])], &["yes", "yes", "no", "no", "no"]);
+        f.files.retain(|(name, _)| !name.ends_with(boot::CMDLINE));
+        f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", "UUID=gone");
+        f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said("The system has sbctl's Secure Boot keys") && !f.said("cannot be seen"), "{:#?}", f.out);
+        assert!(f.said("Whether each kernel has all it starts with cannot be checked, since /var is not mounted."), "{:#?}", f.out);
+    }
+
+    /// Ctrl+C while cryptsetup runs, which opens the disk all the same.
+    #[test]
+    fn what_ctrl_c_came_too_late_for_is_closed() {
+        for (at, closed) in [
+            ("cryptsetup open --key-file", vec!["run: cryptsetup close labyrinth-var", UMNT, CLOSE]),
+            ("cryptsetup open /dev/vda2", vec![CLOSE]),
+            ("mount -t btrfs", vec!["run: umount -R /run/labyrinth-rescue/root/var", "run: cryptsetup close labyrinth-var", UMNT, CLOSE]),
+        ] {
+            let mut f = with_apart(&[&[][..], &["root"], &["root", "var"]].map(apart), &["yes", "yes"]);
+            f.ctrl_c_at = Some(at.into());
+            assert_eq!(go(&mut f, &[]), 130, "{:#?}", f.out);
+            let acts = f.acts();
+            let from = acts.iter().position(|a| a.starts_with(&format!("run: {at}"))).unwrap();
+            let after: Vec<&str> = acts[from + 1..].iter().copied().filter(|a| a.starts_with("run: ")).collect();
+            assert_eq!(after, closed, "{at}");
+        }
+    }
+
+    /// One without a key file of the system's (a password at each start) is asked for.
+    #[test]
+    fn a_var_with_a_password_of_its_own_is_asked_for() {
+        let mut f = with_apart(&[&[][..], &["root"], &["root", "var"]].map(apart), &["yes", "yes", "yes", "yes", "no", "no", "no"]);
+        f.files.last_mut().unwrap().1 = CRYPTTAB.replace("/etc/cryptsetup-keys.d/labyrinth-var.key", "none");
+        f.files.retain(|(name, _)| !name.ends_with("labyrinth-var.key"));
+        assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
+        assert!(f.said("/var (/dev/vda3) is encrypted, and the system has no key file for it."), "{:#?}", f.out);
+        assert!(f.acts().contains(&"run: cryptsetup open /dev/vda3 labyrinth-var") && f.said("systemd-boot is repaired"), "{:#?}", f.out);
+    }
+
+    #[test]
+    fn what_a_label_says_is_beside_the_system() {
+        for beside_it in ["Labyrinth-home-crypt", "Labyrinth_OS-var-crypt", "x-srv-crypt", "x-opt-crypt", "x-swap-crypt", "x-swap12-crypt"]
+        {
+            assert!(beside(beside_it), "{beside_it}");
+        }
+        for system in ["Labyrinth-crypt", "home-crypt", "Labyrinth-home", "Labyrinth-homes-crypt", "my-disk-crypt", "", "-crypt"] {
+            assert!(!beside(system), "{system}");
+        }
+        assert_eq!(candidates(&devices(&apart(&[]))).len(), 1);
+        assert!(given(&devices(&apart(&[])), "/dev/vda3").is_ok(), "who names one knows it");
+    }
+
     #[test]
     fn a_dry_run_changes_nothing() {
         let mut f = Fake::new(&[luks(false)], &[]);
         f.not_root = true;
         assert_eq!(go(&mut f, &["--dry-run"]), 0);
-        assert_eq!(f.log, ["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE"], "only lsblk ran");
+        assert_eq!(f.log, ["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE"], "only lsblk ran");
         for l in [
             "    cryptsetup open /dev/vda2 labyrinth-root",
             "    labyrinth-rollback --device /dev/mapper/labyrinth-root list",
@@ -2466,8 +3229,8 @@ mod tests {
         assert_eq!(
             f.log,
             seq(&[
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", OPEN, "read: udevadm settle"],
-                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,SIZE", LOOK, COPY, LIST],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE", OPEN, "read: udevadm settle"],
+                &["read: lsblk -J -p -o NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE", LOOK, COPY, LIST],
                 &DIRS,
                 &[MNT, CHECK, BOOT_MNT, EFIBOOTMGR, PROGRAM, BOOTCTL, ENTRY],
                 &["write /run/labyrinth-rescue/root/boot/loader/loader.conf", PRESET],

@@ -70,8 +70,8 @@ impl Session<'_> {
         }
         self.sys.read(&v(&["udevadm", "settle"]));
         self.devs = self.lsblk();
-        match resolve(&self.devs, &e.spec) {
-            Some(new) if new.disk == t.disk => Ok(Some(new.clone())),
+        match own(&self.named(&e.spec), t) {
+            Some(new) if new.disk == t.disk => Ok(Some(new)),
             _ => self.die(&format!("the file system of {} is new, but {} is not found any more", e.dir, e.spec)),
         }
     }

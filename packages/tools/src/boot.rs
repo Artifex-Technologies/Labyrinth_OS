@@ -34,7 +34,7 @@ use std::path::Path;
 /// The command line every UKI carries; the installer's alone (its presence means systemd-boot).
 pub const CMDLINE: &str = "/etc/kernel/cmdline";
 /// mkinitcpio's other place for it, read when /etc has none.
-const CMDLINE_USR: &str = "/usr/lib/kernel/cmdline";
+pub const CMDLINE_USR: &str = "/usr/lib/kernel/cmdline";
 /// Every other owner's words: <owner>.conf.
 pub const CMDLINE_D: &str = "/etc/cmdline.d";
 /// The start-up images, inside the root subvolume, so a snapshot keeps the one of its own kernel (root's alone: 0700).
