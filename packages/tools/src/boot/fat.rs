@@ -282,12 +282,17 @@ pub fn repair(device: &str, look: &mut dyn FnMut() -> i32, run: &mut dyn FnMut(&
 }
 
 /// The small file PATH of the system at ROOT with this content, and its folder when that is missing: on the partitions that
-/// systemd-boot and its images are on as `Sound::put` does it, elsewhere as `write_synced`.
+/// systemd-boot and its images are on as `Sound::put` does it, elsewhere as `write_synced`, with the mode and the owner that it has.
 pub fn write(disk: &dyn Disk, root: &str, path: &str, data: &[u8]) -> Result<(), String> {
     let (folder, wrong) = (parent(path), |e: io::Error| format!("{path}: {e}"));
     let holds = |dir: &&str| path.starts_with(&format!("{}/", at(root, dir))) && disk.mounted(root, &at(root, dir)).is_some();
     let Some(dir) = ["/efi", super::BOOT].into_iter().find(holds) else {
-        return sh::mkdir_p(folder).and_then(|()| super::write_synced(path, data, 0o644)).map_err(wrong);
+        let had = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file());
+        let (mode, owner) = had.map_or((0o644, None), |m| (m.mode() & 0o7777, Some((m.uid(), m.gid()))));
+        return sh::mkdir_p(folder)
+            .and_then(|()| sh::replace_file(path, data, mode, owner))
+            .and_then(|()| super::sync_renamed(path))
+            .map_err(wrong);
     };
     let sound = sound(disk, root, dir)?;
     for name in sound.left(folder) {
@@ -718,6 +723,8 @@ pub mod tests {
         pub mounted: Option<bool>,
         /// the end of the folder that cannot be read
         pub unread: Option<&'static str>,
+        /// the end of the folder's name on which nothing is mounted
+        pub away: Option<&'static str>,
         /// looks at the files each time that all of them are on the disk
         pub watch: RefCell<Box<dyn Fn()>>,
     }
@@ -745,6 +752,7 @@ pub mod tests {
                 once: Cell::new(false),
                 mounted: Some(true),
                 unread: None,
+                away: None,
                 watch: RefCell::new(Box::new(|| ())),
             }
         }
@@ -791,8 +799,8 @@ pub mod tests {
     }
 
     impl Disk for Fat {
-        fn mounted(&self, _: &str, _: &str) -> Option<(String, bool)> {
-            self.mounted.map(|fat| ("/dev/block/8:1".into(), fat))
+        fn mounted(&self, _: &str, dir: &str) -> Option<(String, bool)> {
+            self.mounted.filter(|_| self.away.is_none_or(|end| !dir.ends_with(end))).map(|fat| ("/dev/block/8:1".into(), fat))
         }
         fn check(&self, device: &str) -> (i32, String) {
             if self.ask("check".into()).is_err() {

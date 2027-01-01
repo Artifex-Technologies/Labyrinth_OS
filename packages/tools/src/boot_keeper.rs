@@ -120,6 +120,7 @@
 
 mod hidden;
 mod images;
+pub mod new_keys;
 pub mod programs;
 
 use crate::boot::fat::{self, Disk, Sound};
@@ -1071,7 +1072,8 @@ fn look(device: &str) -> i32 {
 
 /// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): `LOOK_FIRST`; and
 /// in an older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them, and `OLDER_SERVICES`. (Nothing for the mounts when fstab cannot be read: systemd makes none then either.)
+/// /efi as fstab mounts them, and `OLDER_SERVICES`. At the start that gives the firmware the Secure Boot keys the keeper's service waits for
+/// that. (Nothing for the mounts when fstab cannot be read: systemd makes none then either.)
 pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
     let fstab = boot::fstab(root).unwrap_or_default();
     // (systemd's own word for a start without file checks: then its check ends at once, and nothing is to be asked before it)
@@ -1086,6 +1088,10 @@ pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
             .iter()
             .map(|(unit, text)| (format!("{unit}.d/50-labyrinth-older-version.conf"), format!("{OLDER_VERSION}{text}")));
         all.extend(mounts.chain(services));
+    }
+    if session(root, cmdline) == Session::Main && sh::exists(&at(root, new_keys::MARKER)) {
+        let text = format!("# labyrinth-boot-generator: no image is half written while this looks at them\n[Unit]\nAfter={ENROLL}\n");
+        all.push((format!("{SERVICE}.d/50-labyrinth-enroll.conf"), text));
     }
     all
 }
@@ -1414,6 +1420,19 @@ fn with_keeper(work: Work) -> i32 {
     })
 }
 
+fn new_keys() -> i32 {
+    // (`with_keeper` has nothing to do there, and whoever asks for this has to hear it)
+    if Loader::of("/") != Loader::SystemdBoot {
+        say("this system starts through GRUB, where nothing here signs what is started: its keys are not changed");
+        return 1;
+    }
+    let run = |argv: &[&str]| {
+        let (code, said) = sh::combined(argv);
+        (code, String::from_utf8_lossy(&said).into_owned())
+    };
+    with_keeper(&|k| k.new_keys(&run, &sh::ask))
+}
+
 /// `show`, and the `sync` that was put off while the system hibernated.
 fn show_again(k: &mut Keeper) -> i32 {
     if k.show() {
@@ -1595,6 +1614,7 @@ pub fn main(args: &[String]) -> i32 {
         [c] if c == "removed" => with_keeper(&|k| k.removed()),
         [c] if c == "loader" => with_keeper(&|k| k.loader()),
         [c] if c == "programs" => with_keeper(&|k| k.programs()),
+        [c] if c == "new-keys" => new_keys(),
         [c] if c == "preset" => preset(),
         [c] if c == "leave" => print_all(leave("", sh::euid() == 0)),
         [c] if c == "guard" => guard(),

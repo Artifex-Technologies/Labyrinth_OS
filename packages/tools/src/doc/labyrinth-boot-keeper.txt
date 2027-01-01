@@ -22,6 +22,10 @@ menu's older versions.
   labyrinth-boot-keeper hide     before the system hibernates (labyrinth-boot-menu-hide.service): those entries out of the menu,
                                  because an older version must not run meanwhile; their images stay
   labyrinth-boot-keeper show     after it: the entries in the menu again, and the sync that was asked for meanwhile
+  labyrinth-boot-keeper new-keys other keys for Secure Boot in place of the present ones: the firmware gives up its keys, new
+                                 ones are made, everything that the computer starts is signed with them, and the next start
+                                 gives them to the firmware. Asks first; then restart twice. The same command goes on with a
+                                 change that was cut short
   labyrinth-boot-keeper preset   mkinitcpio's preset for each installed kernel that has none, with all that it needs (a pacman
                                  hook, and the package's scriptlet); one that mkinitcpio saved as <kernel>.preset.pacsave (a
                                  version change, or the kernel removed and installed again) is put back first
@@ -75,5 +79,6 @@ sync also takes away what a power cut has left on /boot, and the pieces of files
 as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
 system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
 
-On a system that starts through GRUB (no /etc/kernel/cmdline) only look, mounted and hold do anything. In an older version started from the boot
-menu, image, check, removed, loader, programs, sync, hide, show and preset change nothing. Run as root.
+On a system that starts through GRUB (no /etc/kernel/cmdline) only look, mounted and hold do anything, and new-keys says that it
+does not. In an older version started from the boot menu, image, check, removed, loader, programs, sync, hide, show, new-keys and
+preset change nothing. Run as root.

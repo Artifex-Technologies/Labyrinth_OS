@@ -659,6 +659,72 @@ start was refused (`journalctl -b -u labyrinth-own-disk`), and then:
   --resume-only DEVICE`), then switch Secure Boot back on.
 - **A copy of the whole disk** starts as the disk itself does.
 
+## New Secure Boot keys
+
+For when somebody else may have had the signing key (`/var/lib/sbctl/keys`): with it anything can be signed that this computer
+starts. On a system that starts through systemd-boot:
+
+    run0 labyrinth-boot-keeper new-keys
+
+It looks first whether it can be done, says what it means, and asks. Then it restarts nothing by itself: restart the computer
+twice, right after it.
+
+1. The firmware gives up its keys, by the signature of the old one, and is in its setup mode. **From here until the first restart is
+   done it starts anything**, also what somebody else has changed. So the power may go at any moment of what follows, and the
+   computer still starts.
+2. New keys are made, and everything that the computer starts is signed with them: systemd-boot and its copies on the EFI
+   partition, the image of each kernel, those of the older versions in the boot menu, the memory tester, and what is in sbctl's
+   list (fwupd's program for one). An older version that cannot be signed leaves the menu.
+   When `/boot` has no room for the new images beside the old ones, the old ones go first, and there may be fewer older versions.
+3. The first restart starts with what was signed. Once it is up, each file is checked again and the firmware gets the new keys,
+   and Microsoft's as before.
+4. From the second restart on the firmware checks, when Secure Boot is on in its settings, and what has only the old signature
+   does not start any more. The old keys are deleted then.
+
+`labyrinth-selfcheck` says when the firmware has no keys and nothing is on the way to change that, after a power cut for example,
+and when it has others than the new ones (`journalctl -u yggdrasil-secure-boot-enroll` has the reason). The same command goes on
+from there.
+
+- **The firmware does not give up its keys:** nothing was changed. Clear them in its settings ("clear the Secure Boot keys", "reset
+  to setup mode"), start the system and run the command again. A disk that the TPM opens may ask for its password or recovery key
+  at that start already.
+- **Without `yggdrasil-installer`** the command refuses: that package has the program which gives the firmware the keys.
+- **The computer does not start after the first restart:** some firmware puts its maker's keys back when it has none. Switch Secure
+  Boot off in its settings. When the system is up, clear the keys there as above, and look for a setting that puts the factory's
+  keys back by itself.
+- **A disk that the TPM opens:** where that goes by the firmware's keys, the start asks for the password or the recovery key once
+  they are others. The command says so, and refuses when nothing but the TPM opens the disk. After the second restart
+  `run0 systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 DEVICE` has the TPM open it again. Without
+  `--tpm2-pcrs` it would open the disk for any system that is started on this computer. Name what you had besides too: other PCRs,
+  a PIN (`--tpm2-with-pin=yes`), a signed policy.
+- **Windows with BitLocker** on the same computer asks for its recovery key. Have it at hand before.
+- **What you have signed yourself** and sbctl does not have in its list needs the new signature: `run0 sbctl sign FILE`. An image
+  of your own in `/boot/EFI/Linux` is named before the question. Sign it when the command stops and names it (`run0 sbctl sign -s
+  FILE`, when sbctl shall have it in its list from then on), and then **run `new-keys` again**: signing it alone is not enough,
+  since the firmware gets the keys only after a run that found everything signed. Take such an image away only when you know that
+  the computer starts without it.
+- **An update that was cut short** has to be finished first (`run0 labyrinth-package-hold repair`): until then the computer starts
+  with an image that cannot be made again, and the command refuses.
+- **Nothing can be signed:** the command signs something with the present keys before it asks, and refuses when that does not
+  work. After a power cut sbctl's list (`/var/lib/sbctl/files.json`) can be damaged, and sbctl signs nothing then. To make it
+  again, delete the signed copy of systemd-boot with it, since sbctl lists no program whose signed copy is good:
+
+      run0 rm -f /var/lib/sbctl/files.json /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+      run0 sbctl sign -s -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed /usr/lib/systemd/boot/efi/systemd-bootx64.efi
+      run0 labyrinth-fwupd-secure-boot
+
+  An image in `/boot/EFI/Linux` that was in the list goes back into it when `new-keys` names it, as said above. Other programs of your
+  own go back after `new-keys` has run and before the first restart, with
+  `run0 sbctl sign -s FILE` (delete a signed copy first, and name it with `-o COPY`). Before that they have the present signature,
+  and sbctl lists none that has. `run0 sbctl list-files` shows what is in the list.
+- **The firmware shows only after a restart that its keys are gone:** the command says so and stops. Restart and run it again at
+  once.
+- **Copies of the old key** in a backup, or in a snapshot from before `/var/lib/sbctl` was a subvolume of its own, stay there. The
+  firmware does not take what is signed with it.
+- **Not `sbctl rotate-keys`:** it puts new keys into the firmware at once and signs only its own list, in which none of the images
+  are. With Secure Boot on nothing starts after it. When that has happened, switch Secure Boot off in the firmware's settings,
+  start the system and run `new-keys`.
+
 ## A crash that leaves nothing in the journal
 
 When the kernel itself stops, its last lines never reach the disk, so `journalctl -b -1` ends before the reason. A kernel can write

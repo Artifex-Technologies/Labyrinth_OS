@@ -14,6 +14,7 @@
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+const PE32: u16 = 0x10b;
 const PE32_PLUS: u16 = 0x20b;
 const SECTION_HEADER: usize = 40;
 /// IMAGE_SCN_CNT_CODE, IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_READ
@@ -85,19 +86,25 @@ fn small(v: u64, what: &str) -> Result<u32, String> {
     u32::try_from(v).map_err(|_| format!("{what} does not fit a PE header"))
 }
 
-/// Where the certificate table begins that a PE32+ program's headers name, and its size (0 when it is not signed).
+/// Where the headers of the program HEAD have the entry of the certificate table. None: they have no such entry. (A program for 32-bit
+/// firmware, as the memory tester brings one, has shorter headers.)
+fn certificate_entry(head: &[u8]) -> Result<Option<usize>, String> {
+    let pe = u32_at(head, 0x3c)? as usize;
+    let (opt_size, opt) = (u16_at(head, pe + 20)? as usize, pe + 24);
+    let count = opt + if u16_at(head, opt)? == PE32 { 92 } else { 108 };
+    let entry = count + 4 + 8 * SECURITY_DIRECTORY;
+    Ok((u32_at(head, count)? as usize > SECURITY_DIRECTORY && opt_size >= entry + 8 - opt).then_some(entry))
+}
+
+/// Where the certificate table begins that a program's headers name, and its size (0 when it is not signed).
 fn certificates(b: &[u8]) -> Result<(u32, u32), String> {
-    let pe = u32_at(b, 0x3c)? as usize;
-    let (opt_size, opt) = (u16_at(b, pe + 20)? as usize, pe + 24);
-    if u32_at(b, opt + 108)? as usize > SECURITY_DIRECTORY && opt_size >= 112 + 8 * (SECURITY_DIRECTORY + 1) {
-        let at = opt + 112 + 8 * SECURITY_DIRECTORY;
-        Ok((u32_at(b, at)?, u32_at(b, at + 4)?))
-    } else {
-        Ok((0, 0))
+    match certificate_entry(b)? {
+        Some(at) => Ok((u32_at(b, at)?, u32_at(b, at + 4)?)),
+        None => Ok((0, 0)),
     }
 }
 
-/// Whether the PE32+ program whose first bytes are HEAD (its headers among them) is signed: its headers name a certificate
+/// Whether the PE program whose first bytes are HEAD (its headers among them) is signed: its headers name a certificate
 /// table, as `sbctl sign` leaves them.
 pub fn signed(head: &[u8]) -> bool {
     head.get(..2) == Some(b"MZ")
@@ -269,19 +276,14 @@ pub fn layout(stub: &[u8], sections: &[(&str, u64)]) -> Result<Layout, String> {
     Ok(Layout { head, starts, size: raw })
 }
 
-/// HEAD (a PE32+ program's first bytes) with what a signature sets made 0: the checksum and the certificate table's entry.
+/// HEAD (a PE program's first bytes) with what a signature sets made 0: the checksum and the certificate table's entry.
 fn unsigned(head: &mut [u8]) {
     let Ok(pe) = u32_at(head, 0x3c) else { return };
     let opt = pe as usize + 24;
-    let Ok(opt_size) = u16_at(head, opt - 4) else { return };
-    let entry = opt + 112 + 8 * SECURITY_DIRECTORY;
     if head.len() >= opt + 68 {
         put_u32(head, opt + 64, 0);
     }
-    if u32_at(head, opt + 108).is_ok_and(|n| n as usize > SECURITY_DIRECTORY)
-        && opt_size as usize >= entry + 8 - opt
-        && head.len() >= entry + 8
-    {
+    if let Some(entry) = certificate_entry(head).ok().flatten().filter(|entry| head.len() >= entry + 8) {
         head[entry..entry + 8].fill(0);
     }
 }
@@ -451,9 +453,33 @@ pub mod tests {
         b.extend_from_slice(&size.to_le_bytes());
         b.extend_from_slice(&[0, 2, 2, 0]);
         b.extend_from_slice(cert);
-        let entry = 0x58 + 112 + 8 * SECURITY_DIRECTORY;
+        let entry = certificate_entry(b).unwrap().unwrap();
         put_u32(b, entry, at);
         put_u32(b, entry + 4, size);
+    }
+
+    /// `stub` as a program for 32-bit firmware has its headers: without the four bytes that an image base takes more there, and three sizes.
+    pub fn stub_32() -> Vec<u8> {
+        let (mut b, opt) = (stub(), 0x58);
+        put_u16(&mut b, 0x44, 0x14c);
+        put_u16(&mut b, opt, PE32);
+        put_u32(&mut b, opt + 108, 0);
+        put_u32(&mut b, opt + 92, 16);
+        b
+    }
+
+    /// The signature of a program for 32-bit firmware is found where sbctl puts it (looked at in the memory tester's, signed by it).
+    #[test]
+    fn a_program_for_32_bit_firmware_is_read_too() {
+        let t = crate::testutil::TempDir::new();
+        let (plain, mut b, file) = (stub_32(), stub_32(), t.p("a.efi"));
+        sign_with(&mut b, b"this computer's certificate");
+        assert_eq!(u32_at(&b, 0x58 + 96 + 8 * SECURITY_DIRECTORY), Ok(plain.len() as u32));
+        assert!(signed(&b) && !signed(&plain) && same_or_signed(&plain, &b) && same(&plain, &b));
+        fs::write(&file, &b).unwrap();
+        assert!(whole(&file) && signed_with(&file, b"this computer's certificate") && !signed_with(&file, b"another"));
+        fs::write(&file, &b[..b.len() - 4]).unwrap();
+        assert!(!whole(&file));
     }
 
     #[test]

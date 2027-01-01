@@ -13,6 +13,7 @@ use std::process::Stdio;
 
 mod hidden;
 mod images;
+mod new_keys;
 mod programs;
 
 fn put(root: &str, rel: &str, text: &[u8]) {
