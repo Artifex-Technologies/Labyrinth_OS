@@ -46,6 +46,8 @@ class TheIntegrationFile(unittest.TestCase):
             self.assertRegex(pkgbuild, r"\b%s\b" % re.escape(name), f"{key}: labyrinth-tools installs {name}")
         # the system starts through systemd-boot and unified kernel images (LAB-132; Yggdrasil's INSTALLER.md, "On systemd-boot")
         self.assertEqual(c["boot_loader"], "systemd-boot")
+        # LAB-273: what the snapshots of / have to hold gets no partition of its own
+        self.assertEqual(c["on_root"].split(), ["/var", "/opt"])
         for key in ("browsers", "extras", "components"):
             self.assertTrue(os.path.isfile(AIROOTFS + c[key]), f"{key}: {c[key]} is on the medium")
         self.assertIn("nvidia_drm.modeset=1", c["kernel_options"].split())

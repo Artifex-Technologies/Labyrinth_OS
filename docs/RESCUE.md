@@ -60,7 +60,9 @@ middle of an update, and after a restart in spite of that file, the next start w
 It also works in the shell inside the system that the stick opens (step 6 below), there without `run0`. Another update does
 not do that: pacman takes a package that is only half there for installed, and leaves it out. When pacman
 stops all the same, or the computer no longer starts, roll back to the snapshot from before the update: with `run0
-labyrinth-rollback last-update`, or from the stick (below); on GRUB an older version from the boot menu can do that too.
+labyrinth-rollback last-update`, or from the stick (below); on GRUB an older version from the boot menu can do that too. Where the
+package database was already mounted from elsewhere when that snapshot was made (step 5), no rollback to it is possible: finish the
+update in the stick's shell (step 6).
 
 ## The stick
 
@@ -228,7 +230,8 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    **At the end**, with either loader, the rescue looks at what the system starts with, as the look after an update does: the
    installed kernel, the list of its modules, and the files that its preset names. When something is missing all the same, it
    says what, and does not call the system repaired: mkinitcpio makes nothing for a kernel that an update left half unpacked,
-   and says nothing either. The next step can take the system back to a snapshot from before that update.
+   and says nothing either. The next step can take the system back to a snapshot from before that update, unless the package database was
+   already mounted from elsewhere when that snapshot was made (step 5): then finish the update in the shell (step 6).
 5. **Undo the last rollback, or roll back to a snapshot.** When the system was rolled back and the one from before that is
    still kept, the rescue names it and offers to undo the rollback: `labyrinth-rollback --device DEV --dry-run undo` shows what
    it will do, and after a yes `labyrinth-rollback --device DEV --yes undo` does it. It needs no snapshot, so it is offered also
@@ -324,6 +327,47 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    (`labyrinth-install-bootfinish hibernation`, `labyrinth-selfcheck --fix-apparmor`). Nothing waits after a rollback from the
    stick, or after an undo that puts back the very system that runs. While pacman is at work on the installed system, a
    rollback there is refused.
+
+   **A snapshot without a package database is refused.** When `/var`, `/var/lib` or `/var/lib/pacman` is mounted from elsewhere (a
+   partition of its own, or another subvolume), pacman's database is there and not in the snapshots: the older system would run beside
+   today's database, and the next update would go by what that says. `labyrinth-rollback N` refuses before it asks, with the reason, on
+   the installed system and from the stick, and nothing is changed. The snapshot's own `/etc/fstab` and mount units (`/etc/systemd/system`)
+   decide, and whether it has packages in `/var/lib/pacman/local`; a partition or a tmpfs for `/var/lib/pacman/sync` is no hindrance. What can be done instead: go back
+   with single packages from pacman's cache (`run0 pacman -U /var/cache/pacman/pkg/...`), or repair the system in the shell (step 6).
+
+   - A snapshot from before `/var` moved has its database in it and can be rolled back to. With GRUB, `undo` then puts back the system with
+     `/var` apart; whether that one has all it starts with cannot be checked then, and it says so. With systemd-boot it cannot, since that system's start-up images are on the `/var` partition (`/var/lib/labyrinth`); the
+     rollback says so before it asks.
+   - With systemd-boot and Secure Boot on, such a rollback is refused until the keys are where it looks for them: it takes those of the
+     system (`@`) or of one that was set aside, and they are on the `/var` partition. Copy them there right before the rollback (DEVICE is
+     the btrfs of `/`, as in `findmnt -no SOURCE /`, without the `[...]`):
+
+         run0 mount --mkdir -o subvolid=5 DEVICE /run/btrfs-top
+         run0 mkdir -p /run/btrfs-top/@/var/lib
+         run0 cp -a /var/lib/sbctl /run/btrfs-top/@/var/lib/
+         run0 umount /run/btrfs-top
+
+     Under `/var` this copy is not seen. The rollback gives the older system the keys, and its first start takes the copy out of the system that was
+     set aside. When no rollback follows, take it out yourself, since every snapshot would have the keys: mount the btrfs again as above, then
+     `run0 rm -r /run/btrfs-top/@/var/lib/sbctl`.
+
+     From the stick, where Secure Boot is off, the rollback goes ahead without the keys: the question says "not signed, since there are no Secure
+     Boot keys", and the older system does not start once Secure Boot is on again. Answer no, run the same four commands without `run0` in the shell
+     (step 6), leave it with `exit`, say no to the restart and start the rescue again: its rollback step then says "signed with the Secure
+     Boot keys".
+   - A snapshot made while `/var` is apart gets no entry in the boot menu, since its start-up image is not in it. Entries from before the
+     move stay until their turn to go.
+   - When both systems mount the same package database from elsewhere, `undo` says that it stays as the present system leaves it:
+     what was installed, updated or removed since the rollback has to be done again.
+   - When only `/opt`, or something in it, is mounted from elsewhere, the rollback goes ahead, and what is there stays as it is today. What does not
+     run afterwards has to be installed again. For a package that came after the snapshot pacman finds its files there and stops with "exists in
+     filesystem"; this overwrites them:
+
+         run0 pacman -S --overwrite '/opt/*' PACKAGE
+
+     The same goes for `undo`: what was installed again or updated in `/opt` since the rollback has to be installed once more after it.
+
+   The installer offers `/var` and `/opt` no partition of their own any more ([INSTALLER.md](INSTALLER.md)).
 6. **A shell inside the installed system**: the system and all of its file systems on the same disk mounted as its
    `/etc/fstab` says (home, cache, log, the boot and EFI partitions), then `arch-chroot`, as its root user. `exit` comes
    back to the rescue. Encrypted ones and a `/var` on a second disk are opened and mounted as in step 4. When `/var` could not

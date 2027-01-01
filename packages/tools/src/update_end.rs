@@ -49,7 +49,7 @@ const MAKER: &str = "90-mkinitcpio-install.hook";
 /// pacman's own hooks, and those that are read in their place.
 const HOOKS: [&str; 2] = ["/usr/share/libalpm/hooks", "/etc/pacman.d/hooks"];
 /// What pacman knows of each installed package, a folder NAME-VERSION-RELEASE each.
-const LOCAL: &str = "/var/lib/pacman/local";
+pub const LOCAL: &str = "/var/lib/pacman/local";
 /// Where `repair` keeps what it took out of `LOCAL` until pacman has installed those packages again. pacman reads nothing there.
 const ASIDE: &str = "/var/lib/pacman/labyrinth-repair";
 const LOG: &str = "/var/log/pacman.log";
@@ -112,6 +112,11 @@ fn entries(root: &str, folder: &str) -> Vec<(String, PathBuf)> {
     let mut all: Vec<_> = folders.filter_map(|p| Some((p.file_name()?.to_str()?.rsplitn(3, '-').nth(2)?.to_string(), p))).collect();
     all.sort();
     all
+}
+
+/// Whether packages are in DIR, a folder like `LOCAL`.
+pub fn holds_packages(dir: &str) -> bool {
+    !entries("", dir).is_empty()
 }
 
 /// The names of the installed packages at ROOT, by pacman's database.
@@ -713,12 +718,19 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
 }
 
 /// What the system at ROOT misses to start by itself, in words, before it starts next: it is not the one that runs, at RUNNING, and
-/// pacman's LOG is not in it. What lies on a partition of its own that is not mounted there (a snapshot's /boot) is not looked at.
+/// pacman's LOG is not in it. What lies on a partition of its own that is not mounted there (a snapshot's /boot) is not looked at; and nothing is
+/// when that is so of pacman's database, which says what kernels there are.
 pub fn misses(root: &str, running: &str, log: &str) -> Vec<String> {
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    // (a comment may be in any encoding)
+    let fstab = fs::read(at(root, "/etc/fstab")).unwrap_or_default();
+    let fstab = String::from_utf8_lossy(&fstab);
     let mounts = boot::fstab_fields(&fstab).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/'))));
     let away: Vec<String> = mounts.filter(|m| m != "/" && boot::fat::Real.mounted(root, &at(root, m)).is_none()).collect();
     let elsewhere = |file: &str| away.iter().any(|m| format!("{file}/").starts_with(m.as_str()));
+    if elsewhere(LOCAL) || crate::rollback::packages_unit(root).is_some_and(|dir| boot::fat::Real.mounted(root, &at(root, &dir)).is_none())
+    {
+        return vec![];
+    }
     let bad = unmade(root, running, log, None, &|_| true);
     bad.iter().filter(|b| !b.spare && !elsewhere(&b.file)).map(Bad::words).collect()
 }
@@ -998,6 +1010,16 @@ fn in_the_way(root: &str, files: &HashSet<(String, String)>) -> Vec<String> {
     values
 }
 
+/// What is said when pacman could fetch no lists of packages, APART being where the package database is when not in the system itself: no
+/// snapshot has one of its own then, and the rollback refuses it.
+fn no_lists(apart: Result<Option<String>, String>) -> String {
+    let what = match apart {
+        Ok(None) => format!("When it does not start at all: {} labyrinth-rollback last-update", sh::AS_ROOT),
+        _ => "The repair can be run again once there is a network, also in the shell of the rescue on the Labyrinth stick.".to_string(),
+    };
+    format!("pacman gave no lists of packages. {what}")
+}
+
 /// Finishes at ROOT what the note at PATH is about: the packages of a transaction that was cut short, the half unpacked ones and
 /// the kernels that miss something are installed again. Its exit code: 0 when the computer can be restarted and the note is gone.
 ///
@@ -1124,10 +1146,7 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
         }
     }
     if ended.is_none() && !(a.stopped)() {
-        (a.say)(&format!(
-            "pacman gave no lists of packages. When it does not start at all: {} labyrinth-rollback last-update",
-            sh::AS_ROOT
-        ));
+        (a.say)(&no_lists(crate::rollback::packages_outside(root)));
     }
     let (code, foreign) = ended.unwrap_or((1, vec![]));
     // A half unpacked one that is in no repository stays out: pacman would refuse to install it.
@@ -2271,6 +2290,33 @@ pub(crate) mod tests {
         fs::remove_dir_all(&other).unwrap();
         assert_eq!(whole, (vec![], vec![]));
         assert_eq!(found, (vec![format!("linux-one {LABYRINTHS} is missing")], vec![format!("linux-one: {LABYRINTHS} is missing")]));
+    }
+
+    /// LAB-273: a system set aside with /var on a partition of its own has an empty folder there, and is not without a kernel for that.
+    #[test]
+    fn a_system_whose_package_database_is_not_mounted_is_not_called_broken() {
+        let d = with_unified_images();
+        let root = d.p("");
+        fs::rename(at(&root, "/var"), d.p("the partition")).unwrap();
+        fs::create_dir(at(&root, "/var")).unwrap();
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\n");
+        assert!(!misses(&root, "/none", "").is_empty(), "no line for it: then there is no kernel");
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /var ext4 defaults 0 2\n");
+        assert_eq!(misses(&root, "/none", ""), Vec::<String>::new());
+        fs::write(at(&root, "/etc/fstab"), b"# f\xfcr /var\nUUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /var ext4 defaults 0 2\n").unwrap();
+        assert_eq!(misses(&root, "/none", ""), Vec::<String>::new(), "a comment in another encoding");
+        put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\n");
+        put(&d, "/etc/systemd/system/var.mount", "[Mount]\n");
+        assert_eq!(misses(&root, "/none", ""), Vec::<String>::new(), "mounted by a unit");
+    }
+
+    #[test]
+    fn without_lists_of_packages_a_rollback_is_named_only_where_it_can_be_done() {
+        assert!(no_lists(Ok(None)).ends_with("labyrinth-rollback last-update"));
+        for apart in [Ok(Some("/var".to_string())), Err("/etc/fstab cannot be read".to_string())] {
+            let line = no_lists(apart);
+            assert!(line.contains("once there is a network") && !line.contains("rollback"), "{line}");
+        }
     }
 
     /// A preset is a piece of bash. Another system's is read, and nothing in it runs.

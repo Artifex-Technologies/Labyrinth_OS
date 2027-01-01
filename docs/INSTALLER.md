@@ -12,6 +12,7 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 | Key | What Labyrinth gives it |
 | --- | --- |
 | `boot_loader` | `systemd-boot`: the system starts through systemd-boot and unified kernel images (Yggdrasil's [INSTALLER.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/INSTALLER.md), "On systemd-boot") |
+| `on_root` | `/var /opt`: these stay part of /, since the snapshots of / have to hold pacman's database and the start-up images (`/var/lib`), and the files of packages in `/opt`; "Choose partitions" offers them no partition of their own |
 | `cleanup` | `labyrinth-install-cleanup`, run inside the new system first (below) |
 | `finish` | `labyrinth-install-bootfinish`, the last checks (below) |
 | `kernel_options` | `quiet nvidia_drm.modeset=1 nvidia_drm.fbdev=1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.import_credentials=no systemd.imds=no systemd.gpt_auto=no`: the kernel's messages kept off the screen, what NVIDIA's Wayland support needs, AppArmor on, and no credentials or partitions taken from beside the start-up image ([HARDENING.md](HARDENING.md#the-kernel-command-line)). No `splash`: the boot screen owns that word and puts it in its own drop-in ([The installed system](#the-installed-system), "Kernel command line"), since a drop-in cannot take a word out of this line |

@@ -66,9 +66,11 @@ use crate::own_disk;
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::snapshot;
-use crate::update_end::{self, End, PROBLEM};
+use crate::update_end::{self, in_words, End, PROBLEM};
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::rc::Rc;
 
 mod boot_files;
@@ -1815,6 +1817,113 @@ fn status(st: &mut St) -> Res<()> {
     Ok(())
 }
 
+/// The lines, as fields, by which the fstab of the system at ROOT mounts something on a folder but / for which IS says yes. Err: why it
+/// cannot be read. (A comment may be in any encoding.)
+fn mounts(root: &str, is: impl Fn(&Path) -> bool) -> Result<Vec<Vec<String>>, String> {
+    let path = at(root, "/etc/fstab");
+    let fstab = match fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        read => read.map_err(|e| format!("{path} cannot be read ({e})"))?,
+    };
+    let fstab = String::from_utf8_lossy(&fstab);
+    Ok(boot::fstab_fields(&fstab).filter(|f| Path::new(&f[1]) != Path::new("/") && is(Path::new(&f[1]))).collect())
+}
+
+/// The folder of a line of fstab, for a message.
+fn folder(line: &[String]) -> String {
+    line[1].trim_end_matches('/').to_string()
+}
+
+/// The lines by which the system at ROOT mounts something on the folder of pacman's database or on one above it.
+fn over_packages(root: &str) -> Result<Vec<Vec<String>>, String> {
+    mounts(root, |dir| Path::new(update_end::LOCAL).starts_with(dir))
+}
+
+/// The same by a unit of the administrator's own (systemd.mount(5)) and not by fstab: that folder. (One that leads to /dev/null is off.)
+pub fn packages_unit(root: &str) -> Option<String> {
+    let units =
+        [("/var", "var"), ("/var/lib", "var-lib"), ("/var/lib/pacman", "var-lib-pacman"), (update_end::LOCAL, "var-lib-pacman-local")];
+    let on = |name: &str| {
+        let unit = at(root, &format!("/etc/systemd/system/{name}.mount"));
+        fs::symlink_metadata(&unit).is_ok() && fs::read_link(&unit).ok().as_deref() != Some(Path::new("/dev/null"))
+    };
+    units.into_iter().find(|(_, name)| on(name)).map(|(dir, _)| dir.to_string())
+}
+
+/// Where pacman's database of the system at ROOT is not in the system itself, since that mounts something on its folder or on one above
+/// it: that mount point. A snapshot has none from its time then.
+pub fn packages_apart(root: &str) -> Result<Option<String>, String> {
+    Ok(over_packages(root)?.first().map(|line| folder(line)).or_else(|| packages_unit(root)))
+}
+
+/// The same for the system at ROOT with all of it mounted there, where a folder that is a subvolume of its own shows too: no snapshot of
+/// the system has that one.
+pub fn packages_outside(root: &str) -> Result<Option<String>, String> {
+    let device = |dir: &str| fs::metadata(at(root, dir)).map(|m| m.dev()).ok();
+    let own = || {
+        let dir = ["/var", "/var/lib", "/var/lib/pacman", update_end::LOCAL]
+            .into_iter()
+            .find(|dir| device(dir).is_some_and(|d| Some(d) != device("/")));
+        dir.map(str::to_string)
+    };
+    Ok(packages_apart(root)?.or_else(own))
+}
+
+/// Whether the system at ROOT has pacman's database in itself, with packages in it: a folder that is a subvolume of its own leaves an empty
+/// one in a snapshot. A link is followed as that system follows it, and not into the one that runs.
+fn has_packages(root: &str) -> bool {
+    let device = |dir: &str| fs::metadata(dir).map(|m| m.dev()).ok();
+    let found = hibernation::place(root, update_end::LOCAL);
+    found.is_ok_and(|dir| device(&dir) == device(&at(root, "/")) && update_end::holds_packages(&dir))
+}
+
+/// Why snapshot N, at SNAP, is not rolled back to, since the system in it would run with a package database that is not its own; None when it
+/// has one. CUR is the present system.
+fn no_packages(n: &str, snap: &str, cur: &str) -> Option<String> {
+    let why = match packages_apart(snap) {
+        Err(why) => return Some(format!("whether snapshot {n} has its package database cannot be told: {why}; nothing was changed")),
+        Ok(Some(dir)) => format!("has no package database from its time: it mounts {dir} from elsewhere"),
+        Ok(None) if !has_packages(snap) => "holds no package database".to_string(),
+        Ok(None) => return None,
+    };
+    let newer = match packages_outside(cur) {
+        Ok(None) if has_packages(cur) => "A newer snapshot can be whole (labyrinth-rollback list). ",
+        _ => "",
+    };
+    Some(format!(
+        "snapshot {n} {why}. The older system would run with a database that is not its own, and the next update would go by that; nothing \
+         was changed. {newer}What can be done instead: go back with single packages from /var/cache/pacman/pkg, or repair the system in the \
+         rescue's shell (docs/RESCUE.md, steps 5 and 6)"
+    ))
+}
+
+/// What does not go back in /opt when the system at SNAP, called NAME, mounts something there: a line for the question.
+fn opt_stays(name: &str, snap: &str) -> Option<String> {
+    let dirs = mounts(snap, |dir| dir.starts_with("/opt")).ok().filter(|dirs| !dirs.is_empty())?;
+    let dirs: Vec<String> = dirs.iter().map(|line| folder(line)).collect();
+    let dirs = in_words(&dirs.iter().map(String::as_str).collect::<Vec<_>>());
+    Some(format!(
+        "What {name} has on {dirs} is mounted from elsewhere and does not go back: it stays as it is today. A program in it that does \
+         not run afterwards has to be installed again: pacman -S --overwrite '/opt/*' PACKAGE"
+    ))
+}
+
+/// What an undo leaves as it is when the system at LAST, which it puts back, and the present one, CUR, have the same package database from
+/// elsewhere: a line for the question.
+fn database_stays(last: &str, cur: &str) -> Option<String> {
+    // what is mounted where, and which subvolume of it
+    let one = |line: Vec<String>| {
+        let of = line.get(3).and_then(|o| o.split(',').find(|o| o.starts_with("subvol"))).unwrap_or_default().replace("=/", "=");
+        (line[0].clone(), folder(&line), of)
+    };
+    let [theirs, ours] = [last, cur].map(|root| over_packages(root).unwrap_or_default().into_iter().map(one).collect::<Vec<_>>());
+    let (_, dir, _) = theirs.first().filter(|_| theirs == ours)?;
+    Some(format!(
+        "Its package database is the one that the present system leaves, since both have {dir} from elsewhere: what was installed, updated or \
+         removed since the rollback has to be done again."
+    ))
+}
+
 fn rollback(st: &mut St) -> Res<()> {
     let n = st.arg.clone();
     mount_to_change(st)?;
@@ -1823,6 +1932,9 @@ fn rollback(st: &mut St) -> Res<()> {
     let snap = format!("{top}/@/.snapshots/{n}/snapshot");
     if !st.ops.is_subvol(&snap) {
         return die(&format!("snapshot {n} does not exist on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
+    }
+    if let Some(why) = no_packages(&n, &snap, &format!("{top}/@")) {
+        return die(&why);
     }
     let desc = xml(&info, "description");
     let date = when(&info);
@@ -1852,6 +1964,9 @@ fn rollback(st: &mut St) -> Res<()> {
         say(&step);
     }
     say(&format!("Your home folder, /var/cache and /var/log are not touched. {}", way_back(st.one_way.as_deref())));
+    if let Some(line) = opt_stays(&format!("snapshot {n}"), &snap) {
+        say(&line);
+    }
     for miss in st.ops.misses(&snap, &top) {
         say(&format!("This snapshot may not start. {miss}. An older one may be better: labyrinth-rollback list"));
     }
@@ -1959,6 +2074,15 @@ fn undo(st: &mut St) -> Res<()> {
     if let Some(l) = &boot_line {
         say(l);
     }
+    if let Some(line) = database_stays(&last, &format!("{top}/@")) {
+        say(&line);
+    }
+    if let Ok(Some(dir)) = packages_apart(&last) {
+        say(&format!("Whether {name} has all that it starts with is not checked: its package database is on {dir}, which is not in it."));
+    }
+    if let Some(line) = opt_stays(&name, &last) {
+        say(&line);
+    }
     for miss in st.ops.misses(&last, &top) {
         say(&format!("{name} may not start. {miss}. A snapshot may be better: labyrinth-rollback list"));
     }
@@ -2023,6 +2147,139 @@ fn put_last(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LAB-273: with /var on a partition of its own the older system would get today's package database. The system as Labyrinth installs
+    /// it has /var/cache and /var/log apart only.
+    #[test]
+    fn a_package_database_that_is_not_in_the_snapshots() {
+        let t = crate::testutil::TempDir::new();
+        fs::create_dir_all(t.p("etc")).unwrap();
+        let fstab = |lines: &str| format!("UUID=r / btrfs subvol=/@ 0 0\nUUID=r /var/cache btrfs subvol=/@cache 0 0\n{lines}\n");
+        let apart = |lines: &str| {
+            fs::write(t.p("etc/fstab"), fstab(lines)).unwrap();
+            packages_apart(&t.p("")).unwrap()
+        };
+        for (line, dir) in [
+            ("/dev/mapper/labyrinth-var /var ext4 noatime 0 2", "/var"),
+            ("UUID=v /var/ btrfs subvol=@var 0 0", "/var"),
+            ("UUID=v /var/lib ext4 noauto,x-systemd.automount 0 2", "/var/lib"),
+            ("UUID=v /var/lib/pacman/ ext4 defaults 0 2", "/var/lib/pacman"),
+            ("UUID=v /var/lib/pacman/local ext4 defaults 0 2", "/var/lib/pacman/local"),
+            ("UUID=v //var ext4 defaults 0 2", "//var"),
+            ("UUID=v /./var/ ext4 defaults 0 2", "/./var"),
+        ] {
+            assert_eq!(apart(line).as_deref(), Some(dir), "{line}");
+        }
+        for line in [
+            "",
+            "#UUID=v /var ext4 defaults 0 2",
+            "UUID=r /var/log btrfs subvol=/@log 0 0",
+            "UUID=d /var/lib/docker ext4 defaults 0 2",
+            "UUID=h /home ext4 defaults 0 2",
+            "tmpfs /var/lib/pacman/sync tmpfs defaults 0 0",
+            "UUID=v /variable ext4 defaults 0 2",
+            "UUID=s none swap defaults 0 0",
+            "UUID=r // btrfs subvol=/@ 0 0",
+        ] {
+            assert_eq!(apart(line), None, "{line}");
+        }
+        assert_eq!(packages_apart(&t.p("none")), Ok(None));
+        // a comment in another encoding hides nothing, and what cannot be read is not taken for an empty one
+        let latin = [b"# f\xfcr /var\n", fstab("UUID=v /var ext4 defaults 0 2").as_bytes()].concat();
+        fs::write(t.p("etc/fstab"), latin).unwrap();
+        assert_eq!(packages_apart(&t.p("")).unwrap().as_deref(), Some("/var"));
+        fs::remove_file(t.p("etc/fstab")).unwrap();
+        fs::create_dir(t.p("etc/fstab")).unwrap();
+        assert!(packages_apart(&t.p("")).unwrap_err().contains("cannot be read"));
+        assert!(no_packages("3", &t.p(""), &t.p("none"))
+            .unwrap()
+            .starts_with("whether snapshot 3 has its package database cannot be told"));
+    }
+
+    /// What the snapshot itself has counts as well as its fstab, and the words speak of the snapshot.
+    #[test]
+    fn a_snapshot_without_packages_is_not_rolled_back_to() {
+        let t = crate::testutil::TempDir::new();
+        let (snap, cur, local) = (t.p("snap"), t.p("cur"), &update_end::LOCAL[1..]);
+        fs::create_dir_all(t.p("none/etc")).unwrap();
+        let package = |root: &str| fs::create_dir_all(format!("{root}/{local}/pacman-7.1.0-1")).unwrap();
+        let why = || no_packages("3", &snap, &cur).unwrap_or_default();
+        package(&cur);
+        for dir in ["", "var", "var/lib/pacman", local] {
+            fs::create_dir_all(format!("{snap}/{dir}")).unwrap();
+            assert!(why().starts_with("snapshot 3 holds no package database. "), "{dir}: {}", why());
+        }
+        fs::write(format!("{snap}/{local}/ALPM_DB_VERSION"), "9\n").unwrap();
+        assert!(why().contains("A newer snapshot can be whole") && why().contains("/var/cache/pacman/pkg"), "{}", why());
+        package(&snap);
+        assert_eq!(why(), "");
+        // a link is followed inside the snapshot: one into the system that runs leads to nothing there
+        for dir in ["var", "var/lib", "var/lib/pacman", local] {
+            let (path, moved) = (format!("{snap}/{dir}"), t.p("moved"));
+            fs::rename(&path, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &path).unwrap();
+            assert!(why().starts_with("snapshot 3 holds no package database. "), "{dir}");
+            fs::remove_file(&path).unwrap();
+            let inside = format!("{snap}/kept");
+            fs::rename(&moved, &inside).unwrap();
+            for to in ["/kept".to_string(), format!("{}kept", "../".repeat(dir.matches('/').count()))] {
+                std::os::unix::fs::symlink(&to, &path).unwrap();
+                assert_eq!(why(), "", "{dir} -> {to}");
+                fs::remove_file(&path).unwrap();
+            }
+            fs::rename(&inside, &path).unwrap();
+        }
+        // a unit mounts it as a line of fstab does, unless it is switched off; what was there before lies below it
+        let units = format!("{snap}/etc/systemd/system");
+        fs::create_dir_all(&units).unwrap();
+        for (unit, dir) in
+            [("var", "/var"), ("var-lib", "/var/lib"), ("var-lib-pacman", "/var/lib/pacman"), ("var-lib-pacman-local", update_end::LOCAL)]
+        {
+            let unit = format!("{units}/{unit}.mount");
+            fs::write(&unit, "[Mount]\n").unwrap();
+            assert!(why().contains(&format!("from its time: it mounts {dir} from elsewhere. ")), "{}", why());
+            fs::remove_file(&unit).unwrap();
+            std::os::unix::fs::symlink("/dev/null", &unit).unwrap();
+            assert_eq!(why(), "", "{unit} is off");
+            fs::remove_file(&unit).unwrap();
+        }
+        fs::write(format!("{units}/var-lib-docker.mount"), "[Mount]\n").unwrap();
+        assert_eq!(why(), "", "another folder");
+        // the system is like that as well: no newer snapshot is better
+        for root in [&snap, &cur] {
+            fs::create_dir_all(format!("{root}/etc")).unwrap();
+            fs::write(
+                format!("{root}/etc/fstab"),
+                "UUID=r /var btrfs subvol=/@var 0 0\nUUID=o /opt/games/ ext4 defaults 0 2\nUUID=p /opt/tools ext4 defaults 0 2\n",
+            )
+            .unwrap();
+        }
+        assert!(why().starts_with("snapshot 3 has no package database from its time: it mounts /var from elsewhere. "));
+        assert!(!why().contains("newer"), "{}", why());
+        assert!(database_stays(&snap, &cur).unwrap().contains("both have /var from elsewhere"));
+        assert_eq!([database_stays(&snap, &t.p("none")), database_stays(&t.p("none"), &cur)], [None, None], "one has it in itself");
+        // the same one only when it is the same place on the same partition, however the line is written
+        for (line, same) in [
+            ("UUID=r /var/ btrfs noatime,subvol=@var 0 0", true),
+            ("UUID=w /var btrfs subvol=/@var 0 0", false),
+            ("UUID=r /var btrfs subvol=/@var2 0 0", false),
+            ("UUID=r /var/lib btrfs subvol=/@var 0 0", false),
+            ("UUID=r /var btrfs subvol=/@var 0 0\nUUID=p /var/lib/pacman ext4 defaults 0 2", false),
+        ] {
+            fs::write(format!("{}/etc/fstab", t.p("none")), line).unwrap();
+            assert_eq!(database_stays(&snap, &t.p("none")).is_some(), same, "{line}");
+        }
+        assert!(opt_stays("snapshot 3", &snap)
+            .unwrap()
+            .starts_with("What snapshot 3 has on /opt/games and /opt/tools is mounted from elsewhere"));
+        fs::write(format!("{snap}/etc/fstab"), "UUID=o /optional ext4 defaults 0 2\n").unwrap();
+        assert_eq!(opt_stays("snapshot 3", &snap), None);
+        // in the rescue a folder on another device counts as well, a nested subvolume for one; the snapshot has it empty
+        assert_eq!(packages_outside(&snap), Ok(None));
+        fs::remove_dir_all(format!("{snap}/var/lib/pacman")).unwrap();
+        std::os::unix::fs::symlink("/proc", format!("{snap}/var/lib/pacman")).unwrap();
+        assert_eq!((packages_outside(&snap).unwrap().as_deref(), packages_apart(&snap)), (Some("/var/lib/pacman"), Ok(None)));
+    }
 
     /// A copy of the system's disk has its UUID, and udev's link may lead there: the mounted one counts.
     #[test]
