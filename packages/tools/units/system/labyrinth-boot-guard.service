@@ -1,11 +1,11 @@
 [Unit]
 Description=Labyrinth: start a hibernated system again instead of an older version
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/tree/main/packages/tools
-# only in an older version started from the boot menu on a system that starts through systemd-boot: before /home, /var/log
+# only in an older version started from the boot menu (on GRUB labyrinth-grub-snapshots gives only those with this guard the words for
+# a root that can be written to, and reads this file for it): before /home, /var/log
 # and /var/cache, which such a session mounts read-write, are mounted; before systemd removes its note of the hibernation from
 # the firmware, which the guard reads; and before a boot screen that is not up yet, which would cover the guard's words
 ConditionKernelCommandLine=systemd.volatile=overlay
-ConditionPathExists=/etc/kernel/cmdline
 DefaultDependencies=no
 Wants=local-fs-pre.target
 Before=local-fs-pre.target systemd-hibernate-clear.service plymouth-start.service shutdown.target

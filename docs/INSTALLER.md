@@ -69,7 +69,9 @@ fail; every other step may fail with a warning only.
 
 Systems installed before systemd-boot (Labyrinth OS 1.0 and 1.1) keep GRUB with grub-btrfs, their kernels inside the root:
 updates leave their boot loader as it is, and `labyrinth-rescue`, `labyrinth-rollback` and `labyrinth-selfcheck`
-with `--fix-apparmor` or `--fix-kernel-line` still repair, roll back and change them the GRUB way.
+with `--fix-apparmor` or `--fix-kernel-line` still repair, roll back and change them the GRUB way. Their snapshots
+start from GRUB's menu with a layer in memory over them, as the older versions do here, when they are from after the update that
+brought `labyrinth-grub-snapshots` ([RESCUE.md](RESCUE.md#older-versions-on-grub)).
 
 ### Hibernation later
 

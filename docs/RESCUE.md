@@ -41,12 +41,44 @@ home folders as the system, and when the hibernated system comes back after that
 leave the menu before the computer switches off, and are back as soon as the system is (`labyrinth-boot-menu-hide.service`).
 To start one, start the system first and shut it down normally.
 
-Systems that start through GRUB hide nothing and check nothing: never start a snapshot there while the system is hibernated.
+Systems that start through GRUB leave the snapshots in the menu. One that starts as an older version
+([below](#older-versions-on-grub)) looks for the hibernated system itself, and starts the computer again instead. Any other snapshot
+looks for nothing: never start one of those while the system is hibernated.
 
 When the hibernated system does not come back and does not start normally either, start the stick: the rescue finds the memory
 image and discards it after a yes ([step 3](#the-steps)). What was open and not saved is lost then. The older versions are in
 the menu again after the next normal start, and also after a boot loader repair or a rollback from the stick (step 4 and
 step 5).
+
+## Older versions on GRUB
+
+A system installed before systemd-boot (Labyrinth OS 1.0 and 1.1) has its snapshots in GRUB's menu, under "Labyrinth OS
+snapshots", each with an entry per kernel. A snapshot is read-only, and no login screen comes up on a root that nothing can be
+written to (the first thing that fails is systemd-logind, which cannot make its folder in `/var/lib`): the screen stays black.
+`labyrinth-grub-snapshots` gives an entry what an older version has on systemd-boot, a layer in memory over the snapshot. The
+desktop comes up, what is changed in the system there is gone at the next start, and the home folders are the real ones.
+
+An entry gets it when the snapshot can start that way: its start-up image has systemd's `sd-volatile` hook, its kernel has its
+modules in the snapshot, and the snapshot has a `labyrinth-tools` that looks for a hibernated system on GRUB too (and nobody has
+switched that look off there). So it is for
+snapshots from after the update that brought this, and an older one stays as it was. Such a snapshot can still be put back with
+`labyrinth-rollback`, from the running system or from the stick. The journal says which ones they are, and why:
+
+    journalctl -t labyrinth-grub-snapshots
+
+- grub-btrfs' service runs the program over each new menu, in the place of GRUB's own check, and the program runs that check too. Only
+  when that check fails does the old menu stay. `grub-mkconfig` runs it as well. After `/etc/grub.d/41_snapshots-btrfs` was run by
+  hand, run `grub-mkconfig -o /boot/grub/grub.cfg`, or no entry has the layer until the next snapshot.
+- To switch this off, set `GRUB_BTRFS_SCRIPT_CHECK=grub-script-check` (or another check) in `/etc/default/grub-btrfs/config`. Ours then
+  leaves the menu alone, and a read-only snapshot has no desktop.
+- A snapshot that can be written to (`snapper create --read-write`) starts as it is, and keeps what is changed in it.
+- With `/boot` on a partition of its own (the installer never made one) all snapshots start with the kernels that are there now.
+  One that lacks the modules of such a kernel stays as it was. After you have made a start-up image by hand there, run
+  `grub-mkconfig -o /boot/grub/grub.cfg`, so that the entries are looked at again. I have only tested this case with made-up files,
+  not with a computer's start.
+- A kernel line with signs that GRUB reads in its own way (`\`, `'`, `;`, or an odd name of the root's subvolume) stays as it was.
+- After you have put back an older `labyrinth-tools`, restart `grub-btrfsd.service` or the computer. Until then the service asks for
+  a program that is not there any more, and the menu stays as it is.
 
 ## When an update was cut short
 
@@ -646,6 +678,9 @@ ready.
   name, it goes on without a word. A default for the menu that was written into `loader.conf` by hand and names an older
   version starts that one again after each restart, until you choose the system itself in the menu. To be safe, start the
   hibernated system and shut it down before you try an older version.
+- On GRUB an older version looks for a hibernated system in the same way. That is a net for a mistake and no reason to start one on
+  purpose while the system is hibernated: its disk is mounted for a moment before the look. When you have set one of the snapshots as GRUB's default,
+  it starts again after the restart: then choose the system itself in the menu.
 - It looks for btrfs: a system installed by hand on ext4 or XFS has no snapshots, and the rescue does not find it by itself
   (`--device` neither, as it is not btrfs).
 - The repair never enrolls keys or turns Secure Boot on; the keys the installer enrolled stay in the firmware.

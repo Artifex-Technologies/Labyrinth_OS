@@ -1,0 +1,7 @@
+#!/bin/sh
+# The snapshots in GRUB's menu start as older versions with a layer in memory: grub-mkconfig runs this after grub-btrfs' own script (41),
+# which has just written that menu. A file of its own and no link to the program: `chmod -x` is how one of these scripts is switched off,
+# and through a link it would take the program from grub-btrfs' service too. (The next update of labyrinth-tools switches it on again. What
+# lasts is GRUB_BTRFS_SCRIPT_CHECK=grub-script-check in /etc/default/grub-btrfs/config, for the service too.)
+# Whatever happens in here, GRUB gets its new grub.cfg.
+/usr/bin/labyrinth-grub-snapshots --menu >/dev/null || :

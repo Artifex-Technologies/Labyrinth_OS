@@ -106,9 +106,10 @@
 //! When that does not come to its end, systemd leaves its own out and mounts the partition as it is, which it also does with damage that
 //! its check gives up on. So the computer starts, and everything of ours that writes there finds the damage again (`fat::sound`).
 //!
-//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look`, `mounted` and `hold` does nothing and exits 0. In a session from
+//! On a system that starts through GRUB (no /etc/kernel/cmdline) every command but `look`, `mounted` and `hold` does nothing and exits 0,
+//! and `guard` works in an older version there too (grub_snapshots.rs has which ones have it). In a session from
 //! a snapshot entry (systemd.volatile on the kernel command line) only `hold`, `mounted`, `guard` and `look` do their work;
-//! labyrinth-boot-generator (`generator_main`) mounts /boot and /efi read-only there, and keeps two of systemd's services
+//! labyrinth-boot-generator (`generator_main`) mounts /boot, /efi and /boot/efi read-only there, and keeps two of systemd's services
 //! from failing for that and for the overlay (`OLDER_SERVICES`). So `image` exits 1 there, and `loader` too. `image` does
 //! so whenever it could not make the image that it is asked for, and mkinitcpio ends with an error then; `loader` when
 //! bootctl must not copy the systemd-boot that the system has. `check`, `programs` and `removed` exit 1 when something of
@@ -166,20 +167,20 @@ fn say(m: &str) {
 /// How the system at ROOT was started, by its boot loader and the kernel command line (CMDLINE): what the commands may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
-    /// GRUB starts it: every command but `look` does nothing
+    /// GRUB starts it, a normal start: every command but `look` does nothing
     Grub,
     /// systemd-boot, a normal start: `sync` and `preset` keep the boot files
     Main,
-    /// systemd-boot, an older version started from the boot menu (systemd.volatile): the boot files stay as they are, the
+    /// An older version started from the boot menu (systemd.volatile), GRUB's or systemd-boot's: the boot files stay as they are, the
     /// generator makes them read-only and the guard looks for a hibernated system
     Older,
 }
 
 pub fn session(root: &str, cmdline: &str) -> Session {
     match (Loader::of(root), boot::volatile_session(cmdline)) {
-        (Loader::Grub, _) => Session::Grub,
+        (_, true) => Session::Older,
+        (Loader::Grub, false) => Session::Grub,
         (Loader::SystemdBoot, false) => Session::Main,
-        (Loader::SystemdBoot, true) => Session::Older,
     }
 }
 
@@ -976,7 +977,7 @@ pub fn leave(root: &str, as_root: bool) -> (Vec<String>, i32) {
 
 // ---- the session from a snapshot entry: /boot read-only, and the hibernated system's guard
 
-/// The mount units of /boot and /efi in fstab, each with its options made read-only.
+/// The mount units of /boot and of the EFI partition in fstab, each with its options made read-only.
 pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     for f in fstab_fields(fstab) {
@@ -984,6 +985,7 @@ pub fn read_only_mounts(fstab: &str) -> Vec<(String, String)> {
         let unit = match point {
             "/boot" => "boot.mount",
             "/efi" => "efi.mount",
+            "/boot/efi" => "boot-efi.mount",
             _ => continue,
         };
         let mut options: Vec<&str> =
@@ -1073,8 +1075,8 @@ fn look(device: &str) -> i32 {
 }
 
 /// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): `LOOK_FIRST`; and
-/// in an older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them, and `OLDER_SERVICES`. At the start that gives the firmware the Secure Boot keys the keeper's service waits for
+/// in an older version started from the boot menu, read-only options for /boot and the EFI partition as fstab mounts them, and
+/// `OLDER_SERVICES`. At the start that gives the firmware the Secure Boot keys the keeper's service waits for
 /// that. (Nothing for the mounts when fstab cannot be read: systemd makes none then either.)
 pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
     let fstab = boot::fstab(root).unwrap_or_default();
@@ -1258,6 +1260,10 @@ impl Guard<'_> {
     /// The next start pointed at the system itself when it could be something else (`starts_something_else`), one firmware variable
     /// for that start alone. False: it could be something else, and that did not work.
     fn system_next(&mut self) -> bool {
+        // (a default of GRUB's can have been set by hand to something else, and that is not in this snapshot)
+        if Loader::of(&self.root) == Loader::Grub {
+            return false;
+        }
         let Ok(id) = boot::os_id(&self.root) else { return false };
         let chosen: Vec<String> = CHOSEN.into_iter().filter_map(|name| chosen(&self.root, name)).collect();
         !starts_something_else(&id, &chosen) || (self.run)(&["bootctl", "set-oneshot", &format!("{id}-*.efi")]) == 0
@@ -1269,7 +1275,10 @@ impl Guard<'_> {
             return;
         }
         let Some(system) = system_of(&line) else { return };
-        let choose = "in the boot menu choose the system itself, not an entry that begins with \"Older version\"";
+        let choose = match Loader::of(&self.root) {
+            Loader::SystemdBoot => "in the boot menu choose the system itself, not an entry that begins with \"Older version\"",
+            Loader::Grub => "in the boot menu choose the system itself, not one of its snapshots",
+        };
         let hibernated = match hibernation::noted(&self.root, self.patience) {
             Some(Ok(true)) => "The system is hibernated: its swap holds what was open".to_string(),
             Some(Err(why)) => format!("The system was hibernated, as systemd noted in the firmware, but {why}"),

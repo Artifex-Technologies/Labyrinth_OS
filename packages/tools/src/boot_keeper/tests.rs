@@ -1345,7 +1345,7 @@ fn a_preset_that_cannot_be_put_back_or_written_is_said() {
 }
 
 #[test]
-fn the_generator_makes_boot_read_only_only_in_an_older_version_on_systemd_boot() {
+fn the_generator_makes_boot_read_only_only_in_an_older_version() {
     let t = TempDir::new();
     let root = t.p("root");
     put(
@@ -1353,10 +1353,15 @@ fn the_generator_makes_boot_read_only_only_in_an_older_version_on_systemd_boot()
         "/etc/fstab",
         b"UUID=1 / btrfs rw,subvol=@ 0 0\nUUID=AB-CD /boot vfat rw,umask=0077 0 2\n/swap/swapfile none swap defaults 0 0\n",
     );
-    // GRUB (no /etc/kernel/cmdline): the file check is asked about there too, and nothing else, also with systemd.volatile on the line
-    assert_eq!(session(&root, OLDER), Session::Grub);
+    // GRUB (no /etc/kernel/cmdline): the file check is asked about there too
+    assert_eq!(session(&root, NORMAL), Session::Grub);
     let check = [("systemd-fsck@dev-disk-by\\x2duuid-AB\\x2dCD.service.d/50-labyrinth-look.conf".to_string(), LOOK_FIRST.to_string())];
-    assert_eq!(generator_drop_ins(&root, OLDER), check);
+    assert_eq!(generator_drop_ins(&root, NORMAL), check);
+    // an older version on it, whose kernels are in the snapshot, and of what it starts from only the EFI partition is mounted
+    assert_eq!(session(&root, OLDER), Session::Older);
+    let older = generator_drop_ins(&root, OLDER);
+    assert_eq!((older.len(), &older[..1]), (4, &check[..]));
+    assert_eq!(read_only_mounts("UUID=AB-CD /boot/efi vfat umask=0077 0 2\n"), [("boot-efi.mount".into(), "umask=0077,ro".into())]);
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     // a normal start on systemd-boot: /boot stays writable
     assert_eq!(session(&root, NORMAL), Session::Main);
@@ -1488,7 +1493,8 @@ fn the_boot_files_are_read_only_from_an_older_version() {
         [("boot.mount".to_string(), "umask=0077,ro".to_string()), ("efi.mount".into(), "umask=0077,ro".into())]
     );
     assert_eq!(read_only_mounts("LABEL=EFI /boot vfat\n"), [("boot.mount".to_string(), "defaults,ro".to_string())]);
-    assert_eq!(read_only_mounts("LABEL=EFI /boot/efi vfat umask=0077\n"), Vec::<(String, String)>::new(), "GRUB's place");
+    let grub = read_only_mounts("LABEL=EFI /boot/efi vfat umask=0077\n");
+    assert_eq!(grub, [("boot-efi.mount".to_string(), "umask=0077,ro".to_string())], "the EFI partition where GRUB starts the system");
     assert_eq!(
         read_only_drop_in("umask=0077,ro"),
         format!("{}[Mount]\nOptions=umask=0077,ro\n", &read_only_drop_in("x")[..read_only_drop_in("x").find("[Mount]").unwrap()])
@@ -1541,14 +1547,12 @@ fn image() -> Found {
 }
 
 #[test]
-fn the_guard_does_nothing_outside_an_older_version_on_systemd_boot() {
+fn the_guard_does_nothing_outside_an_older_version() {
     let t = TempDir::new();
     let root = older_session(&t, NORMAL, &[]);
     assert_eq!(guarded(&root, image(), &[]), Vec::<String>::new(), "a normal start");
     put(&root, "/proc/cmdline", OLDER.as_bytes());
     assert_eq!(guarded(&root, image(), &[]).len(), 3, "an older version");
-    fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
-    assert_eq!(guarded(&root, image(), &[]), Vec::<String>::new(), "GRUB");
     // the system itself, set up by hand to forget what is written: also with an image or a note, which its own start did not take
     // up, so that a restart would go on for ever
     for line in ["root=UUID=1 systemd.volatile=overlay", "root=UUID=1 rootflags=subvol=@ systemd.volatile=overlay"] {
@@ -1572,6 +1576,27 @@ fn an_image_restarts_the_computer_once_its_words_were_read() {
             REBOOT,
         ]
     );
+}
+
+/// LAB-133: GRUB's default is the system itself, but GRUB can be set to start what was started last, and where it has that written down
+/// cannot be seen from a snapshot.
+#[test]
+fn an_image_restarts_the_computer_on_grub_too() {
+    let t = TempDir::new();
+    let root = older_session(&t, OLDER, &[(DEFAULT, "auto-windows")]);
+    fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
+    assert_eq!(
+        guarded(&root, image(), &[]),
+        [
+            LOOK,
+            "10 s: The system is hibernated: the swap file /swap/swapfile holds what was open. Starting it again instead of the \
+             older version, so that nothing of it is lost. To start an older version, shut the system down normally first. If something \
+             else starts, restart the computer and in the boot menu choose the system itself, not one of its snapshots.",
+            REBOOT,
+        ]
+    );
+    put(&root, "/proc/cmdline", NORMAL.as_bytes());
+    assert_eq!(guarded(&root, image(), &[]), Vec::<String>::new(), "a normal start");
 }
 
 #[test]

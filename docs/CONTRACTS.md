@@ -284,13 +284,15 @@ tell the other side.
   `.<file>.<8 hex digits>`, while files without content, `FILL<4 digits>.TMP`, may stand there for a moment, and nothing is
   changed on a `/boot` that `fsck.fat -n` finds damaged
   ([HARDENING.md](HARDENING.md#a-power-cut-while-boot-is-written-to)). A session
-  started from such an entry has `systemd.volatile` on its kernel command line; there `/boot` and `/efi` are mounted
+  started from such an entry has `systemd.volatile` on its kernel command line, and so has one from GRUB's snapshot menu that
+  `labyrinth-grub-snapshots` has gone through (below); there `/boot`, `/efi` and `/boot/efi` are mounted
   read-only and the keeper changes nothing. While the system is hibernated its entries have names that end with
   `.conf.hibernated`, which systemd-boot does not show (`labyrinth-boot-keeper hide` and `show`,
   `labyrinth-boot-menu-hide.service`). Their images stay, and `sync` leaves `/boot` alone until they are back; when the system
   is not taken up again, the next normal start brings them back (`check`). Those that an earlier install of the same system left
   on a `/boot` that was kept go with that install's other entries at the first `sync`; another system's stay, with their images.
-  On a system that starts through GRUB only `mounted`, `hold` (both below) and `look` do anything. At every start systemd asks `look`
+  On a system that starts through GRUB only `mounted`, `hold` (both below) and `look` do anything, and `guard` and the generator
+  in an older version. At every start systemd asks `look`
   before its file check of the
   FAT partitions that fstab mounts at `/boot`, `/efi` and `/boot/efi`, and leaves the check out when it would not come to its end
   ([RESCUE.md](RESCUE.md)).
@@ -312,6 +314,30 @@ tell the other side.
   pacman with nothing changed, while `/etc/fstab` names `/boot`, or cannot be read, and nothing is mounted there); their sources in
   `packages/tools/units/system/` and `packages/tools/hooks/`. `tests/test_boot_keeper.py`. Yggdrasil's side: its
   docs/CONTRACTS.md, "systemd-boot installs".
+
+## The older versions in GRUB's menu (`labyrinth-grub-snapshots`)
+
+- **What:** on a system that starts through GRUB, an entry of grub-btrfs' menu (`/boot/grub/grub-btrfs.cfg`) for a snapshot of the
+  running system has the line of an older version on systemd-boot (`ro systemd.volatile=overlay noresume systemd.swap=no`, without
+  the words for a resume) when the snapshot is read-only and can start with it. So `systemd.volatile=overlay` on the kernel's command
+  line tells an older version with either boot loader. Any other entry is as grub-btrfs wrote it: its session has no such word, and
+  its root is read-only unless the snapshot can be written to ([RESCUE.md](RESCUE.md#older-versions-on-grub)).
+  - `labyrinth-grub-snapshots FILE` changes the menu FILE and ends as `grub-script-check FILE` does. What keeps it from changing
+    something is in the journal and no error. A second run changes nothing.
+  - `/etc/grub.d/42_labyrinth-snapshots` runs `labyrinth-grub-snapshots --menu` after grub-btrfs' own script, and always ends with 0.
+  - A snapshot is asked for its own `/usr/lib/systemd/system/labyrinth-boot-guard.service`: without that file, or with the line
+    `ConditionPathExists=/etc/kernel/cmdline` in it, the snapshot has no guard on GRUB, and its entry stays as it is. So that line
+    must not come back into the unit. The same when the unit is masked, replaced or changed in the snapshot's `/etc/systemd/system`,
+    or when `/usr/bin/labyrinth-boot-keeper` is not there.
+  - Over each `linux` line that it has changed stands a comment, `# labyrinth-grub-snapshots:`, with the kernel's version and for each
+    start-up image in the snapshot its number, size and times (no comment where the images are on a `/boot` of its own: those are read
+    each time). The next run takes an entry of the old menu only when all of that is the same. Nobody else reads it.
+- **Who uses it:** grub-btrfs, which runs the program that `GRUB_BTRFS_SCRIPT_CHECK` names (its name in `/usr/bin`) over its new menu
+  before that takes the old one's place; `grub-mkconfig`; and the scriptlet of `labyrinth-tools`, which restarts
+  `grub-btrfsd.service` and has grub-btrfs write the menu once more.
+- **Where:** `packages/tools/src/grub_snapshots.rs`; on a system, from `labyrinth-tools`: `/usr/bin/labyrinth-grub-snapshots`, the script
+  `/etc/grub.d/42_labyrinth-snapshots` and `/usr/lib/systemd/system/grub-btrfsd.service.d/10-labyrinth.conf`. The tests are in that file
+  and in `tests/test_boot_keeper.py`.
 
 ## The images a system starts with on systemd-boot (`labyrinth-boot-keeper`)
 

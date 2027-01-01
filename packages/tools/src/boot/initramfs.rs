@@ -23,6 +23,7 @@ const UNPACK: [(&[u8], &[&str]); 7] = [
 type See<'a> = &'a mut dyn FnMut(&[u8], u64, &[u8]);
 /// The name of the entry that ends an archive.
 const END: &[u8] = b"TRAILER!!!";
+const NOT_WHOLE: &str = "is not whole, or cannot be unpacked here";
 /// A longer name is no name (Linux's PATH_MAX).
 const LONGEST: u64 = 4096;
 
@@ -59,12 +60,17 @@ fn files_and_init(data: &[u8]) -> Option<(HashMap<String, u64>, String)> {
     files.contains_key("init").then_some((files, init))
 }
 
+/// Whether an image with FILES, whose /init leads to INIT, is started by systemd.
+fn by_systemd(files: &HashMap<String, u64>, init: &str) -> bool {
+    let systemd = "usr/lib/systemd/systemd";
+    init.trim_start_matches('/') == systemd && files.contains_key(systemd)
+}
+
 /// Whether the image DATA starts with systemd, which alone runs the units in it: Err for one with a program of its own at /init
 /// (mkinitcpio's `base` and `udev` without `systemd`). What `Own::joined` puts behind that one would never run.
 pub fn runs_units(data: &[u8]) -> Result<(), String> {
-    let (files, init) = files_and_init(data).ok_or("is not whole, or cannot be unpacked here")?;
-    let systemd = "usr/lib/systemd/systemd";
-    if init.trim_start_matches('/') == systemd && files.contains_key(systemd) {
+    let (files, init) = files_and_init(data).ok_or(NOT_WHOLE)?;
+    if by_systemd(&files, &init) {
         Ok(())
     } else {
         Err("is not started by systemd, so it cannot tell the computer's own disk from others: it needs mkinitcpio's hooks systemd and \
@@ -83,7 +89,29 @@ pub fn whole(data: &[u8]) -> bool {
 /// system, what opens the root where it is encrypted, and in an older version what throws its changes away. Other modules and
 /// firmware may be missing, and what cannot be told is no fault.
 pub fn starts(root: &str, version: &str, line: &str, data: &[u8]) -> Result<(), String> {
-    let files = files(data).ok_or("is not whole, or cannot be unpacked here")?;
+    has_all(root, version, line, &files(data).ok_or(NOT_WHOLE)?)
+}
+
+/// `starts` for the LINE of an older version on an image that nobody has made for it: the words on that line also need systemd to start it.
+pub fn starts_older(root: &str, version: &str, line: &str, data: &[u8]) -> Result<(), String> {
+    let (files, init) = files_and_init(data).ok_or(NOT_WHOLE)?;
+    if !by_systemd(&files, &init) {
+        return Err("is not started by systemd".into());
+    }
+    // (`has_all` takes what neither list names for built in)
+    let known = ["dep", "builtin"].map(|l| fs::read(at(root, &format!("/usr/lib/modules/{version}/modules.{l}"))).unwrap_or_default());
+    let overlay = |list: &Vec<u8>| {
+        let names = String::from_utf8_lossy(list);
+        names.lines().any(|l| module(l.split(':').next().unwrap_or_default()).as_deref() == Some("overlay"))
+    };
+    if !known.iter().any(overlay) {
+        return Err("is for a kernel without overlayfs, which the layer in memory is made with".into());
+    }
+    has_all(root, version, line, &files)
+}
+
+/// `starts` for an image with FILES.
+fn has_all(root: &str, version: &str, line: &str, files: &HashMap<String, u64>) -> Result<(), String> {
     let folder = format!("/usr/lib/modules/{version}");
     // (a comment in crypttab may be in any encoding)
     let read = |path: &str| String::from_utf8_lossy(&fs::read(at(root, path)).unwrap_or_default()).into_owned();

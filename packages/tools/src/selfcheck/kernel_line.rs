@@ -196,29 +196,18 @@ fn edit_grub(text: &[u8], want: &Want) -> Result<Vec<u8>, String> {
 }
 
 /// Whether the running system at ROOT, started with LINE, is an older version from the boot menu: one in memory over a snapshot, or a
-/// snapshot itself (GRUB's entries have no word for it, and the start-up image decides which of the two it is).
+/// snapshot itself (an entry of GRUB's that labyrinth-grub-snapshots left as it was has no word for it).
 pub(super) fn older(root: &str, line: &str) -> bool {
     let snapshot = |s: String| s.trim_matches('/').split('/').any(|part| part == ".snapshots");
-    let overlay = || running_root(root).is_some_and(|(_, kind)| kind == "overlay");
+    let overlay = || boot::running_root(root).is_some_and(|(_, kind)| kind == "overlay");
     boot::volatile_session(line) || boot::root_subvolume(line).is_some_and(snapshot) || overlay()
-}
-
-/// The folder (or subvolume) that is / in the file system it is on, and that file system's type.
-fn running_root(root: &str) -> Option<(String, String)> {
-    let mounts = fs::read_to_string(at(root, "/proc/self/mountinfo")).ok()?;
-    mounts.lines().rev().find_map(|l| {
-        let (place, what) = l.split_once(" - ")?;
-        let mut place = place.split(' ').skip(3);
-        let (folder, on) = (place.next()?, place.next()?);
-        (on == "/").then(|| Some((boot::unoctal(folder), what.split(' ').next()?.to_string())))?
-    })
 }
 
 /// Whether the subvolume that this system was started from, by LINE, has another name by now: a rollback or an undo has put another in
 /// its place, and that one starts next. (On systemd-boot `rollback::PENDING` says so too, and what waits.)
 fn set_aside(root: &str, line: &str) -> bool {
     let started = boot::root_subvolume(line);
-    started.zip(running_root(root)).is_some_and(|(s, (now, kind))| kind == "btrfs" && s.trim_matches('/') != now.trim_matches('/'))
+    started.zip(boot::running_root(root)).is_some_and(|(s, (now, kind))| kind == "btrfs" && s.trim_matches('/') != now.trim_matches('/'))
 }
 
 /// Why neither this fix nor the one for AppArmor changes anything in the system at ROOT now: another one starts next, and both write

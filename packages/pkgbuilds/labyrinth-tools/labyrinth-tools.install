@@ -27,6 +27,22 @@
 # before, its two hooks are switched off here (links to /dev/null in /etc/pacman.d/hooks, unless a person has own files there), and
 # on again before this package goes. pacman reads its hooks once more after the packages have changed, so in the update that brings
 # this, snap-pac takes the snapshot from before it and nobody the second one.
+#
+# On GRUB, grub-btrfs' service gets what it runs over the menu of the snapshots from a drop-in of this package (labyrinth-grub-snapshots).
+# It is started again here, so that the next snapshot is in the menu as it should be, and nobody has to restart the computer for it.
+# Before that it may have been about to add the snapshot from before this update, so the menu is written once more, by the script that the
+# service runs. The same when this package has gone: the service would look for a program that is not there any more, and keep the old menu
+# for good.
+
+_menu_service() {
+  if [ -d run/systemd/system ] && systemctl --quiet is-active grub-btrfsd.service; then
+    systemctl daemon-reload || true
+    systemctl try-restart grub-btrfsd.service || true
+    local check=labyrinth-grub-snapshots
+    [ -e usr/bin/$check ] || check=
+    GRUB_BTRFS_SCRIPT_CHECK=$check etc/grub.d/41_snapshots-btrfs >/dev/null 2>&1 || true
+  fi
+}
 
 post_install() {
   sync -d usr/bin/labyrinth-{package-hold,kernel-modules,snapshot} \
@@ -40,6 +56,7 @@ post_install() {
     systemctl --no-block start labyrinth-boot-keeper.path labyrinth-boot-keeper.service || true
   fi
   usr/bin/labyrinth-snapshot take-over || true
+  _menu_service
   [ -e usr/bin/labyrinth-distress ] || rm -f usr/share/polkit-1/actions/org.labyrinth.distress.policy
 }
 
@@ -50,4 +67,8 @@ post_upgrade() {
 pre_remove() {
   usr/bin/labyrinth-boot-keeper leave || true
   usr/bin/labyrinth-snapshot leave || true
+}
+
+post_remove() {
+  _menu_service
 }
