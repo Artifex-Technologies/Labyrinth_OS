@@ -73,7 +73,10 @@ tell the other side.
   the install starts the system through systemd-boot and unified kernel images, keeping Yggdrasil's contract "systemd-boot
   installs", so the medium carries a Yggdrasil whose installer knows the key; one that installs GRUB instead fails at
   `labyrinth-install-bootfinish`'s first check, which wants systemd-boot. It says `secure_boot = yes`, so the install sets
-  Secure Boot up where the computer allows it ([INSTALLER.md](INSTALLER.md#secure-boot)). One file is `labyrinth-tools`' own,
+  Secure Boot up where the computer allows it ([INSTALLER.md](INSTALLER.md#secure-boot)). It says `on_root = /var /opt`
+  (Yggdrasil's YGG-808): the installer gives neither a partition of its own, as the snapshots of / have to hold both. An older
+  Yggdrasil does not know the key and offers the partitions as before. Where `/var` is apart, `labyrinth-rollback` refuses
+  ([RESCUE.md](RESCUE.md#the-steps)); where only `/opt` is, it goes ahead, and `/opt` stays as it is today. One file is `labyrinth-tools`' own,
   `labyrinth-tools.conf` (`packages/tools/integrations`): a second file of kind `packages` with the one key `joined` (below),
   named to sort after `labyrinth-packages.conf`, from which Yggdrasil reads the other keys of that kind.
 

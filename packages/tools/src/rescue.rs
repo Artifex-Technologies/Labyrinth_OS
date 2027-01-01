@@ -348,6 +348,20 @@ fn counted(spec: &str) -> bool {
     spec.strip_prefix("/dev/").is_some_and(|name| !name.contains('/'))
 }
 
+/// What can be done about a system that misses something, APART being where its package database is when not in itself: the rollback refuses a
+/// snapshot without one, so only those from before that was so are left.
+fn cut_short(apart: Result<Option<String>, String>) -> String {
+    let what = match apart {
+        Ok(None) => "The rollback step can take the system back to a snapshot from before it.".to_string(),
+        Ok(Some(dir)) => format!(
+            "The shell step can finish it. The rollback step is a help only with a snapshot from before {dir} was moved out of the system: \
+             those made since have no package database, and it refuses them."
+        ),
+        Err(why) => format!("The shell step can look into it: {why}."),
+    };
+    format!("An update may have been cut short. {what}")
+}
+
 fn rollback_args(dev: &str, rest: &[&str]) -> Vec<String> {
     let mut a = v(&["labyrinth-rollback", "--device", dev]);
     a.extend(v(rest));
@@ -1311,7 +1325,7 @@ impl Session<'_> {
         for miss in misses {
             self.say(&format!("    {miss}"));
         }
-        self.say("An update may have been cut short. The rollback step can take the system back to a snapshot from before it.");
+        self.say(&cut_short(crate::rollback::packages_outside(ROOT)));
     }
 
     /// The firmware's boot entry systemd-boot's repair writes for the EFI partition (ESP, its line in the system's fstab):
@@ -2307,6 +2321,15 @@ mod tests {
             f.log.splice(n..n + 6, ["read: a copy of a boot partition".to_string()]);
         }
         code
+    }
+
+    #[test]
+    fn a_rollback_is_promised_only_where_it_can_be_done() {
+        assert!(cut_short(Ok(None)).ends_with("The rollback step can take the system back to a snapshot from before it."));
+        let apart = cut_short(Ok(Some("/var".to_string())));
+        assert!(apart.contains("The shell step can") && apart.contains("only with a snapshot from before /var was moved"), "{apart}");
+        let unknown = cut_short(Err("/etc/fstab cannot be read".to_string()));
+        assert!(unknown.contains("The shell step can") && !unknown.contains("rollback"), "{unknown}");
     }
 
     const MNT: &str = "run: mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root";

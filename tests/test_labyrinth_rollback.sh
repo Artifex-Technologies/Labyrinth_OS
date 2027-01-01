@@ -41,10 +41,13 @@ trap done_ EXIT
 
 info() { printf '<?xml version="1.0"?>\n<snapshot>\n  <type>%s</type>\n  <num>%s</num>\n  <date>%s</date>\n  <description>%s</description>\n</snapshot>\n' "${4:-single}" "$1" "$2" "$3"; }
 
+packages() { mkdir -p "$1/var/lib/pacman/local/filesystem-2026.01.01-1"; }   # pacman's database: a system without one is not rolled back to
+
 # the layout: the system now, two snapshots of it, a home; each snapshot has an empty folder where @'s nested subvolumes are
 R=$W/root
 mkdir -p "$R/@/etc" "$R/@/boot/grub/x86_64-efi" "$R/@home/user" "$R/@log" "$R/@/.snapshots" "$R/@/swap"
 echo current >"$R/@/etc/marker"
+packages "$R/@"
 echo "/swap/swapfile none swap defaults,pri=1 0 0" >"$R/@/etc/fstab"   # where a hibernated system's image is looked for
 echo grub-now >"$R/@/boot/grub/x86_64-efi/normal.mod"
 echo "Sarina lives here" >"$R/@home/user/vault.md"
@@ -52,6 +55,7 @@ for n in 1 2; do
   s=$R/@/.snapshots/$n/snapshot
   mkdir -p "$s/etc" "$s/boot/grub/x86_64-efi" "$s/.snapshots" "$s/swap"
   echo "snap$n" >"$R/@/.snapshots/$n/snapshot/etc/marker"
+  packages "$s"
   cp "$R/@/etc/fstab" "$s/etc/"
 done
 echo grub-now >"$R/@/.snapshots/1/snapshot/boot/grub/x86_64-efi/normal.mod"
@@ -301,6 +305,39 @@ done
   fail "the snapshot collection cannot move: the snapshots or the swap file's place changed"
 pass "a snapshot collection that cannot move: the previous system is put back as it was, with its snapshots and swap file"
 
+# LAB-273: snapshot 6 has no package database from its time: it mounts /var from elsewhere (among a comment in another encoding),
+# or its folder is empty, as where a subvolume was, or a link leads into the system that runs. The refusal comes before the question and in a
+# dry run, too. /opt from elsewhere is said, and no more.
+s=$m/@/.snapshots/6/snapshot
+mkdir "$m/@/.snapshots/6"
+info 6 "2026-10-27 11:00:00" "var apart" >"$m/@/.snapshots/6/info.xml"
+$SUDO btrfs subvolume snapshot "$m/@" "$s" >/dev/null && $SUDO cp "$s/etc/fstab" "$s/etc/fstab.was" || fail "snapshot 6"
+before=$(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback")
+refused_6() { # WHAT, and how the reason begins
+  local how
+  for how in --dry-run --yes; do
+    if T 6 "$how" >/dev/null 2>"$W/err"; then fail "a rollback $how went through to a snapshot without a package database: $1"; fi
+    grep -qF "snapshot 6 $2" "$W/err" && grep -qF "A newer snapshot can be whole" "$W/err" || fail "$1, $how: $(cat "$W/err")"
+  done
+  [[ $(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback") == "$before" ]] || fail "$1: something was changed: $(ls "$m")"
+}
+printf '# f\xfcr /var\n/dev/mapper/labyrinth-var /var ext4 noatime 0 2\n' | $SUDO tee -a "$s/etc/fstab" >/dev/null
+refused_6 "/var apart" "has no package database from its time: it mounts /var from elsewhere"
+echo "/dev/mapper/labyrinth-opt /opt ext4 noatime 0 2" | $SUDO cat "$s/etc/fstab.was" - | $SUDO tee "$s/etc/fstab" >/dev/null
+out=$(T 6 --dry-run) && grep -qF "What snapshot 6 has on /opt is mounted from elsewhere and does not go back" <<<"$out" || fail "/opt apart: $out"
+$SUDO rmdir "$s/var/lib/pacman/local/"filesystem-*
+refused_6 "an empty database" "holds no package database"
+$SUDO rm -r "$s/var/lib/pacman" && $SUDO ln -s "$m/@/var/lib/pacman" "$s/var/lib/pacman"
+refused_6 "a link" "holds no package database"
+# (the system has it in a subvolume of its own, without a line in fstab: no newer snapshot has it either, and none is spoken of)
+p=$m/@/var/lib/pacman
+$SUDO mv "$p" "$p.was" && $SUDO btrfs subvolume create "$p" >/dev/null && $SUDO cp -a "$p.was/." "$p/" || fail "a subvolume for the database"
+if T 6 --dry-run >/dev/null 2>"$W/err"; then fail "a rollback to a snapshot whose package database is in a subvolume of its own"; fi
+if ! grep -qF "snapshot 6 holds no package database" "$W/err" || grep -qF "newer snapshot" "$W/err"; then fail "a nested subvolume: $(cat "$W/err")"; fi
+$SUDO btrfs subvolume delete "$p" >/dev/null && $SUDO mv "$p.was" "$p" || fail "the database back in the system"
+$SUDO btrfs subvolume delete "$s" >/dev/null && rm -r "$m/@/.snapshots/6" || fail "snapshot 6 taken away again"
+pass "a snapshot without a package database from its time: a rollback to it is refused with the reason, and nothing is changed"
+
 # what could not go back when a rollback failed stays in its copy, @labyrinth-rollback-next (made by hand here): status names it
 # and says that deleting the copy would delete it, the next rollback does not delete it, and finish moves it into @
 x=@labyrinth-rollback-next
@@ -332,6 +369,19 @@ pass "what stayed in $x: status names it, no rollback deletes it, and finish mov
 last=$(sed 's/.*; previous system: //' "$m/@/.labyrinth-rollback")
 out=$(T undo --dry-run)
 if grep -qF "is not there any more" <<<"$out" || ! grep -qF "Put back $last as the system" <<<"$out"; then fail "undo: $out"; fi
+# (LAB-273: with the package database of both mounted from elsewhere, it says whose that one is)
+if grep -qF "package database" <<<"$out"; then fail "undo speaks of a package database that each system has in itself: $out"; fi
+for d in @ "$last"; do
+  $SUDO cp "$m/$d/etc/fstab" "$m/$d/etc/fstab.was" && echo "UUID=v /var ext4 defaults 0 2" | $SUDO tee -a "$m/$d/etc/fstab" >/dev/null
+done
+out=$(T undo --dry-run)
+grep -qF "Its package database is the one that the present system leaves, since both have /var from elsewhere" <<<"$out" &&
+  grep -qF "Whether $last has all that it starts with is not checked" <<<"$out" && ! grep -qF "may not start" <<<"$out" || fail "undo, /var apart: $out"
+# (each has one of its own: nothing is said of the present one's)
+$SUDO sed -i 's/^UUID=v /UUID=w /' "$m/@/etc/fstab"
+out=$(T undo --dry-run)
+if grep -qF "the present system leaves" <<<"$out" || ! grep -qF "is not checked: its package database is on /var" <<<"$out"; then fail "undo, two of /var: $out"; fi
+for d in @ "$last"; do $SUDO mv "$m/$d/etc/fstab.was" "$m/$d/etc/fstab"; done
 $SUDO btrfs subvolume delete "$m/$last" >/dev/null || fail "could not delete $last"
 out=$(T undo --dry-run)
 grep -qF "$last, which the last rollback set aside, is not there any more: $k is an older one." <<<"$out" &&
@@ -382,6 +432,7 @@ sd_system() {
   printf 'NAME="Labyrinth OS"\nID=labyrinth\n' >"$d/etc/os-release"
   printf '%s /boot vfat umask=0077 0 2\n' "$BLOOP" >"$d/etc/fstab"
   cp "$STUB" "$d/usr/lib/initcpio/labyrinth/"
+  packages "$d"
   for kv in "$@"; do
     base=${kv%%=*} ver=${kv#*=}
     mkdir -p "$d/usr/lib/modules/$ver"
