@@ -704,6 +704,8 @@ PLYMOUTH_FONT = "labyrinth-plymouth-font.conf"
 DISK_LINK = "labyrinth-disk-link.conf"
 # LAB-277: Num Lock on at the disk's password prompt (tests/test_num_lock_hook.sh)
 NUM_LOCK = "labyrinth-num-lock.conf"
+# LAB-170: the boot screen looks at the graphics card again once its screens are known (tests/test_plymouth_card_hook.sh)
+PLYMOUTH_CARD = "labyrinth-plymouth-card.conf"
 
 
 class SystemdBoot(unittest.TestCase):
@@ -920,6 +922,31 @@ printf '%s\n' "$status" "${list[@]}"
                     if "plymouth" in hooks:
                         self.assertLess(hooks.index("plymouth"), hooks.index("labyrinth-plymouth-font"))
                 self.assertIn("plymouth", self.resolve(drop_ins, boot_screen)[1])
+
+    def test_every_image_gets_the_plymouth_card_hook_after_plymouth_and_keeps_its_hooks(self):
+        """LAB-170: appended to every image's list, once, after plymouth's. The hook itself adds nothing to an image without
+        Plymouth (tests/test_plymouth_card_hook.sh)."""
+        packaged = subprocess.run([os.path.join(ROOT, "scripts", "system-files.sh")], check=True, capture_output=True,
+                                  text=True).stdout.split()
+        for path in ("/etc/mkinitcpio.conf.d/" + PLYMOUTH_CARD, "/usr/lib/initcpio/install/labyrinth-plymouth-card",
+                     "/usr/lib/initcpio/labyrinth/90-labyrinth-plymouth-card.rules"):
+            self.assertIn(path, packaged, "labyrinth-system-files brings it to every install")
+        boot_screen = MKINITCPIO_CONF.replace(" kms ", " kms plymouth ")
+        self.assertNotEqual(boot_screen, MKINITCPIO_CONF)
+        for systemd_boot in (True, False):
+            for encrypted in (True, False):
+                with self.subTest(systemd_boot=systemd_boot, encrypted=encrypted):
+                    drop_ins = self.image_drop_ins(systemd_boot=systemd_boot)
+                    self.assertIn(PLYMOUTH_CARD, drop_ins)
+                    if encrypted:
+                        drop_ins["labyrinth-encrypt.conf"] = ENCRYPT_DROP_IN
+                    without = {n: t for n, t in drop_ins.items() if n != PLYMOUTH_CARD}
+                    for main in (MKINITCPIO_CONF, boot_screen):
+                        status, hooks = self.resolve(drop_ins, main)
+                        self.assertEqual((status, hooks.count("labyrinth-plymouth-card")), (0, 1))
+                        self.assertEqual([h for h in hooks if h != "labyrinth-plymouth-card"], self.resolve(without, main)[1],
+                                         "the others stay")
+                    self.assertLess(hooks.index("plymouth"), hooks.index("labyrinth-plymouth-card"))
 
     def test_other_images_are_left_alone(self):
         volatile = self.read("profile", "airootfs", "etc", "mkinitcpio.conf.d", VOLATILE)
