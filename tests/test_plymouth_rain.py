@@ -245,6 +245,43 @@ class LabyrinthRain(unittest.TestCase):
         self.assertEqual(shown, {"global.question.sprite", "global.answer.sprite"})
         self.assertLessEqual(shown, self.script.cleared("DisplayNormal"), "back to normal takes the prompt away")
 
+    def test_the_screen_is_laid_out_again_when_a_screen_is_added_or_goes(self):
+        # LAB-282: with a second screen added after the theme had read the size, the logo and the prompt stood off center, on a
+        # smaller screen half outside it. So the size is read, and what hangs on it placed, in the function Plymouth calls then.
+        self.assertIn("DisplayHotplug", self.script.callbacks)
+        name = self.script.callbacks["DisplayHotplug"]
+        body = self.script.functions[name][1]
+        for side in ("Width", "Height"):
+            self.assertRegex(body, r"(?<![\w.])" + side[0] + r"\s*=\s*Window\s*\.\s*Get" + side + r"\s*\(\s*\)\s*;")
+            self.assertIn(side[0], self.script.top_names, "a name of the whole script, not of the call")
+            self.assertNotIn("Get" + side, self.script.top, "the size is not read once and for all")
+            self.assertEqual(len(re.findall(r"(?<![\w.])" + side[0] + r"(?!\w)", self.script.top)), 1, "nor is anything placed by it")
+        self.assertRegex(self.script.top, r"(?<![\w.])" + name + r"\s*\(\s*\)\s*;", "the first time by the script itself")
+        # between the last screen that goes and the next that comes there is none, and the size is 0
+        self.assertRegex(body, r"^\s*if\s*\(\s*!\s*Window\s*\.\s*GetWidth\s*\(\s*\)\s*\)\s*return\s*;")
+        for callback in ("DisplayPassword", "DisplayQuestion", "DisplayMessage"):
+            for kept in self.script.kept_sprites(callback):
+                self.assertRegex(body, r"(?<![\w.])place_text\s*\(\s*" + re.escape(kept) + r"\s*,", "what is on the screen moves along")
+        # by the new size, so it is read before anything is placed
+        placed = re.search(r"(?<![\w.])(?:add_column|place_text)\s*\(|\.Set[XY]\s*\(", body).start()
+        for read in (r"W\s*=\s*Window", r"H\s*=\s*Window", r"bottom\s*=\s*\(\s*H\s*\+\s*low\s*\)\s*/\s*2\s*;"):
+            self.assertLess(re.search(r"(?<![\w.])" + read, body).start(), placed)
+        self.assertRegex(body, r"while\s*\(\s*ncols\s*\*\s*COLW\s*<=\s*W\s*\)\s*add_column\s*\(\s*\)\s*;", "the rain as wide as the screens")
+        for axis, size in (("X", "W"), ("Y", "H")):
+            self.assertRegex(body, r"(?<![\w.])logo\.sprite\.Set" + axis + r"\s*\([^;]*(?<![\w.])" + size + r"(?!\w)[^;]*;")
+        (sprite, y), place = self.script.functions["place_text"]
+        self.assertRegex(place, r"(?<![\w.])" + sprite + r"\.SetX\s*\([^;]*(?<![\w.])W(?!\w)[^;]*;")
+        self.assertRegex(place, r"(?<![\w.])" + sprite + r"\.SetY\s*\(\s*" + y + r"\s*\)\s*;")
+
+    def test_a_message_stands_where_the_shortest_screen_shows_it_too(self):
+        # the screens lie centered over each other: 60 pixels above the bottom of the tallest one is below the end of a shorter one
+        layout = self.script.functions[self.script.callbacks["DisplayHotplug"]][1]
+        self.assertRegex(layout, r"low\s*=\s*H\s*;\s*for\s*\(\s*n\s*=\s*0\s*;\s*Window\.GetHeight\s*\(\s*n\s*\)\s*;\s*n\s*\+\+\s*\)\s*"
+                                 r"if\s*\(\s*Window\.GetHeight\s*\(\s*n\s*\)\s*<\s*low\s*\)\s*low\s*=\s*Window\.GetHeight\s*\(\s*n\s*\)\s*;")
+        message = self.script.functions[self.script.callbacks["DisplayMessage"]][1]
+        self.assertRegex(message, r"text_sprite\s*\(\s*\w+\s*,\s*bottom\s*-\s*60\s*\)")
+        self.assertRegex(layout, r"place_text\s*\(\s*global\.msg\.sprite\s*,\s*bottom\s*-\s*60\s*\)")
+
     def test_a_password_shows_one_bullet_per_typed_key(self):
         # the answer line starts empty, gets one "*" for each key Plymouth counts, and is handed on to be drawn
         name = self.script.callbacks["DisplayPassword"]
