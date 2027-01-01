@@ -311,7 +311,8 @@ switches it on, and `apparmor.service` loads the profiles in `/etc/apparmor.d` a
   `/etc/cmdline.d/labyrinth-apparmor.conf` (`/etc/kernel/cmdline` is the installer's), `mkinitcpio -P` builds the
   images again with it (signed when the Secure Boot keys are there), and it checks that each image carries the system's whole
   line. On GRUB (a system installed before systemd-boot) it goes at the end of
-  `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. When the
+  `GRUB_CMDLINE_LINUX_DEFAULT`, leaving the rest of the file as it is, and GRUB's menu is written again. In an older version
+  from the boot menu, and while a rollback or an undo waits for the restart, it changes nothing and says why. When the
   command line has `apparmor=0` or another `lsm=` list (in `GRUB_CMDLINE_LINUX` or `GRUB_CMDLINE_LINUX_DEFAULT`; on
   systemd-boot in `/etc/kernel/cmdline` or a drop-in), it names each such word and its place, and takes them out only after a
   yes. A list with a module that Labyrinth's leaves out stays as it is: `apparmor` can be added to it by hand, except beside
