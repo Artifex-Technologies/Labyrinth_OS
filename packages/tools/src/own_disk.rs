@@ -475,6 +475,17 @@ pub fn split(data: &[u8]) -> &[u8] {
     &data[..found.unwrap_or(data.len())]
 }
 
+/// Whether the start-up image DATA looks at the disk that it opens.
+pub fn looks(data: &[u8]) -> bool {
+    split(data).len() < data.len()
+}
+
+/// Whether the start-up image DATA, which looks at its disk, takes the one with OWN. (The program in it may be of another version than
+/// this one.)
+pub fn knows(data: &[u8], own: &Own) -> bool {
+    data[split(data).len()..].windows(own.hash.len()).any(|w| w == own.hash.as_bytes())
+}
+
 // ---- in the start-up image
 
 /// What the program `check` in an image does. The exit code: 1 when the start must not go on.
@@ -607,6 +618,17 @@ pub mod tests {
             Found::Secret(hash) => hash,
             Found::Nothing => panic!("no secret"),
         }
+    }
+
+    #[test]
+    fn an_image_knows_its_disk() {
+        // (what the image itself has in it says nothing)
+        let image = own("a").hash.into_bytes();
+        let of = |letter: &str| [&image[..], &own(letter).joined(image.len() as u64)].concat();
+        assert!(!looks(&image) && !looks(b"") && looks(&of("b")));
+        assert!(knows(&of("b"), &own("b")) && !knows(&of("b"), &own("a")));
+        // (with the program of another version)
+        assert!(knows(&of("b"), &Own { program: b"\x7fELF, a newer one".to_vec(), ..own("b") }));
     }
 
     #[test]

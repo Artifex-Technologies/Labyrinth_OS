@@ -450,13 +450,17 @@ pub fn set_up_with(root: &str) -> Result<(), String> {
     sh::rm_f(&at(root, AWAY)).map_err(|e| format!("{AWAY}: {e}"))
 }
 
-/// Whether the keys of the system at ROOT were made in place of others, and the firmware has neither them nor none: some put their maker's
-/// keys back. (Root alone can read the certificate beside the keys.)
-pub fn not_taken(root: &str) -> bool {
+/// Whether the firmware has the certificate of the system at ROOT, for every account. (Root alone can read the one beside the keys.) None:
+/// that cannot be told.
+pub fn in_firmware(root: &str) -> Option<bool> {
     let installers = || pem(&fs::read_to_string(at(root, SIGNED_WITH)).ok()?, "CERTIFICATE");
-    let certificate = super::certificate(root).or_else(installers);
-    let has = certificate.and_then(|certificate| super::firmware_has(root, &certificate));
-    sh::exists(&at(root, OLD)) && !boot::setup_mode(root) && has == Some(false)
+    super::firmware_has(root, &super::certificate(root).or_else(installers)?)
+}
+
+/// Whether the keys of the system at ROOT were made in place of others, and the firmware has neither them nor none: some put their maker's
+/// keys back.
+pub fn not_taken(root: &str) -> bool {
+    sh::exists(&at(root, OLD)) && !boot::setup_mode(root) && in_firmware(root) == Some(false)
 }
 
 /// Once the firmware has the keys of the system at ROOT: the ones from before them go, and the installer's copy of the certificate is the

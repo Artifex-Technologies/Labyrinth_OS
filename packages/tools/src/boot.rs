@@ -599,10 +599,24 @@ fn preset_value(v: &str) -> Option<&str> {
 /// Every unified image that the preset of kernel BASE in the system at ROOT names, whatever the name that it has there (`default`,
 /// `fallback`). Not those that only bash can work out.
 pub fn named_images(root: &str, base: &str) -> Vec<String> {
+    images_as_named(root, base).into_iter().filter(|v| is_path(v)).collect()
+}
+
+/// Whether the preset of kernel BASE in the system at ROOT names a unified image in a way that only bash can work out.
+pub fn names_an_unknown_image(root: &str, base: &str) -> bool {
+    images_as_named(root, base).iter().any(|v| !is_path(v))
+}
+
+/// VALUE, which a preset gives an image, says where that is without bash.
+fn is_path(value: &str) -> bool {
+    value.starts_with('/') && !value.contains(['$', '`'])
+}
+
+fn images_as_named(root: &str, base: &str) -> Vec<String> {
     let text = fs::read(at(root, &format!("{PRESETS}/{base}.preset"))).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let value = |l| ["_uki=", "_efi_image="].iter().find_map(|word| str::split_once(l, word)).and_then(|(_, v)| preset_value(v));
-    preset_lines(&text).filter_map(value).filter(|v| v.starts_with('/') && !v.contains(['$', '`'])).map(String::from).collect()
+    preset_lines(&text).filter_map(value).filter(|v| !v.is_empty()).map(String::from).collect()
 }
 
 impl Preset {

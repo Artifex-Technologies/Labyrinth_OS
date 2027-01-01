@@ -2,6 +2,9 @@ labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or
 
   labyrinth-selfcheck            print a list of checks: ok, warn or FAIL, with what to do
   labyrinth-selfcheck --quiet    print only warnings and failures; exit status 1 on any FAIL, 2 on a warning
+  run0 labyrinth-selfcheck --secure-boot
+                                 look only at Secure Boot, as root: then it can tell whether all that this system starts
+                                 with is signed. Changes nothing
 Two options change something, each only when asked for, as root:
 
   run0 labyrinth-selfcheck --fix-apparmor
@@ -44,7 +47,9 @@ What it looks at (read-only, nothing is changed):
   * the start takes nothing from outside: the kernel's command line has systemd.import_credentials=no, systemd.imds=no and
     systemd.gpt_auto=no, and its resume= names the opened disk on an encrypted system
   * where Secure Boot is set up: its keys are there, and sbctl's list names no file on /boot or /efi, where any other system
-    on the computer could put a program of its own to be signed
+    on the computer could put a program of its own to be signed. On systemd-boot, a warning when Secure Boot is off and the
+    firmware has the keys (it may be your choice; the USB stick needs it off). With --secure-boot, as root, it says whether all
+    that this system starts with is signed, so that it can be on again
   * the snapshot collection and the swap file are in this system, and not in one that a rollback set aside
   * the clock is set over the network (a warning when it is not: it may be your choice)
   * the compositor reports the screen(s), and the panel is running

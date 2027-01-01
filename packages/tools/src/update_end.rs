@@ -735,12 +735,16 @@ pub fn misses(root: &str, running: &str, log: &str) -> Vec<String> {
     let mounts = boot::fstab_fields(&fstab).filter_map(|f| Some(format!("{}/", f.get(1)?.trim_end_matches('/'))));
     let away: Vec<String> = mounts.filter(|m| m != "/" && boot::fat::Real.mounted(root, &at(root, m)).is_none()).collect();
     let elsewhere = |file: &str| away.iter().any(|m| format!("{file}/").starts_with(m.as_str()));
-    if elsewhere(LOCAL) || crate::rollback::packages_unit(root).is_some_and(|dir| boot::fat::Real.mounted(root, &at(root, &dir)).is_none())
-    {
+    if elsewhere(LOCAL) || packages_away(root) {
         return vec![];
     }
     let bad = unmade(root, running, log, None, &|_| true);
     bad.iter().filter(|b| !b.spare && !elsewhere(&b.file)).map(Bad::words).collect()
+}
+
+/// Whether the system at ROOT mounts pacman's database by a unit of the administrator's own, and it is not mounted there.
+pub fn packages_away(root: &str) -> bool {
+    crate::rollback::packages_unit(root).is_some_and(|dir| boot::fat::Real.mounted(root, &at(root, &dir)).is_none())
 }
 
 /// NAMES in words.
@@ -2340,7 +2344,7 @@ pub(crate) mod tests {
         fs::rename(at(&root, "/var"), d.p("the partition")).unwrap();
         fs::create_dir(at(&root, "/var")).unwrap();
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\n");
-        assert!(!misses(&root, "/none", "").is_empty(), "no line for it: then there is no kernel");
+        assert!(!misses(&root, "/none", "").is_empty() && !packages_away(&root), "no line for it: then there is no kernel");
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /var ext4 defaults 0 2\n");
         assert_eq!(misses(&root, "/none", ""), Vec::<String>::new());
         fs::write(at(&root, "/etc/fstab"), b"# f\xfcr /var\nUUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /var ext4 defaults 0 2\n").unwrap();
@@ -2348,6 +2352,7 @@ pub(crate) mod tests {
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\n");
         put(&d, "/etc/systemd/system/var.mount", "[Mount]\n");
         assert_eq!(misses(&root, "/none", ""), Vec::<String>::new(), "mounted by a unit");
+        assert!(packages_away(&root));
     }
 
     #[test]

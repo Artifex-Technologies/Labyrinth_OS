@@ -31,7 +31,8 @@ which.
 ## 2. Firmware (BIOS) settings
 
 - **Boot mode: UEFI** (not Legacy or CSM). The installer needs UEFI.
-- **Secure Boot: off**, for the stick: it is not signed with a key the firmware knows. To have the installer set Secure Boot up
+- **Secure Boot: off**, for the stick: it is not signed with a key the firmware knows
+  ([why](HARDENING.md#the-secure-boot-keys)). To have the installer set Secure Boot up
   with keys of its own, clear the firmware's Secure Boot keys here as well ("setup mode"), and switch Secure Boot on after the
   new system's first start. Otherwise leave it off ([INSTALLER.md](INSTALLER.md#secure-boot)). With Windows on the computer, save
   its BitLocker recovery key first: changing Secure Boot settings makes Windows ask for it.

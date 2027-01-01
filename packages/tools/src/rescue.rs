@@ -51,9 +51,10 @@
 //! repaired. Everything that touches a disk goes through `Sys`, so the tests run the whole session against a fake.
 
 use crate::boot::{self, anew::World, fat, Loader};
-use crate::boot_keeper::{self, programs};
+use crate::boot_keeper::{self, new_keys, programs};
 use crate::crypttab::{self, Table};
 use crate::hibernation::{self, place, Found, Looked};
+use crate::own_disk;
 use crate::sbctl::{self, keys};
 use crate::sh::{self, Io};
 use crate::update_end::{self, in_words};
@@ -621,6 +622,10 @@ pub trait Sys {
     fn copies_anew(&mut self, root: &str) -> Vec<String>;
     /// what the system at ROOT misses to start by itself, in words (`update_end::misses`)
     fn misses(&self, root: &str) -> Vec<String>;
+    /// whether this computer is known to start unsigned programs now, and its firmware to have keys
+    fn secure_boot_is_off(&self) -> bool;
+    /// whether the system at ROOT starts on this computer with Secure Boot on (`new_keys::starts_with_secure_boot`)
+    fn starts_with_secure_boot(&self, root: &str) -> bool;
     /// whether something has DEVICE to itself (`fat::in_use`)
     fn in_use(&self, device: &str) -> bool;
     /// the file check of DEVICE, which changes nothing (`fat::check`)
@@ -667,12 +672,18 @@ struct Session<'a> {
     undo: Vec<Undo>,
     /// it could not be checked whether the system is hibernated, and the person said that it is not
     unchecked: bool,
+    /// something was done that may have changed what the computer starts
+    worked: bool,
+    /// nothing is said, asked or changed: each question is answered with no, and all is mounted read-only
+    quiet: bool,
     reboot: bool,
 }
 
 impl Session<'_> {
     fn say(&mut self, l: &str) {
-        self.sys.say(l);
+        if !self.quiet {
+            self.sys.say(l);
+        }
     }
 
     fn die<T>(&mut self, msg: &str) -> Res<T> {
@@ -701,6 +712,9 @@ impl Session<'_> {
 
     /// A yes or no question; Enter alone is no.
     fn yes(&mut self, q: &str) -> Res<bool> {
+        if self.quiet {
+            return Ok(false);
+        }
         loop {
             match self.answer(&format!("{q} Type yes or no: "))?.to_ascii_lowercase().as_str() {
                 "yes" => return Ok(true),
@@ -733,6 +747,7 @@ impl Session<'_> {
     fn rollback(&mut self, dev: &str, rest: &[&str]) -> Res<i32> {
         let a = rollback_args(dev, rest);
         self.say(&format!("  running: {}", shown(&a)));
+        self.worked |= rest.contains(&"--yes");
         let code = self.sys.rollback(&a);
         self.check()?;
         Ok(code)
@@ -749,7 +764,11 @@ impl Session<'_> {
     }
 
     /// A mount (its folder last); unmounted again when the step or the session ends.
-    fn mount(&mut self, argv: Vec<String>) -> Res<bool> {
+    fn mount(&mut self, mut argv: Vec<String>) -> Res<bool> {
+        // (the last word about it counts)
+        if let Some(opts) = argv.iter().position(|a| a == "-o").filter(|_| self.quiet) {
+            argv[opts + 1] += ",ro";
+        }
         let code = self.exec_undone(&argv, argv.last().cloned().map(Undo::Umount))?;
         if code != 0 {
             self.say(&format!("  that failed (exit code {code})"));
@@ -852,8 +871,44 @@ impl Session<'_> {
             self.unwind(mark);
             r?;
         }
+        if self.worked && self.sys.secure_boot_is_off() && self.look_again(&t, &dev)? {
+            self.say(
+                "What this system starts with is signed, and the firmware has its keys: Secure Boot can be on again. Once the stick is",
+            );
+            self.say("out, switch it on in the firmware's settings (the stick itself starts only while it is off).");
+        }
         self.reboot = self.yes("Restart the computer now? Take the USB stick out when the screen goes dark.")?;
         Ok(())
+    }
+
+    /// Whether the system starts with Secure Boot on, as it is now: mounted once more, read-only and without a word, and unmounted again.
+    /// What cannot be told is no.
+    fn look_again(&mut self, t: &Target, dev: &str) -> Res<bool> {
+        let mark = self.undo.len();
+        self.quiet = true;
+        let signed = self.is_signed(t, dev);
+        self.unwind(mark);
+        self.quiet = false;
+        signed
+    }
+
+    fn is_signed(&mut self, t: &Target, dev: &str) -> Res<bool> {
+        if !self.mount_root(dev)? || self.sys.loader(ROOT) != Loader::SystemdBoot {
+            return Ok(false);
+        }
+        let Ok(text) = self.sys.fstab() else { return Ok(false) };
+        if !self.mount_its_own(t, &text)?.is_empty() || self.sys.read_file(&format!("{ROOT}{}/db/db.key", sbctl::KEYS)).is_empty() {
+            return Ok(false);
+        }
+        // (the images are large, and each is read)
+        self.sys.say("Looking whether all that the system starts with is signed for Secure Boot (read-only).");
+        let mut boot: Vec<Entry> = fstab(&text).into_iter().filter(|e| [boot::BOOT, "/efi"].contains(&e.dir.as_str())).collect();
+        boot.sort_by_key(|e| depth(&e.dir));
+        let mut there = boot.iter().any(|e| e.dir == boot::BOOT);
+        for e in &boot {
+            there = there && self.place(t, e, false)?;
+        }
+        Ok(there && self.sys.misses(ROOT).is_empty() && self.sys.starts_with_secure_boot(ROOT))
     }
 
     fn choose(&mut self) -> Res<Target> {
@@ -1157,6 +1212,11 @@ impl Session<'_> {
                 self.say("stick for this repair.");
                 return Ok(false);
             }
+        } else if boot && d.fstype == "vfat" && self.quiet {
+            let (code, said) = self.sys.check(&d.name, "-n");
+            if fat::judge(&d.name, code, &said).is_err() {
+                return Ok(false);
+            }
         } else if boot && d.fstype == "vfat" {
             let sys = RefCell::new(&mut *self.sys);
             let says = |argv: &[&str]| sys.borrow_mut().say(&format!("  running: {}", argv.join(" ")));
@@ -1405,6 +1465,7 @@ impl Session<'_> {
         if !self.yes("Run them?")? {
             return Ok(());
         }
+        self.worked = true;
         let (mut unsigned, mut older, mut no_entry) = (false, false, false);
         // (why the program on the EFI partition was left as it is, and why mkinitcpio failed)
         let (mut left, mut failed) = (None, None);
@@ -1639,6 +1700,7 @@ impl Session<'_> {
         self.say("A shell inside the installed system, as its root. Type exit to come back to the rescue.");
         let a = v(&["arch-chroot", ROOT]);
         self.say(&format!("  running: {}", shown(&a)));
+        self.worked = true;
         self.sys.run(&a);
         // Ctrl+C in the shell was the shell's
         self.sys.forget_interrupt();
@@ -1736,6 +1798,7 @@ impl Session<'_> {
         self.show(&v(&["arch-chroot", ROOT]));
         self.show(&v(&["umount", "-R", ROOT]));
         self.say("At the end:");
+        self.say("    (when something was done and Secure Boot is off: the system mounted once more, read-only, to say so when it can be on again)");
         if opened {
             self.show(&v(&["cryptsetup", "close", MAPPER]));
         }
@@ -1746,8 +1809,18 @@ impl Session<'_> {
 
 /// The session against `sys`: its exit code (0, 1, 2 for a usage error, 130 after Ctrl+C), after the clean-up.
 pub fn session(sys: &mut dyn Sys, args: &[String]) -> i32 {
-    let mut s =
-        Session { sys, dry: false, console: false, device: String::new(), devs: vec![], undo: vec![], unchecked: false, reboot: false };
+    let mut s = Session {
+        sys,
+        dry: false,
+        console: false,
+        device: String::new(),
+        devs: vec![],
+        undo: vec![],
+        unchecked: false,
+        worked: false,
+        quiet: false,
+        reboot: false,
+    };
     let code = match s.run(args) {
         Ok(()) => 0,
         Err(c) => c,
@@ -1923,6 +1996,15 @@ impl Sys for Real {
         update_end::misses(root, "", "")
     }
 
+    fn secure_boot_is_off(&self) -> bool {
+        boot::starts_unsigned("") && !boot::setup_mode("")
+    }
+
+    fn starts_with_secure_boot(&self, root: &str) -> bool {
+        // (without the list of packages nobody knows what a kernel misses)
+        !update_end::packages_away(root) && new_keys::starts_with_secure_boot(root, "", own_disk::look).is_ok()
+    }
+
     fn in_use(&self, device: &str) -> bool {
         fat::in_use(device)
     }
@@ -2066,6 +2148,9 @@ mod tests {
         /// mkinitcpio leaves half an image of the second kernel, whose preset is somebody's own
         half: bool,
         misses: Vec<String>,
+        /// Secure Boot is off, and whether all that the system starts with is signed
+        off: bool,
+        signed: bool,
         /// the disk takes nothing more: depmod (kmod 34) says so, and ends as if all were well
         read_only: bool,
         /// the files whose date was made now
@@ -2280,6 +2365,15 @@ mod tests {
         fn misses(&self, root: &str) -> Vec<String> {
             assert_eq!(root, ROOT);
             self.misses.clone()
+        }
+
+        fn secure_boot_is_off(&self) -> bool {
+            self.off
+        }
+
+        fn starts_with_secure_boot(&self, root: &str) -> bool {
+            assert_eq!(root, ROOT);
+            self.signed
         }
 
         fn touch(&mut self, p: &str) {
@@ -3331,6 +3425,104 @@ mod tests {
         }
         assert!(f.said(&format!("    {}", &KEEPER[5..])), "shown before the question");
         assert!(!f.said("GRUB") && !f.log.iter().any(|l| l.contains("grub")));
+    }
+
+    const AGAIN: &str = "Secure Boot can be on again";
+
+    /// LAB-141: a system that is signed, on a computer with its keys and Secure Boot off.
+    fn off(lsblk: &str, answers: &[&str], fstab: &str) -> Fake {
+        let mut f = sd(&[lsblk.to_string()], answers, fstab);
+        f.files.push((format!("{ROOT}{KEY}"), "a key".into()));
+        f.efibootmgr = listed("0a0b0c0d-01");
+        (f.off, f.signed) = (true, true);
+        f
+    }
+
+    fn ends(f: &Fake, with: &[String]) -> bool {
+        f.acts().join("\n").ends_with(&with.join("\n"))
+    }
+
+    #[test]
+    fn secure_boot_can_be_on_again_after_a_look_at_what_was_done() {
+        let mount = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
+        let [root, boot] = [&mount, BOOT_MNT].map(|m| m.replace("subvol=@", "subvol=@,ro").replace("umask=0077", "umask=0077,ro"));
+        let look = seq(&[&DIRS, &[&root, &boot, UMNT_BOOT, UMNT], &RMDIRS]);
+        // a repair, a rollback and a shell
+        for answers in [&["yes", "yes", "no", "no", "no"][..], &["no", "yes", "3", "yes", "no", "no"], &["no", "no", "yes", "no"]] {
+            let mut f = off(&plain(), answers, FSTAB_SD);
+            assert_eq!(go(&mut f, &[]), 0);
+            assert!(f.answers.is_empty() && ends(&f, &look), "{:#?}", f.log);
+            let at = |what: &str| f.out.iter().position(|l| l.contains(what)).unwrap();
+            let looks = at("Looking whether all that the system starts with is signed");
+            // (two lines, and the question: not a word about the mounts)
+            assert!(at(AGAIN) == looks + 1 && at("Restart the computer now?") == looks + 3, "{:#?}", f.out);
+            assert!(!f.said("Putting back what the rescue opened"), "before the question: {:#?}", f.out);
+            // the same when that is not so: nothing comes after the look
+            let mut f = Fake { signed: false, ..off(&plain(), answers, FSTAB_SD) };
+            assert_eq!(go(&mut f, &[]), 0);
+            assert!(!f.said(AGAIN) && f.said("Looking whether") && ends(&f, &look), "{:#?}", f.out);
+        }
+        // the undo of a rollback
+        let kept = Some("@broken-2026-12-30-120000".to_string());
+        let mut f = Fake { kept, ..off(&plain(), &["no", "yes", "yes", "no", "no", "no"], FSTAB_SD) };
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(f.said(AGAIN) && ends(&f, &look), "{:#?}", f.out);
+        // nothing was done, also after a no to what was shown: nothing is mounted for it
+        for answers in [&["no", "no", "no", "no"][..], &["no", "yes", "3", "no", "no", "no"], &["yes", "no", "no", "no", "no"]] {
+            let mut f = off(&plain(), answers, FSTAB_SD);
+            assert_eq!(go(&mut f, &[]), 0);
+            assert!(!f.said(AGAIN) && !f.said("Looking whether") && f.answers.is_empty(), "{:#?}", f.out);
+            assert!(f.log.iter().filter(|l| **l == mount).count() == usize::from(answers[0] == "yes"), "{:#?}", f.log);
+        }
+    }
+
+    #[test]
+    fn what_is_not_known_of_secure_boot_is_not_said() {
+        let shell = ["no", "no", "yes", "no"];
+        let quiet = |mut f: Fake, mounts: usize| {
+            assert_eq!(go(&mut f, &[]), 0);
+            assert!(!f.said(AGAIN) && f.answers.is_empty(), "{:#?}", f.out);
+            let all = |what: &str| f.log.iter().filter(|l| l.starts_with(what)).count();
+            assert_eq!((all("run: mount"), all("run: umount")), (mounts, mounts), "{:#?}", f.log);
+        };
+        // (the shell mounts /, /home and /boot, and the look / and /boot)
+        quiet(Fake { off: false, ..off(&plain(), &shell, FSTAB_SD) }, 3);
+        quiet(Fake { misses: vec!["something".into()], ..off(&plain(), &shell, FSTAB_SD) }, 5);
+        let without = |file: &str| {
+            let mut f = off(&plain(), &shell, FSTAB_SD);
+            f.files.retain(|(p, _)| *p != format!("{ROOT}{file}"));
+            f
+        };
+        quiet(without(KEY), 4);
+        quiet(without(boot::CMDLINE), 4);
+        quiet(Fake { no_fstab: true, ..off(&plain(), &shell, FSTAB_SD) }, 2);
+        // no boot partition of its own, and one that is not there
+        quiet(off(&plain(), &shell, &FSTAB_SD.replace(" /boot ", " /mnt ")), 4);
+        quiet(off(&plain(), &shell, FSTAB_BESIDE), 3);
+        // a fault on it, which the look leaves as it is
+        let mut f = Fake { fault: Some("EFI"), ..off(&plain(), &shell, FSTAB_SD) };
+        f.world.fault.set(true);
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.said(AGAIN) && f.said("Looking whether"), "{:#?}", f.out);
+        assert!(f.log.iter().rposition(|l| l.contains("fsck")) < f.log.iter().rposition(|l| l.contains("arch-chroot")), "{:#?}", f.log);
+        // it has a /var that only a password opens: nobody is asked for it once more
+        let var = apart(&["root"]);
+        let mut f = off(
+            &var,
+            &["no", "no", "yes", "no", "no"],
+            &APART
+                .replace("/dev/mapper/labyrinth-home /home btrfs noatime 0 0\n", "")
+                .replace("/dev/mapper/labyrinth-srv /srv btrfs noatime 0 0\n", ""),
+        );
+        f.files.push((format!("{ROOT}/etc/crypttab"), CRYPTTAB.into()));
+        assert_eq!(go(&mut f, &[]), 0);
+        assert!(!f.said(AGAIN) && f.answers.is_empty(), "{:#?}", f.out);
+        assert_eq!(f.out.iter().filter(|l| l.contains("Open it with its password?")).count(), 1);
+        // Ctrl+C in the look: unmounted, and no question any more
+        let mut f = off(&plain(), &["no", "yes", "3", "yes", "no", "no"], FSTAB_SD);
+        f.ctrl_c_at = Some(BOOT_MNT["run: ".len()..].replace("umask=0077", "umask=0077,ro"));
+        assert_eq!(go(&mut f, &[]), 130);
+        assert!(ends(&f, &seq(&[&[UMNT_BOOT, UMNT], &RMDIRS])) && !f.said("Restart the computer now?"), "{:#?}", f.log);
     }
 
     /// The menu's settings as the install leaves them, where the system that is repaired has its EFI partition.

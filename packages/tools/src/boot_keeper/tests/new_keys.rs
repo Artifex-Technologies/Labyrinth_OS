@@ -4,7 +4,7 @@ use super::programs::{program, read, signed};
 use super::*;
 use crate::boot::pe::tests::sign_with;
 use crate::boot::{pe, PROGRAM, PROGRAM_SIGNED, SECURE_BOOT, SETUP_MODE};
-use crate::boot_keeper::new_keys::{marker_text, still, MARKER};
+use crate::boot_keeper::new_keys::{marker_text, starts_with_secure_boot, still, MARKER};
 use crate::bootfinish::MEMTEST;
 use crate::sbctl::keys::tests::{keys_in, pair};
 use crate::sbctl::{FILES_JSON, FIRMWARE_DB};
@@ -223,6 +223,173 @@ fn everything_is_signed_with_new_keys_and_the_next_start_enrolls_them() {
     put(&c.root, SIGNED_WITH, b"-----BEGIN CERTIFICATE-----\nb2xk\n-----END CERTIFICATE-----\n");
     assert!(keys::after_a_change(&c.root).is_empty());
     assert_eq!(read(&c.root, SIGNED_WITH), read(&c.root, "/var/lib/sbctl/keys/db/db.pem"));
+}
+
+/// What is no more as it was, and how what is said of it begins.
+type Broken<'a> = (&'a dyn Fn(&Computer), &'a str);
+
+/// LAB-141: what the rescue and the self-check ask before they say that Secure Boot can be on again.
+#[test]
+fn a_system_starts_with_secure_boot_when_each_thing_of_it_is_signed() {
+    let none: own_disk::Find = |_, _| Ok(None);
+    let older = |c: &Computer| format!("/boot/snapshots/{}", tree(&at(&c.root, "/boot/snapshots"))[0]);
+    let c = Computer::new();
+    assert_eq!(starts_with_secure_boot(&c.root, &c.root, none), Ok(vec![]));
+    // the variables are those of the computer that runs, and not what the mounted system has in that folder
+    let t = TempDir::new();
+    let firmware = t.p("firmware");
+    let unknown = Err("the firmware is not known to have the system's keys".to_string());
+    assert_eq!(starts_with_secure_boot(&c.root, &firmware, none), unknown);
+    put(&firmware, FIRMWARE_DB, &[&[7, 0, 0, 0][..], &pair(1).1].concat());
+    fs::remove_file(at(&c.root, FIRMWARE_DB)).unwrap();
+    assert_eq!(starts_with_secure_boot(&c.root, &firmware, none), Ok(vec![]));
+    put(&firmware, SETUP_MODE, &[6, 0, 0, 0, 1]);
+    assert_eq!(starts_with_secure_boot(&c.root, &firmware, none), unknown);
+
+    // what is not so, and the file that is named
+    let other = |c: &Computer, file: &str| {
+        let mut b = pe::tests::stub();
+        sign_with(&mut b, &pair(2).1);
+        put(&c.root, file, &b);
+    };
+    let cases: [Broken; 12] = [
+        (&|c| put(&c.root, FIRMWARE_DB, &[&[7, 0, 0, 0][..], &pair(2).1].concat()), "the firmware is not known"),
+        (&|c| fs::remove_file(at(&c.root, "/var/lib/sbctl/keys/db/db.key")).unwrap(), "the keys in /var/lib/sbctl are not whole"),
+        (&|c| other(c, ON_ESP[0]), ON_ESP[0]),
+        (&|c| fs::remove_file(at(&c.root, ON_ESP[0])).unwrap(), ON_ESP[0]),
+        (&|c| put(&c.root, ON_ESP[1], &program("systemd-boot 262")), ON_ESP[1]),
+        (&|c| other(c, PROGRAM_SIGNED), PROGRAM_SIGNED),
+        (&|c| other(c, MEMTEST), MEMTEST),
+        (&|c| other(c, MAIN), MAIN),
+        (&|c| other(c, "/boot/EFI/Linux/mine.efi"), "/boot/EFI/Linux/mine.efi"),
+        (&|c| fs::remove_file(at(&c.root, MAIN)).unwrap(), MAIN),
+        (&|c| other(c, &older(c)), "/boot/snapshots/"),
+        (&|c| fs::remove_file(at(&c.root, "/etc/os-release")).unwrap(), "the system's ID cannot be read"),
+    ];
+    for (makes, says) in cases {
+        let c = Computer::new();
+        makes(&c);
+        let why = starts_with_secure_boot(&c.root, &c.root, none).unwrap_err();
+        assert!(why.starts_with(says), "{says}: {why}");
+    }
+    // one that is no more what was signed, at its beginning and at its end
+    for at_the_end in [false, true] {
+        let c = Computer::new();
+        let mut image = read(&c.root, MAIN);
+        let place = if at_the_end { image.len() - 1 } else { image.windows(7).position(|w| w == b"initrd:").unwrap_or(0x60) };
+        image[place] ^= 1;
+        put(&c.root, MAIN, &image);
+        assert!(sbctl::signed(&c.root, &at(&c.root, MAIN)));
+        assert!(starts_with_secure_boot(&c.root, &c.root, none).unwrap_err().starts_with(MAIN));
+    }
+    // one that was cut short before it was signed: its signature is right, and the firmware finds no end of its last section
+    let c = Computer::new();
+    let mut cut = pe::tests::stub()[..0x700].to_vec();
+    sign_with(&mut cut, &pair(1).1);
+    put(&c.root, MAIN, &cut);
+    assert!(sbctl::signed(&c.root, &at(&c.root, MAIN)) && pe::as_signed(&at(&c.root, MAIN)));
+    assert!(starts_with_secure_boot(&c.root, &c.root, none).unwrap_err().starts_with(MAIN));
+    // a name without a value is none
+    let c = Computer::new();
+    let file = format!("{}/linux-cachyos.preset", boot::PRESETS);
+    put(&c.root, &file, &[&read(&c.root, &file)[..], b"fallback_uki=\"\"\n"].concat());
+    assert_eq!(starts_with_secure_boot(&c.root, &c.root, none), Ok(vec![]));
+    // an image that only bash can tell, also in the preset that mkinitcpio kept; a kernel without one, which nothing starts then
+    let (bash, without) = ("mine_uki=\"$esp/EFI/Linux/mine.efi\"\n", "default_uki=\"\"\ndefault_image=\"/boot/mine.img\"\n");
+    for (preset, kept, starts) in [(bash, "", false), ("default_uki=$esp/mine.efi\n", ".pacsave", false), (without, "", true)] {
+        let c = Computer::new();
+        let file = format!("{}/linux-cachyos.preset", boot::PRESETS);
+        let text = [&read(&c.root, &file)[..], preset.as_bytes()].concat();
+        fs::remove_file(at(&c.root, &file)).unwrap();
+        put(&c.root, &format!("{file}{kept}"), &text);
+        let why = Err(format!("what linux-cachyos starts with cannot be told from {file}"));
+        assert_eq!(starts_with_secure_boot(&c.root, &c.root, none), if starts { Ok(vec![]) } else { why }, "{preset}");
+    }
+    // what an entry starts, by each word that it can have, on both partitions, whether its kernel has a unified image or not
+    let by = |n: u8| {
+        let mut b = pe::tests::stub();
+        sign_with(&mut b, &pair(n).1);
+        b
+    };
+    let others = vec!["/efi/its.efi".to_string()];
+    let mut damaged = by(1);
+    damaged[0x7ff] ^= 1;
+    let cases = [
+        ("/boot", "linux /vmlinuz-mine\ninitrd /mine.img\n", "/boot/vmlinuz-mine", pe::tests::stub(), None),
+        ("/boot", "linux /vmlinuz-mine\ninitrd /mine.img\n", "/boot/vmlinuz-mine", by(1), Some(vec![])),
+        ("/boot", "linux /vmlinuz-mine\n", "/boot/vmlinuz-mine", by(2), None),
+        ("/boot", "linux /vmlinuz-gone\n", "/boot/vmlinuz-mine", pe::tests::stub(), Some(vec![])),
+        ("/boot", "efi \\0123\\7.4\\linux\n", "/boot/0123/7.4/linux", pe::tests::stub(), None),
+        ("/efi", "uki /mine/lts.efi\n", "/efi/mine/lts.efi", pe::tests::stub(), None),
+        ("/efi", "efi /its.efi\n", "/efi/its.efi", pe::tests::stub(), None),
+        ("/efi", "efi /its.efi\n", "/efi/its.efi", by(2), Some(others)),
+        ("/efi", "efi /its.efi\n", "/efi/its.efi", damaged, None),
+        ("/efi", "", "/efi/EFI/Linux/labyrinth-linux-lts.efi", pe::tests::stub(), None),
+        ("/efi", "", "/efi/EFI/Linux/labyrinth-linux-lts.efi", by(1), Some(vec![])),
+    ];
+    for (partition, entry, file, program, starts) in cases {
+        let c = Computer::new();
+        if partition == "/efi" {
+            put(&c.root, "/etc/fstab", b"UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot vfat defaults 0 2\nUUID=3 /efi vfat defaults 0 2\n");
+            for file in ON_ESP.map(|file| file.trim_start_matches("/boot")) {
+                put(&c.root, &format!("/efi{file}"), &read(&c.root, &format!("/boot{file}")));
+            }
+        }
+        put(&c.root, file, &program);
+        put(&c.root, &format!("{partition}/loader/entries/mine.conf"), entry.as_bytes());
+        let found = starts_with_secure_boot(&c.root, &c.root, none);
+        match starts {
+            Some(others) => assert_eq!(found, Ok(others), "{entry}{file}"),
+            None => assert!(found.clone().is_err_and(|why| why.starts_with(file)), "{entry}{file}: {found:?}"),
+        }
+    }
+    // another system's boot loader is named
+    let c = Computer::new();
+    other(&c, ON_ESP[1]);
+    other(&c, "/boot/EFI/arch/grubx64.efi");
+    assert_eq!(starts_with_secure_boot(&c.root, &c.root, none), Ok(vec!["arch".to_string()]));
+    // and so is its image between those of this system, when it says whose it is; not one that this system's own preset names
+    let program = |release: &str, kernel: &str| {
+        let mut b = vec![];
+        let sections = [(".osrel", release), (kernel, "a kernel")].map(|(name, b)| (name, pe::Source::Bytes(b.into())));
+        pe::write(&pe::tests::stub(), &sections, &mut b).unwrap();
+        b
+    };
+    let image = |release: &str| program(release, ".linux");
+    let theirs = "/boot/EFI/Linux/theirs.efi";
+    for (release, another) in [("NAME=Arch\nID=arch\n", true), ("ID=\"arch\"\0", true), ("ID=labyrinth\0", false), ("NAME=Arch\n", false)] {
+        put(&c.root, theirs, &image(release));
+        let found = starts_with_secure_boot(&c.root, &c.root, none);
+        match another {
+            true => assert_eq!(found, Ok(vec!["arch".to_string(), theirs.to_string()]), "{release}"),
+            false => assert!(found.unwrap_err().starts_with(theirs), "{release}"),
+        }
+    }
+    // (systemd-boot's own program has an ID as well)
+    put(&c.root, theirs, &program("ID=systemd-boot\n", ".text2"));
+    assert!(starts_with_secure_boot(&c.root, &c.root, none).unwrap_err().starts_with(theirs));
+    put(&c.root, MAIN, &image("ID=arch\n"));
+    fs::remove_file(at(&c.root, theirs)).unwrap();
+    assert!(starts_with_secure_boot(&c.root, &c.root, none).unwrap_err().starts_with(MAIN));
+}
+
+/// Such a start ends at once when the image was made for another disk, and goes on while Secure Boot is off.
+#[test]
+fn a_system_on_another_disk_than_its_images_know_does_not_start_with_secure_boot() {
+    let b: own_disk::Find = |_, _| Ok(Some(own_disk::tests::own("b")));
+    let none: own_disk::Find = |_, _| Ok(None);
+    let c = Computer::new();
+    // (images that look at no disk refuse none, and nobody is asked about it)
+    assert_eq!(starts_with_secure_boot(&c.root, &c.root, |_, _| Err("not asked".into())), Ok(vec![]));
+    // (each image asks with its own command line)
+    c.own.set(|_, line| if line.contains("quiet") { Ok(Some(own_disk::tests::own("a"))) } else { Err(line.into()) });
+    c.would_own.set(c.own.get());
+    c.keeper(&mut |k| assert_eq!((k.check(), k.sync()), (0, true)));
+    assert_eq!(starts_with_secure_boot(&c.root, &c.root, c.own.get()), Ok(vec![]));
+    for own in [b, none] {
+        assert!(starts_with_secure_boot(&c.root, &c.root, own).unwrap_err().contains(" was made for another disk"));
+    }
+    assert_eq!(starts_with_secure_boot(&c.root, &c.root, |_, _| Err("it cannot be told".into())), Err("it cannot be told".into()));
 }
 
 #[test]

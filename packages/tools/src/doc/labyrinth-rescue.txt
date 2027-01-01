@@ -24,6 +24,8 @@ its modules when they are missing (depmod), its copy where the preset names it w
 mkinitcpio -P, sbctl sign-all when the system has sbctl's keys (never for a file that is cut short; signed copies beside
 a program are made anew first) and labyrinth-boot-keeper sync; when the system's copy of
 systemd-boot's program is damaged, the one on the EFI partition stays; on GRUB grub-install and grub-mkconfig, unsigned (for
-a start with Secure Boot off). At the end it says what the system still misses to start. On every way out, Ctrl+C included,
-it unmounts what it mounted and closes what it opened. The boot menu's Rescue entries start it on the first console;
+a start with Secure Boot off). At the end it says what the system still misses to start. When something was done, and it
+finds on systemd-boot that all is signed and the firmware has the system's keys, it says that Secure Boot, which the
+stick needs off, can be on again (and nothing when that is not so or not known). On every way out, Ctrl+C included, it
+unmounts what it mounted and closes what it opened. The boot menu's Rescue entries start it on the first console;
 docs/RESCUE.md in the Labyrinth OS repository says more.

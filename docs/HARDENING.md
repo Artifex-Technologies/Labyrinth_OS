@@ -168,6 +168,19 @@ GRUB only the installer. The installer's copy of that certificate, by which Sett
 that every moment of it is one from which the computer starts. The price is that it starts anything until the restart after that.
 The old certificate is not in the firmware's list afterwards: what has only the old signature is refused.
 
+The USB stick, which installs and [rescues](RESCUE.md#the-stick), is not signed with a key that the firmware of an install knows, so it
+starts only with Secure Boot off. That is on purpose. What starts from it takes another start-up image, any words on its command line and
+a file system that nobody checks. A signed stick would be a way around everything above, for whoever has it in their hands:
+
+- **One key of mine in the firmware of every install** would start each stick that I have ever signed on each of these computers. A stick
+  with a fault in it could be taken back only by a change in the firmware of every one of them, and the key would be worth stealing.
+- **A stick that the computer signs with its own keys** has the same hole on that one computer, and is the image with a shell that
+  [these keys must never sign](#the-start).
+
+So somebody has to go into the firmware's settings for the stick, where a password of the firmware's can stand before them. Afterwards
+nothing would say that Secure Boot has stayed off. On a system that starts through systemd-boot the rescue therefore says before its
+last question when it can be on again, and `labyrinth-selfcheck` warns as long as Secure Boot is set up and off.
+
 ## A power cut while /boot is written to
 
 `/boot` is a FAT file system, since firmware reads no other. FAT has no journal, and one change of it is several writes to the
