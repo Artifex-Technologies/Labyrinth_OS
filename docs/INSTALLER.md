@@ -24,6 +24,7 @@ write the stick and start it is in [FIRST_BOOT.md](FIRST_BOOT.md). This page is 
 | `base_packages` | `/usr/share/labyrinth/packages.base`: an optional part that is not chosen never takes one of these away |
 | `prefetch` | yes: once online, what the install will download is fetched while the person chooses |
 | `check_medium` | yes: the medium's system image is checked against its checksum before the disk is erased |
+| `graphics` | `labyrinth-hardware-setup --named`: the Summary names the driver each graphics chip gets, and says before the install when there is none (an NVIDIA card older than GeForce GTX 16 and RTX 20) |
 | `boot_files_from_medium` | `memtest86+-efi`: its `.efi` files are copied from the medium, so the boot menu has a memory tester from the first start (not after an install from the "run from memory" entry: [Known limitations](#known-limitations)) |
 
 ## The two steps inside the new system

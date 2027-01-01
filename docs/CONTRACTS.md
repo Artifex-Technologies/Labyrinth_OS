@@ -29,6 +29,14 @@ tell the other side.
 - **Who uses it:** Heimdall's package audit; Agora, for updates that close a hole.
 - **Where:** `security/` (the pages, and how to write one), `packages/publish-repo/src/bulletins.rs`.
 
+## The graphics drivers, named (`labyrinth-hardware-setup --named`)
+
+- **What:** a line for each vendor's graphics chips with the driver they get here (`NVIDIA, driver nvidia-open`), and a line that
+  begins with `NOTE: ` when a card has none. It only looks at `/sys`, needs no root, and prints nothing where no such chip is (most
+  virtual machines).
+- **Who uses it:** Yggdrasil's installer, on its Summary page (`graphics` in `labyrinth-installer.conf`).
+- **Where:** `packages/tools/src/gpu.rs`, `hardware.rs`.
+
 ## The reading fonts (`ttf-atkinson-hyperlegible-next`, `-mono`, `ttf-lexend`, `otf-opendyslexic`, `-mono`)
 
 - **What:** five font packages built in this repository and published in `[labyrinth]`, by these names, with their files where

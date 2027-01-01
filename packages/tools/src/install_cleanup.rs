@@ -246,7 +246,7 @@ fn run(r: &str) -> Res {
     // this runs, and labyrinth-hardware-setup gives it to pacman, so the images are built once, for the drivers that stay
     // (NVIDIA's power setting is in modprobe.d by then too). Never against a mock root.
     if r.is_empty() && sh::have("labyrinth-hardware-setup") && sh::status(&["labyrinth-hardware-setup"]) != 0 {
-        say("WARNING: hardware setup did not finish (see /var/log/labyrinth-hardware.log)");
+        say("WARNING: The graphics driver could not be installed. The next start with an internet connection tries again (/var/log/labyrinth-hardware.log says why).");
     }
     Ok(())
 }

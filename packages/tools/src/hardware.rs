@@ -1,4 +1,4 @@
-//! labyrinth-hardware-setup [--dry-run] [--if-changed]: the drivers and device tools this computer needs, and no others: the
+//! labyrinth-hardware-setup [--dry-run] [--if-changed] | --named: the drivers and device tools this computer needs, and no others: the
 //! graphics drivers its chips need (the gpu module decides: installed first, then the other vendors' removed), NVIDIA's
 //! sleep services and power setting only with NVIDIA, GPU switching for two graphics chips, ASUS's tools. The install runs
 //! it on the installed system from labyrinth-install-cleanup, before the start-up images are built (the image carries every
@@ -274,6 +274,12 @@ pub(crate) fn env_or(name: &str, default: &str) -> String {
     }
 }
 
+/// From a capital to a full stop.
+fn sentence(words: &str) -> String {
+    let mut c = words.chars();
+    c.next().map(|first| format!("{}{}.", first.to_uppercase(), c.as_str())).unwrap_or_default()
+}
+
 pub fn main(args: &[String]) -> i32 {
     sh::set_prog("labyrinth-hardware-setup");
     let sys = env_or("LABYRINTH_HW_SYS", "/sys");
@@ -293,6 +299,15 @@ pub fn main(args: &[String]) -> i32 {
 
     // graphics chips, by the PCI vendor of every display controller (class 0x03xxxx)
     let controllers = gpu::controllers(&sys);
+    if flags.contains(&"--named") {
+        for line in gpu::named(&controllers) {
+            println!("{line}");
+        }
+        if gpu::none_for(&controllers) {
+            println!("NOTE: {}", sentence(gpu::TOO_OLD));
+        }
+        return 0;
+    }
     let at_start = flags.contains(&"--if-changed");
     let old = sh::cat(&record).map(|t| Record::read(&t));
     let same = old.as_ref().is_some_and(|o| o.chips == controllers);
@@ -311,6 +326,10 @@ pub fn main(args: &[String]) -> i32 {
     let chips = gpu::chips(&controllers);
     let vendor = sh::cat(&format!("{sys}/class/dmi/id/sys_vendor")).unwrap_or_default();
 
+    if gpu::none_for(&controllers) {
+        // (the install shows a WARNING on its last page)
+        c.say(&format!("WARNING: {}", sentence(gpu::TOO_OLD)));
+    }
     if chips.nvidia {
         c.say("NVIDIA graphics found: keeping its driver");
         // NVIDIA keeps video memory across suspend and hibernate only if asked to
