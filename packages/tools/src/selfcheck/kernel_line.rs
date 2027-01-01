@@ -221,6 +221,17 @@ fn set_aside(root: &str, line: &str) -> bool {
     started.zip(running_root(root)).is_some_and(|(s, (now, kind))| kind == "btrfs" && s.trim_matches('/') != now.trim_matches('/'))
 }
 
+/// Why neither this fix nor the one for AppArmor changes anything in the system at ROOT now: another one starts next, and both write
+/// what starts.
+pub(super) fn not_now(root: &str) -> Option<String> {
+    let started = fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default();
+    if older(root, &started) {
+        return Some("this is an older version started from the boot menu. Start the system itself first".into());
+    }
+    let aside = "restart first: a rollback has put another system in the place of this one, and that one starts next";
+    rollback::restart_first(&at(root, rollback::PENDING)).or_else(|| set_aside(root, &started).then(|| aside.into()))
+}
+
 /// The check's line for the system at ROOT; None where there is nothing to say: an older version from the boot menu (its line is its
 /// own), or no installed system (the live medium).
 pub fn kernel_line(root: &str) -> Option<(Status, String)> {
@@ -364,16 +375,10 @@ fn room(root: &str, loader: Loader, free: Free) -> Result<(), String> {
 /// is left to do.
 pub fn fix(root: &str, run: Run, ask: Ask, free: Free) -> Result<String, String> {
     let nothing = |why: String| format!("{why}; nothing changed");
-    let started = fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default();
-    if older(root, &started) {
-        return Err(nothing("this is an older version started from the boot menu. Start the system itself first".into()));
-    }
-    if let Some(why) = rollback::restart_first(&at(root, rollback::PENDING)) {
+    if let Some(why) = not_now(root) {
         return Err(nothing(why));
     }
-    if set_aside(root, &started) {
-        return Err(nothing("restart first: a rollback has put another system in the place of this one, and that one starts next".into()));
-    }
+    let started = fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default();
     let grub = at(root, "/etc/default/grub");
     let loader = Loader::of(root);
     let (line, starts) = match loader {
@@ -418,7 +423,8 @@ pub fn fix(root: &str, run: Run, ask: Ask, free: Free) -> Result<String, String>
         },
         (Loader::Grub, false) => fix_grub(root, &want, run)?,
         (Loader::Grub, true) => {
-            write_menu(root, run).map_err(|e| format!("{} was not written ({e}); it is as it was", at(root, GRUB_CFG)))?;
+            write_menu(root, run, &|new| has_all(root, new))
+                .map_err(|e| format!("{} was not written ({e}); it is as it was", at(root, GRUB_CFG)))?;
             format!("{grub} has the words already; wrote {} again", at(root, GRUB_CFG))
         }
     };
@@ -513,6 +519,12 @@ fn fix_drop_ins(root: &str, want: &Want, run: Run) -> Result<String, String> {
     })
 }
 
+/// Err unless an entry of the menu CFG needs nothing more.
+fn has_all(root: &str, cfg: &str) -> Result<(), String> {
+    let why = "no entry of the new menu has all of it: see what the files in /etc/default/grub.d set";
+    menu_has_it(root, cfg).then_some(()).ok_or_else(|| why.into())
+}
+
 /// Whether an entry of the menu CFG needs nothing more.
 fn menu_has_it(root: &str, cfg: &str) -> bool {
     let text = fs::read(cfg).unwrap_or_default();
@@ -521,18 +533,16 @@ fn menu_has_it(root: &str, cfg: &str) -> bool {
     kernels.any(|l| wanted(root, l).nothing())
 }
 
-/// GRUB's menu, written to grub.cfg.new and put in place only when it has menu entries, one of them with all of it.
-fn write_menu(root: &str, run: Run) -> Result<(), String> {
+/// GRUB's menu, written to grub.cfg.new and put in place only when it has menu entries and GOOD finds nothing wrong in that file.
+pub(super) fn write_menu(root: &str, run: Run, good: &dyn Fn(&str) -> Result<(), String>) -> Result<(), String> {
     let cfg = at(root, GRUB_CFG);
     let new = format!("{cfg}.new");
     let placed = if run(&["grub-mkconfig", "-o", new.as_str()]) != 0 {
         Err("grub-mkconfig failed".to_string())
     } else if !sh::grep(&new, menuentry) {
         Err("grub-mkconfig wrote no menu entries".to_string())
-    } else if !menu_has_it(root, &new) {
-        Err("no entry of the new menu has all of it: see what the files in /etc/default/grub.d set".to_string())
     } else {
-        fs::rename(&new, &cfg).map_err(|e| e.to_string())
+        good(&new).and_then(|()| fs::rename(&new, &cfg).map_err(|e| e.to_string()))
     };
     if placed.is_err() {
         // (grub-mkconfig writes beside that one too, and leaves it there when it fails)
@@ -549,11 +559,19 @@ fn fix_grub(root: &str, want: &Want, run: Run) -> Result<String, String> {
     let old = fs::read(&grub).map_err(|e| nothing(format!("cannot read {grub} ({e})")))?;
     let text = edit_grub(&old, want).map_err(|why| nothing(format!("{grub}: {why}")))?;
     replace(&grub, &text).map_err(|e| nothing(format!("cannot write {grub} ({e})")))?;
-    if let Err(e) = write_menu(root, run) {
+    if let Err(e) = write_menu(root, run, &|new| has_all(root, new)) {
         let back = if replace(&grub, &old).is_err() { "is changed, and could not be put back" } else { "is as it was" };
         return Err(format!("{cfg} was not written ({e}); {grub} {back}"));
     }
     Ok(format!("put {} on the kernel's command line in {grub} and wrote {cfg}", want.said()))
+}
+
+/// Whether somebody at a terminal answers QUESTION with yes. (For a program that has called `sh::catch_signals`: a Ctrl+C is a no.)
+pub(super) fn yes(question: &str) -> bool {
+    sh::stdin_is_terminal() && {
+        eprint!("{question}");
+        sh::answer().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "y" | "yes"))
+    }
 }
 
 /// `labyrinth-selfcheck --fix-kernel-line`: the fix on this system, as root only.
@@ -564,13 +582,7 @@ pub fn fix_main() -> i32 {
     }
     // (a Ctrl+C or a closed terminal ends mkinitcpio or grub-mkconfig, and then the old line is put back)
     sh::catch_signals();
-    let mut ask = |question: &str| {
-        sh::stdin_is_terminal() && {
-            eprint!("{question}");
-            sh::answer().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "y" | "yes"))
-        }
-    };
-    super::told(fix("", &mut |argv: &[&str]| sh::status(argv), &mut ask, &boot::free_bytes))
+    super::told(fix("", &mut |argv: &[&str]| sh::status(argv), &mut yes, &boot::free_bytes))
 }
 
 #[cfg(test)]
