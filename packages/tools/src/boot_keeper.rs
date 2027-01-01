@@ -12,7 +12,8 @@
 //! its os-release and its own command line; only the stub (`boot::STUB`) is the running system's, so that a fix of the stub
 //! reaches the older versions too. The command line has the root on the snapshot
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
-//! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown) and `noresume`. Its
+//! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown), `noresume` and when it was
+//! taken (`taken`, for the desktop to say). Its
 //! entry is /boot/loader/entries/snapshot-N-<kernel>.conf with `sort-key <id>-snapshot-older`, so the snapshots follow
 //! the system's own UKIs (sort-key <id>) in the menu and never become its default, and `version N`, the newest first and of each the
 //! main kernel before the others (`boot::menu_version`). Its title says when the snapshot was taken and what the packages' change after it was (`title`); its file is
@@ -122,6 +123,7 @@
 mod hidden;
 mod images;
 pub mod new_keys;
+pub mod once;
 pub mod programs;
 
 use crate::boot::fat::{self, Disk, Sound};
@@ -297,6 +299,28 @@ pub fn title(snap: &Snap, changed: Option<&str>, base: &str) -> String {
     }
 }
 
+/// The word on an older version's command line that says when its snapshot was taken (DATE, in UTC, as snapper's info.xml has it). The
+/// session has no other way to know: its root is the snapshot without the folder of snapper's that it is in. None for any other text.
+pub fn taken(date: &str) -> Option<String> {
+    let like = |s: &str, shape: &str| {
+        s.len() == shape.len() && s.bytes().zip(shape.bytes()).all(|(c, w)| if w == b'0' { c.is_ascii_digit() } else { c == w })
+    };
+    let n = |from: usize, to: usize| date.get(from..to)?.parse::<u32>().ok();
+    if !like(date, "0000-00-00 00:00:00") {
+        return None;
+    }
+    let (year, month, day) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    let real = (1..=days).contains(&day) && n(11, 13)? < 24 && n(14, 16)? < 60 && n(17, 19)? < 60;
+    real.then(|| format!("labyrinth.taken={}Z", date.replace(' ', "T")))
+}
+
 pub fn entry_name(n: u64, base: &str) -> String {
     format!("snapshot-{n}-{base}.conf")
 }
@@ -384,6 +408,8 @@ struct Want {
     base: String,
     root: String,
     line: String,
+    /// the line without the word that says when the snapshot was taken, where it has one (`taken`)
+    before: Option<String>,
     /// its entry
     text: String,
 }
@@ -466,11 +492,12 @@ impl<'a> Keeper<'a> {
                 continue;
             };
             let line = boot::snapshot_line(&line, &format!("{subvolume}/.snapshots/{n}/snapshot"));
+            let (line, before) = taken(&snap.date).map_or((line.clone(), None), |word| (format!("{line} {word}"), Some(line)));
             let changed = snaps.iter().find(|s| s.kind == "post" && s.before == Some(n)).map(|s| s.description.as_str());
             for (base, version) in boot::kernels(&root) {
                 let title = title(snap, changed, &base);
                 let text = entry_text(id, n, &base, boot::menu_version(&base, &version).as_deref(), &title);
-                want.push(Want { n, base, root: root.clone(), line: line.clone(), text });
+                want.push(Want { n, base, root: root.clone(), line: line.clone(), before: before.clone(), text });
             }
         }
         want
@@ -478,7 +505,17 @@ impl<'a> Keeper<'a> {
 
     /// The UKI of W: its snapshot's files behind this system's own stub.
     fn uki(&self, w: &Want) -> Result<boot::Uki, String> {
-        boot::Uki::with_stub(&self.p(boot::STUB), &w.root, &w.base, &w.line, self.own_disk(&w.line)?.as_ref())
+        self.uki_with(w, &w.line)
+    }
+
+    fn uki_with(&self, w: &Want, line: &str) -> Result<boot::Uki, String> {
+        boot::Uki::with_stub(&self.p(boot::STUB), &w.root, &w.base, line, self.own_disk(line)?.as_ref())
+    }
+
+    /// Whether the UKI of W on /boot is the right one but for the word that says when its snapshot was taken, as an earlier keeper made it.
+    fn without_word(&self, w: &Want) -> bool {
+        let file = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
+        w.before.as_ref().is_some_and(|line| self.uki_with(w, line).is_ok_and(|u| u.matches(&file)))
     }
 
     /// What an image with the command line LINE gets for the disk that the system is on, when it is signed: what is not signed can be
@@ -514,6 +551,8 @@ impl<'a> Keeper<'a> {
         // the entries: ours that are not wanted, or whose image is not the snapshot's now, go
         let mut alone = true;
         let mut have: HashSet<(u64, String)> = HashSet::new();
+        // those that start as they are, and get the word that says when they were taken when all else is done
+        let mut no_word: Vec<&Want> = vec![];
         for name in names(&entries) {
             let path = format!("{entries}/{name}");
             if name.starts_with(".snapshot-") {
@@ -534,8 +573,9 @@ impl<'a> Keeper<'a> {
             }
             // (another order in the menu, as earlier versions had it, or another title is written over below: its image is right)
             let fits = want.iter().find(|w| entry_name(w.n, &w.base) == name && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)]));
+            let current = fits.is_some_and(|w| self.current(w));
             match fits {
-                Some(w) if self.current(w) => {
+                Some(w) if current || self.without_word(w) => {
                     let file = uki_file(w.n, &w.base);
                     if text != w.text {
                         if let Err(e) = sound.put(&path, w.text.as_bytes()) {
@@ -545,6 +585,7 @@ impl<'a> Keeper<'a> {
                     // one made before the keys were there, or with others, is built again, signed, over it, when it can be
                     if self.signed(&self.p(&format!("{}{file}", boot::BOOT))) || self.cannot_sign().is_err() {
                         have.insert((w.n, w.base.clone()));
+                        no_word.extend((!current).then_some(w));
                     }
                 }
                 _ => match gone(sound.remove(&path, &images)) {
@@ -581,7 +622,13 @@ impl<'a> Keeper<'a> {
             if self.put_off() {
                 return;
             }
-            self.add(sound, id, w);
+            self.add(sound, id, w, false);
+        }
+        for w in no_word.into_iter().filter(|w| have.contains(&(w.n, w.base.clone()))) {
+            if self.put_off() {
+                return;
+            }
+            self.add(sound, id, w, true);
         }
     }
 
@@ -705,8 +752,12 @@ impl<'a> Keeper<'a> {
         done
     }
 
-    /// A wanted entry that is not there: its UKI built, signed when it must be, placed on the SOUND /boot; then the entry.
-    fn add(&mut self, sound: &Sound, id: &str, w: &Want) {
+    /// A wanted entry that is not there: its UKI built, signed when it must be, placed on the SOUND /boot; then the entry. OVER one that
+    /// starts as it is: that stays until the new one is whole on the disk, and for good where there is no room or nothing to sign with.
+    fn add(&mut self, sound: &Sound, id: &str, w: &Want, over: bool) {
+        if over && self.cannot_sign().is_err() {
+            return;
+        }
         let what = format!("snapshot {} ({})", w.n, w.base);
         let uki = match self.cannot_sign().and_then(|()| self.uki(w)) {
             Ok(u) => u,
@@ -721,6 +772,7 @@ impl<'a> Keeper<'a> {
         let need = size + boot::MORE + boot::reserve(&self.root, id, size);
         match (self.free)(&boot_dir) {
             Some(free) if free >= need => {}
+            _ if over => return,
             free => return self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need))),
         }
         let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
@@ -730,7 +782,7 @@ impl<'a> Keeper<'a> {
         let sign = self.sign.map(|sign| (work.as_str(), sign));
         let image = |()| sound.make(&dest, &|f| uki.finish(sign, f).map(drop));
         if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(image) {
-            return self.say(format!("{what}: no entry: {e}"));
+            return self.say(format!("{what}: {}: {e}", if over { "its image stays as it was" } else { "no entry" }));
         }
         let entries = self.p(ENTRIES);
         let entry = format!("{entries}/{}", entry_name(w.n, &w.base));

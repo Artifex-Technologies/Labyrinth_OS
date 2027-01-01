@@ -47,6 +47,7 @@
 //!   boot_keeper      labyrinth-boot-keeper, labyrinth-boot-generator   the boot menu's older versions on systemd-boot, the
 //!                    guard of a hibernated system, /boot read-only in an older version, and no start that waits for a
 //!                    file check of /boot without an end
+//!                    With it labyrinth-start-once, a restore point started at the next start and only then (pkexec, for Settings)
 //!   kernel_modules   labyrinth-kernel-modules      the running kernel's modules kept until the restart when an update
 //!                    replaces that kernel (pacman hooks and a system unit)
 //!   hibernated       labyrinth-hibernated          whether writing to a disk would damage a hibernated system (pkexec, for Minos)

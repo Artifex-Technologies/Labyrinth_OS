@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <!-- Each action names the program's first word: pkexec takes the first action that fits, in no order, and one without a word fits all. -->
+  <vendor>Labyrinth OS</vendor>
+  <action id="org.labyrinth.start-once.list">
+    <description>See which restore points can be started once</description>
+    <message>Authentication is required to see which restore points can be started once</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <!-- It only reads, and is asked each time the list of restore points is opened. -->
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/labyrinth-start-once</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">list</annotate>
+  </action>
+  <action id="org.labyrinth.start-once.cancel">
+    <description>Start the system itself at the next start</description>
+    <message>Authentication is required to start the system itself at the next start</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <!-- It takes back only what was chosen with this program, and the system itself starts then. The desktop does it when a restart does
+           not come, also while another person's session is in front. -->
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/labyrinth-start-once</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">cancel</annotate>
+  </action>
+  <action id="org.labyrinth.start-once">
+    <description>Start a restore point at the next start</description>
+    <message>Authentication is required to start a restore point at the next start</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/labyrinth-start-once</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">set</annotate>
+  </action>
+</policyconfig>

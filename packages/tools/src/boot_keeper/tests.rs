@@ -14,6 +14,8 @@ use std::process::Stdio;
 mod hidden;
 mod images;
 mod new_keys;
+mod once;
+mod once_grub;
 mod programs;
 
 fn put(root: &str, rel: &str, text: &[u8]) {
@@ -206,6 +208,95 @@ fn an_entry_s_words() {
 
 /// LAB-163: a title says what the change after the snapshot was, in whole words, and never pacman's cut command.
 #[test]
+fn an_older_version_knows_when_it_was_taken() {
+    assert_eq!(taken("2026-12-01 10:00:00").as_deref(), Some("labyrinth.taken=2026-12-01T10:00:00Z"));
+    for odd in [
+        "",
+        "2026-12-01",
+        "2026-12-01 10:00:00 init=/bin/sh",
+        "2026-12-0x 10:00:00",
+        "2026-12-01\t10:00:00",
+        "äöü6-12-01 10:00:00",
+        " 2026-12-01 10:00:00",
+        "2026-12-01T10:00:00",
+        "2026-02-29 10:00:00",
+        "2026-13-01 10:00:00",
+        "2026-12-01 24:00:00",
+    ] {
+        assert_eq!(taken(odd), None, "{odd}");
+    }
+    let t = TempDir::new();
+    let root = system(&t, &[(5, "pre", "pacman -Syu")]);
+    assert!(keeper(&root, None, &plenty, &none).sync());
+    let line = boot::uki_cmdline(&at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap();
+    assert!(line.ends_with(" ro systemd.volatile=overlay noresume systemd.swap=no labyrinth.taken=2026-12-06T10:00:00Z"), "{line}");
+}
+
+/// An image that an earlier keeper made has no such word. It starts as it is, so it stays until the new one is whole, each after the other.
+#[test]
+fn an_image_without_the_time_stays_until_the_new_one_is_whole() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -S x")]);
+    assert!(keeper(&root, None, &plenty, &none).sync());
+    let (right, images) = (entries(&root), ["5-linux-cachyos", "5-linux-cachyos-lts", "3-linux-cachyos", "3-linux-cachyos-lts"]);
+    let file = |image: &str| at(&root, &format!("/boot/snapshots/{image}.efi"));
+    let (stub, new): (_, Vec<Vec<u8>>) = (at(&root, boot::STUB), images.iter().map(|i| fs::read(file(i)).unwrap()).collect());
+    let earlier = || {
+        for image in images {
+            let (n, base) = image.split_once('-').unwrap();
+            let line = boot::uki_cmdline(&file(image)).unwrap();
+            let line = line.split(" labyrinth.taken=").next().unwrap();
+            let snapshot = at(&root, &format!("/.snapshots/{n}/snapshot"));
+            fs::remove_file(file(image)).unwrap();
+            boot::Uki::with_stub(&stub, &snapshot, base, line, None).unwrap().write(&file(image)).unwrap();
+        }
+        images.iter().map(|i| fs::read(file(i)).unwrap()).collect::<Vec<_>>()
+    };
+    let now = |which: &[&str]| which.iter().map(|i| fs::read(file(i)).unwrap()).collect::<Vec<_>>();
+    let old = earlier();
+    assert!(old.iter().zip(&new).all(|(old, new)| old != new));
+    // no room, or none that takes the new file's place: all stay, with their entries, and the first is not even worth a word
+    let little = |_: &str| Some(boot::reserve(&root, "labyrinth", 0));
+    let mut k = keeper(&root, None, &little, &none);
+    k.sync();
+    assert_eq!(k.said, Vec::<String>::new());
+    assert!(now(&images) == old && entries(&root) == right);
+    let broken = Fat::new();
+    broken.fails.set("exchange 5-linux-cachyos.");
+    let mut k = Keeper { disk: &broken, ..keeper(&root, None, &plenty, &none) };
+    k.sync();
+    assert!(k.said.iter().any(|l| l.starts_with("snapshot 5 (linux-cachyos): its image stays as it was: ")), "{:?}", k.said);
+    assert!(now(&images[..1]) == old[..1] && now(&images[1..]) == new[1..] && entries(&root) == right);
+    // at every moment each entry has its old image or its new one, whole, and no more than one is between the two
+    earlier();
+    let disk = Fat::new();
+    let (paths, both) = (images.map(file), (old, new.clone()));
+    let changed = std::rc::Rc::new(RefCell::new(vec![]));
+    let (seen, confs, all) = (changed.clone(), at(&root, "/boot/loader/entries"), tree(&at(&root, "/boot/loader/entries")));
+    *disk.watch.borrow_mut() = Box::new(move || {
+        let is: Vec<Vec<u8>> = paths.iter().map(|p| fs::read(p).unwrap_or_default()).collect();
+        assert!(is.iter().enumerate().all(|(i, b)| *b == both.0[i] || *b == both.1[i]), "an image is not whole");
+        assert!(all.iter().all(|e| sh::non_empty(&format!("{confs}/{e}"))), "an entry was away");
+        seen.borrow_mut().push(is.iter().zip(&both.1).filter(|(b, new)| b == new).count());
+    });
+    let mut k = Keeper { disk: &disk, ..keeper(&root, None, &plenty, &none) };
+    k.sync();
+    assert_eq!(k.said.iter().filter(|l| l.contains("written")).count(), 4, "{:?}", k.said);
+    let steps = changed.take();
+    assert!(steps.windows(2).all(|w| w[1] - w[0] <= 1) && steps.contains(&1) && steps.last() == Some(&4), "{steps:?}");
+    assert!(now(&images) == new && entries(&root) == right);
+    // and then nothing is made again
+    let inode = |p: &String| std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap());
+    let before: Vec<u64> = images.map(file).iter().map(inode).collect();
+    for _ in 0..2 {
+        let mut k = keeper(&root, None, &plenty, &none);
+        k.sync();
+        assert_eq!(k.said, Vec::<String>::new());
+    }
+    assert_eq!(images.map(file).iter().map(inode).collect::<Vec<_>>(), before);
+}
+
+#[test]
 fn an_older_version_says_what_changed() {
     let url = "pacman -U --noconfirm http://mirror.example.org/repo/x86_64/linux-cachyos";
     let long = "acl alsa-lib attr audit bash linux-cachyos linux-cachyos-headers mesa sys";
@@ -331,7 +422,7 @@ fn entries_follow_the_snapshots() {
     assert_eq!(
         section(&uki, ".cmdline"),
         b"quiet splash root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot usbcore.autosuspend=-1 ro systemd.volatile=overlay \
-          noresume systemd.swap=no\n\0"
+          noresume systemd.swap=no labyrinth.taken=2026-12-06T10:00:00Z\n\0"
     );
     // nothing to do the second time
     let before: Vec<(String, std::time::SystemTime)> = entries(&root)
@@ -726,8 +817,9 @@ fn a_snapshot_made_again_under_its_number_gets_its_own_image() {
     assert_eq!(section(&uki, ".linux"), boot::test_kernel("6.19.5-1-cachyos"), "{:?}", k.said);
     assert_eq!(section(&uki, ".uname"), b"6.19.5-1-cachyos");
     assert_eq!(section(&uki, ".initrd"), boot::test_image("linux-cachyos", "6.18.5-1-cachyos"), "the new snapshot's image");
-    // the other kernel is the same in both: its image stays, its title follows the new snapshot's date
-    assert!(k.said.iter().all(|l| !l.contains("linux-cachyos-lts")), "{:?}", k.said);
+    // the other kernel is the same in both: its title and its command line follow the new snapshot's date
+    let line = boot::uki_cmdline(&at(&root, "/boot/snapshots/5-linux-cachyos-lts.efi")).unwrap();
+    assert!(line.contains(" labyrinth.taken=2026-11-1"), "{line}");
     assert_ne!(fs::read_to_string(&lts).unwrap(), lts_title);
     assert!(fs::read_to_string(&lts).unwrap().starts_with("title Older version: 2026-11-1"));
 }

@@ -16,7 +16,8 @@
 # pacman changes packages, and whether the kernels can start afterwards; two pacman hooks and two system units), and
 # labyrinth-etc-refresh (files in /etc that the image wrote over another package's and nobody changed, brought up to date; run by a pacman
 # hook), and labyrinth-hibernated (whether writing to a disk would damage a hibernated system; run by the desktop through pkexec, with a
-# polkit action), and labyrinth-snapshot (the snapshots from before and after each change of the packages; run by two pacman hooks, and by
+# polkit action), and labyrinth-start-once (a restore point started at the next start and only then; run by the desktop through pkexec,
+# with polkit actions), and labyrinth-snapshot (the snapshots from before and after each change of the packages; run by two pacman hooks, and by
 # the scriptlet, which switches snap-pac's off with it), and labyrinth-grub-snapshots (the older versions in GRUB's menu, which grub-btrfs
 # writes, start with a root that can be written to; run by grub-btrfs and by grub-mkconfig). Their units come with them, and
 # labyrinth-boot-menu.service (systemd-boot's one-shot timeout removed by each start that reaches the login screen, so the next start
@@ -93,7 +94,7 @@ package() {
            labyrinth-sarina labyrinth-sarina-setting labyrinth-sarina-reflect labyrinth-sarina-voice-setup labyrinth-sarina-warm labyrinth-sarina-rest \
            labyrinth-rea labyrinth-rea-setup labyrinth-claude-code labyrinth-install labyrinth-notify-activate \
            labyrinth-sarina-ask labyrinth-sarina-speak labyrinth-os-release labyrinth-bluetooth-privacy labyrinth-fwupd-secure-boot \
-           labyrinth-boot-keeper labyrinth-kernel-modules labyrinth-package-hold labyrinth-hibernated labyrinth-snapshot \
+           labyrinth-boot-keeper labyrinth-kernel-modules labyrinth-package-hold labyrinth-hibernated labyrinth-start-once labyrinth-snapshot \
            labyrinth-grub-snapshots labyrinth-etc-refresh; do
     install -Dm755 "$srcdir/target/release/$b" "$pkgdir/usr/bin/$b"
   done
@@ -160,6 +161,8 @@ package() {
   # on GRUB, grub-mkconfig has the older versions in the menu gone through after grub-btrfs' own script (41); grub-btrfs' service does it
   # by the drop-in above
   install -Dm755 "$_src/grub.d/42_labyrinth-snapshots" "$pkgdir/etc/grub.d/42_labyrinth-snapshots"
+  # and its grub.cfg starts a restore point that labyrinth-start-once has chosen for the next start
+  install -Dm755 "$_src/grub.d/43_labyrinth-start-once" "$pkgdir/etc/grub.d/43_labyrinth-start-once"
   install -Dm644 "$_src/hooks/labyrinth-bluetooth-privacy.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-bluetooth-privacy.hook"
   install -Dm644 "$_src/hooks/labyrinth-etc-refresh.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-etc-refresh.hook"
   install -Dm644 "$_src/hooks/labyrinth-fwupd-secure-boot.hook" "$pkgdir/usr/share/libalpm/hooks/labyrinth-fwupd-secure-boot.hook"
@@ -180,6 +183,8 @@ package() {
   done
   # the person at the computer may ask labyrinth-hibernated about a disk without a password
   install -Dm644 "$_src/polkit/org.labyrinth.hibernated.policy" "$pkgdir/usr/share/polkit-1/actions/org.labyrinth.hibernated.policy"
+  # and see which restore points labyrinth-start-once can start, and take such a choice back
+  install -Dm644 "$_src/polkit/org.labyrinth.start-once.policy" "$pkgdir/usr/share/polkit-1/actions/org.labyrinth.start-once.policy"
   # the password box's words when the stable graphics driver is asked for
   install -Dm644 "$_src/polkit/org.labyrinth.stable-driver.policy" "$pkgdir/usr/share/polkit-1/actions/org.labyrinth.stable-driver.policy"
   # what an older system still lacks: the two lists, and the file by which Agora's Updates page asks `labyrinth-apps joined`

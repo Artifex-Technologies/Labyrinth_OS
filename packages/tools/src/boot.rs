@@ -303,6 +303,8 @@ pub fn snapshot_line(line: &str, subvolume: &str) -> String {
         "systemd.swap",
         "systemd.swap-extra",
         "rd.systemd.swap-extra",
+        // (the keeper's and the menu's own word, at the end of a line that they have made already)
+        "labyrinth.taken",
     ];
     let mut words: Vec<String> = vec![];
     let (mut flags, mut place) = (vec![format!("subvol={subvolume}")], None);
