@@ -80,6 +80,6 @@ sync also takes away what a power cut has left on /boot, and the pieces of files
 as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
 system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
 
-On a system that starts through GRUB (no /etc/kernel/cmdline) only look, mounted and hold do anything, and new-keys says that it
-does not. In an older version started from the boot menu, image, check, removed, loader, programs, sync, hide, show, new-keys and
+On a system that starts through GRUB (no /etc/kernel/cmdline) only look, mounted and hold do anything, and guard in an older
+version started from the boot menu; new-keys says that it does nothing. In an older version started from the boot menu, image, check, removed, loader, programs, sync, hide, show, new-keys and
 preset change nothing. Run as root.

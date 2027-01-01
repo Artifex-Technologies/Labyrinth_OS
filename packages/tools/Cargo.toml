@@ -178,6 +178,12 @@ path = "src/bin/labyrinth-bluetooth-privacy.rs"
 name = "labyrinth-snapshot"
 path = "src/bin/labyrinth-snapshot.rs"
 
+# run as root by grub-btrfs in the place of GRUB's own check (units/system/grub-btrfsd.service.d), and by grub-mkconfig as
+# /etc/grub.d/42_labyrinth-snapshots runs it: the older versions in GRUB's menu start with a root that can be written to
+[[bin]]
+name = "labyrinth-grub-snapshots"
+path = "src/bin/labyrinth-grub-snapshots.rs"
+
 # run as root by the package's pacman hook (hooks/labyrinth-etc-refresh.hook): files in /etc that our image wrote and nobody changed
 [[bin]]
 name = "labyrinth-etc-refresh"

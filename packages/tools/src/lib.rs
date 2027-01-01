@@ -74,6 +74,7 @@ pub mod first_components;
 pub mod fwupd_secure_boot;
 pub mod gaming;
 pub mod gpu;
+pub mod grub_snapshots;
 pub mod hardware;
 pub mod hibernated;
 pub mod hibernation;

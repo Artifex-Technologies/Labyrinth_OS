@@ -256,17 +256,33 @@ pub fn cmdline_drop_in(root: &str, name: &str, text: &str) -> io::Result<()> {
     write_synced(&format!("{dir}/{name}"), text.as_bytes(), 0o644)
 }
 
+/// The words of a command LINE as the kernel takes it apart: a blank between double quotes ends none. The quotes are still in them.
+pub fn words(line: &str) -> Vec<&str> {
+    let mut quoted = false;
+    let ends = |c: char| {
+        quoted ^= c == '"';
+        c.is_ascii_whitespace() && !quoted
+    };
+    line.split(ends).filter(|w| !w.is_empty()).collect()
+}
+
 /// The root's btrfs subvolume on a command line: the last subvol= of its rootflags (systemd joins every rootflags= word).
 pub fn root_subvolume(line: &str) -> Option<String> {
     // (the quotes in a word are not part of it)
-    line.replace('"', "")
-        .split_whitespace()
-        .filter_map(|w| w.strip_prefix("rootflags="))
-        .flat_map(|f| f.split(','))
-        .filter_map(|o| o.strip_prefix("subvol="))
-        .next_back()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    let flags = words(line).into_iter().filter_map(|w| w.replace('"', "").strip_prefix("rootflags=").map(str::to_string));
+    let last = |f: String| f.split(',').filter_map(|o| o.strip_prefix("subvol=")).next_back().map(str::to_string);
+    flags.rev().find_map(last).filter(|s| !s.is_empty())
+}
+
+/// The folder (or subvolume) that is / in the file system it is on, and that file system's type, of the system at ROOT.
+pub fn running_root(root: &str) -> Option<(String, String)> {
+    let mounts = fs::read_to_string(at(root, "/proc/self/mountinfo")).ok()?;
+    mounts.lines().rev().find_map(|l| {
+        let (place, what) = l.split_once(" - ")?;
+        let mut place = place.split(' ').skip(3);
+        let (folder, on) = (place.next()?, place.next()?);
+        (on == "/").then(|| Some((unoctal(folder), what.split(' ').next()?.to_string())))?
+    })
 }
 
 /// A snapshot's line: LINE (the snapshot's own, merged) with its root on SUBVOLUME (one rootflags word, in the place of the
@@ -290,18 +306,21 @@ pub fn snapshot_line(line: &str, subvolume: &str) -> String {
     ];
     let mut words: Vec<String> = vec![];
     let (mut flags, mut place) = (vec![format!("subvol={subvolume}")], None);
-    for w in line.split_whitespace() {
-        let key = w.split_once('=').map_or(w, |(k, _)| k);
-        if let Some(f) = w.replace('"', "").strip_prefix("rootflags=") {
+    for w in self::words(line) {
+        let bare = w.replace('"', "");
+        let key = bare.split_once('=').map_or(bare.as_str(), |(k, _)| k);
+        if let Some(f) = bare.strip_prefix("rootflags=") {
             place.get_or_insert(words.len());
             flags.extend(
                 f.split(',').filter(|o| !o.is_empty() && !o.starts_with("subvol=") && !o.starts_with("subvolid=")).map(str::to_string),
             );
-        } else if !swap.contains(&key) && key != "systemd.volatile" && w != "rw" && w != "ro" {
+        } else if !swap.contains(&key) && key != "systemd.volatile" && bare != "rw" && bare != "ro" {
             words.push(w.to_string());
         }
     }
-    words.insert(place.unwrap_or(words.len()), format!("rootflags={}", flags.join(",")));
+    let flags = flags.join(",");
+    let quote = if flags.contains(|c: char| c.is_ascii_whitespace()) { "\"" } else { "" };
+    words.insert(place.unwrap_or(words.len()), format!("rootflags={quote}{flags}{quote}"));
     words.extend(["ro", "systemd.volatile=overlay", "noresume", "systemd.swap=no"].map(str::to_string));
     words.join(" ")
 }
@@ -1085,7 +1104,7 @@ pub fn sync_dir(dir: &str) -> io::Result<()> {
 
 /// The file PATH, which was just renamed there, on the disk under this name. The folder alone is not enough on FAT: the new name
 /// is an empty file's there until the file itself is flushed too.
-fn sync_renamed(path: &str) -> io::Result<()> {
+pub fn sync_renamed(path: &str) -> io::Result<()> {
     fs::File::open(path)?.sync_all()?;
     sync_dir(&Path::new(path).parent().map_or(".".into(), |p| p.to_string_lossy().into_owned()))
 }
@@ -1559,6 +1578,18 @@ pub(crate) mod tests {
                 "{quoted}"
             );
         }
+        // a blank between quotes ends no word (LAB-133)
+        for (line, want) in [
+            ("quiet resume=\"PARTLABEL=Linux swap\" splash rw", "quiet splash rootflags=subvol=@/x"),
+            ("\"resume=PARTLABEL=Linux swap\" acpi_osi=\"Windows  2015 rw\"", "acpi_osi=\"Windows  2015 rw\" rootflags=subvol=@/x"),
+            ("\"rw\" rootflags=\"subvol=my root,noatime\" quiet", "rootflags=subvol=@/x,noatime quiet"),
+        ] {
+            assert_eq!(snapshot_line(line, "@/x"), format!("{want} ro systemd.volatile=overlay noresume systemd.swap=no"), "{line}");
+        }
+        assert_eq!(root_subvolume("rootflags=\"subvol=my root,noatime\" quiet").as_deref(), Some("my root"));
+        let blank = snapshot_line("rootflags=noatime quiet", "my root/x");
+        assert!(blank.starts_with("rootflags=\"subvol=my root/x,noatime\" quiet ro "), "{blank}");
+        assert_eq!(root_subvolume(&blank).as_deref(), Some("my root/x"));
         assert_eq!(root_subvolume("root=/dev/sda2 rw"), None);
         assert_eq!(root_subvolume("rootflags=subvol=@ rootflags=subvol=/@other").as_deref(), Some("/@other"));
     }

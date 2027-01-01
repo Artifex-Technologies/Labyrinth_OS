@@ -146,10 +146,11 @@ class TheUnits(unittest.TestCase):
 
     def test_the_guard_runs_in_an_older_version_before_the_local_file_systems(self):
         guard = unit(GUARD)
-        for line in ("ConditionKernelCommandLine=systemd.volatile=overlay", "ConditionPathExists=/etc/kernel/cmdline",
-                     "DefaultDependencies=no", "Wants=local-fs-pre.target", "Conflicts=shutdown.target", "Type=oneshot",
-                     "ExecStart=/usr/bin/labyrinth-boot-keeper guard", "WantedBy=sysinit.target"):
+        for line in ("ConditionKernelCommandLine=systemd.volatile=overlay", "DefaultDependencies=no", "Wants=local-fs-pre.target",
+                     "Conflicts=shutdown.target", "Type=oneshot", "ExecStart=/usr/bin/labyrinth-boot-keeper guard", "WantedBy=sysinit.target"):
             self.assertIn(line, guard)
+        # labyrinth-grub-snapshots reads in a snapshot's own unit whether its guard runs on GRUB
+        self.assertFalse([l for l in guard if l.startswith("ConditionPath")], "on GRUB too")
         before = " ".join(l.partition("=")[2] for l in guard if l.startswith("Before=")).split()
         # systemd-hibernate-clear.service removes the note in the firmware that the guard reads; plymouth's screen, started
         # after the guard's words, would cover them
@@ -393,13 +394,68 @@ class ThePackage(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as root:
                     if live:
                         (Path(root) / "run" / "systemd" / "system").mkdir(parents=True)
-                    stand_in = (f'systemctl() {{ case "$*" in *is-failed*) return {0 if failed else 1};; esac; '
+                    stand_in = (f'systemctl() {{ case "$*" in *is-failed*) return {0 if failed else 1};; *is-active*) return 3;; esac; '
                                 f'echo "$*" >> "{root}/ran"; return {code}; }}')
                     r = subprocess.run(["bash", "-c", f'. "{SCRIPTLET}"; sync() {{ :; }}; {stand_in}; cd "{root}" && post_upgrade 1.1.0-2'],
                                        capture_output=True, text=True, timeout=60)
                     self.assertEqual(r.returncode, 0, r.stderr)
                     ran = Path(root) / "ran"
                     self.assertEqual(ran.read_text(encoding="utf-8").splitlines() if ran.exists() else [], asked)
+
+    def test_grub_s_menu_service_takes_up_what_comes_and_goes_with_the_package(self):
+        """LAB-133: grub-btrfs' service runs labyrinth-grub-snapshots by a drop-in. Without a restart of the service the next snapshot would
+        be in the menu the old way, and once the package is gone the service would keep its old menu for good. The restart can take the
+        service before it has added the snapshot from before the update, so the menu is written once more."""
+        for function in ("post_install", "post_upgrade", "post_remove"):
+            for live, active in ((True, True), (True, False), (False, True)):
+                for code in (0, 1):
+                    with tempfile.TemporaryDirectory() as root:
+                        if live:
+                            (Path(root) / "run" / "systemd" / "system").mkdir(parents=True)
+                        for name, text in (("etc/grub.d/41_snapshots-btrfs", f'echo "menu $GRUB_BTRFS_SCRIPT_CHECK" >> "{root}/ran"; echo x; echo x >&2'),
+                                           ("usr/bin/labyrinth-grub-snapshots", ":")):
+                            if function == "post_remove" and "labyrinth" in name:
+                                continue
+                            (Path(root) / name).parent.mkdir(parents=True)
+                            (Path(root) / name).write_text(f"#!/bin/sh\n{text}\nexit {code}\n", encoding="utf-8")
+                            (Path(root) / name).chmod(0o755)
+                        menu = "menu " if function == "post_remove" else "menu labyrinth-grub-snapshots"
+                        stand_in = (f'systemctl() {{ case "$*" in *is-failed*) return 1;; *is-active*) return {0 if active else 3};; esac; '
+                                    f'echo "$*" >> "{root}/ran"; return {code}; }}')
+                        r = subprocess.run(["bash", "-c", f'. "{SCRIPTLET}"; sync() {{ :; }}; {stand_in}; cd "{root}" && {function} 1.1.0-2'],
+                                           capture_output=True, text=True, timeout=60)
+                        self.assertEqual(r.returncode, 0, r.stderr)
+                        ran = Path(root) / "ran"
+                        self.assertEqual(ran.read_text(encoding="utf-8").splitlines() if ran.exists() else [],
+                                         ["daemon-reload", "try-restart grub-btrfsd.service", menu] if live and active else [])
+                        self.assertNotIn("x", r.stdout.split())
+
+    def test_grub_btrfs_runs_our_program_over_its_menu(self):
+        """The name of its check is one in /usr/bin (the script puts that folder before it), and a person's own in grub-btrfs' settings wins:
+        its unit reads these by EnvironmentFile=, which goes over Environment=."""
+        text = (TOOLS / "units" / "system" / "grub-btrfsd.service.d" / "10-labyrinth.conf").read_text(encoding="utf-8")
+        self.assertEqual([l for l in text.splitlines() if l and not l.startswith("#")],
+                         ["[Service]", "Environment=GRUB_BTRFS_SCRIPT_CHECK=labyrinth-grub-snapshots"])
+        self.assertIn(' install -Dm755 "$_src/grub.d/42_labyrinth-snapshots" "$pkgdir/etc/grub.d/42_labyrinth-snapshots"', self.recipe)
+
+    def test_grub_mkconfig_s_script_is_a_file_of_its_own_that_always_ends_well(self):
+        """LAB-133: as a link, `chmod -x` on it (GRUB's way to switch a script off) took the program from grub-btrfs' service, whose menu
+        then never changed again. Another end than 0 would leave the computer without a new grub.cfg, and its output is a part of that."""
+        script = TOOLS / "grub.d" / "42_labyrinth-snapshots"
+        self.assertTrue(script.is_file() and not script.is_symlink() and os.access(script, os.X_OK))
+        text = script.read_text(encoding="utf-8")
+        program = "/usr/bin/labyrinth-grub-snapshots"
+        self.assertEqual([l for l in text.splitlines() if not l.startswith("#")], [f"{program} --menu >/dev/null || :"])
+        with tempfile.TemporaryDirectory() as d:
+            for code in (0, 1, None):
+                stand_in = Path(d) / "program"
+                stand_in.unlink(missing_ok=True)
+                if code is not None:
+                    stand_in.write_text(f'#!/bin/sh\necho "$@" > "{d}/asked"\necho menu\nexit {code}\n', encoding="utf-8")
+                    stand_in.chmod(0o755)
+                r = subprocess.run(["sh", "-e", "-c", text.replace(program, str(stand_in))], capture_output=True, text=True, timeout=60)
+                self.assertEqual((r.returncode, r.stdout), (0, ""))
+                self.assertEqual((Path(d) / "asked").read_text(encoding="utf-8"), "--menu\n")
 
     def test_snapper_starts_the_keeper_through_its_link_in_the_plugin_folder(self):
         """Deleting the newest snapshot changes no entry of /.snapshots (snapper keeps its folder, UNIQUE_NUMBERS), so the path

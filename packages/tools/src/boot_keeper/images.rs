@@ -62,10 +62,10 @@ impl Keeper<'_> {
 
     /// After mkinitcpio has MADE a start-up image; the exit code: 1 makes mkinitcpio end with an error too.
     pub fn image(&mut self, made: &Made) -> i32 {
-        let session = session(&self.root, &proc_cmdline(&self.root));
-        if session == Session::Grub {
+        if Loader::of(&self.root) == Loader::Grub {
             return 0;
         }
+        let session = session(&self.root, &proc_cmdline(&self.root));
         let kernels = boot::kernels(&self.root);
         let Some((base, _)) = kernels.iter().find(|(base, _)| boot::image(base) == made.image) else { return self.not_ours(made) };
         let id = match boot::os_id(&self.root) {
