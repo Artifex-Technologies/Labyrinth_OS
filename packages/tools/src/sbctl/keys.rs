@@ -25,6 +25,10 @@ use std::path::Path;
 
 /// The folder: the keys, sbctl's list and the owner's number.
 pub const DIR: &str = "/var/lib/sbctl";
+/// In it, while the keys are changed (`renewed`): the ones from before, until the firmware has the new ones
+pub const OLD: &str = "/var/lib/sbctl/old";
+/// And the new ones while they are made
+const NEW: &str = "/var/lib/sbctl/new";
 /// The name beside it of the one that is to take its place, and then of the one whose place was taken.
 const ASIDE: &str = "/var/lib/sbctl.labyrinth-old";
 
@@ -331,7 +335,7 @@ pub fn not_mounted(root: &str) -> Option<String> {
 }
 
 /// Whether the system at ROOT, which has no keys, had some.
-fn missing(root: &str) -> bool {
+pub fn missing(root: &str) -> bool {
     [SIGNED_WITH, AWAY].iter().any(|p| sh::exists(&at(root, p)))
 }
 
@@ -348,11 +352,12 @@ fn device(root: &str) -> Option<String> {
 /// and the systems that were set aside are looked at (`tidy`). The caller has /boot locked, as a rollback has it that gives the next
 /// system its keys. The lines to say.
 pub fn at_a_start(on: &dyn Btrfs, root: &str) -> Vec<String> {
-    let Some(device) = device(root) else { return vec![] };
+    let changed = after_a_change(root);
+    let Some(device) = device(root) else { return changed };
     if let Some(why) = not_mounted(root).or_else(|| boot::fstab(root).err()) {
         return vec![format!("{why}: the Secure Boot keys are not looked at")];
     }
-    let mut said = vec![];
+    let mut said = changed;
     // (while pacman works its hooks can write there)
     match update_end::alone(root, || own_subvolume(on, root)) {
         Some(Ok(true)) if there(&at(root, DIR)) => said.push("the Secure Boot keys are in no snapshot from now on".to_string()),
@@ -370,6 +375,79 @@ pub fn at_a_start(on: &dyn Btrfs, root: &str) -> Vec<String> {
 pub fn at_install(on: &dyn Btrfs, root: &str) -> Option<String> {
     device(root)?;
     own_subvolume(on, root).err().map(|why| format!("each snapshot gets a copy of the Secure Boot keys, once there are some: {why}"))
+}
+
+// ---- other keys in place of the present ones
+
+/// Whether the keys of the system at ROOT were made in place of those in `OLD`: `renewed` leaves them as they are then.
+pub fn are_new(root: &str) -> bool {
+    let (dir, old) = (at(root, DIR), at(root, OLD));
+    whole(&old) && whole(&dir) && !same_pair(&old, &dir)
+}
+
+/// Other keys in place of those of the system at ROOT, which are in `OLD` then. MAKE has sbctl make them in the folder that it is given, with
+/// the owner's number in the file that it is given: its exit code, and what it said. Ok: whether that was done now, and not by a run
+/// that was cut short after it. Err: why not; the keys are the ones from before then.
+pub fn renewed(root: &str, make: &dyn Fn(&str, &str) -> (i32, String)) -> Result<bool, String> {
+    let (dir, old, new) = (at(root, DIR), at(root, OLD), at(root, NEW));
+    // (the old ones are whole there before the new ones take their place)
+    if are_new(root) {
+        sh::rm_rf(&new).map_err(|e| format!("{NEW}: {e}"))?;
+        return Ok(false);
+    }
+    let keys = |dir: &str| format!("{dir}/keys");
+    for folder in [&old, &new] {
+        let made = sh::rm_rf(folder).and_then(|()| sh::mkdir_p_mode(folder, 0o700));
+        made.map_err(|e| format!("{folder}: {e}"))?;
+    }
+    let (code, said) = make(&keys(&new), &format!("{dir}/GUID"));
+    if code != 0 || !whole(&new) || same_pair(&new, &dir) {
+        return Err(format!("sbctl made no new keys (exit code {code}, {})", said.trim()));
+    }
+    copy(Path::new(&keys(&dir)), Path::new(&keys(&old)))?;
+    let wrong = |e: io::Error| format!("the new keys could not take the place of the old ones: {e}");
+    boot::sync_fs(&dir).and_then(|()| sh::rename_exchange(&keys(&dir), &keys(&new))).map_err(wrong)?;
+    boot::sync_fs(&dir).and_then(|()| sh::rm_rf(&new)).map_err(wrong)?;
+    Ok(true)
+}
+
+/// The certificate of the system at ROOT where every account can read it, as the installer leaves it.
+pub fn set_up_with(root: &str) -> Result<(), String> {
+    let pem = fs::read(at(root, &format!("{DIR}/keys/db/db.pem"))).map_err(|e| format!("{DIR}/keys/db/db.pem: {e}"))?;
+    let file = at(root, SIGNED_WITH);
+    let folder = sh::mkdir_p(Path::new(&file).parent().and_then(Path::to_str).unwrap_or_default());
+    folder.and_then(|()| boot::write_synced(&file, &pem, 0o644)).map_err(|e| format!("{SIGNED_WITH}: {e}"))
+}
+
+/// Whether the keys of the system at ROOT were made in place of others, and the firmware has neither them nor none: some put their maker's
+/// keys back. (Root alone can read the certificate beside the keys.)
+pub fn not_taken(root: &str) -> bool {
+    let installers = || pem(&fs::read_to_string(at(root, SIGNED_WITH)).ok()?, "CERTIFICATE");
+    let certificate = super::certificate(root).or_else(installers);
+    let has = certificate.and_then(|certificate| super::firmware_has(root, &certificate));
+    sh::exists(&at(root, OLD)) && !boot::setup_mode(root) && has == Some(false)
+}
+
+/// Once the firmware has the keys of the system at ROOT: the ones from before them go, and the installer's copy of the certificate is the
+/// one of these. (A rollback to a version from before the change brings back the old one.) What to say.
+pub fn after_a_change(root: &str) -> Vec<String> {
+    let (dir, old) = (at(root, DIR), at(root, OLD));
+    if !whole(&dir) || boot::setup_mode(root) || super::enrolled(root) != Some(true) {
+        return vec![];
+    }
+    let mut said = vec![];
+    if sh::exists(&old) {
+        let gone = [&at(root, NEW), &old].into_iter().try_for_each(|folder| sh::rm_rf(folder));
+        said.push(match gone {
+            Ok(()) => "the firmware has the new Secure Boot keys: the old ones are deleted".to_string(),
+            Err(e) => format!("the old Secure Boot keys in {OLD} could not be deleted: {e}"),
+        });
+    }
+    let of_set_up = fs::read_to_string(at(root, SIGNED_WITH)).ok().and_then(|text| pem(&text, "CERTIFICATE"));
+    if of_set_up.is_some() && of_set_up != certificate_in(&dir) {
+        said.extend(set_up_with(root).err());
+    }
+    said
 }
 
 /// The top of the btrfs of the system at ROOT is at TOP. When that system's keys are whole, the copies in the systems that a rollback or
@@ -451,7 +529,9 @@ pub fn trouble(root: &str) -> Option<String> {
         return Some(why);
     }
     if there(&dir) {
-        let odd = !whole(&dir) && !elsewhere(&dir);
+        // (root alone can read the key, and the self-check is anybody's)
+        let hidden = fs::File::open(format!("{dir}/keys/db/db.key")).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
+        let odd = !hidden && !whole(&dir) && !elsewhere(&dir);
         let what = "the keys for Secure Boot are damaged, or of a kind that is not known here, so an update may have no signature for \
                     what it makes";
         return odd.then(|| format!("{what}. {}", way_out(root)));
@@ -466,7 +546,7 @@ pub fn trouble(root: &str) -> Option<String> {
 
 /// Whether the signing key in the folder DIR is one that sbctl keeps in the TPM or on a security key: the file only says where, and cannot
 /// be told to be whole.
-fn elsewhere(dir: &str) -> bool {
+pub fn elsewhere(dir: &str) -> bool {
     let key = fs::read_to_string(format!("{dir}/keys/db/db.key")).unwrap_or_default();
     let begins = |with: &str| key.trim_start().starts_with(with);
     (begins("{") || begins("-----BEGIN TSS2 ")) && certificate_in(dir).is_some()

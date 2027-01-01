@@ -23,7 +23,7 @@ pub fn certificate(root: &str) -> Option<Vec<u8>> {
 }
 
 /// The same in sbctl's folder DIR.
-fn certificate_in(dir: &str) -> Option<Vec<u8>> {
+pub fn certificate_in(dir: &str) -> Option<Vec<u8>> {
     pem(&std::fs::read_to_string(format!("{dir}/keys/db/db.pem")).ok()?, "CERTIFICATE")
 }
 
@@ -49,8 +49,13 @@ pub fn enrolled(root: &str) -> Option<bool> {
 
 /// The same of the keys in sbctl's folder DIR.
 pub fn takes(root: &str, dir: &str) -> Option<bool> {
+    firmware_has(root, &certificate_in(dir)?)
+}
+
+/// Whether CERTIFICATE is in the firmware's list. None: that is empty, or cannot be read.
+fn firmware_has(root: &str, certificate: &[u8]) -> Option<bool> {
     let list = std::fs::read(at(root, FIRMWARE_DB)).ok().filter(|list| list.len() > 4)?;
-    certificate_in(dir).map(|c| list.windows(c.len()).any(|w| w == c))
+    Some(list.windows(certificate.len()).any(|w| w == certificate))
 }
 
 /// Why nothing is signed again with keys that the firmware does not take: what it does take would go.
@@ -72,6 +77,13 @@ pub fn files(json: &str) -> Vec<String> {
     let list = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(json).unwrap_or_default();
     let file = |(key, entry): (String, serde_json::Value)| entry["file"].as_str().map_or(key, String::from);
     list.into_iter().map(file).collect()
+}
+
+/// Whether the list (the text of files.json) is as sbctl writes it, each entry with its signed file, and has something in it: the installer
+/// puts systemd-boot there, so an empty one has lost what was in it. (Yggdrasil's `secure_boot::signed_outputs` takes that one too.)
+pub fn is_list(json: &str) -> bool {
+    let list = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(json).unwrap_or_default();
+    !list.is_empty() && list.values().all(|entry| entry["output_file"].as_str().is_some_and(|file| !file.is_empty()))
 }
 
 /// Of the same list each program that has its signed copy in a file of its own, with that file.
@@ -117,6 +129,16 @@ pub mod tests {
             "/d":{"file":"/d","output_file":""}}"#;
         assert_eq!(copies(list), [("/b".to_string(), "/b.signed".to_string())]);
         assert!(["", "[1]", "{}", "not json", r#"{"a":1}"#].iter().all(|list| copies(list).is_empty()));
+    }
+
+    #[test]
+    fn a_list_to_go_by() {
+        let entry = r#"{"/b":{"file":"/b","output_file":"/b.signed"}}"#;
+        assert!(is_list(entry));
+        let without = r#"{"/b":{"file":"/b","output_file":"/b.signed"},"/c":{"file":"/c","output_file":""}}"#;
+        for bad in ["", "{}", "null", "[1]", &entry[..20], "\0\0\0", without, r#"{"/c":{"file":"/c"}}"#, r#"{"/c":1}"#] {
+            assert!(!is_list(bad), "{bad:?}");
+        }
     }
 
     #[test]

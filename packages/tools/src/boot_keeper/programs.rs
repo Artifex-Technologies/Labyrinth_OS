@@ -31,7 +31,7 @@ fn sha256(data: &[u8]) -> String {
 
 /// Whether FILE is a systemd-boot with nothing missing. It has its version in a section near its end, which `bootctl` looks for too: where
 /// the end never got to the disk there are zeros.
-fn is_whole(file: &str) -> bool {
+pub(super) fn is_whole(file: &str) -> bool {
     pe::whole(file) && pe::section(file, ".sdmagic").is_ok_and(|words| words.starts_with(b"#### LoaderInfo: "))
 }
 

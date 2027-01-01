@@ -40,8 +40,8 @@ pub struct Made {
 }
 
 /// Why a main image was not made as it should be.
-struct Failed {
-    why: String,
+pub(super) struct Failed {
+    pub(super) why: String,
     /// The new one is in its place all the same, and only the disk may not have it.
     new: bool,
 }
@@ -204,11 +204,10 @@ impl Keeper<'_> {
         self.put_in_place(&sound, id, base)
     }
 
-    fn put_in_place(&self, sound: &Sound, id: &str, base: &str) -> Result<(), Failed> {
-        let line = boot::cmdline(&self.root).map_err(|e| format!("the system's command line cannot be read: {e}"))?;
-        let own = self.own_disk(&line)?;
-        let from = placed::made_of(&self.root, base, own.as_ref());
-        let uki = boot::Uki::with_stub(&self.p(boot::STUB), &self.root, base, &line, own.as_ref())?;
+    /// The main image of kernel BASE with the command line LINE and OWN, before anything of it is written. Err: why it would not start the
+    /// computer, or has no room.
+    pub(super) fn ready(&self, id: &str, base: &str, line: &str, own: Option<&own_disk::Own>) -> Result<boot::Uki, Failed> {
+        let uki = boot::Uki::with_stub(&self.p(boot::STUB), &self.root, base, line, own)?;
         uki.starts(&self.root)?;
         // (a power cut leaves modules without content that were unpacked just before it)
         let path = boot::main_uki(id, base);
@@ -216,13 +215,22 @@ impl Keeper<'_> {
         if let Some((_, version)) = bare.filter(|_| placed::may_start(&self.root, &path)) {
             return Err(format!("the modules of the kernel {version} are not all there").into());
         }
-        self.cannot_sign()?;
         // (the old one stays beside it until it is in its place)
         let need = uki.size()? + boot::MORE;
         match (self.free)(&self.p(boot::BOOT)) {
             Some(free) if free >= need => {}
             free => return Err(boot::no_room(&self.root, free, need).into()),
         }
+        Ok(uki)
+    }
+
+    fn put_in_place(&self, sound: &Sound, id: &str, base: &str) -> Result<(), Failed> {
+        let line = boot::cmdline(&self.root).map_err(|e| format!("the system's command line cannot be read: {e}"))?;
+        let own = self.own_disk(&line)?;
+        let from = placed::made_of(&self.root, base, own.as_ref());
+        let uki = self.ready(id, base, &line, own.as_ref())?;
+        let path = boot::main_uki(id, base);
+        self.cannot_sign()?;
         sound.folder(&self.p("/boot/EFI/Linux")).map_err(|e| format!("/boot/EFI/Linux: {e}"))?;
         let (work, sum) = (self.p(WORK), RefCell::default());
         let sign = self.sign.map(|sign| (work.as_str(), sign));
@@ -282,6 +290,11 @@ impl Keeper<'_> {
     /// At a start: each main image that is not as it should be made again, and the one of a kernel that is gone taken away. The exit
     /// code: 1 when that could not be done. The look after it goes by what this found (`placed::checked`).
     pub fn check(&mut self) -> i32 {
+        self.check_with(false)
+    }
+
+    /// The same; LOCKED: the caller has pacman's lock.
+    pub(super) fn check_with(&mut self, locked: bool) -> i32 {
         // (what an earlier one found, which no look has read)
         let _ = placed::take_checked(&self.root);
         let cmdline = proc_cmdline(&self.root);
@@ -299,7 +312,8 @@ impl Keeper<'_> {
         // that moment is told that another one works.)
         let kernels = boot::kernels(&self.root);
         if !kernels.iter().all(|(base, version)| boot::preset_fits(&self.root, &id, base, version)) {
-            for line in update_end::alone(&self.root, || presets(&self.root, &cmdline, true, false).0).unwrap_or_default() {
+            let work = || presets(&self.root, &cmdline, true, false).0;
+            for line in if locked { work() } else { update_end::alone(&self.root, work).unwrap_or_default() } {
                 self.say(line);
             }
         }
@@ -325,7 +339,8 @@ impl Keeper<'_> {
         // short, labyrinth-update-look says after this what is to be installed again.)
         if Unfinished::read(&self.root).open.is_none() && !self.gone(&id).is_empty() {
             let root = self.root.clone();
-            code = update_end::alone(&root, || self.removed()).unwrap_or_default().max(code);
+            let mut work = || self.removed();
+            code = if locked { work() } else { update_end::alone(&root, work).unwrap_or_default() }.max(code);
         }
         // (one of a kernel that is not whole itself)
         let not_read = |path: &&String| placed::kernel_of(&id, path).is_none_or(|base| !kernels.iter().any(|b| b == base));
@@ -333,7 +348,8 @@ impl Keeper<'_> {
         // (without it the look reads them itself)
         let _ = placed::checked(&self.root, &bad);
         // the system was hibernated and not taken up again: its older versions are out of the menu still (hidden.rs)
-        if !self.own(&id, true).is_empty() {
+        // And where the firmware gets the Secure Boot keys after this: that looks at every image, once, and one that was cut short is empty
+        if !self.own(&id, true).is_empty() || sh::exists(&self.p(new_keys::MARKER)) {
             return code.max(i32::from(!self.sync()));
         }
         // a run that the last shutdown or a power cut ended has not brought the menu up to date, and nothing else tells of it: the
@@ -344,7 +360,7 @@ impl Keeper<'_> {
 
     /// The main images that this program made for kernels that are not installed any more. An update that was cut short can have taken the
     /// files of one, and its image is what the computer started with: that one stays.
-    fn gone(&self, id: &str) -> Vec<String> {
+    pub(super) fn gone(&self, id: &str) -> Vec<String> {
         let mut there: Vec<String> = boot::kernels(&self.root).into_iter().map(|(base, _)| base).collect();
         there.extend(update_end::known_kernels(&self.root));
         let gone = |path: &String| placed::kernel_of(id, path).is_some_and(|base| !there.iter().any(|k| k == base));

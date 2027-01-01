@@ -388,6 +388,18 @@ tell the other side.
   - **The installer's copy of the certificate**, `/var/lib/yggdrasil-install/secure-boot.pem`, is called `secure-boot.pem.no-keys`
     while the system has no keys, so Yggdrasil's Settings finds Secure Boot not set up then. It gets its name back when the keys
     that belong to it are there again.
+  - **New keys** (`labyrinth-boot-keeper new-keys`, `src/boot_keeper/new_keys.rs`) go to the firmware by Yggdrasil's unit for an
+    install's first start, `yggdrasil-secure-boot-enroll.service`, which `new-keys` enables, and its marker
+    `/var/lib/yggdrasil-install/secure-boot-pending` (mode 0600), which it writes last: the two lines `loader=systemd-boot` and
+    `esp=/boot` (or `esp=/efi`), as Yggdrasil's `secure_boot::marker_text` has them. An empty marker means GRUB there. That
+    program takes the marker away before it tries, once, and enrolls nothing when a file is not signed. `new-keys` looks at the
+    same files before: systemd-boot on the EFI partition, its fallback copy there and its signed copy on the root, each `.efi`
+    under `/boot/EFI/Linux` and `/boot/snapshots`, the memory tester, and what sbctl's list has. The installer's copy of the
+    certificate becomes the new one. Until the firmware has the new keys the old ones are in `/var/lib/sbctl/old`. The
+    self-check warns when the firmware is in its setup mode, the system has keys and there is no marker, or one from before this
+    start whose unit has no job any more, and when that folder is there and the firmware has other keys. At a start with the
+    marker `check` brings `/boot/snapshots` up to date itself, and `labyrinth-boot-generator` orders
+    `labyrinth-boot-keeper.service` after Yggdrasil's unit: no image is half written while that looks at them.
   - **systemd-boot's program** is signed from `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` to the file beside it with
     `.signed` at its end, by sbctl's hook or by the keeper, whichever finds it unsigned. `systemd-boot-update.service` runs
     only when `labyrinth-boot-keeper loader` ends with 0: the file that bootctl would copy is whole, and signed with the
@@ -407,7 +419,7 @@ tell the other side.
     `resume=` on the same disk, no image is signed. A refused start leaves the variable
     `LabyrinthOtherDisk-7d0c4c0e-2f0b-4a53-9f7e-5b1c1d6f8a27` in the firmware, which the next good one reads and removes.
 - **Who uses it:** Yggdrasil's installer, which makes the keys, its enrollment at the first start, and its Settings.
-- **Where:** `packages/tools/src/sbctl/keys.rs`, `packages/tools/src/boot_keeper/programs.rs`; on a system, from `labyrinth-tools`:
+- **Where:** `packages/tools/src/sbctl/keys.rs`, `packages/tools/src/boot_keeper/new_keys.rs`, `packages/tools/src/boot_keeper/programs.rs`; on a system, from `labyrinth-tools`:
   `/usr/lib/systemd/system/systemd-boot-update.service.d/10-labyrinth.conf`,
   `/usr/share/libalpm/hooks/96-labyrinth-boot-programs.hook` (before sbctl's `zz-sbctl.hook`). `tests/test_boot_keeper.py`.
 

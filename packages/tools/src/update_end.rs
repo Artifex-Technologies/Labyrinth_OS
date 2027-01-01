@@ -537,10 +537,14 @@ impl Start {
         if !kernel_modules::running_system() {
             return Start { at: 0, kernel: String::new() };
         }
-        let stat = fs::read_to_string("/proc/stat").unwrap_or_default();
-        let at = stat.lines().find_map(|l| l.strip_prefix("btime ")?.parse().ok()).unwrap_or(0);
-        Start { at, kernel: kernel_modules::release().to_string_lossy().into_owned() }
+        Start { at: started(""), kernel: kernel_modules::release().to_string_lossy().into_owned() }
     }
+}
+
+/// When the computer was started, in seconds since 1970, by the /proc at ROOT. 0: that cannot be read.
+pub fn started(root: &str) -> i64 {
+    let stat = fs::read_to_string(at(root, "/proc/stat")).unwrap_or_default();
+    stat.lines().find_map(|l| l.strip_prefix("btime ")?.parse().ok()).unwrap_or(0)
 }
 
 /// Whether the file system that /etc/fstab at ROOT names for /boot is mounted there, or it names none. Without it an update writes

@@ -720,6 +720,14 @@ pub fn needed(fstab: &str) -> Vec<&'static str> {
     starts_from(fstab).filter(|(_, options)| !options.iter().any(later)).map(|(dir, _)| dir).collect()
 }
 
+/// Whether the fstab of the system at ROOT has DIR, one of `STARTS_FROM`, in it for somebody to mount by hand.
+pub fn by_hand(root: &str, dir: &str) -> bool {
+    let asks = |o: &String| ["x-systemd.automount", "x-systemd.wanted-by=", "x-systemd.required-by="].iter().any(|k| o.starts_with(k));
+    let fstab = fstab(root).unwrap_or_default();
+    let by_hand = starts_from(&fstab).any(|(d, options)| d == dir && options.iter().any(|o| o == "noauto") && !options.iter().any(asks));
+    by_hand
+}
+
 /// Those of `STARTS_FROM` that the fstab of the system at ROOT mounts at a start and that are not mounted; Err: why that is not to be told.
 pub fn away(root: &str) -> Result<Vec<&'static str>, String> {
     let fstab = fstab(root)?;
@@ -1150,9 +1158,17 @@ pub type Signer<'a> = &'a dyn Fn(&str, &str) -> Result<(), String>;
 /// The firmware's variable for Secure Boot: four bytes of attributes, then 1 when it is on.
 pub const SECURE_BOOT: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
-/// Whether the firmware starts signed programs only, on the computer whose system is at ROOT.
+/// The firmware's variable for its setup mode, in the same form: 1 while it has no platform key. It checks nothing then.
+pub const SETUP_MODE: &str = "/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// Whether the firmware is in its setup mode. (That counts at once; `SECURE_BOOT` is from the computer's last start.)
+pub fn setup_mode(root: &str) -> bool {
+    fs::read(at(root, SETUP_MODE)).is_ok_and(|v| v.last() == Some(&1))
+}
+
+/// Whether the firmware starts signed programs only the next time, on the computer whose system is at ROOT.
 pub fn secure_boot(root: &str) -> bool {
-    fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1))
+    fs::read(at(root, SECURE_BOOT)).is_ok_and(|v| v.last() == Some(&1)) && !setup_mode(root)
 }
 
 /// Whether it is known that the firmware starts programs that are not signed, too: Secure Boot is off, or the firmware has none (it has
@@ -1160,7 +1176,7 @@ pub fn secure_boot(root: &str) -> bool {
 pub fn starts_unsigned(root: &str) -> bool {
     let (path, all) = (at(root, SECURE_BOOT), at(root, "/sys/firmware/efi/efivars"));
     match fs::read(&path) {
-        Ok(v) => v.last() == Some(&0),
+        Ok(v) => v.last() == Some(&0) || setup_mode(root),
         Err(e) => e.kind() == io::ErrorKind::NotFound && fs::read_dir(all).is_ok_and(|mut d| d.next().is_some()),
     }
 }

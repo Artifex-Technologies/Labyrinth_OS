@@ -163,6 +163,10 @@ start and `labyrinth-selfcheck` say that Secure Boot has to stay off until it is
 have the old certificate. The installer's copy of that certificate, by which Settings knows that Secure Boot is set up, is
 called `/var/lib/yggdrasil-install/secure-boot.pem.no-keys` then. When the keys come back it gets its name back too.
 
+`labyrinth-boot-keeper new-keys` changes the keys ([RESCUE.md](RESCUE.md#new-secure-boot-keys)). The firmware is without any first, so
+that every moment of it is one from which the computer starts. The price is that it starts anything until the restart after that.
+The old certificate is not in the firmware's list afterwards: what has only the old signature is refused.
+
 ## A power cut while /boot is written to
 
 `/boot` is a FAT file system, since firmware reads no other. FAT has no journal, and one change of it is several writes to the

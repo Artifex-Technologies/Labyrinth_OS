@@ -10,18 +10,18 @@ use std::cell::Cell;
 const KEPT: &str = "/var/lib/labyrinth/boot/memtest86x64.efi";
 
 /// A program with these WORDS where systemd-boot has its version.
-fn program(words: &str) -> Vec<u8> {
+pub(super) fn program(words: &str) -> Vec<u8> {
     let (mut program, version) = (vec![], format!("#### LoaderInfo: {words} ####").into_bytes());
     pe::write(&stub(), &[(".sdmagic", pe::Source::Bytes(version))], &mut program).unwrap();
     program
 }
 
-fn signed(mut program: Vec<u8>, certificate: &[u8]) -> Vec<u8> {
+pub(super) fn signed(mut program: Vec<u8>, certificate: &[u8]) -> Vec<u8> {
     sign_with(&mut program, certificate);
     program
 }
 
-fn read(root: &str, path: &str) -> Vec<u8> {
+pub(super) fn read(root: &str, path: &str) -> Vec<u8> {
     fs::read(at(root, path)).unwrap()
 }
 

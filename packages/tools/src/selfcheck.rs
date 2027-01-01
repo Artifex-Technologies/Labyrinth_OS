@@ -11,6 +11,7 @@
 //! are not UTF-8 have their bad bytes replaced; JSON with NaN, Infinity or a lone surrogate counts as not JSON.
 
 use crate::boot::{self, at, Loader};
+use crate::boot_keeper::new_keys;
 use crate::kernel_modules;
 use crate::py::{self, Crash, Value, R};
 use crate::pycompat::decimal;
@@ -260,7 +261,7 @@ fn kernel(root: &str, rel: &str) -> R<(Status, &'static str, String)> {
 /// sbctl sign them there.)
 fn secure_boot_keys(root: &str) -> Option<(Status, String)> {
     if let Some(why) = keys::trouble(root) {
-        return Some((Status::Warn, why));
+        return Some((Status::Warn, why + &new_keys::open(root)));
     }
     if !keys::there(&at(root, keys::DIR)) {
         return None;
@@ -269,9 +270,29 @@ fn secure_boot_keys(root: &str) -> Option<(Status, String)> {
         return Some((Status::Ok, keys::DIR.to_string()));
     }
     let mut said = vec![];
+    // (the next start gives the firmware the keys; where none does, the one command does all that there is to do)
+    let waits = new_keys::waits(root);
+    let change = format!("{} labyrinth-boot-keeper new-keys", sh::AS_ROOT);
+    if boot::setup_mode(root) && !waits {
+        let what =
+            "the firmware has no Secure Boot keys (it is in its setup mode), so this computer starts anything, also what somebody else \
+                    has changed";
+        // (`new-keys` changes only keys that are files)
+        let how = match keys::elsewhere(&at(root, keys::DIR)) {
+            true => format!("To give it those of this system: {}", new_keys::enroll_these()),
+            false => format!("To make new keys and give them to it: {change}"),
+        };
+        return Some((Status::Warn, format!("{what}. {how}")));
+    }
+    if keys::not_taken(root) && !waits {
+        let what = "the firmware has other keys than the new ones that were made for Secure Boot, and starts nothing of this system while \
+                    Secure Boot is on";
+        return Some((Status::Warn, format!("{what}. Clear the keys in its settings, start this system, and then: {change}")));
+    }
     // (`bootctl` leaves one of the same version there, whoever has signed it)
     let first = format!("{}/EFI/systemd/systemd-bootx64.efi", boot::esp(root));
-    if boot::pe::whole(&at(root, &first)) && !sbctl::signed(root, &at(root, &first)) {
+    // (without root nobody knows whose signature it is)
+    if sbctl::certificate(root).is_some() && boot::pe::whole(&at(root, &first)) && !sbctl::signed(root, &at(root, &first)) {
         let again = format!("{} bootctl install --variables=no", sh::AS_ROOT);
         said.push(format!(
             "{first} is not signed with the present keys, so nothing starts once the firmware has only those. To renew it: {again}"
@@ -636,6 +657,7 @@ mod tests {
     //! tests/test_labyrinth_selfcheck.py, carried over, and the two fixes of 2026-11-11.
     use super::*;
     use crate::testutil::{env_lock, TempDir};
+    use std::os::unix::fs::PermissionsExt;
 
     const LOG: &str = "[2026-10-14T10:00:00-0600] [ALPM] installed mesa (0.56.1-1)
 [2026-10-16T06:32:12-0600] [ALPM] upgraded mesa (0.56.1-1 -> 0.56.2-1)
@@ -868,6 +890,21 @@ mod tests {
         std::fs::write(&key, certificate).unwrap();
         let fine = Some((Status::Ok, "/var/lib/sbctl".to_string()));
         assert_eq!(secure_boot_keys(&root), fine);
+        // (an account that is not root's cannot read them, and root reads this one all the same)
+        let db = at(&root, &format!("{}/keys/db", keys::DIR));
+        let mut loader = boot::pe::tests::stub();
+        boot::pe::tests::sign_with(&mut loader, &sbctl::certificate(&root).unwrap());
+        let program = at(&root, "/boot/EFI/systemd/systemd-bootx64.efi");
+        std::fs::create_dir_all(program.rsplit_once('/').unwrap().0).unwrap();
+        std::fs::write(&program, loader).unwrap();
+        for file in ["db.key", "db.pem"] {
+            std::fs::set_permissions(format!("{db}/{file}"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert_eq!(secure_boot_keys(&root), fine, "no word of damage, nor of a wrong signature");
+        std::fs::remove_file(&program).unwrap();
+        for file in ["db.key", "db.pem"] {
+            std::fs::set_permissions(format!("{db}/{file}"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         list(&[entry("/boot/a.efi", "/boot/a.efi"), entry("/usr/lib/b.efi", "/efi/b.efi")]);
         let before = std::fs::read(at(&root, sbctl::FILES_JSON)).unwrap();
         let (status, said) = secure_boot_keys(&root).unwrap();
@@ -894,6 +931,61 @@ mod tests {
             list(&[]);
             std::fs::remove_file(&program).unwrap();
         }
+        // the firmware is in its setup mode: nobody comes back to it when the keys were to be changed and were not
+        let set_up = |mode: u8| {
+            std::fs::create_dir_all(at(&root, "/sys/firmware/efi/efivars")).unwrap();
+            std::fs::write(at(&root, boot::SETUP_MODE), [6, 0, 0, 0, mode]).unwrap();
+        };
+        set_up(0);
+        assert_eq!(secure_boot_keys(&root), fine);
+        set_up(1);
+        let (status, said) = secure_boot_keys(&root).unwrap();
+        assert!(status == Status::Warn && said.starts_with("the firmware has no Secure Boot keys"), "{said}");
+        assert!(said.ends_with(": run0 labyrinth-boot-keeper new-keys"), "{said}");
+        put(new_keys::MARKER, "loader=systemd-boot\nesp=/boot\n");
+        assert_eq!(secure_boot_keys(&root), fine, "the next start gives it the keys");
+        put("/proc/stat", "btime 99999999999\n");
+        assert_eq!(secure_boot_keys(&root).unwrap().1, said, "it has come, and did not");
+        std::fs::remove_file(at(&root, "/proc/stat")).unwrap();
+        std::fs::remove_file(at(&root, new_keys::MARKER)).unwrap();
+        // a key in the TPM
+        let key = format!("{db}/db.key");
+        let file = std::fs::read(&key).unwrap();
+        std::fs::write(&key, "-----BEGIN TSS2 PRIVATE KEY-----\n").unwrap();
+        assert!(secure_boot_keys(&root).unwrap().1.ends_with(": run0 sbctl enroll-keys --microsoft --ignore-immutable"));
+        std::fs::write(&key, file).unwrap();
+        // the keys are gone besides
+        std::fs::rename(&db, format!("{db}.away")).unwrap();
+        let why = secure_boot_keys(&root).unwrap().1;
+        assert!(
+            why.starts_with("the system has no keys for Secure Boot now") && why.contains("The firmware has no keys now: this"),
+            "{why}"
+        );
+        std::fs::rename(format!("{db}.away"), &db).unwrap();
+        // it was to get new ones, and has its maker's
+        set_up(0);
+        std::fs::write(at(&root, sbctl::FIRMWARE_DB), b"\x07\0\0\0the maker's").unwrap();
+        assert_eq!(secure_boot_keys(&root), fine, "nobody has changed them");
+        std::fs::create_dir(at(&root, keys::OLD)).unwrap();
+        keys::set_up_with(&root).unwrap();
+        for mode in [0o000, 0o600] {
+            for file in ["db.key", "db.pem"] {
+                std::fs::set_permissions(format!("{db}/{file}"), std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let (status, said) = secure_boot_keys(&root).unwrap();
+            assert!(status == Status::Warn && said.starts_with("the firmware has other keys than the new ones"), "{said}");
+            assert!(said.ends_with(", and then: run0 labyrinth-boot-keeper new-keys"), "{said}");
+        }
+        // (root reads the certificate all the same: without the file there is only the installer's copy)
+        std::fs::rename(format!("{db}/db.pem"), format!("{db}/away")).unwrap();
+        assert!(keys::not_taken(&root));
+        std::fs::rename(format!("{db}/away"), format!("{db}/db.pem")).unwrap();
+        put(new_keys::MARKER, "loader=systemd-boot\nesp=/boot\n");
+        assert_eq!(secure_boot_keys(&root), fine, "the next start tries it");
+        std::fs::remove_file(at(&root, new_keys::MARKER)).unwrap();
+        let own = [&[7, 0, 0, 0][..], &sbctl::certificate(&root).unwrap()].concat();
+        std::fs::write(at(&root, sbctl::FIRMWARE_DB), own).unwrap();
+        assert_eq!(secure_boot_keys(&root), fine, "it has them");
         list(&[entry("/boot/a.efi", "/boot/a.efi")]);
         std::fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
         assert_eq!(secure_boot_keys(&root), fine, "GRUB");
