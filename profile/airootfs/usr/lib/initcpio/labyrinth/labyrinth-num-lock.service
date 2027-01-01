@@ -1,0 +1,31 @@
+[Unit]
+Description=Labyrinth: Num Lock on for the disk's password
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/INSTALLER.md#the-start-up-image
+# Runs in the start-up image only: the mkinitcpio hook labyrinth-num-lock copies it from here. Before the boot screen, which reads
+# its keyboard layout once, as it begins, and before any disk is opened. Nothing requires it, and its failure is ignored.
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+# Not on a laptop: on some of them the letters in the middle of the keyboard type digits while Num Lock is on, and the password
+# would be wrong without a sign of why. These are SMBIOS's numbers for portable, laptop, notebook, handheld, sub-notebook, tablet,
+# convertible and detachable, and 2, unknown. A computer whose firmware has no such number stays as it was too.
+ConditionFirmware=smbios-field(chassis_type != 2)
+ConditionFirmware=smbios-field(chassis_type != 8)
+ConditionFirmware=smbios-field(chassis_type != 9)
+ConditionFirmware=smbios-field(chassis_type != 10)
+ConditionFirmware=smbios-field(chassis_type != 11)
+ConditionFirmware=smbios-field(chassis_type != 14)
+ConditionFirmware=smbios-field(chassis_type != 30)
+ConditionFirmware=smbios-field(chassis_type != 31)
+ConditionFirmware=smbios-field(chassis_type != 32)
+Wants=cryptsetup-pre.target
+Before=plymouth-start.service systemd-ask-password-console.service cryptsetup-pre.target initrd.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+# (-D: also what the console goes back to when systemd resets it before it asks)
+ExecStart=-/usr/bin/setleds -D +num
+# for the boot screen: the layout file whose number pad types digits (the hook makes it)
+ExecStart=-/usr/bin/mv -f /etc/vconsole.conf.num-lock /etc/vconsole.conf
+StandardInput=file:/dev/tty1
+TimeoutSec=10s
