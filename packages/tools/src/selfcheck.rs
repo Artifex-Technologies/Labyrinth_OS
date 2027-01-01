@@ -893,10 +893,10 @@ mod tests {
         std::fs::write(t.p("etc/snapper/configs/root"), "").unwrap();
         // (a copy of a snapshot has a plain folder in the place of the subvolume)
         std::fs::create_dir(t.p(".snapshots")).unwrap();
-        assert!(left_behind(&root).unwrap().1.starts_with("this system has no snapshot collection and no swap file. "));
+        assert!(left_behind(&root).unwrap().1.starts_with("this system has no collection of restore points and no swap file. "));
         std::fs::create_dir(t.p("swap")).unwrap();
         std::fs::write(t.p("swap/swapfile"), "").unwrap();
-        assert!(left_behind(&root).unwrap().1.starts_with("this system has no snapshot collection. "));
+        assert!(left_behind(&root).unwrap().1.starts_with("this system has no collection of restore points. "));
         // an older version from the boot menu, its overlay, and the system that a rollback has set aside until the restart
         for other in [&["/@/.snapshots/3/snapshot /"][..], &["/@ /", "/ /"], &["/@broken-2026-12-17-101500 /"], &["/@ /home"], &[]] {
             runs(other);

@@ -114,9 +114,9 @@ if T 9 --yes >/dev/null 2>&1; then fail "accepted a snapshot that does not exist
 pass "refuses a snapshot that does not exist"
 
 out=$(T last-update --dry-run 2>&1) || fail "last-update --dry-run: $out"
-grep -q "the last update of the whole system, of 2026-10-2[789] ..:.., has no snapshot from before it" <<<"$out" || fail "last-update says that the last one has none: $out"
+grep -q "there's no restore point from before the last full update (2026-10-2[789] ..:..)" <<<"$out" || fail "last-update says that the last one has none: $out"
 grep -q "Dry run: nothing was changed" <<<"$out" || fail "last-update --dry-run: $out"
-grep -q "Snapshot 2 is the newest one from before a change of the packages" <<<"$out" || fail "last-update says which one: $out"
+grep -q "Restore point 2 is the newest one made right before packages were changed" <<<"$out" || fail "last-update says which one: $out"
 left=$(findmnt -rn -S "$LOOP" -o TARGET || true)
 if [[ -n $left ]]; then xargs -r -d '\n' $SUDO umount <<<"$left"; fail "last-update left the partition mounted at $left"; fi
 pass "last-update finds the snapshot from before the update and leaves nothing mounted"
@@ -137,10 +137,10 @@ check_rolled() {
   [[ ! -e $m/@/var/lib/pacman/db.lck && -f $m/@/.snapshots/2/snapshot/var/lib/pacman/db.lck ]] ||
     { echo "pacman's lock is in the new system, or gone from the snapshot"; return 1; }
   [[ $(cat "$m/@home/user/vault.md") == "Sarina lives here" ]] || { echo "home touched"; return 1; }
-  grep -q "from snapshot 2" "$m/@/.labyrinth-rollback" || { echo "no note"; return 1; }
+  grep -q "from restore point 2" "$m/@/.labyrinth-rollback" || { echo "no note"; return 1; }
 }
 look check_rolled || fail "after rollback"
-look bash -c '[[ $(grep -c "rollback to snapshot 2 (.*previous system is kept as @broken-\|rollback to snapshot 2 done" "$0/@log/labyrinth-rollback.log") == 2 ]]' ||
+look bash -c '[[ $(grep -c "rollback to restore point 2 (.*previous system is kept as @broken-\|rollback to restore point 2 done" "$0/@log/labyrinth-rollback.log") == 2 ]]' ||
   fail "the rollback is not in the log of the system on the image"
 pass "rollback: its log lines are in the log of the system it changed, not in that of the system it ran from"
 pass "rollback: snapshot 2 is the system, the old one kept, snapshots moved, GRUB carried over, home untouched"
@@ -148,7 +148,7 @@ pass "rollback: pacman's lock from the snapshot is not in the new system; the sn
 pass "rollback: the swap subvolume moved into @, swapon takes its file, and the resume offset is the same"
 
 out=$(T status)
-grep -q "from snapshot 2" <<<"$out" && grep -q "@broken-" <<<"$out" || fail "status: $out"
+grep -q "from restore point 2" <<<"$out" && grep -q "@broken-" <<<"$out" || fail "status: $out"
 pass "status says where the system came from and what is kept"
 
 T undo --yes >/dev/null || fail "undo"
@@ -198,7 +198,7 @@ rm "$W/hibernated.img"
 look check_swap || fail "the swap file after the discard"
 look bash -c '[[ $(cat "$0/@home/user/last.md") == "written last" ]]' || fail "what was written last is gone after the discard"
 out=$(T discard-hibernation --yes)
-grep -qF "is not hibernated" <<<"$out" || fail "discard-hibernation with no image: $out"
+grep -qF "isn't hibernated" <<<"$out" || fail "discard-hibernation with no image: $out"
 pass "a hibernated system: a rollback refuses and changes nothing, and discarding the image changes only its signature"
 
 # a rollback while @ is in use (mounted), as when it is run from the running system
@@ -231,7 +231,7 @@ $SUDO btrfs subvolume snapshot -r "$m/@" "$m/@/.snapshots/3/snapshot" >/dev/null
 # (a rollback made this system too, unless its test was skipped)
 before=$(cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback" 2>/dev/null) || true
 T 3 --yes >/dev/null || fail "rollback with the swap file on"
-grep -q "from snapshot 3" "$m/@/.labyrinth-rollback" || fail "rollback to 3 with the swap file on: no note"
+grep -q "from restore point 3" "$m/@/.labyrinth-rollback" || fail "rollback to 3 with the swap file on: no note"
 for d in .snapshots swap; do
   [[ $(stat -c %i "$m/@/$d") == 256 ]] || fail "rollback with the swap file on: $d is not a subvolume in @"
 done
@@ -261,13 +261,13 @@ out=$(T 4 --yes 2>"$W/err") || fail "rollback when the swap subvolume cannot mov
 b=$(compgen -G "$m/@broken-*" | tail -1); k=${b##*/}
 [[ $(stat -c %i "$b/swap") == 256 && -f $b/swap/swapfile && -f $m/@/swap/leftover ]] || fail "the swap subvolume left $k"
 grep -qF "The swap file stays in $k/swap/swapfile." "$W/err" && grep -qFx "To move it: labyrinth-rollback --device $LOOP finish" "$W/err" &&
-  grep -qF "the swap file is moved out of it" <<<"$out" || fail "the rollback did not say where the swap file stays: $out"
+  grep -qF "the swap file has been moved out of it" <<<"$out" || fail "the rollback did not say where the swap file stays: $out"
 cp "$W/err" "$W/err0"
 out=$(T status)
 grep -qF "The swap file stays in $k/swap/swapfile." <<<"$out" && grep -qF "deleting $k would delete it too" <<<"$out" ||
   fail "status does not say that $k holds the swap file: $out"
 if T finish --yes >/dev/null 2>"$W/err"; then fail "finish moved the swap subvolume into a folder that is not empty"; fi
-grep -qF "the swap file stays in $k: @/swap holds something else" "$W/err" || fail "finish with a file in /swap: $(cat "$W/err")"
+grep -qF "the swap file stays in $k: @/swap has something else in it" "$W/err" || fail "finish with a file in /swap: $(cat "$W/err")"
 [[ $(stat -c %i "$b/swap") == 256 && ! -e $m/@/swap/swap ]] || fail "finish moved something while /swap held a file"
 $SUDO rm "$m/@/swap/leftover"
 out=$(T finish --dry-run) && [[ $(stat -c %i "$b/swap") == 256 ]] || fail "finish --dry-run: $out"
@@ -276,7 +276,7 @@ line=$(sed -n 's/^To move it: labyrinth-rollback //p' "$W/err0")
 # shellcheck disable=SC2086 # the words of the command as status gives them
 $SUDO "$TOOL" $line --yes >/dev/null || fail "'$line' did not move the swap subvolume"
 [[ $(stat -c %i "$m/@/swap") == 256 && ! -e $b/swap && $(offset "$m") == "$OFF" ]] || fail "after finish"
-out=$(T finish --yes) && [[ $out == *"Nothing is left to move"* ]] || fail "finish once nothing is left: $out"
+out=$(T finish --yes) && [[ $out == *"nothing left to move"* ]] || fail "finish once nothing is left: $out"
 out=$(T status)
 if grep -qF "The swap file stays" <<<"$out"; then fail "status still says the swap file stays: $out"; fi
 udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
@@ -317,23 +317,23 @@ refused_6() { # WHAT, and how the reason begins
   local how
   for how in --dry-run --yes; do
     if T 6 "$how" >/dev/null 2>"$W/err"; then fail "a rollback $how went through to a snapshot without a package database: $1"; fi
-    grep -qF "snapshot 6 $2" "$W/err" && grep -qF "A newer snapshot can be whole" "$W/err" || fail "$1, $how: $(cat "$W/err")"
+    grep -qF "restore point 6 $2" "$W/err" && grep -qF "A newer restore point might have one" "$W/err" || fail "$1, $how: $(cat "$W/err")"
   done
   [[ $(ls "$m"; cat "$m/@/etc/marker" "$m/@/.labyrinth-rollback") == "$before" ]] || fail "$1: something was changed: $(ls "$m")"
 }
 printf '# f\xfcr /var\n/dev/mapper/labyrinth-var /var ext4 noatime 0 2\n' | $SUDO tee -a "$s/etc/fstab" >/dev/null
 refused_6 "/var apart" "has no package database from its time: it mounts /var from elsewhere"
 echo "/dev/mapper/labyrinth-opt /opt ext4 noatime 0 2" | $SUDO cat "$s/etc/fstab.was" - | $SUDO tee "$s/etc/fstab" >/dev/null
-out=$(T 6 --dry-run) && grep -qF "What snapshot 6 has on /opt is mounted from elsewhere and does not go back" <<<"$out" || fail "/opt apart: $out"
+out=$(T 6 --dry-run) && grep -qF "What restore point 6 has in /opt is mounted from elsewhere, so it stays as it is now" <<<"$out" || fail "/opt apart: $out"
 $SUDO rmdir "$s/var/lib/pacman/local/"filesystem-*
-refused_6 "an empty database" "holds no package database"
+refused_6 "an empty database" "has no package database."
 $SUDO rm -r "$s/var/lib/pacman" && $SUDO ln -s "$m/@/var/lib/pacman" "$s/var/lib/pacman"
-refused_6 "a link" "holds no package database"
+refused_6 "a link" "has no package database."
 # (the system has it in a subvolume of its own, without a line in fstab: no newer snapshot has it either, and none is spoken of)
 p=$m/@/var/lib/pacman
 $SUDO mv "$p" "$p.was" && $SUDO btrfs subvolume create "$p" >/dev/null && $SUDO cp -a "$p.was/." "$p/" || fail "a subvolume for the database"
 if T 6 --dry-run >/dev/null 2>"$W/err"; then fail "a rollback to a snapshot whose package database is in a subvolume of its own"; fi
-if ! grep -qF "snapshot 6 holds no package database" "$W/err" || grep -qF "newer snapshot" "$W/err"; then fail "a nested subvolume: $(cat "$W/err")"; fi
+if ! grep -qF "restore point 6 has no package database." "$W/err" || grep -qF "newer restore point" "$W/err"; then fail "a nested subvolume: $(cat "$W/err")"; fi
 $SUDO btrfs subvolume delete "$p" >/dev/null && $SUDO mv "$p.was" "$p" || fail "the database back in the system"
 $SUDO btrfs subvolume delete "$s" >/dev/null && rm -r "$m/@/.snapshots/6" || fail "snapshot 6 taken away again"
 pass "a snapshot without a package database from its time: a rollback to it is refused with the reason, and nothing is changed"
@@ -344,15 +344,15 @@ x=@labyrinth-rollback-next
 $SUDO btrfs subvolume snapshot "$m/@" "$m/$x" >/dev/null && $SUDO rmdir "$m/$x/.snapshots" "$m/$x/swap" &&
   $SUDO mv -T "$m/@/swap" "$m/$x/swap" || fail "could not make $x"
 if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback went over a $x that holds the swap file"; fi
-grep -qF "could not be deleted; nothing was changed" "$W/err" && [[ -f $m/$x/swap/swapfile ]] ||
+grep -qF "the unfinished copy of an earlier rollback; nothing was changed" "$W/err" && [[ -f $m/$x/swap/swapfile ]] ||
   fail "a rollback while $x holds the swap file: $(cat "$W/err")"
 $SUDO mv -T "$m/@/.snapshots" "$m/$x/.snapshots" || fail "could not move the snapshot collection into $x"
 out=$(T status)
-grep -qF "The snapshot collection stays in $x/.snapshots." <<<"$out" && grep -qF "The swap file stays in $x/swap/swapfile." <<<"$out" &&
+grep -qF "The collection of restore points stays in $x/.snapshots." <<<"$out" && grep -qF "The swap file stays in $x/swap/swapfile." <<<"$out" &&
   grep -qF "deleting $x would delete them all too" <<<"$out" && grep -qF "deleting $x would delete it too" <<<"$out" ||
   fail "status does not say what $x holds: $out"
 if T 1 --yes >/dev/null 2>"$W/err"; then fail "a rollback went through without a snapshot collection"; fi
-grep -qF "The snapshot collection is in $x: 'labyrinth-rollback " "$W/err" || fail "no snapshots, and not where they are: $(cat "$W/err")"
+grep -qF "The collection of restore points is in $x: 'labyrinth-rollback " "$W/err" || fail "no snapshots, and not where they are: $(cat "$W/err")"
 T finish --yes >/dev/null || fail "finish did not empty $x"
 for d in .snapshots swap; do
   [[ $(stat -c %i "$m/@/$d") == 256 && ! -e $m/$x/$d ]] || fail "after finish $d is not in @"
@@ -368,23 +368,23 @@ pass "what stayed in $x: status names it, no rollback deletes it, and finish mov
 # the system that this last one set aside is deleted: an undo takes the one before it, and says so before it asks
 last=$(sed 's/.*; previous system: //' "$m/@/.labyrinth-rollback")
 out=$(T undo --dry-run)
-if grep -qF "is not there any more" <<<"$out" || ! grep -qF "Put back $last as the system" <<<"$out"; then fail "undo: $out"; fi
+if grep -qF "isn't there anymore" <<<"$out" || ! grep -qF "Put back $last as the system" <<<"$out"; then fail "undo: $out"; fi
 # (LAB-273: with the package database of both mounted from elsewhere, it says whose that one is)
 if grep -qF "package database" <<<"$out"; then fail "undo speaks of a package database that each system has in itself: $out"; fi
 for d in @ "$last"; do
   $SUDO cp "$m/$d/etc/fstab" "$m/$d/etc/fstab.was" && echo "UUID=v /var ext4 defaults 0 2" | $SUDO tee -a "$m/$d/etc/fstab" >/dev/null
 done
 out=$(T undo --dry-run)
-grep -qF "Its package database is the one that the present system leaves, since both have /var from elsewhere" <<<"$out" &&
-  grep -qF "Whether $last has all that it starts with is not checked" <<<"$out" && ! grep -qF "may not start" <<<"$out" || fail "undo, /var apart: $out"
+grep -qF "Both systems use the same package database, because /var is mounted from elsewhere" <<<"$out" &&
+  grep -qF "Can't check whether $last has everything it needs to start" <<<"$out" && ! grep -qF "might not start" <<<"$out" || fail "undo, /var apart: $out"
 # (each has one of its own: nothing is said of the present one's)
 $SUDO sed -i 's/^UUID=v /UUID=w /' "$m/@/etc/fstab"
 out=$(T undo --dry-run)
-if grep -qF "the present system leaves" <<<"$out" || ! grep -qF "is not checked: its package database is on /var" <<<"$out"; then fail "undo, two of /var: $out"; fi
+if grep -qF "use the same package database" <<<"$out" || ! grep -qF "needs to start: its package database is on /var" <<<"$out"; then fail "undo, two of /var: $out"; fi
 for d in @ "$last"; do $SUDO mv "$m/$d/etc/fstab.was" "$m/$d/etc/fstab"; done
 $SUDO btrfs subvolume delete "$m/$last" >/dev/null || fail "could not delete $last"
 out=$(T undo --dry-run)
-grep -qF "$last, which the last rollback set aside, is not there any more: $k is an older one." <<<"$out" &&
+grep -qF "$last, which the last rollback set aside, isn't there anymore. $k is an older one." <<<"$out" &&
   grep -qF "Put back $k as the system" <<<"$out" || fail "undo once $last is deleted: $out"
 udisksctl unmount --no-user-interaction -b "$LOOP" >/dev/null
 pass "an undo that can only take an older system says so"
@@ -489,7 +489,7 @@ listed() { # the list of the system that starts next has the image of each of th
 
 before=$(bstate)
 out=$(T2 1 --dry-run)
-files="boot files take the place of those on /boot now: made from its own kernels"
+files="boot files replace the ones on /boot: made from its own kernels"
 grep -qF "4. its $files (linux-cachyos 6.18.1-1-cachyos) and not signed, since there are no Secure Boot keys" <<<"$out" ||
   fail "systemd-boot: dry run: $out"
 out=$(T2 2 --dry-run)
@@ -505,7 +505,7 @@ pass "systemd-boot: the dry run names the kernels and whether their images are s
 
 # snapshot 3's start-up image is half written: the plan is refused before any question
 if out=$(T2 3 --dry-run 2>&1) || T2 3 --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: a snapshot that cannot start is taken: $out"; fi
-why="snapshot 3 could not start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here; nothing was changed"
+why="restore point 3 can't start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here; nothing was changed"
 grep -qF "$why" <<<"$out" && grep -qF "$why" "$W/err" || fail "systemd-boot: a snapshot that cannot start: $out $(cat "$W/err")"
 [[ $(bstate) == "$before" ]] || fail "systemd-boot: a refused rollback changed /boot"
 pass "systemd-boot: a snapshot whose start-up image is not whole is refused before the question"
@@ -521,7 +521,7 @@ look2 bash -c 'k="$1/@/var/lib/sbctl"; [[ $($0 cat "$k/keys/db/db.key") == key ]
 pass "systemd-boot: when its images cannot be signed, nothing changes: the system, its subvolumes, its keys and /boot are as they were"
 
 T2 1 --yes >"$W/out" 2>"$W/err" || fail "systemd-boot: rollback to 1: $(cat "$W/err")"
-grep -qF "labyrinth-boot-keeper sync did not do its work" "$W/err" || fail "systemd-boot: the keeper's run is not said: $(cat "$W/err")"
+grep -qF "labyrinth-boot-keeper sync didn't work" "$W/err" || fail "systemd-boot: the keeper's run is not said: $(cat "$W/err")"
 grep -qF "Its boot files are in place, made from its own kernels (linux-cachyos 6.18.1-1-cachyos)" "$W/out" ||
   fail "systemd-boot: rollback: $(cat "$W/out")"
 k=$(kept @broken-)
@@ -555,13 +555,13 @@ why="linux-cachyos-lts: no start-up image at /$lts; nothing was changed"
 refused_undo() { # its message is one of two beginnings, WHY and then $1; nothing has changed
   before=$(bstate)
   if T2 undo --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: an undo to a system that cannot start went through"; fi
-  grep -qxF -e "labyrinth-rollback: its boot files could not be made: $why$1" -e "labyrinth-rollback: $k could not start: $why$1" "$W/err" ||
+  grep -qxF -e "labyrinth-rollback: couldn't make its boot files: $why$1" -e "labyrinth-rollback: $k can't start: $why$1" "$W/err" ||
     fail "systemd-boot: refused undo: $(cat "$W/err")"
   [[ $(bstate) == "$before" && $(kept @broken-) == "$k" ]] || fail "systemd-boot: a refused undo changed something: $(bfiles)"
 }
 refused_undo ""
 mmd -i "$B" ::/rollback "::/rollback/$k" && bput "rollback/$k/labyrinth-linux-cachyos.efi" "what an earlier version kept"
-refused_undo ". The boot files it had are still in /boot/rollback/$k (see the recovery guide)"
+refused_undo ". Its old boot files are still in /boot/rollback/$k (see the recovery guide)"
 mdeltree -i "$B" ::/rollback
 top2 '$0 mv "$m/$1/'$lts'.away" "$m/$1/'$lts'"' || fail "could not put the start-up image back"
 pass "systemd-boot: an undo to a system that lacks a start-up image is refused, with the place of the boot files it had"
@@ -592,7 +592,7 @@ pass "systemd-boot: undo makes both kernels' images from the system's own, the k
 # one at a time: the second one would delete the copy of the first
 before=$(bstate)
 if $SUDO flock /run/labyrinth-rollback.lock "$TOOL" --device "$LOOP2" 1 --yes >/dev/null 2>"$W/err"; then fail "two rollbacks at once"; fi
-grep -qF "another labyrinth-rollback is at work" "$W/err" && [[ $(bstate) == "$before" ]] || fail "two rollbacks at once: $(cat "$W/err")"
+grep -qF "another labyrinth-rollback is running" "$W/err" && [[ $(bstate) == "$before" ]] || fail "two rollbacks at once: $(cat "$W/err")"
 pass "a second rollback at the same time is refused"
 
 # the present system has lost the file that says how it starts, as a broken one can: the boot files change all the same, and since
@@ -600,7 +600,7 @@ pass "a second rollback at the same time is refused"
 top2 '$0 mv "$m/@/etc/kernel/cmdline" "$m/@/etc/kernel/away"' || fail "could not take the command line away"
 out=$(T2 1 --dry-run)
 top2 '$0 mv "$m/@/etc/kernel/away" "$m/@/etc/kernel/cmdline"' || fail "could not put the command line back"
-grep -qF "4. its $files" <<<"$out" && grep -qF "'labyrinth-rollback undo' cannot reverse this: the present system is from before" <<<"$out" ||
+grep -qF "4. its $files" <<<"$out" && grep -qF "You can't undo this afterwards: the current system is from before" <<<"$out" ||
   fail "systemd-boot: a system without a command line: $out"
 pass "systemd-boot: a system that has lost its command line gets the snapshot's boot files, and hears that there is no undo"
 
@@ -659,11 +659,11 @@ pass "Ctrl+C at the question ends it, and the partition is not mounted any more"
 # kernel leaves the bit as it finds it, so it is gone only when that check has run
 dirty() { od -An -tu1 -j65 -N1 "$B" | tr -d ' '; }
 printf '\1' | dd of="$B" bs=1 seek=65 conv=notrunc status=none
-grep -qF "/boot is not mounted: it gets the file check of a start first" <<<"$(T2 1 --dry-run)" && [[ $(dirty) == 1 ]] ||
+grep -qF "/boot isn't mounted, so it's checked first" <<<"$(T2 1 --dry-run)" && [[ $(dirty) == 1 ]] ||
   fail "systemd-boot: the plan does not name the file check, or a dry run made it"
 sleep 1   # kept systems are named by the second
 rc=0; out=$(at_terminal 'yes\n' "$TOOL" --device "$LOOP2" 1) || rc=$?
-[[ $rc == 0 && $out == *"Automatically removing dirty bit"* && $out == *"until then it is the way back"* ]] ||
+[[ $rc == 0 && $out == *"Automatically removing dirty bit"* && $out == *"Until then, you can use it to go back."* ]] ||
   fail "systemd-boot: a rollback at a terminal ($rc): $out"
 [[ $(dirty) == 0 && $(bkernel vmlinuz-linux-cachyos) == "kernel 6.18.1-1-cachyos" ]] ||
   fail "systemd-boot: a rollback at a terminal: /boot is not snapshot 1's, or was not checked"
@@ -776,14 +776,14 @@ top3() { # COMMAND at the top of that disk's btrfs; $0: sudo, $1: the kept syste
 k=@broken-2026-12-30-120000
 # (with no list of modules, which its start-up image would have to hold)
 top3 '$0 btrfs -q subvolume snapshot @ "$1" && $0 rm "$1/usr/lib/modules/6.19.0-1-cachyos"/modules.* && $0 rmdir "$1/.snapshots" && $0 mkdir "$1/.snapshots" @log &&
-  $0 tee "$1/etc/marker" <<<before >/dev/null && $0 tee @/.labyrinth-rollback <<<"from snapshot 7 at 2026-12-30 12:00:00; previous system: $1" >/dev/null' ||
+  $0 tee "$1/etc/marker" <<<before >/dev/null && $0 tee @/.labyrinth-rollback <<<"from restore point 7 at 2026-12-30 12:00:00; previous system: $1" >/dev/null' ||
   fail "rescue: could not set a system aside"
 rescue 'no\n|yes\n|no\n|no\n|no\n|no\n'
 [[ $rc == 0 && $out == *"Undo that, so that $k, the system from before it"*"Put back $k as the system"*"Dry run: nothing was changed"* ]] ||
   fail "rescue: the plan of an undo ($rc): $out"
 top3 '[[ -e $1 && ! -e @/etc/marker && ! -e @log/labyrinth-rollback.log ]]' || fail "rescue: a no to the plan changed something"
 rescue 'no\n|yes\n|yes\n|no\n|no\n|no\n'
-[[ $rc == 0 && $out == *"Done. Restart to start the system that was set aside."* && $out == *"Roll the system back to one of the snapshots?"* ]] ||
+[[ $rc == 0 && $out == *"Done. Restart to go back to the system that was set aside."* && $out == *"Roll the system back to one of the snapshots?"* ]] ||
   fail "rescue: the undo ($rc): $out"
 top3 '[[ $(cat @/etc/marker) == before && ! -e $1 && ! -e @/.labyrinth-rollback && $(stat -c %i @/.snapshots) == 256 ]] &&
   grep -q " undo: $1 becomes the system again" @log/labyrinth-rollback.log && grep -q " undo done$" @log/labyrinth-rollback.log' ||

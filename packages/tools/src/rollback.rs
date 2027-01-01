@@ -396,7 +396,7 @@ fn which_device(
     let mut found = scan();
     if found.len() != 1 {
         let list = if found.is_empty() { "none".to_string() } else { found.join(" ") };
-        return Err(format!("found {} btrfs partitions with snapshots ({list}); say which with --device", found.len()));
+        return Err(format!("found {} btrfs partitions with restore points ({list}); choose one with --device", found.len()));
     }
     Ok(found.remove(0))
 }
@@ -432,7 +432,7 @@ fn device(st: &mut St) -> Res<()> {
         st.device = find_device()?;
     }
     if !sh::is_block(&st.device) {
-        return die(&format!("{} is not a disk partition", st.device));
+        return die(&format!("{} isn't a disk partition", st.device));
     }
     Ok(())
 }
@@ -448,11 +448,11 @@ fn awake(st: &mut St) -> Res<()> {
         Found::Unknown(why) => {
             let why = hibernation::unknown(&st.device, &why);
             if st.unchecked || in_use {
-                warn(&format!("{why}; going on"));
+                warn(&format!("{why}; continuing"));
                 return Ok(());
             }
             die(&format!(
-                "{why}. When you know that it was shut down and not hibernated, add --swap-unchecked to go on; nothing was changed"
+                "{why}. If you know that it was shut down and not hibernated, add --swap-unchecked to continue; nothing was changed"
             ))
         }
     }
@@ -480,10 +480,10 @@ fn open_top(st: &mut St, how: &str) -> Res<()> {
 fn mount_with(st: &mut St, how: &str) -> Res<()> {
     st.top = match sh::mkdtemp("/run/labyrinth-rollback.XXXXXX") {
         Ok(t) => t,
-        Err(e) => return die(&format!("could not make a folder in /run: {e}")),
+        Err(e) => return die(&format!("couldn't make a folder in /run: {e}")),
     };
     if sh::run_alone(&["mount", "-o", &format!("{how},subvolid=5"), &st.device, &st.top], Io::Inherit, Io::Inherit) != 0 {
-        return die(&format!("could not open the top of {}", st.device));
+        return die(&format!("couldn't open the top of {}", st.device));
     }
     if !sh::is_dir(&format!("{}/@", st.top)) {
         // (a power cut during a rollback by version 1.1.0 or an earlier one leaves it so)
@@ -491,8 +491,8 @@ fn mount_with(st: &mut St, how: &str) -> Res<()> {
         let why = match aside.is_empty() {
             true => "not Labyrinth's layout".into(),
             false => format!(
-                "a rollback was cut short. Its systems are still there ({}): the recovery guide says how to put the previous one \
-                 back by hand (docs/RESCUE.md, \"When the previous system could not be put back\")",
+                "a rollback was interrupted. Its systems are still there ({}). To put the previous one back by hand, see the recovery \
+                 guide (docs/RESCUE.md, \"When the previous system could not be put back\")",
                 aside.iter().map(|p| sh::base(p)).collect::<Vec<_>>().join(", ")
             ),
         };
@@ -663,7 +663,7 @@ fn only_one(lock: &str) -> Result<fs::File, String> {
     let f = fs::File::options().create(true).append(true).open(lock).map_err(|e| format!("{lock}: {e}{end}"))?;
     match unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
         0 => Ok(f),
-        _ => Err(format!("another labyrinth-rollback is at work: please try again when it is done{end}")),
+        _ => Err(format!("another labyrinth-rollback is running: try again when it's finished{end}")),
     }
 }
 
@@ -690,7 +690,7 @@ pub(crate) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 /// that has not started, so the lock is nobody's. The snapshot (read-only) keeps its own. Err: why not.
 fn unlock_pacman(sys: &str) -> Result<(), String> {
     let p = at(sys, PACMAN_LOCK);
-    sh::rm_f(&p).map_err(|e| format!("could not remove {p}: {e}"))
+    sh::rm_f(&p).map_err(|e| format!("couldn't remove {p}: {e}"))
 }
 
 /// The nested subvolume `name` (directly under @) from `from` into `to`, by a rename: its files keep their place on the disk. A
@@ -708,10 +708,10 @@ fn move_nested(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), St
             return Err(format!("{dst} is already a subvolume"));
         }
         if let Err(e) = fs::remove_dir(&dst) {
-            return Err(format!("{dst} could not be removed: {}", crate::py::strerror(e.raw_os_error().unwrap_or(0))));
+            return Err(format!("{dst} couldn't be removed: {}", crate::py::strerror(e.raw_os_error().unwrap_or(0))));
         }
     }
-    ops.rename(&src, &dst).map_err(|e| format!("could not move {src} to {dst}: {e}"))
+    ops.rename(&src, &dst).map_err(|e| format!("couldn't move {src} to {dst}: {e}"))
 }
 
 /// Whether the systems at A and B have a swap subvolume each: both keep theirs then, on the way there and on the way back.
@@ -735,7 +735,7 @@ fn give_back(ops: &dyn Ops, from: &str, to: &str, name: &str) -> Result<(), Stri
 /// A system that has one of its own keeps that: hibernation was set up again in it.
 fn carry_swap(st: &mut St, from: &str, to: &str, kept: &str) {
     if each_has_one(&*st.ops, from, to) {
-        let why = format!("the system has a swap file of its own. The one in {kept} stays there, and goes when {kept} is deleted");
+        let why = format!("the system has its own swap file. The one in {kept} stays there until you delete {kept}");
         warn(&why);
         st.ops.note(&why);
     } else if let Err(e) = move_nested(&*st.ops, from, to, SWAP) {
@@ -752,7 +752,7 @@ fn swap_follows(st: &mut St, back: bool) {
     let system = format!("{}/@", st.top);
     if back {
         if let Err(why) = st.ops.swap_on(&system) {
-            let why = format!("the swap file is off until the next start: {why}");
+            let why = format!("the swap file is off until you restart: {why}");
             warn(&why);
             st.ops.note(&why);
         }
@@ -764,16 +764,16 @@ fn swap_follows(st: &mut St, back: bool) {
 /// When the system set aside as `kept` can be deleted, as the end of a rollback says it. `swap`: the swap file stayed in it,
 /// so it must move out first; deleting `kept` would delete it too. `back`: an undo can put it back.
 fn deletable(kept: &str, swap: bool, back: bool) -> String {
-    let when = if swap { "everything works and the swap file is moved out of it as said above" } else { "everything works" };
-    let until = if back { "; until then it is the way back" } else { "" };
-    format!("When {when}, {kept} can be deleted to free space (see the recovery guide){until}.")
+    let when = if swap { "everything works and the swap file has been moved out of it (see above)" } else { "everything works" };
+    let until = if back { " Until then, you can use it to go back." } else { "" };
+    format!("When {when}, you can delete {kept} to free up space (see the recovery guide).{until}")
 }
 
 /// What the question of a rollback says of its undo; ONE_WAY as in `St`.
 fn way_back(one_way: Option<&str>) -> String {
     match one_way {
-        None => "'labyrinth-rollback undo' reverses this.".into(),
-        Some(why) => format!("'labyrinth-rollback undo' cannot reverse this: {why}."),
+        None => "To undo this afterwards: labyrinth-rollback undo".into(),
+        Some(why) => format!("You can't undo this afterwards: {why}."),
     }
 }
 
@@ -781,9 +781,9 @@ fn way_back(one_way: Option<&str>) -> String {
 /// subvolume when @ has one.
 fn carried(swap: bool) -> &'static str {
     if swap {
-        "snapshot collection and the swap subvolume (/swap, for hibernation) move"
+        "restore points and the swap subvolume (/swap, for hibernation) move"
     } else {
-        "snapshot collection moves"
+        "restore points move"
     }
 }
 
@@ -792,7 +792,7 @@ fn carried(swap: bool) -> &'static str {
 fn plan(n: &str, kept: &str, swap: bool, fourth: Option<String>) -> Vec<String> {
     let mut steps = vec![
         format!("  1. the current system is kept as {kept}"),
-        format!("  2. a writable copy of snapshot {n} becomes the system"),
+        format!("  2. a writable copy of restore point {n} becomes the system"),
         format!("  3. the {} into it", carried(swap)),
     ];
     steps.extend(fourth);
@@ -800,7 +800,7 @@ fn plan(n: &str, kept: &str, swap: bool, fourth: Option<String>) -> Vec<String> 
 }
 
 /// The fourth step when GRUB's modules must be carried over.
-const GRUB_STEP: &str = "  4. GRUB was reinstalled after this snapshot: the current GRUB files go into it";
+const GRUB_STEP: &str = "  4. GRUB was reinstalled after this restore point: the current GRUB files go into it";
 
 /// GRUB's boot loader on the EFI partition (in no snapshot) loads its modules from @/boot/grub: if grub-install ran after the
 /// snapshot, the system that boots must have the current modules, or the boot menu may not start. They are copied beside their
@@ -809,13 +809,13 @@ fn carry_grub(ops: &mut dyn Ops, from: &str, to: &str) -> Result<(), String> {
     if grub_differs(from, to) {
         let dst = format!("{to}/boot/grub/x86_64-efi");
         let new = format!("{dst}.labyrinth-new");
-        sh::rm_rf(&new).map_err(|e| format!("could not remove {new}: {e}"))?;
+        sh::rm_rf(&new).map_err(|e| format!("couldn't remove {new}: {e}"))?;
         if !ops.copy(&format!("{from}/boot/grub/x86_64-efi"), &new) {
             let _ = sh::rm_rf(&new);
-            return Err(format!("could not copy GRUB's modules into {dst}"));
+            return Err(format!("couldn't copy GRUB's modules into {dst}"));
         }
-        sh::rm_rf(&dst).map_err(|e| format!("could not remove {dst}: {e}"))?;
-        ops.rename(&new, &dst).map_err(|e| format!("could not move {new} to {dst}: {e}"))?;
+        sh::rm_rf(&dst).map_err(|e| format!("couldn't remove {dst}: {e}"))?;
+        ops.rename(&new, &dst).map_err(|e| format!("couldn't move {new} to {dst}: {e}"))?;
         ops.note("carried GRUB's x86_64-efi modules over from the previous system");
     }
     Ok(())
@@ -840,17 +840,17 @@ fn secure(st: &St) -> Secure {
 fn starts(root: &str, what: &str, secure: Secure) -> Result<boot_files::Plan, String> {
     if Loader::of(root) != Loader::SystemdBoot {
         return Err(format!(
-            "{what} is from before the system started through systemd-boot (it has no {}), so it could not start",
+            "{what} is from before the system started through systemd-boot (it has no {}), so it can't start",
             boot::CMDLINE
         ));
     }
-    boot_files::look(root, "", secure).map_err(|e| format!("{what} could not start: {e}"))
+    boot_files::look(root, "", secure).map_err(|e| format!("{what} can't start: {e}"))
 }
 
 /// Why no undo could reverse a rollback on systemd-boot (`St::one_way`): the boot files of the present system go, and an undo makes them
 /// again.
 fn one_way(st: &St) -> Option<String> {
-    starts(&format!("{}/@", st.top), "the present system", secure(st)).err()
+    starts(&format!("{}/@", st.top), "the current system", secure(st)).err()
 }
 
 /// Before a rollback or an undo on systemd-boot changes anything, and before its question: it does not run in an older version
@@ -858,8 +858,8 @@ fn one_way(st: &St) -> Option<String> {
 /// would start next (at ROOT, WHAT in the messages) `starts`. Err: why not, and what there is INSTEAD of a system that could not start.
 fn boot_check(cmdline: &str, root: &str, what: &str, instead: &str, secure: Secure) -> Result<boot_files::Plan, String> {
     if boot::volatile_session(cmdline) {
-        return Err("this is an older version started from the boot menu, where the boot files are read-only: start the system \
-                    normally (or from the rescue stick) and run it there; nothing was changed"
+        return Err("you're using a restore point, where the boot files are read-only. Start your computer normally (or from the rescue \
+                    stick) and run this there; nothing was changed"
             .into());
     }
     starts(root, what, secure).map_err(|e| format!("{e}; nothing was changed{instead}"))
@@ -884,10 +884,10 @@ fn through_boot(cur: &str, next: &str) -> bool {
 /// What a rollback or an undo does on the /boot of the system at ROOT, as the plan says it. FREE: the bytes free there, when the running
 /// system has it mounted.
 fn boot_step(plan: &boot_files::Plan, root: &str, free: Option<u64>) -> String {
-    let check = ". /boot is not mounted: it gets the file check of a start first, which repairs what it can";
+    let check = ". /boot isn't mounted, so it's checked first, and repaired if possible";
     let check = if unchecked(root).is_some() { check } else { "" };
-    let room = plan.tight(free).map(|why| format!(". They may not fit, and then nothing is changed: {why}")).unwrap_or_default();
-    format!("boot files take the place of those on /boot now: {}{check}{room}", plan.made())
+    let room = plan.tight(free).map(|why| format!(". They might not fit, and then nothing is changed: {why}")).unwrap_or_default();
+    format!("boot files replace the ones on /boot: {}{check}{room}", plan.made())
 }
 
 /// The device of the /boot that the /etc/fstab at ROOT names, when it is FAT and nothing has it mounted. The system may not have started
@@ -903,9 +903,9 @@ fn unchecked(root: &str) -> Option<String> {
 fn kept_files(running: &str, name: &str, here: bool) -> String {
     let folder = format!("{}/{name}", boot::ROLLBACK);
     match (here, sh::is_dir(&at(running, &folder))) {
-        (true, true) => format!(". The boot files it had are still in {folder} (see the recovery guide)"),
+        (true, true) => format!(". Its old boot files are still in {folder} (see the recovery guide)"),
         (true, false) => String::new(),
-        _ => format!(". Its boot partition may still have the boot files it had, in {folder} (see the recovery guide)"),
+        _ => format!(". Its boot partition might still have its old boot files in {folder} (see the recovery guide)"),
     }
 }
 
@@ -984,10 +984,10 @@ impl Ops for Real {
     /// and only its own boot partition is written, also from the rescue stick. One that is not mounted anywhere gets the file check of a
     /// start first (`unchecked`).
     fn mount(&mut self, sys: &str) -> Result<String, String> {
-        let root = sh::mkdtemp("/run/labyrinth-rollback-root.XXXXXX").map_err(|e| format!("could not make a folder in /run: {e}"))?;
+        let root = sh::mkdtemp("/run/labyrinth-rollback-root.XXXXXX").map_err(|e| format!("couldn't make a folder in /run: {e}"))?;
         self.root = root.clone();
         if sh::run_alone(&["mount", "--bind", sys, &root], Io::Inherit, Io::Inherit) != 0 {
-            return Err("the system that starts next could not be mounted".into());
+            return Err("couldn't mount the system that starts next".into());
         }
         let m = boot_files::boot_mount(&boot::fstab(&root).map_err(|e| format!("its {e}"))?)
             .ok_or(format!("its /etc/fstab names no {}", boot::BOOT))?;
@@ -1000,7 +1000,7 @@ impl Ops for Real {
             }
         }
         if sh::mkdir_p(&dir).is_err() || sh::run_alone(&boot_files::mount_argv(&m, &dir), Io::Inherit, Io::Inherit) != 0 {
-            return Err(format!("its {} ({}) could not be mounted", boot::BOOT, m[0]));
+            return Err(format!("its {} ({}) couldn't be mounted", boot::BOOT, m[0]));
         }
         Ok(root)
     }
@@ -1095,7 +1095,7 @@ fn unmount_root(st: &mut St) {
 /// at any snapshot, never removes or adds files while the boot files are made and put in place. Err: why not, also when the run was
 /// stopped while it waited.
 fn lock_boot(ops: &dyn Ops, root: &str) -> Result<fs::File, String> {
-    let mut wait = || say("Waiting for labyrinth-boot-keeper, which is changing /boot ...");
+    let mut wait = || say("Waiting for labyrinth-boot-keeper to finish changing /boot ...");
     boot::lock(root, &mut wait, &|| ops.interrupted())?.ok_or_else(|| STOPPED.into())
 }
 
@@ -1108,7 +1108,7 @@ enum Now {
 }
 
 /// The reason the systems are put back after a Ctrl+C, a closed terminal or a kill.
-const STOPPED: &str = "stopped (Ctrl+C, a closed terminal or a kill) before the system that starts next was complete";
+const STOPPED: &str = "stopped (Ctrl+C, a closed terminal, or a kill) before the system that starts next was complete";
 
 /// The system at P, a subvolume, deleted; first the one with its Secure Boot keys, which btrfs would not delete it with. Whether it is
 /// gone. (What is there decides: a delete that was ended after its work says it failed.)
@@ -1122,7 +1122,7 @@ fn undeleted(name: &str) -> &'static str {
     if name == NEXT {
         "the next rollback deletes it"
     } else {
-        "it is no earlier system and can be deleted"
+        "it isn't an earlier system, so you can delete it"
     }
 }
 
@@ -1144,7 +1144,7 @@ fn let_go_with<T>(st: &mut St, copy: &str, now: &Now, why: &str, kept: &str) -> 
     let path = format!("{}/{copy}", st.top);
     let mut end = "nothing was changed".to_string();
     if matches!(now, Now::Copy) && !deleted(&mut *st.ops, &path) {
-        end += &format!(", but the unfinished copy {copy} could not be deleted ({})", undeleted(copy));
+        end += &format!(", but the unfinished copy {copy} couldn't be deleted ({})", undeleted(copy));
     }
     let why = plain(&st.top, &format!("{why}; {end}{kept}"));
     st.ops.note(&why);
@@ -1162,10 +1162,10 @@ fn switch(st: &mut St, next: &str, aside: &str, now: &Now, discard: &dyn Fn()) -
     // the system that starts next is on the disk first; and btrfs writes by itself only after half a minute then
     if let Err(e) = st.ops.flush(&top) {
         discard();
-        return let_go(st, next, now, &format!("nothing can be written to {dev}: {e}"));
+        return let_go(st, next, now, &format!("can't write to {dev}: {e}"));
     }
-    let moved = |a: &str, b: &str, e: std::io::Error| format!("could not move {a} to {b}: {e}");
-    let exchanged = |a: &str, b: &str, e: std::io::Error| format!("could not exchange {a} and {b}: {e}");
+    let moved = |a: &str, b: &str, e: std::io::Error| format!("couldn't move {a} to {b}: {e}");
+    let exchanged = |a: &str, b: &str, e: std::io::Error| format!("couldn't exchange {a} and {b}: {e}");
     match now {
         // The copy gets the name for the system set aside before that one does: with the copy's (`NEXT`) the next rollback would
         // delete it. Between the two steps the copy's note says what it is (`own_copy`), and so it does in an undo.
@@ -1198,7 +1198,7 @@ fn switch(st: &mut St, next: &str, aside: &str, now: &Now, discard: &dyn Fn()) -
     carry_swap(st, &set, &cur, aside);
     if let Err(e) = st.ops.flush(&top) {
         discard();
-        return put_back(st, aside, now, &format!("the change could not be written to {dev}: {e}"), false);
+        return put_back(st, aside, now, &format!("the change couldn't be written to {dev}: {e}"), false);
     }
     Ok(())
 }
@@ -1222,11 +1222,11 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
     let (cur, ops) = (path("@"), &mut *st.ops);
     // what a restart finds when nothing of this gets to the disk
     let then = if written {
-        "after a restart the system is the one that was to start next, and it may not come up"
+        "after a restart, your computer uses the system that was meant to start next, and it might not start"
     } else {
-        "after a restart the system should be as it was before"
+        "after a restart, the system should be as it was before"
     };
-    let unwritten = |e: std::io::Error| format!("this could not be written to {dev}, which may be failing: {e}");
+    let unwritten = |e: std::io::Error| format!("couldn't write this to {dev}, which might be failing: {e}");
     let nested = [".snapshots", SWAP].map(|name| give_back(ops, &cur, &path(before), name));
     // (an undo's system gets its name before the exchange, as `switch` gave it away after that)
     let named = matches!(now, Now::Was(_)) && before != own && ops.rename(&path(before), &path(own)).is_ok();
@@ -1236,14 +1236,14 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
         let ended = e.raw_os_error() == Some(libc::EROFS);
         let but = match (ended, written) {
             (false, _) => "The".to_string(),
-            (true, true) => format!("The disk takes no more writes, and this change is on it: {then}. The"),
-            (true, false) => format!("The disk takes no more writes, and this change is not on it: {then}. When it is not, the"),
+            (true, true) => format!("The disk can't be written to anymore, and this change is on it: {then}. The"),
+            (true, false) => format!("The disk can't be written to anymore, and this change isn't on it: {then}. If it isn't, the"),
         };
         // (as the disk has it)
         let named = if ended && written { before } else { other };
         let mut why = format!(
-            "{why}; putting the previous system back failed too: could not exchange {cur} and {}: {e}. {but} previous system is {named} \
-             on {dev}",
+            "{why}; putting the previous system back didn't work either: couldn't exchange {cur} and {}: {e}. {but} previous system is \
+             {named} on {dev}",
             path(other)
         );
         for name in [".snapshots", SWAP] {
@@ -1265,7 +1265,7 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
     if other != own {
         match ops.rename(&path(other), &path(own)) {
             Ok(()) => other = own,
-            Err(e) if matches!(now, Now::Was(_)) => left.push(format!("could not move {} back to {}: {e}", path(other), path(own))),
+            Err(e) if matches!(now, Now::Was(_)) => left.push(format!("couldn't move {} back to {}: {e}", path(other), path(own))),
             Err(_) => {}
         }
     }
@@ -1278,13 +1278,13 @@ fn put_back<T>(st: &mut St, before: &str, now: &Now, why: &str, written: bool) -
         let named = if written { format!(" (the previous one is {before} then)") } else { String::new() };
         left.push(format!("{}. If so, {then}{named}", unwritten(e)));
     } else if matches!(now, Now::Copy) && left.is_empty() && !deleted(ops, &copy) {
-        left.push(format!("the unfinished copy {other} could not be deleted ({})", undeleted(other)));
+        left.push(format!("the unfinished copy {other} couldn't be deleted ({})", undeleted(other)));
     }
     ops.unhold();
     let end = if left.is_empty() {
         "the system was put back as it was".into()
     } else {
-        format!("the previous system was put back, but {}", left.join("; "))
+        format!("the previous system was put back, but not everything worked: {}", left.join("; "))
     };
     let why = plain(&top, &format!("{why}; {end}"));
     ops.note(&why);
@@ -1309,7 +1309,7 @@ fn switch_boot(st: &mut St, next: &str, aside: &str, now: &Now, what: &str) -> R
             Now::Was(name) => kept_files(&st.root, name, !st.root.is_empty()),
             Now::Copy => String::new(),
         };
-        let why = format!("its boot files could not be made: {}", own(st, e));
+        let why = format!("couldn't make its boot files: {}", own(st, e));
         let_go_with(st, next, now, &why, &kept)
     };
     let root = match st.ops.mount(&format!("{top}/{next}")) {
@@ -1334,7 +1334,7 @@ fn switch_boot(st: &mut St, next: &str, aside: &str, now: &Now, what: &str) -> R
     let newer = matches!(now, Now::Was(_)) && keys::whole(&there) && from.as_ref().is_some_and(|from| !keys::same_pair(from, &there));
     let carried = match from {
         Some(_) if newer => {
-            say("It keeps its own Secure Boot keys, which are others than the present system's.");
+            say("It keeps its own Secure Boot keys, which are different from the current system's.");
             Ok(())
         }
         Some(from) => keys::carry(st.ops.keys(), &from, &format!("{top}/{next}")),
@@ -1380,20 +1380,20 @@ fn switch_boot(st: &mut St, next: &str, aside: &str, now: &Now, what: &str) -> R
         Ok(left) => {
             let left: Vec<String> = left.iter().map(|path| path.replacen(&root, "", 1)).collect();
             made += &format!(
-                ". It has no such kernel any more, but the previous system's {} could not be deleted: do that before the restart, since \
-                 one of them may start by itself",
+                ". These boot files of the previous system couldn't be deleted: {}. Delete them before you restart, because your computer \
+                 might start from them",
                 left.join(" and ")
             );
         }
-        Err((e, true)) => return put_back(st, aside, now, &format!("its boot files could not be put in place: {e}"), true),
+        Err((e, true)) => return put_back(st, aside, now, &format!("couldn't put its boot files in place: {e}"), true),
         Err((e, false)) => {
             // an undo has no undo of its own
             let undo = matches!(now, Now::Copy) && st.one_way.is_none();
-            let undo = if undo { "before restarting, try 'labyrinth-rollback undo'; else " } else { "" };
+            let undo = if undo { "Before you restart, try 'labyrinth-rollback undo'. If that doesn't work, repair" } else { "Repair" };
             let why = format!(
-                "its boot files could not be put in place: {e}. /boot holds part of them, so the systems are left as they are: the \
-                 previous one is {aside}, and the one that starts next may not start: {undo}repair the boot loader with \
-                 labyrinth-rescue from the USB stick, which makes its boot files again (see the recovery guide)"
+                "couldn't put its boot files in place: {e}. /boot has only some of them, so the systems stay as they are. The previous \
+                 one is {aside}, and the one that starts next might not start. {undo} the boot loader with labyrinth-rescue from the USB \
+                 stick, which makes its boot files again (see the recovery guide)"
             );
             st.ops.note(&why);
             st.unfinished = Some(why);
@@ -1427,12 +1427,12 @@ fn take_back(st: &mut St, sd: bool, aside: &str) -> Option<String> {
     } else {
         let entries = [aside, "@"].map(|system| at(&format!("{}/{system}", st.top), once::ENTRY));
         let was = sh::exists(&entries[0]);
-        let failed = entries.each_ref().map(|entry| sh::rm_f(entry).err().map(|e| format!("could not remove {entry}: {e}")));
+        let failed = entries.each_ref().map(|entry| sh::rm_f(entry).err().map(|e| format!("Couldn't remove {entry}: {e}")));
         match failed.into_iter().flatten().next() {
             // (GRUB clears the number at a start and leaves the entry, so there may have been no choice any more)
             None if was => "No restore point is set to start once anymore.".into(),
             None => return None,
-            Some(why) => plain(&st.top, &format!("{why}. A restore point that is chosen for the next start stays so")),
+            Some(why) => plain(&st.top, &format!("{why}. If a restore point was set to start once, it might still be set.")),
         }
     };
     st.ops.note(&said);
@@ -1486,7 +1486,7 @@ fn problem(path: &str, running: &str, next: &str, set_aside: &str, well: bool, l
 /// What the end of a rollback or an undo says when the system that starts next MISSES something; OR what else can be done.
 fn beware(misses: &[String], or: &str) -> String {
     format!(
-        "Done, but that system may not start either. {}. Please do not restart. Take another snapshot (labyrinth-rollback list){or}.",
+        "Done, but that system might not start either. {}. Don't restart. Choose another restore point (labyrinth-rollback list){or}.",
         misses.join("; ")
     )
 }
@@ -1519,7 +1519,7 @@ fn hold(mark: &str, running: &str, next: &str, what: &str) -> Option<Held> {
     }
     let before = fs::read(mark).ok();
     if let Err(e) = sh::write(mark, format!("{what}\n").as_bytes()) {
-        warn(&format!("could not write {mark}: {e}"));
+        warn(&format!("couldn't write {mark}: {e}"));
     }
     Some(before)
 }
@@ -1547,12 +1547,14 @@ fn waits(mark: &str, running: &str, next: &str) -> bool {
 pub fn restart_first(pending: &str) -> Option<String> {
     let what = fs::read_to_string(pending).ok()?;
     let what = what.trim();
-    Some(format!("restart first: {what} waits for the restart, and start-up images built now would take the place of the next system's"))
+    Some(format!(
+        "restart first: {what} is waiting for a restart, and startup images built now would replace the next \
+                  system's"
+    ))
 }
 
 /// What the end of a rollback or an undo says when the running system waits for the restart (`Ops::waits`).
-const RESTART_FIRST: &str = "Restart before installing or updating anything: until then this system and the one that starts \
-                             next share /boot.";
+const RESTART_FIRST: &str = "Restart before you install or update anything. Until then, this system and the next one share /boot.";
 
 /// The note (`MARK`) in a rollback's copy, before that becomes @, with TEXT. Nothing needs it to start, so when that fails the run goes
 /// on. An undo leaves it alone: the system that it puts back has its own one, when a rollback made that too.
@@ -1562,8 +1564,8 @@ fn mark(st: &mut St, text: &str) {
         // (one that came with the snapshot is about another rollback)
         let _ = sh::rm_f(&p);
         let m = format!(
-            "could not write {NEXT}/{MARK}: {e}; 'labyrinth-rollback status' does not say that this rollback was made, and undo goes by \
-             the date in the names"
+            "couldn't write {NEXT}/{MARK}: {e}; 'labyrinth-rollback status' won't show this rollback, and undo will go by the dates in \
+             the names"
         );
         warn(&m);
         st.ops.note(&m);
@@ -1598,13 +1600,13 @@ fn earlier(top: &str) -> Option<String> {
 /// What an undo that puts back LAST says before its question when that is not the system that the last rollback set aside.
 fn an_older_one(top: &str, last: &str) -> Option<String> {
     let gone = previous(top).filter(|name| name != last)?;
-    Some(format!("{}, which the last rollback set aside, is not there any more: {} is an older one.", sh::base(&gone), sh::base(last)))
+    Some(format!("{}, which the last rollback set aside, isn't there anymore. {} is an older one.", sh::base(&gone), sh::base(last)))
 }
 
 /// What `status` says of the systems KEPT at TOP that are a rollback's copy (`own_copy`), a line for each.
 fn copies(top: &str, kept: &[&str]) -> Vec<String> {
     let copies = kept.iter().filter(|name| own_copy(top, name));
-    let why = "is what a rollback made, and not what it set aside: a run was cut short. undo does not put it back.";
+    let why = "was made by a rollback that was interrupted, so undo doesn't put it back.";
     copies.map(|name| format!("{name} {why}")).collect()
 }
 
@@ -1619,8 +1621,8 @@ fn keeper_sync(st: &mut St) {
     let code = st.ops.keeper(&st.root);
     if code != 0 {
         let m = format!(
-            "labyrinth-boot-keeper sync did not do its work in the system that starts next (exit code {code}): the boot menu's older \
-             versions follow at its next run"
+            "labyrinth-boot-keeper sync didn't work in the system that starts next (exit code {code}): the restore points in the boot \
+             menu are updated the next time it runs"
         );
         warn(&m);
         st.ops.note(&m);
@@ -1635,26 +1637,26 @@ fn discard_hibernation(st: &mut St) -> Res<()> {
     let area = match st.ops.hibernated(&st.device).found {
         Found::Image(area, _) => area,
         Found::Nothing => {
-            say(&format!("The system on {} is not hibernated: there is no image to discard.", st.device));
+            say(&format!("The system on {} isn't hibernated, so there's nothing to discard.", st.device));
             return Ok(());
         }
         Found::Unknown(why) => return die(&format!("{}; nothing was changed", hibernation::unknown(&st.device, &why))),
     };
-    say(&format!("The system on {} is hibernated: {area} holds what was open when it was.", st.device));
-    say("Discarding the image writes the swap signature back and changes nothing else. What was open and not saved is lost, and");
-    say("the next start is a normal one, as after a power cut.");
+    say(&format!("The system on {} is hibernated: {area} has an image of everything that was open.", st.device));
+    say("If you discard that image, everything that wasn't saved is lost, and your computer starts normally next time, as after");
+    say("a power cut. Only the swap signature is written back. Nothing else is changed.");
     if st.dry {
         say("Dry run: nothing was changed.");
         return Ok(());
     }
-    confirm(st, "This cannot be undone.")?;
+    confirm(st, "You can't undo this.")?;
     match hibernation::discard(&st.device) {
         Ok(area) => {
             st.ops.note(&format!("discarded the hibernated system's image in {area} on {}", st.device));
-            say("Done: the image is discarded.");
+            say("Done. The image was discarded.");
             Ok(())
         }
-        Err(e) => die(&format!("the image could not be discarded: {e}")),
+        Err(e) => die(&format!("couldn't discard the image: {e}")),
     }
 }
 
@@ -1715,14 +1717,14 @@ impl Before {
     /// what it does.
     fn words(self, n: &str) -> String {
         match self {
-            Before::Update => format!("Snapshot {n} is the newest one that says it is from before an update of the whole system."),
+            Before::Update => format!("Restore point {n} is the newest one marked as made before a full update."),
             Before::PerhapsUpdate => format!(
-                "Snapshot {n} may be from before the last update of the whole system: its description is cut off before it could say so. \
-                 Look at its date; labyrinth-rollback list shows the others."
+                "Restore point {n} might be from before the last full update, but its description is cut off before it says so. Check its \
+                 date. To see the others: labyrinth-rollback list"
             ),
             Before::Change => format!(
-                "No snapshot says it is from before an update of the whole system. Snapshot {n} is the newest one from before a change of \
-                 the packages."
+                "No restore point is marked as made before a full update. Restore point {n} is the newest one made right before \
+                 packages were changed."
             ),
         }
     }
@@ -1753,17 +1755,17 @@ fn before_last_update(st: &mut St) -> Res<String> {
     let missing = missing(&format!("{}/@", st.top), found.as_ref());
     let device = if st.ops.runs_beside(&format!("{}/@", st.top)) { String::new() } else { format!("--device {} ", st.device) };
     let Some((n, before)) = found else {
-        let why = missing.map(|m| m.0).unwrap_or_else(|| "no snapshot from before an update".into());
+        let why = missing.map(|m| m.0).unwrap_or_else(|| "no restore point from before an update".into());
         return die(&format!("{why} on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
     };
     let of = when(&format!("{snapshots}/{n}/info.xml"));
     unmount_top(st);
     if let Some((missing, after)) = missing {
-        let what = if after { "that update stays" } else { "what has changed since then goes too" };
-        let missing = format!("{missing}. What there is to go back to is snapshot {n}, of {of}, and {what}");
+        let what = if after { "but that update stays" } else { "which also undoes everything that changed since then" };
+        let missing = format!("{missing}. You can go back to restore point {n} from {of}, {what}");
         // (nobody is asked then, and what was asked for is not what would be done)
         if st.yes && !st.dry {
-            return die(&format!("{missing}: labyrinth-rollback {device}{n} --yes"));
+            return die(&format!("{missing}. To do that: labyrinth-rollback {device}{n} --yes"));
         }
         warn(&format!("{missing}."));
     }
@@ -1776,8 +1778,8 @@ fn before_last_update(st: &mut St) -> Res<String> {
 fn missing(root: &str, found: Option<&(String, Before)>) -> Option<(String, bool)> {
     let update = snapshot::without(root)?;
     let after = |n: &str| !update.is_empty() && xml(&format!("{root}/.snapshots/{n}/info.xml"), "date") > update;
-    let of = local_time(&update).map(|of| format!(", of {of},")).unwrap_or_default();
-    Some((format!("the last update of the whole system{of} has no snapshot from before it"), found.is_some_and(|(n, _)| after(n))))
+    let of = local_time(&update).map(|of| format!(" ({of})")).unwrap_or_default();
+    Some((format!("there's no restore point from before the last full update{of}"), found.is_some_and(|(n, _)| after(n))))
 }
 
 fn list(st: &mut St) -> Res<()> {
@@ -1791,7 +1793,7 @@ fn listed(st: &St) -> Res<()> {
     // (a copy of a snapshot has an empty folder there)
     let elsewhere = left::elsewhere(st);
     if !sh::is_dir(&dir) || !elsewhere.is_empty() {
-        return die(&format!("no snapshots on {}{elsewhere}", st.device));
+        return die(&format!("no restore points on {}{elsewhere}", st.device));
     }
     let line = |number: &str, date: &str, kind: &str, what: &str| {
         say(&format!("{} {} {} {what}", sh::pad(number, 6), sh::pad(date, 17), sh::pad(kind, 8)));
@@ -1805,9 +1807,9 @@ fn listed(st: &St) -> Res<()> {
 }
 
 /// What the status says of a rollback or an undo that ended between the systems and their boot files (`boot_files::of_another_system`).
-const OTHER_KERNELS: &str = "The start menu has no image of a kernel that this system (@) has: a rollback or an undo was cut short before \
-                             the boot files were changed too. Make a rollback again or undo it (labyrinth-rollback undo) before the \
-                             restart: that makes the boot files again.\n";
+const OTHER_KERNELS: &str = "The boot menu has no image for a kernel of this system (@), because a rollback or an undo was interrupted \
+                             before the boot files were changed. Before you restart, roll back again or undo it (labyrinth-rollback \
+                             undo). That makes the boot files again.\n";
 
 /// It, when that is so for the system (@) that starts next, seen from the system at RUNNING, and else nothing. From the stick nobody
 /// knows: /boot is not mounted there. Where @ is the system that runs, no rollback waits for the restart: the update of a kernel was cut
@@ -1828,7 +1830,7 @@ fn status(st: &mut St) -> Res<()> {
     if sh::is_file(&mark) {
         say(&format!("The system (@) was made by a rollback: {}", sh::cat(&mark).unwrap_or_default()));
     } else {
-        say("The system (@) has not been rolled back.");
+        say("The system (@) hasn't been rolled back.");
     }
     let mut kept: Vec<String> = sh::glob(&st.top, |n| n.starts_with("@broken-"));
     kept.extend(sh::glob(&st.top, |n| n.starts_with("@rolled-back-")));
@@ -1836,7 +1838,7 @@ fn status(st: &mut St) -> Res<()> {
     if kept.is_empty() {
         say("No earlier systems are kept.");
     } else {
-        say(&format!("Earlier systems kept (delete them when sure; see the recovery guide): {}", kept.join(" ")));
+        say(&format!("Earlier systems that are kept (delete them when you're sure; see the recovery guide): {}", kept.join(" ")));
     }
     for line in copies(&st.top, &kept) {
         say(&line);
@@ -1905,18 +1907,18 @@ fn has_packages(root: &str) -> bool {
 /// has one. CUR is the present system.
 fn no_packages(n: &str, snap: &str, cur: &str) -> Option<String> {
     let why = match packages_apart(snap) {
-        Err(why) => return Some(format!("whether snapshot {n} has its package database cannot be told: its {why}; nothing was changed")),
+        Err(why) => return Some(format!("can't tell whether restore point {n} has its package database: its {why}; nothing was changed")),
         Ok(Some(dir)) => format!("has no package database from its time: it mounts {dir} from elsewhere"),
-        Ok(None) if !has_packages(snap) => "holds no package database".to_string(),
+        Ok(None) if !has_packages(snap) => "has no package database".to_string(),
         Ok(None) => return None,
     };
     let newer = match packages_outside(cur) {
-        Ok(None) if has_packages(cur) => "A newer snapshot can be whole (labyrinth-rollback list). ",
+        Ok(None) if has_packages(cur) => "A newer restore point might have one (labyrinth-rollback list). ",
         _ => "",
     };
     Some(format!(
-        "snapshot {n} {why}. The older system would run with a database that is not its own, and the next update would go by that; nothing \
-         was changed. {newer}What can be done instead: go back with single packages from /var/cache/pacman/pkg, or repair the system in the \
+        "restore point {n} {why}. The older system would use a database that isn't its own, and so would its next update; nothing was \
+         changed. {newer}Instead, you can go back to single older packages from /var/cache/pacman/pkg, or repair the system in the \
          rescue's shell (docs/RESCUE.md, steps 5 and 6)"
     ))
 }
@@ -1927,8 +1929,8 @@ fn opt_stays(name: &str, snap: &str) -> Option<String> {
     let dirs: Vec<String> = dirs.iter().map(|line| folder(line)).collect();
     let dirs = in_words(&dirs.iter().map(String::as_str).collect::<Vec<_>>());
     Some(format!(
-        "What {name} has on {dirs} is mounted from elsewhere and does not go back: it stays as it is today. A program in it that does \
-         not run afterwards has to be installed again: pacman -S --overwrite '/opt/*' PACKAGE"
+        "What {name} has in {dirs} is mounted from elsewhere, so it stays as it is now. If an app there doesn't run afterwards, install \
+         it again: pacman -S --overwrite '/opt/*' PACKAGE"
     ))
 }
 
@@ -1943,8 +1945,8 @@ fn database_stays(last: &str, cur: &str) -> Option<String> {
     let [theirs, ours] = [last, cur].map(|root| over_packages(root).unwrap_or_default().into_iter().map(one).collect::<Vec<_>>());
     let (_, dir, _) = theirs.first().filter(|_| theirs == ours)?;
     Some(format!(
-        "Its package database is the one that the present system leaves, since both have {dir} from elsewhere: what was installed, updated or \
-         removed since the rollback has to be done again."
+        "Both systems use the same package database, because {dir} is mounted from elsewhere. Anything you installed, updated, or removed \
+         since the rollback has to be done again."
     ))
 }
 
@@ -1955,7 +1957,7 @@ fn rollback(st: &mut St) -> Res<()> {
     let info = format!("{top}/@/.snapshots/{n}/info.xml");
     let snap = format!("{top}/@/.snapshots/{n}/snapshot");
     if !st.ops.is_subvol(&snap) {
-        return die(&format!("snapshot {n} does not exist on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
+        return die(&format!("restore point {n} doesn't exist on {} (see: labyrinth-rollback list){}", st.device, left::elsewhere(st)));
     }
     if let Some(why) = no_packages(&n, &snap, &format!("{top}/@")) {
         return die(&why);
@@ -1968,8 +1970,8 @@ fn rollback(st: &mut St) -> Res<()> {
     }
     let sd = through_boot(&format!("{top}/@"), &snap);
     let fourth = if sd {
-        let others = ". Another snapshot can be whole (labyrinth-rollback list)";
-        let plan = checked(st, &snap, &format!("snapshot {n}"), others)?;
+        let others = ". Try another restore point (labyrinth-rollback list)";
+        let plan = checked(st, &snap, &format!("restore point {n}"), others)?;
         st.one_way = one_way(st);
         let free = boot::free_bytes(boot::BOOT).filter(|_| st.ops.runs_beside(&format!("{top}/@")));
         Some(format!("  4. its {}", boot_step(&plan, &snap, free)))
@@ -1979,7 +1981,7 @@ fn rollback(st: &mut St) -> Res<()> {
     let swap = st.ops.is_subvol(&format!("{top}/@/{SWAP}"));
     let or = |s: &str, d: &str| if s.is_empty() { d.to_string() } else { s.to_string() };
     say(&format!(
-        "Roll the system on {} back to snapshot {n} ({}, {}):",
+        "Roll the system on {} back to restore point {n} ({}, {}):",
         st.device,
         or(&date, "unknown date"),
         or(&desc, "no description")
@@ -1987,19 +1989,21 @@ fn rollback(st: &mut St) -> Res<()> {
     for step in plan(&n, &kept, swap, fourth) {
         say(&step);
     }
-    say(&format!("Your home folder, /var/cache and /var/log are not touched. {}", way_back(st.one_way.as_deref())));
-    if let Some(line) = opt_stays(&format!("snapshot {n}"), &snap) {
+    say(&format!("Your home folder, /var/cache, and /var/log stay as they are. {}", way_back(st.one_way.as_deref())));
+    if let Some(line) = opt_stays(&format!("restore point {n}"), &snap) {
         say(&line);
     }
     for miss in st.ops.misses(&snap, &top) {
-        say(&format!("This snapshot may not start. {miss}. An older one may be better: labyrinth-rollback list"));
+        say(&format!("This restore point might not start. {miss}. Try an older one: labyrinth-rollback list"));
     }
     if st.dry {
         say("Dry run: nothing was changed.");
         return Ok(());
     }
-    confirm(st, "It takes effect at the next restart.")?;
-    for line in roll_to_the_end(st, &n, &format!("snapshot {n} ({date}, {desc})"), &kept, sd)? {
+    confirm(st, "It takes effect when you restart.")?;
+    for line in
+        roll_to_the_end(st, &n, &format!("restore point {n} ({}, {})", or(&date, "unknown date"), or(&desc, "no description")), &kept, sd)?
+    {
         say(&line);
     }
     Ok(())
@@ -2025,11 +2029,11 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
     if let Some(why) = st.unfinished.take() {
         return die(&why);
     }
-    st.ops.note(&format!("rollback to snapshot {n} done"));
+    st.ops.note(&format!("rollback to restore point {n} done"));
     let mut done = vec![if well {
-        format!("Done. Restart to start the system as it was in snapshot {n}.")
+        format!("Done. Restart to go back to restore point {n}.")
     } else {
-        beware(&misses, if st.one_way.is_none() { ", or go back: labyrinth-rollback undo" } else { "" })
+        beware(&misses, if st.one_way.is_none() { ", or undo this: labyrinth-rollback undo" } else { "" })
     }];
     done.extend(chosen);
     done.extend(files.map(|made| format!("Its boot files are in place, {made}.")));
@@ -2049,16 +2053,16 @@ fn roll(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Res<Option<St
     if st.ops.is_subvol(&next) {
         // a run cut short (a power cut) before its copy became @: the system was not changed then
         if !deleted(&mut *st.ops, &next) {
-            return die(&format!("{NEXT}, the copy an earlier rollback did not finish, could not be deleted; nothing was changed"));
+            return die(&format!("couldn't delete {NEXT}, the unfinished copy of an earlier rollback; nothing was changed"));
         }
-        st.ops.note(&format!("deleted {NEXT}, the copy an earlier rollback did not finish"));
+        st.ops.note(&format!("deleted {NEXT}, the unfinished copy of an earlier rollback"));
     }
     if sh::exists(&next) {
-        return die(&format!("{NEXT} is in the way and is not a subvolume; nothing was changed"));
+        return die(&format!("{NEXT} is in the way and isn't a subvolume; nothing was changed"));
     }
     if !copied(&mut *st.ops, &format!("{cur}/.snapshots/{n}/snapshot"), &next) {
-        st.ops.note(&format!("copying snapshot {n} failed; nothing was changed"));
-        return die(&format!("could not copy snapshot {n}; nothing was changed"));
+        st.ops.note(&format!("copying restore point {n} failed; nothing was changed"));
+        return die(&format!("couldn't copy restore point {n}; nothing was changed"));
     }
     if let Err(e) = unlock_pacman(&next) {
         return let_go(st, NEXT, &Now::Copy, &e);
@@ -2066,7 +2070,7 @@ fn roll(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Res<Option<St
     let at_now = sh::date("%Y-%m-%d %H:%M:%S");
     mark(st, &format!("from {from} at {at_now}; previous system: {kept}\n"));
     if sd {
-        let what = format!("the rollback to snapshot {n} on {} at {at_now}", st.device);
+        let what = format!("the rollback to restore point {n} on {} at {at_now}", st.device);
         return switch_boot(st, NEXT, kept, &Now::Copy, &what).map(Some);
     }
     switch_grub(st, NEXT, kept, &Now::Copy).map(|()| None)
@@ -2078,7 +2082,7 @@ fn undo(st: &mut St) -> Res<()> {
     let Some(last) = earlier(&top) else {
         let copies = !sh::glob(&top, |n| n.starts_with("@broken-")).is_empty();
         let why = if copies { "see: labyrinth-rollback status" } else { "no @broken-*" };
-        return die(&format!("there is no earlier system to put back ({why})"));
+        return die(&format!("there's no earlier system to put back ({why})"));
     };
     let aside = format!("@rolled-back-{}", sh::date("%Y-%m-%d-%H%M%S"));
     let name = sh::base(&last).to_string();
@@ -2104,13 +2108,13 @@ fn undo(st: &mut St) -> Res<()> {
         say(&line);
     }
     if let Ok(Some(dir)) = packages_apart(&last) {
-        say(&format!("Whether {name} has all that it starts with is not checked: its package database is on {dir}, which is not in it."));
+        say(&format!("Can't check whether {name} has everything it needs to start: its package database is on {dir}, which isn't in it."));
     }
     if let Some(line) = opt_stays(&name, &last) {
         say(&line);
     }
     for miss in st.ops.misses(&last, &top) {
-        say(&format!("{name} may not start. {miss}. A snapshot may be better: labyrinth-rollback list"));
+        say(&format!("{name} might not start. {miss}. A restore point might be better: labyrinth-rollback list"));
     }
     if st.dry {
         say("Dry run: nothing was changed.");
@@ -2119,7 +2123,7 @@ fn undo(st: &mut St) -> Res<()> {
     if sh::exists(&format!("{top}/{aside}")) {
         return die(&format!("{aside} already exists"));
     }
-    confirm(st, "It takes effect at the next restart.")?;
+    confirm(st, "It takes effect when you restart.")?;
     for line in undo_to_the_end(st, &name, &aside, sd)? {
         say(&line);
     }
@@ -2147,9 +2151,11 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
     st.ops.note("undo done");
     let first = match runs {
         None if !well => beware(&misses, ""),
-        None => "Done. Restart to start the system that was set aside.".to_string(),
-        Some(true) => "Done. That is the system that runs now, so no restart is needed.".into(),
-        Some(false) => format!("Done. That is the system that runs now. Do not restart before it is repaired: {}", update_end::command()),
+        None => "Done. Restart to go back to the system that was set aside.".to_string(),
+        Some(true) => "Done. You're already using that system, so you don't need to restart.".into(),
+        Some(false) => {
+            format!("Done. You're already using that system. Don't restart until it's fixed. To fix it: {}", update_end::command())
+        }
     };
     let mut done = vec![first];
     done.extend(chosen);
@@ -2166,7 +2172,7 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
 fn put_last(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Option<String>> {
     let was = Now::Was(name.to_string());
     if sd {
-        let what = format!("the undo on {} at {}, which puts back {name}", st.device, sh::date("%Y-%m-%d %H:%M:%S"));
+        let what = format!("the undo on {} at {} (puts back {name})", st.device, sh::date("%Y-%m-%d %H:%M:%S"));
         return switch_boot(st, name, aside, &was, &what).map(Some);
     }
     switch_grub(st, name, aside, &was).map(|()| None)
@@ -2220,11 +2226,14 @@ mod tests {
         fs::remove_file(t.p("etc/fstab")).unwrap();
         fs::create_dir(t.p("etc/fstab")).unwrap();
         let said = super::left::stays(SWAP, "@old", &t.p(""), "finish");
-        assert!(said.contains("is not known: ") && said.contains("cannot be read (") && !said.contains("does not name it"), "{said}");
-        assert!(packages_apart(&t.p("")).unwrap_err().contains("cannot be read"));
+        assert!(
+            said.contains("Can't tell whether it's turned on") && said.contains("can't be read (") && !said.contains("doesn't name it"),
+            "{said}"
+        );
+        assert!(packages_apart(&t.p("")).unwrap_err().contains("can't be read"));
         assert!(no_packages("3", &t.p(""), &t.p("none"))
             .unwrap()
-            .starts_with("whether snapshot 3 has its package database cannot be told"));
+            .starts_with("can't tell whether restore point 3 has its package database"));
     }
 
     /// What the snapshot itself has counts as well as its fstab, and the words speak of the snapshot.
@@ -2238,10 +2247,10 @@ mod tests {
         package(&cur);
         for dir in ["", "var", "var/lib/pacman", local] {
             fs::create_dir_all(format!("{snap}/{dir}")).unwrap();
-            assert!(why().starts_with("snapshot 3 holds no package database. "), "{dir}: {}", why());
+            assert!(why().starts_with("restore point 3 has no package database. "), "{dir}: {}", why());
         }
         fs::write(format!("{snap}/{local}/ALPM_DB_VERSION"), "9\n").unwrap();
-        assert!(why().contains("A newer snapshot can be whole") && why().contains("/var/cache/pacman/pkg"), "{}", why());
+        assert!(why().contains("A newer restore point might have one") && why().contains("/var/cache/pacman/pkg"), "{}", why());
         package(&snap);
         assert_eq!(why(), "");
         // a link is followed inside the snapshot: one into the system that runs leads to nothing there
@@ -2249,7 +2258,7 @@ mod tests {
             let (path, moved) = (format!("{snap}/{dir}"), t.p("moved"));
             fs::rename(&path, &moved).unwrap();
             std::os::unix::fs::symlink(&moved, &path).unwrap();
-            assert!(why().starts_with("snapshot 3 holds no package database. "), "{dir}");
+            assert!(why().starts_with("restore point 3 has no package database. "), "{dir}");
             fs::remove_file(&path).unwrap();
             let inside = format!("{snap}/kept");
             fs::rename(&moved, &inside).unwrap();
@@ -2285,9 +2294,9 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(why().starts_with("snapshot 3 has no package database from its time: it mounts /var from elsewhere. "));
+        assert!(why().starts_with("restore point 3 has no package database from its time: it mounts /var from elsewhere. "));
         assert!(!why().contains("newer"), "{}", why());
-        assert!(database_stays(&snap, &cur).unwrap().contains("both have /var from elsewhere"));
+        assert!(database_stays(&snap, &cur).unwrap().contains("because /var is mounted from elsewhere"));
         assert_eq!([database_stays(&snap, &t.p("none")), database_stays(&t.p("none"), &cur)], [None, None], "one has it in itself");
         // the same one only when it is the same place on the same partition, however the line is written
         for (line, same) in [
@@ -2300,11 +2309,11 @@ mod tests {
             fs::write(format!("{}/etc/fstab", t.p("none")), line).unwrap();
             assert_eq!(database_stays(&snap, &t.p("none")).is_some(), same, "{line}");
         }
-        assert!(opt_stays("snapshot 3", &snap)
+        assert!(opt_stays("restore point 3", &snap)
             .unwrap()
-            .starts_with("What snapshot 3 has on /opt/games and /opt/tools is mounted from elsewhere"));
+            .starts_with("What restore point 3 has in /opt/games and /opt/tools is mounted from elsewhere"));
         fs::write(format!("{snap}/etc/fstab"), "UUID=o /optional ext4 defaults 0 2\n").unwrap();
-        assert_eq!(opt_stays("snapshot 3", &snap), None);
+        assert_eq!(opt_stays("restore point 3", &snap), None);
         // in the rescue a folder on another device counts as well, a nested subvolume for one; the snapshot has it empty
         assert_eq!(packages_outside(&snap), Ok(None));
         fs::remove_dir_all(format!("{snap}/var/lib/pacman")).unwrap();
@@ -2344,9 +2353,9 @@ mod tests {
         // the stick, whose command line names no root, and a name that no btrfs has: the only one there is, or it refuses
         for line in ["archisobasedir=arch archisosearchuuid=2026-12-25", &format!("root=UUID=9 {older}")] {
             assert_eq!(of(line, || vec!["/dev/sda2".into()]).as_deref(), Ok("/dev/sda2"));
-            let said = "found 2 btrfs partitions with snapshots (/dev/sda2 /dev/sdb2); say which with --device";
+            let said = "found 2 btrfs partitions with restore points (/dev/sda2 /dev/sdb2); choose one with --device";
             assert_eq!(of(line, both), Err(said.into()));
-            assert_eq!(of(line, Vec::new), Err("found 0 btrfs partitions with snapshots (none); say which with --device".into()));
+            assert_eq!(of(line, Vec::new), Err("found 0 btrfs partitions with restore points (none); choose one with --device".into()));
         }
     }
 
@@ -2432,7 +2441,7 @@ mod tests {
         assert_eq!(of(Before::Update), None);
         record("{\"date\":\"2026-12-28 18:00:01\"}\n");
         let day = local_time("2026-12-28 18:00:01").unwrap();
-        let said = format!("the last update of the whole system, of {day}, has no snapshot from before it");
+        let said = format!("there's no restore point from before the last full update ({day})");
         // going back that far undoes more than was asked for
         for before in [Before::Update, Before::PerhapsUpdate, Before::Change] {
             assert_eq!(of(before), Some((said.clone(), false)), "{before:?}");
@@ -2445,7 +2454,7 @@ mod tests {
         }
         for text in ["", "{\"date\":\"\"}\n"] {
             record(text);
-            let said = Some(("the last update of the whole system has no snapshot from before it".to_string(), false));
+            let said = Some(("there's no restore point from before the last full update".to_string(), false));
             assert_eq!([missing(&root, None), of(Before::Update)], [said.clone(), said], "{text}");
         }
     }
@@ -2453,11 +2462,12 @@ mod tests {
     /// What it says is about what the snapshots say, so it holds also when an update left none, or one that does not tell.
     #[test]
     fn the_words_for_the_last_update_claim_no_more_than_the_snapshots_say() {
-        assert_eq!(Before::Update.words("7"), "Snapshot 7 is the newest one that says it is from before an update of the whole system.");
+        assert_eq!(Before::Update.words("7"), "Restore point 7 is the newest one marked as made before a full update.");
         let perhaps = Before::PerhapsUpdate.words("9");
-        assert!(perhaps.starts_with("Snapshot 9 may be from before the last update of the whole system: "), "{perhaps}");
+        assert!(perhaps.starts_with("Restore point 9 might be from before the last full update, but "), "{perhaps}");
         assert!(perhaps.contains("cut off") && perhaps.contains("labyrinth-rollback list"), "{perhaps}");
-        let none = "No snapshot says it is from before an update of the whole system. Snapshot 2 is the newest one from before a change of the packages.";
+        let none = "No restore point is marked as made before a full update. Restore point 2 is the newest one made right before \
+                    packages were changed.";
         assert_eq!(Before::Change.words("2"), none);
     }
 
@@ -2543,13 +2553,13 @@ mod tests {
             plan("7", "@broken-X", false, None),
             [
                 "  1. the current system is kept as @broken-X",
-                "  2. a writable copy of snapshot 7 becomes the system",
-                "  3. the snapshot collection moves into it",
+                "  2. a writable copy of restore point 7 becomes the system",
+                "  3. the restore points move into it",
             ]
         );
         let p = plan("7", "@broken-X", true, Some(GRUB_STEP.into()));
         assert_eq!(p.len(), 4);
-        assert_eq!(p[2], "  3. the snapshot collection and the swap subvolume (/swap, for hibernation) move into it");
+        assert_eq!(p[2], "  3. the restore points and the swap subvolume (/swap, for hibernation) move into it");
         assert!(p[3].starts_with("  4. GRUB was reinstalled"), "{}", p[3]);
     }
 
@@ -2559,10 +2569,10 @@ mod tests {
         let running = t.p("running");
         assert_eq!(kept_files(&running, "@broken-X", true), "");
         // from the rescue stick its boot partition is not mounted yet
-        let may = ". Its boot partition may still have the boot files it had, in /boot/rollback/@broken-X (see the recovery guide)";
+        let may = ". Its boot partition might still have its old boot files in /boot/rollback/@broken-X (see the recovery guide)";
         assert_eq!(kept_files(&running, "@broken-X", false), may);
         fs::create_dir_all(at(&running, "/boot/rollback/@broken-X")).unwrap();
-        let has = ". The boot files it had are still in /boot/rollback/@broken-X (see the recovery guide)";
+        let has = ". Its old boot files are still in /boot/rollback/@broken-X (see the recovery guide)";
         assert_eq!(kept_files(&running, "@broken-X", true), has);
         assert_eq!(kept_files(&running, "@broken-X", false), may, "that /boot is not its own");
     }
@@ -2571,12 +2581,12 @@ mod tests {
     fn a_kept_system_that_holds_the_swap_file_is_deletable_only_after_it_moves_out() {
         assert_eq!(
             deletable("@broken-X", false, true),
-            "When everything works, @broken-X can be deleted to free space (see the recovery guide); until then it is the way back."
+            "When everything works, you can delete @broken-X to free up space (see the recovery guide). Until then, you can use it to go back."
         );
         assert_eq!(
             deletable("@broken-X", true, true),
-            "When everything works and the swap file is moved out of it as said above, @broken-X can be deleted to free space \
-             (see the recovery guide); until then it is the way back."
+            "When everything works and the swap file has been moved out of it (see above), you can delete @broken-X to free up space (see the recovery \
+             guide). Until then, you can use it to go back."
         );
     }
 
@@ -2588,15 +2598,15 @@ mod tests {
         let now = format!("{}/@", st.top);
         assert_eq!(one_way(&st), None);
         st.ops = at_work(&t, Fake { secure: true, ..Fake::default() });
-        let why = "the present system could not start: Secure Boot is on, and there are no keys to sign its images with";
+        let why = "the current system can't start: Secure Boot is on, and there are no keys to sign its images with";
         assert_eq!(one_way(&st).as_deref(), Some(why));
         st.ops = at_work(&t, Fake::default());
-        assert_eq!(way_back(None), "'labyrinth-rollback undo' reverses this.");
+        assert_eq!(way_back(None), "To undo this afterwards: labyrinth-rollback undo");
         put(&at(&now, "/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"), "half");
-        let why = "the present system could not start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here";
+        let why = "the current system can't start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here";
         assert_eq!(one_way(&st).as_deref(), Some(why));
-        assert_eq!(way_back(Some(why)), format!("'labyrinth-rollback undo' cannot reverse this: {why}."));
-        let end = "When everything works, @broken-X can be deleted to free space (see the recovery guide).";
+        assert_eq!(way_back(Some(why)), format!("You can't undo this afterwards: {why}."));
+        let end = "When everything works, you can delete @broken-X to free up space (see the recovery guide).";
         assert_eq!(deletable("@broken-X", false, false), end);
     }
 
@@ -2641,7 +2651,7 @@ mod tests {
     const SUBVOLUME: &str = ".subvolume";
     const KEPT: &str = "@broken-2026-12-17-101500";
     const ASIDE: &str = "@rolled-back-2026-12-17-110000";
-    const FROM: &str = "snapshot 1 (then, update)";
+    const FROM: &str = "restore point 1 (then, update)";
     /// What the boot files of the system set aside and of the snapshot are made of.
     const PREVIOUS_MADE: &str = "made from its own kernels (linux-cachyos 6.19.0-1-cachyos, linux-cachyos-lts 6.12.9-1-lts) and";
     const COPY_MADE: &str = "made from its own kernels (linux-cachyos 6.18.1-2-cachyos) and";
@@ -3068,7 +3078,7 @@ mod tests {
     /// The previous system is @, whole: its own files, the snapshot collection and the swap file.
     fn previous_is_back(top: &str) {
         assert_eq!(fs::read_to_string(format!("{top}/@/which")).unwrap(), "previous");
-        assert_eq!(fs::read_to_string(format!("{top}/@/.snapshots/1/info.xml")).unwrap(), "1/info.xml", "the snapshot collection");
+        assert_eq!(fs::read_to_string(format!("{top}/@/.snapshots/1/info.xml")).unwrap(), "1/info.xml", "the collection of restore points");
         assert_eq!(fs::read_to_string(format!("{top}/@/swap/swapfile")).unwrap(), "swapfile", "the swap file");
     }
 
@@ -3112,7 +3122,7 @@ mod tests {
                 format!("snapshot {top}/@/.snapshots/1/snapshot {top}/{NEXT}"),
                 format!("mount {top}/{NEXT}"),
                 "sign".into(),
-                "hold the rollback to snapshot 1".into(),
+                "hold the rollback to restore point 1".into(),
                 "flush".into(),
                 format!("rename {NEXT} {KEPT}"),
                 format!("exchange @ {KEPT}"),
@@ -3172,9 +3182,9 @@ mod tests {
                 if fails.unwrap().1 {
                     assert_eq!(contents(&boot), all, "{fails:?}: nothing made for it is left on /boot");
                 }
-                let begins = |what: &str| why.starts_with(&format!("note its boot files could not be {what}: "));
-                assert!(begins("made") || begins("put in place"), "{why}");
-                (if begins("made") { "made" } else { "put in place" }, 0)
+                let made = !why.starts_with("note couldn't make its boot files: ");
+                assert!(!made || why.starts_with("note couldn't put its boot files in place: "), "{why}");
+                (if made { "put in place" } else { "made" }, 0)
             };
             let (end, asked) = run(None);
             assert_eq!(end, "done");
@@ -3201,7 +3211,11 @@ mod tests {
                 let last = log.last().unwrap();
                 // whether the disk has it, and where the snapshot collection is when that is not in the system that starts, is said
                 let flush = log.iter().rposition(|l| l == "flush").unwrap() + 1;
-                assert!(!fails.contains(&flush) || last.contains("written to /dev/test"), "{log:#?}");
+                assert!(
+                    !fails.contains(&flush)
+                        || ["written to /dev/test", "write to /dev/test", "write this to /dev/test"].iter().any(|w| last.contains(w)),
+                    "{log:#?}"
+                );
                 let stays = [NEXT, KEPT, ASIDE].iter().any(|n| last.contains(&format!("so it stays in {n}")));
                 assert!(Path::new(&format!("{top}/@/.snapshots/1/info.xml")).is_file() || stays, "{log:#?}");
                 if end.is_ok() {
@@ -3216,7 +3230,7 @@ mod tests {
                 assert!(failed > 0 && !last.contains(&top), "{log:#?}");
                 assert_eq!(seen.held(), sd && now != runs, "{log:#?}");
                 if now != runs {
-                    assert!(failed > 1 && last.contains("putting the previous system back failed too"), "{log:#?}");
+                    assert!(failed > 1 && last.contains("putting the previous system back didn't work either"), "{log:#?}");
                     let kept = [KEPT, ASIDE].into_iter().find(|n| last.contains(&format!("The previous system is {n} on"))).unwrap();
                     assert_eq!(which(&format!("{top}/{kept}")), runs, "{log:#?}");
                 } else {
@@ -3261,7 +3275,7 @@ mod tests {
                 "sign".into(),
                 "unmount".into(),
                 format!("delete {top}/{NEXT}"),
-                "note its boot files could not be made: sbctl sign failed (exit code 1): no keys; nothing was changed".into()
+                "note couldn't make its boot files: sbctl sign failed (exit code 1): no keys; nothing was changed".into()
             ]
         );
     }
@@ -3277,7 +3291,7 @@ mod tests {
         assert_eq!(names(&top), ["@"]);
         previous_is_back(&top);
         assert_eq!(contents(&t.p("boot")), boot);
-        let why = "its boot files could not be made: linux-cachyos: its start-up image is not whole, or cannot be unpacked here";
+        let why = "couldn't make its boot files: linux-cachyos: its start-up image is not whole, or cannot be unpacked here";
         assert_eq!(seen.log.borrow().last().unwrap(), &format!("note {why}; nothing was changed"));
         assert_eq!(seen.count("sign"), 0);
     }
@@ -3395,7 +3409,7 @@ mod tests {
             previous_is_back(&top);
             assert_eq!(contents(&t.p("boot")), boot);
             let last = seen.log.borrow().last().unwrap().clone();
-            assert!(last.starts_with("note could not remove ") && last.contains("/var/lib/pacman/db.lck"), "{sd}: {last}");
+            assert!(last.starts_with("note couldn't remove ") && last.contains("/var/lib/pacman/db.lck"), "{sd}: {last}");
         }
     }
 
@@ -3475,7 +3489,7 @@ mod tests {
         // the run goes on with its other steps, and ends with what is left (LAB-145)
         assert!(roll(&mut st, "1", FROM, KEPT, true).is_ok());
         let why = st.unfinished.take().unwrap();
-        assert!(why.contains(&format!("the previous one is {KEPT}")) && why.contains("labyrinth-rollback undo"), "{why}");
+        assert!(why.contains(&format!("The previous one is {KEPT}")) && why.contains("labyrinth-rollback undo"), "{why}");
         assert_eq!(seen.log.borrow().last().unwrap(), &format!("note {why}"));
         assert_eq!(names(&top), ["@", KEPT], "the copy stays the system: /boot holds part of its files");
         assert_eq!(which(&format!("{top}/@")), "copy");
@@ -3504,24 +3518,24 @@ mod tests {
         let (mut st, seen) = before(&t, false, Fake::default());
         let note = format!("{}/@/{MARK}", st.top);
         let done = roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap();
-        assert_eq!(done[0], "Done. Restart to start the system as it was in snapshot 1.");
+        assert_eq!(done[0], "Done. Restart to go back to restore point 1.");
         assert_eq!(done[1..3], [format!("Its boot files are in place, {COPY_MADE} {UNSIGNED}."), RESTART_FIRST.into()]);
         let says = fs::read_to_string(&note).unwrap();
         assert!(says.starts_with(&format!("from {FROM} at ")) && says.ends_with(&format!("; previous system: {KEPT}\n")), "{says}");
         let well = "note about an update, it is well";
         assert_eq!(
             after_the_switch(&seen),
-            ["hold the rollback to snapshot 1", well, "keeper", "swap off", "note rollback to snapshot 1 done"]
+            ["hold the rollback to restore point 1", well, "keeper", "swap off", "note rollback to restore point 1 done"]
         );
         unmount_root(&mut st);
         seen.log.borrow_mut().clear();
         let done = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
-        assert_eq!(done[0], "Done. Restart to start the system that was set aside.");
+        assert_eq!(done[0], "Done. Restart to go back to the system that was set aside.");
         assert_eq!(done[1..], [format!("Its boot files are in place, {PREVIOUS_MADE} {UNSIGNED}."), RESTART_FIRST.into()]);
         assert!(!Path::new(&note).exists(), "no rollback made that one");
         assert_eq!(after_the_switch(&seen), ["hold the undo", well, "keeper", "swap off", "note undo done"]);
         // an undo before the restart: the system put back is the one that runs, and an update may have left it unfinished
-        for (well, says) in [(true, "no restart is needed."), (false, "repaired: run0 labyrinth-package-hold repair")] {
+        for (well, says) in [(true, "you don't need to restart."), (false, "To fix it: run0 labyrinth-package-hold repair")] {
             let t = crate::testutil::TempDir::new();
             let (mut st, seen) = before(&t, false, Fake { runs: Some(well), ..Fake::default() });
             roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap();
@@ -3600,14 +3614,14 @@ mod tests {
         put(&format!("{top}/@{}/a-folder", once::ENTRY), "");
         put(&format!("{top}/@/.snapshots/1/snapshot{}", once::ENTRY), "entry");
         let done = roll_to_the_end(&mut st, "1", FROM, KEPT, false).unwrap();
-        assert!(done[0].starts_with("Done. ") && done[1].starts_with(&format!("could not remove {KEPT}{}: ", once::ENTRY)), "{done:?}");
+        assert!(done[0].starts_with("Done. ") && done[1].starts_with(&format!("Couldn't remove {KEPT}{}: ", once::ENTRY)), "{done:?}");
         assert!(!sh::exists(&format!("{top}/@{}", once::ENTRY)));
     }
 
     /// The swap file is switched off, or on again, once everything is on the disk; when that fails, the work is done all the same.
     #[test]
     fn a_swap_file_that_stays_as_it_is_ends_in_the_log() {
-        for (runs, says) in [(None, "stays on until the restart: too much"), (Some(true), "is off until the next start: too much")] {
+        for (runs, says) in [(None, "stays on until the restart: too much"), (Some(true), "is off until you restart: too much")] {
             let t = crate::testutil::TempDir::new();
             let (mut st, seen) = before(&t, false, Fake { runs, swap_stays: Some("too much"), ..Fake::default() });
             assert!(roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap()[0].starts_with("Done. "));
@@ -3624,11 +3638,11 @@ mod tests {
     #[test]
     fn a_system_that_may_not_start_is_not_called_done() {
         let t = crate::testutil::TempDir::new();
-        let miss = "linux-cachyos: /var/lib/labyrinth/boot/initramfs-linux-cachyos.img is not finished";
+        let miss = "linux-cachyos: /var/lib/labyrinth/boot/initramfs-linux-cachyos.img isn't finished";
         let (mut st, seen) = before(&t, false, Fake { misses: vec![miss.into()], ..Fake::default() });
         let done = roll_to_the_end(&mut st, "1", FROM, KEPT, true).unwrap();
-        let either = format!("Done, but that system may not start either. {miss}. Please do not restart. Take another snapshot");
-        assert_eq!(done[0], format!("{either} (labyrinth-rollback list), or go back: labyrinth-rollback undo."));
+        let either = format!("Done, but that system might not start either. {miss}. Don't restart. Choose another restore point");
+        assert_eq!(done[0], format!("{either} (labyrinth-rollback list), or undo this: labyrinth-rollback undo."));
         unmount_root(&mut st);
         let undone = undo_to_the_end(&mut st, KEPT, ASIDE, true).unwrap();
         assert_eq!(undone[0], format!("{either} (labyrinth-rollback list)."));
@@ -3639,12 +3653,12 @@ mod tests {
     /// An undo would be refused (`St::one_way`).
     #[test]
     fn no_way_back_is_offered_where_there_is_none() {
-        let offers = |lines: &[String]| lines.iter().any(|l| l.contains("undo") || l.contains("way back"));
+        let offers = |lines: &[String]| lines.iter().any(|l| l.contains("undo") || l.contains("use it to go back"));
         let misses = Fake { misses: vec!["a file is missing".into()], ..Fake::default() };
         for (fake, code) in [(Fake::default(), 0), (misses, 0), (half_way(), 1)] {
             let t = crate::testutil::TempDir::new();
             let (mut st, seen) = before(&t, false, fake);
-            st.one_way = Some("the present system could not start".into());
+            st.one_way = Some("the current system can't start".into());
             let end = roll_to_the_end(&mut st, "1", FROM, KEPT, true);
             assert_eq!(end.as_ref().err().copied().unwrap_or(0), code);
             assert!(!offers(&seen.log.borrow()) && !offers(&end.unwrap_or_default()), "{:#?}", seen.log.borrow());
@@ -3660,14 +3674,14 @@ mod tests {
             let end = if undo { undo_to_the_end(&mut st, KEPT, ASIDE, true) } else { roll_to_the_end(&mut st, "1", FROM, KEPT, true) };
             assert_eq!(end, Err(1), "never 'Done'");
             let (aside, now, hold) =
-                if undo { (ASIDE, "previous", "hold the undo") } else { (KEPT, "copy", "hold the rollback to snapshot 1") };
+                if undo { (ASIDE, "previous", "hold the undo") } else { (KEPT, "copy", "hold the rollback to restore point 1") };
             assert_eq!((names(&st.top), which(&format!("{}/@", st.top)).as_str()), (vec!["@".into(), aside.to_string()], now));
             assert_eq!(after_the_switch(&seen), [hold, half, "swap off"], "no keeper, and it is not logged as done");
             assert!(unlocked(&t.p("boot")));
             let log = seen.log.borrow();
-            let why = log.iter().find(|l| l.contains("/boot holds part of them")).unwrap();
+            let why = log.iter().find(|l| l.contains("/boot has only some of them")).unwrap();
             // (an undo has no undo of its own)
-            assert!(why.contains("repair the boot loader with labyrinth-rescue"), "{why}");
+            assert!(why.to_lowercase().contains("repair the boot loader with labyrinth-rescue"), "{why}");
             assert_eq!(why.contains("labyrinth-rollback undo"), !undo, "{why}");
         }
     }
@@ -3771,16 +3785,16 @@ mod tests {
             }
             assert_eq!(put_last(&mut st, KEPT, ASIDE, true), Err(1));
             let why = "its start-up image is not whole, or cannot be unpacked here; nothing was changed";
-            let files = format!(". The boot files it had are still in /boot/rollback/{KEPT} (see the recovery guide)");
+            let files = format!(". Its old boot files are still in /boot/rollback/{KEPT} (see the recovery guide)");
             let files = if kept { files.as_str() } else { "" };
-            assert_eq!(seen.log.borrow().last().unwrap(), &format!("note its boot files could not be made: linux-cachyos: {why}{files}"));
+            assert_eq!(seen.log.borrow().last().unwrap(), &format!("note couldn't make its boot files: linux-cachyos: {why}{files}"));
         }
         // nobody can look for them on a /boot that cannot be mounted
         let t = crate::testutil::TempDir::new();
         let (mut st, seen) = rolled_back(&t, false, Fake { no_boot: true, ..Fake::default() });
         assert_eq!(put_last(&mut st, KEPT, ASIDE, true), Err(1));
         let why = format!("its /boot could not be mounted; nothing was changed{}", kept_files("", KEPT, false));
-        assert_eq!(seen.log.borrow().last().unwrap(), &format!("note its boot files could not be made: {why}"));
+        assert_eq!(seen.log.borrow().last().unwrap(), &format!("note couldn't make its boot files: {why}"));
     }
 
     #[test]
@@ -3809,7 +3823,7 @@ mod tests {
     /// The look before the question and the one at the work ask for the same.
     #[test]
     fn a_system_without_keys_is_refused_when_secure_boot_is_on() {
-        let first = |st: &St| checked(st, &format!("{}/@/.snapshots/1/snapshot", st.top), "snapshot 1", "").is_ok();
+        let first = |st: &St| checked(st, &format!("{}/@/.snapshots/1/snapshot", st.top), "restore point 1", "").is_ok();
         let t = crate::testutil::TempDir::new();
         assert!(first(&before(&t, false, Fake::default()).0));
         let t = crate::testutil::TempDir::new();
@@ -3840,7 +3854,7 @@ mod tests {
             ("an empty folder", "@", &(|_: &str| ()) as &dyn Fn(&str)),
             ("nothing", "@", &|dir: &str| fs::remove_dir(dir).unwrap()),
             ("keys from before they were changed", "@", &|dir: &str| keys_in(dir, 2)),
-            ("nothing in the present system either", "@broken-2026-12-01-100000", &|_: &str| ()),
+            ("nothing in the current system either", "@broken-2026-12-01-100000", &|_: &str| ()),
         ] {
             let t = crate::testutil::TempDir::new();
             let (mut st, _) = before(&t, own == "@", Fake { secure: true, ..Fake::default() });
@@ -3852,7 +3866,7 @@ mod tests {
             }
             let folders: Rc<Folders> = Rc::default();
             st.ops = at_work(&t, Fake { secure: true, keys: folders.clone(), seen: seen.clone(), ..Fake::default() });
-            assert!(checked(&st, &format!("{top}/@/.snapshots/1/snapshot"), "snapshot 1", "").unwrap().signed, "{what}");
+            assert!(checked(&st, &format!("{top}/@/.snapshots/1/snapshot"), "restore point 1", "").unwrap().signed, "{what}");
             assert_eq!(roll(&mut st, "1", FROM, KEPT, true).unwrap().unwrap(), format!("{COPY_MADE} {SIGNED}"), "{what}");
             unmount_root(&mut st);
             let now = format!("{top}/{cur}");
@@ -3915,7 +3929,7 @@ mod tests {
         st.ops = at_work(&t, Fake { keys: folders.clone(), seen: seen.clone(), ..Fake::default() });
         assert_eq!(roll(&mut st, "1", FROM, KEPT, true), Err(1));
         let why = "the keys in @/var/lib/sbctl could not be copied; nothing was changed";
-        assert_eq!(seen.log.borrow().last().unwrap(), &format!("note its boot files could not be made: {why}"));
+        assert_eq!(seen.log.borrow().last().unwrap(), &format!("note couldn't make its boot files: {why}"));
         assert_eq!((names(&top), contents(&t.p("boot"))), (vec!["@".to_string()], boot));
         assert!(unlocked(&t.p("boot")));
         // a run that the power ended had given its copy the keys
@@ -3943,7 +3957,7 @@ mod tests {
         assert!(own_copy(&top, KEPT) && !own_copy(&top, "@"));
         assert_eq!(earlier(&top), Some(format!("{top}/{before}")));
         let said = copies(&top, &[before, KEPT]);
-        assert!(said.len() == 1 && said[0].starts_with(&format!("{KEPT} is what a rollback made, and not what it set aside")), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with(&format!("{KEPT} was made by a rollback that was interrupted")), "{said:?}");
         fs::remove_dir(format!("{top}/{before}")).unwrap();
         assert_eq!(earlier(&top), None);
     }
@@ -3960,10 +3974,10 @@ mod tests {
         assert_eq!(last_set_aside(&top).as_deref(), Some(KEPT));
         // the note names none that an undo could take: the last one by name
         let note = format!("{top}/@/{MARK}");
-        let gone = "@broken-gone, which the last rollback set aside, is not there any more: @broken-2099-01-01-000000 is an older one.";
+        let gone = "@broken-gone, which the last rollback set aside, isn't there anymore. @broken-2099-01-01-000000 is an older one.";
         for (text, said) in [
             ("", None),
-            ("from snapshot 1 at 10:00\n", None),
+            ("from restore point 1 at 10:00\n", None),
             ("from X; previous system: @broken-gone\n", Some(gone.to_string())),
             ("from X; previous system: @home\n", Some(gone.replace("@broken-gone", "@home"))),
         ] {
@@ -4034,7 +4048,7 @@ mod tests {
         // before the question. A dry run shows what would be done
         let t = crate::testutil::TempDir::new();
         let (mut st, _) = before(&t, false, Fake { busy_from: 1, ..Fake::default() });
-        let look = |st: &St| checked(st, &format!("{}/@/.snapshots/1/snapshot", st.top), "snapshot 1", "").is_ok();
+        let look = |st: &St| checked(st, &format!("{}/@/.snapshots/1/snapshot", st.top), "restore point 1", "").is_ok();
         assert!(!look(&st));
         st.dry = true;
         assert!(look(&st));
@@ -4062,7 +4076,7 @@ mod tests {
 
     /// The collection (.snapshots) and the swap subvolume are in the system at DIR.
     fn holds_both(dir: &str) {
-        assert_eq!(fs::read_to_string(format!("{dir}/.snapshots/1/info.xml")).unwrap(), "1/info.xml", "the snapshot collection");
+        assert_eq!(fs::read_to_string(format!("{dir}/.snapshots/1/info.xml")).unwrap(), "1/info.xml", "the collection of restore points");
         assert_eq!(fs::read_to_string(format!("{dir}/swap/swapfile")).unwrap(), "swapfile", "the swap file");
     }
 
@@ -4132,7 +4146,7 @@ mod tests {
         let top = st.top.clone();
         assert_eq!(put_last(&mut st, KEPT, ASIDE, false), Err(1));
         assert_eq!((names(&top), which(&format!("{top}/@"))), (vec!["@".into(), ASIDE.to_string()], "copy".into()));
-        assert!(seen.log.borrow().last().unwrap().contains(&format!("could not move {ASIDE} back to {KEPT}: ")));
+        assert!(seen.log.borrow().last().unwrap().contains(&format!("couldn't move {ASIDE} back to {KEPT}: ")));
     }
 
     #[test]
@@ -4232,7 +4246,7 @@ mod tests {
             assert!(sh::exists(&format!("{top}/@/{SWAP}/its-own")), "{sd}");
             assert_eq!(sh::exists(&format!("{top}/{ASIDE}/{SWAP}/swapfile")), both, "{sd}");
             assert_eq!(super::left::behind(&st), "", "{sd}: @ has one");
-            let of_its_own = format!("note the system has a swap file of its own. The one in {ASIDE} stays there, ");
+            let of_its_own = format!("note the system has its own swap file. The one in {ASIDE} stays there until ");
             assert_eq!((seen.count(&of_its_own), seen.count("note the swap subvolume stays in ")), (usize::from(both), 0), "{sd}");
         }
     }
@@ -4273,7 +4287,7 @@ mod tests {
             assert!(Path::new(&format!("{top}/{NEXT}/{name}/{SUBVOLUME}")).is_file());
             let last = seen.log.borrow().last().unwrap().clone();
             let moves = format!(", so it stays in {NEXT}; 'run0 labyrinth-rollback finish' moves it into the system");
-            assert!(last.contains(&moves) && !last.contains("could not be deleted"), "{last}");
+            assert!(last.contains(&moves) && !last.contains("couldn't be deleted"), "{last}");
             // `status` says it again
             let left = super::left::behind(&st);
             assert!(left.contains(&format!(" stays in {NEXT}/{name}")), "{left}");
@@ -4303,7 +4317,7 @@ mod tests {
             let (mut st, seen) = before(&t, false, failing(&[(step, 1)]));
             assert_eq!(roll_to_the_end(&mut st, "1", FROM, KEPT, false), Err(1));
             assert_eq!((names(&st.top), note(&st, "@")), (vec!["@".to_string()], None));
-            assert_eq!(seen.count("note could not write"), 0, "{:?}", seen.log.borrow());
+            assert_eq!(seen.count("note couldn't write"), 0, "{:?}", seen.log.borrow());
         }
     }
 
@@ -4362,7 +4376,7 @@ mod tests {
             assert_eq!((done, contents(&t.p("boot"))), (Err(1), boot), "{undo} {step:?}");
             let log = seen.log.borrow();
             let last = log.last().unwrap();
-            assert!(last.contains("after a restart the system should be as it was before"), "{last}");
+            assert!(last.contains("after a restart, the system should be as it was before"), "{last}");
             assert!(last.contains(&format!("the previous system is {}", if undo { ASIDE } else { KEPT })), "{last}");
             assert!(last.contains("/boot still holds its boot files") && !last.contains("stays in"), "{last}");
             assert!(log[log.len() - 2].starts_with("exchange "), "nothing more is tried: {log:?}");
@@ -4386,7 +4400,10 @@ mod tests {
             assert!(seen.flushes.borrow().last().unwrap().1 != undo, "it has the other system");
             let log = seen.log.borrow();
             let last = log.last().unwrap();
-            assert!(last.contains("after a restart the system is the one that was to start next, and it may not come up"), "{last}");
+            assert!(
+                last.contains("after a restart, your computer uses the system that was meant to start next, and it might not start"),
+                "{last}"
+            );
             let aside = if undo { ASIDE } else { KEPT };
             let named = [format!("The previous system is {aside} on /dev/test"), format!("(the previous one is {aside} then)")];
             assert!(named.iter().any(|n| last.contains(n)), "by the name that the disk has: {last}");
@@ -4416,7 +4433,7 @@ mod tests {
             // (the name by which the next rollback finds it)
             assert_eq!(names(&top), ["@", NEXT], "{sd} {step}");
             previous_is_back(&top);
-            assert!(seen.log.borrow().last().unwrap().contains("could not be deleted (the next rollback deletes it)"));
+            assert!(seen.log.borrow().last().unwrap().contains("couldn't be deleted (the next rollback deletes it)"));
         }
         // nor get its own name again
         let t = crate::testutil::TempDir::new();
@@ -4426,7 +4443,7 @@ mod tests {
         assert_eq!(names(&st.top), ["@", KEPT]);
         previous_is_back(&st.top);
         assert!(own_copy(&st.top, KEPT));
-        assert!(seen.log.borrow().last().unwrap().contains("could not be deleted (it is no earlier system and can be deleted)"));
+        assert!(seen.log.borrow().last().unwrap().contains("couldn't be deleted (it isn't an earlier system, so you can delete it)"));
     }
 
     #[test]
@@ -4435,28 +4452,28 @@ mod tests {
         let (mut st, seen) = before(&t, false, Fake::default());
         let p = format!("{}/{NEXT}/{MARK}", st.top);
         fs::create_dir(format!("{}/{NEXT}", st.top)).unwrap();
-        mark(&mut st, "from snapshot 1\n");
-        assert_eq!(fs::read_to_string(&p).unwrap(), "from snapshot 1\n");
+        mark(&mut st, "from restore point 1\n");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "from restore point 1\n");
         assert!(seen.log.borrow().is_empty());
         // a folder in its place
         fs::remove_file(&p).unwrap();
         fs::create_dir(&p).unwrap();
-        mark(&mut st, "from snapshot 1\n");
+        mark(&mut st, "from restore point 1\n");
         let log = seen.log.borrow();
-        assert!(log[0].starts_with("note could not write ") && log[0].contains("does not say"), "{log:?}");
+        assert!(log[0].starts_with("note couldn't write ") && log[0].contains("won't show this rollback"), "{log:?}");
         // one that came with the snapshot is about another rollback (nothing can be written to this place)
         fs::remove_dir(&p).unwrap();
         std::os::unix::fs::symlink("/dev/full", &p).unwrap();
         drop(log);
-        mark(&mut st, "from snapshot 1\n");
-        assert_eq!(seen.count("note could not write "), 2);
+        mark(&mut st, "from restore point 1\n");
+        assert_eq!(seen.count("note couldn't write "), 2);
         assert!(fs::symlink_metadata(&p).is_err());
     }
 
     #[test]
     fn nothing_is_mounted_read_write_while_an_image_waits_or_cannot_be_ruled_out() {
         let image = || Found::Image("the swap file /swap/swapfile".into(), hibernation::Place::File("/x".into()));
-        let unknown = || Found::Unknown("the swap file cannot be read".into());
+        let unknown = || Found::Unknown("the swap file can't be read".into());
         // (what is found, the partition is mounted read-write already, --swap-unchecked): may it go on
         for (found, in_use, unchecked, goes_on) in [
             (Found::Nothing, false, false, true),
@@ -4518,9 +4535,9 @@ mod tests {
         let says = || fs::read_to_string(&mark).ok();
         let hold = |next: &str, what: &str| hold(&mark, &running, next, what);
         assert_eq!((hold(&other, "a rollback there"), says()), (None, None));
-        let first = hold(&next, "the rollback to snapshot 7").unwrap();
+        let first = hold(&next, "the rollback to restore point 7").unwrap();
         assert!(waits(&mark, &running, &next));
-        assert_eq!(says().unwrap(), "the rollback to snapshot 7\n");
+        assert_eq!(says().unwrap(), "the rollback to restore point 7\n");
         assert!(!waits(&mark, &other, &next), "the mark is not this system's to change");
         // an undo that does not succeed: it is still the rollback that is waited for
         let second = hold(&next, "the undo").unwrap();
@@ -4528,7 +4545,7 @@ mod tests {
         unhold(&mark, None);
         assert_eq!(says().unwrap(), "the undo\n", "one that did not hold them");
         unhold(&mark, Some(second));
-        assert_eq!(says().unwrap(), "the rollback to snapshot 7\n");
+        assert_eq!(says().unwrap(), "the rollback to restore point 7\n");
         // one that puts the running system back: nothing waits any more
         hold(&next, "the undo");
         assert!(!waits(&mark, &running, &running));
@@ -4581,26 +4598,26 @@ mod tests {
         let root = t.p("snap");
         let line = "quiet root=UUID=1 rootflags=subvol=@ rw";
         let secure = |on: bool, keys: bool| Secure { on, keys, others: false, own: |_, _| Ok(None) };
-        let refused = |line: &str, on: bool| boot_check(line, &root, "snapshot 7", ". Others", secure(on, false)).unwrap_err();
+        let refused = |line: &str, on: bool| boot_check(line, &root, "restore point 7", ". Others", secure(on, false)).unwrap_err();
         assert_eq!(
             refused(line, false),
-            "snapshot 7 is from before the system started through systemd-boot (it has no /etc/kernel/cmdline), so it could \
-             not start; nothing was changed. Others"
+            "restore point 7 is from before the system started through systemd-boot (it has no /etc/kernel/cmdline), so it can't start; \
+             nothing was changed. Others"
         );
         boot::test_system(&root, "labyrinth", &[]);
         put(&format!("{root}{}", boot::CMDLINE), line);
-        assert_eq!(refused(line, false), "snapshot 7 could not start: it holds no kernel; nothing was changed. Others");
+        assert_eq!(refused(line, false), "restore point 7 can't start: it holds no kernel; nothing was changed. Others");
         boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
-        let why = "snapshot 7 could not start: Secure Boot is on, and there are no keys to sign its images with; nothing was changed";
+        let why = "restore point 7 can't start: Secure Boot is on, and there are no keys to sign its images with; nothing was changed";
         assert_eq!(refused(line, true), format!("{why}. Others"));
         let step = |plan: &boot_files::Plan| boot_step(plan, &root, None);
-        let place = "boot files take the place of those on /boot now";
-        let checked = |on: bool, keys: bool| step(&boot_check(line, &root, "snapshot 7", "", secure(on, keys)).unwrap());
+        let place = "boot files replace the ones on /boot";
+        let checked = |on: bool, keys: bool| step(&boot_check(line, &root, "restore point 7", "", secure(on, keys)).unwrap());
         assert_eq!(checked(false, false), format!("{place}: {COPY_MADE} {UNSIGNED}"));
         // (it has none itself: it gets those of the present system)
         assert_eq!([checked(true, true), checked(false, true)], [(); 2].map(|()| format!("{place}: {COPY_MADE} {SIGNED}")));
         // one that nobody has mounted gets the file check of a start before it is; what is in use, and what cannot be told, does not
-        let check = ". /boot is not mounted: it gets the file check of a start first, which repairs what it can";
+        let check = ". /boot isn't mounted, so it's checked first, and repaired if possible";
         for (fstab, gets) in [
             ("/dev/null /boot vfat umask=0077 0 2", true),
             ("/dev/null /boot ext4 rw 0 2", false),
@@ -4614,6 +4631,6 @@ mod tests {
         // an older version started from the boot menu: /boot is read-only there
         let older = "root=UUID=1 rootflags=subvol=@/.snapshots/5/snapshot quiet ro systemd.volatile=overlay noresume";
         let said = refused(older, false);
-        assert!(said.starts_with("this is an older version started from the boot menu") && !said.ends_with("Others"), "{said}");
+        assert!(said.starts_with("you're using a restore point") && !said.ends_with("Others"), "{said}");
     }
 }

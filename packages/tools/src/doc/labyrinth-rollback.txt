@@ -1,42 +1,42 @@
-labyrinth-rollback: put the whole system back to a snapshot, in one command, and undo that if needed.
+labyrinth-rollback: put the whole system back to a restore point (a btrfs snapshot) in one command, and undo that if needed.
 
-  labyrinth-rollback list                 the snapshots: number, date, description
-  labyrinth-rollback status               what the system is now: made from which snapshot, which earlier systems are kept
-  labyrinth-rollback N [--yes]            make snapshot N the system from the next restart on
-  labyrinth-rollback last-update [--yes]  the same for the snapshot from before the last update of the whole system
+  labyrinth-rollback list                 the restore points: number, date, description
+  labyrinth-rollback status               what the system is now: made from which restore point, which earlier systems are kept
+  labyrinth-rollback N [--yes]            make restore point N the system from the next restart on
+  labyrinth-rollback last-update [--yes]  the same for the restore point from before the last full update
   labyrinth-rollback undo [--yes]         put back the system that the last rollback set aside
   labyrinth-rollback finish [NAME] [--yes]
-                                          move the snapshots and the swap file that a rollback left in another system back into
+                                          move the restore points and the swap file that a rollback left in another system back into
                                           this one (NAME: that system, when more than one has them)
   labyrinth-rollback discard-hibernation [--yes]  discard the image of a hibernated system on purpose
   options: --device DEV (the btrfs partition; found by itself), --dry-run (show the steps, change nothing),
-           --swap-unchecked (go on although it cannot be checked whether the system is hibernated)
+           --swap-unchecked (continue even if it can't be checked whether the system is hibernated)
 
-last-update takes the newest snapshot that says it is from before an update of the whole system; what was installed or removed on
-its own since then does not count. A description that is cut off too early to tell counts as well. Without one it takes the newest
-from before any change of the packages. It says which one it is, and how sure that is, before it asks.
-When the last update has no snapshot (none could be taken), it says that first, with the date of the one it would go back to, and
-whether that undoes more than the last update or leaves it in place. With --yes it then does nothing: name the snapshot's number.
+last-update takes the newest restore point marked as made before a full update; what was installed or removed on its own since then
+doesn't count. A description that is cut off too early to tell counts as well. Without one it takes the newest
+one made right before packages were changed. It says which one it is, and how sure that is, before it asks.
+When the last update has no restore point (it couldn't be made), it says that first, with the date of the one it would go back to, and
+whether that undoes more than the last update or leaves it in place. With --yes it then does nothing: give the restore point's number.
 
-A snapshot can miss a file that its system needs to start: one from the middle of an update that was cut short does. That is said
+A restore point, for example one from the middle of an interrupted update, can be missing a file that its system needs to start. That is said
 before the question and at the end, as far as it can be seen (not what lies on a boot partition of its own).
 
 A rollback or an undo refuses while the system is hibernated: changing its files then would damage the file system when it
-comes back. Start the computer once and shut it down first, or discard the image; what was open and not saved is then lost.
+comes back. Start your computer once and shut it down first, or discard the image; anything that wasn't saved is then lost.
 
-The snapshots and the swap file belong in the system that starts. A rollback by version 1.1.0 leaves the swap file in the system
+The restore points and the swap file belong in the system that starts. A rollback by version 1.1.0 leaves the swap file in the system
 that it set aside, and a power cut in the middle of a rollback can leave both there: status says so, and finish moves them. A
 start does that by itself (finish --at-start) when nothing about it is in doubt, and says in the journal what it did or why not.
-From a rollback or an undo until the restart the swap file is off, and the computer cannot hibernate; the swap in memory stays on.
+From a rollback or an undo until the restart the swap file is off, and your computer can't hibernate; the swap in memory stays on.
 
-A restore point that was chosen for the next start only (Settings > Restore points, labyrinth-start-once) is not started after a
+A restore point that was chosen for the next start only (Settings > Restore points, labyrinth-start-once) isn't started after a
 rollback or an undo: the choice is taken back, and this says so.
 
 On a system that starts through systemd-boot, the system that starts next gets its own boot files, made from its own kernels
-and signed when there are Secure Boot keys (the present ones, which it gets too), before it becomes the system. They take the
+and signed when there are Secure Boot keys (the current ones, which it gets too), before it becomes the system. They take the
 places of the ones on /boot, which go: an undo makes those of the system that it puts back again. When a system lacks
-something that it cannot start without, a whole kernel and start-up image or the room on /boot for them, this says what, and
-nothing is changed: take another snapshot then. When the present system is the one that lacks something, no undo could put it
-back, and this says so before it asks. A second kernel that is not whole gets no entry in the start menu. A /boot that is not
+something that it can't start without, a complete kernel and startup image or the room on /boot for them, this says what, and
+nothing is changed: choose another restore point then. When the current system is the one that lacks something, no undo could put it
+back, and this says so before it asks. A second kernel that isn't complete gets no entry in the boot menu. A /boot that isn't
 mounted is checked and repaired first, as at each start. Until the restart both systems share /boot: package installs and
 updates wait for it (pacman refuses them and says why).

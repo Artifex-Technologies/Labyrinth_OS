@@ -727,12 +727,13 @@ pub fn fstab(root: &str) -> Result<String, String> {
     match fs::read(at(root, "/etc/fstab")) {
         Ok(text) => Ok(String::from_utf8_lossy(&text).into_owned()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("/etc/fstab cannot be read ({e})")),
+        Err(e) => Err(format!("/etc/fstab can't be read ({e})")),
     }
 }
 
 /// What to do about an fstab that cannot be read.
-pub const FSTAB_AGAIN: &str = "Repair that file first, or copy it from a snapshot when there is one: /.snapshots/NUMBER/snapshot/etc/fstab";
+pub const FSTAB_AGAIN: &str = "Repair that file first, or copy it from a restore point if you have one: \
+                               /.snapshots/NUMBER/snapshot/etc/fstab";
 
 /// fstab's lines as fields, comments and blank lines left out.
 pub fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
@@ -1884,7 +1885,7 @@ pub(crate) mod tests {
         fs::remove_file(t.p("etc/fstab")).unwrap();
         fs::create_dir(t.p("etc/fstab")).unwrap();
         let why = fstab(&root).unwrap_err();
-        assert!(why.starts_with("/etc/fstab cannot be read ("), "{why}");
+        assert!(why.starts_with("/etc/fstab can't be read ("), "{why}");
         assert_eq!((in_fstab(&root, "/boot"), away(&root), esp(&root)), (Err(why.clone()), Err(why), BOOT));
         // (as good as mounted: a folder of another file system)
         std::os::unix::fs::symlink("/proc", t.p("efi")).unwrap();

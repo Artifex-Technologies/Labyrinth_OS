@@ -204,7 +204,7 @@ These need root, a built ISO, a VM or real hardware:
      the VM off hard in a kernel update: while pacman unpacks, while mkinitcpio builds, and while it builds in the second of two
      updates with no restart between them. Each time the next start reaches the desktop with the kernel from before (`uname -r`)
      and its modules (`sudo modprobe ntfs3`), without a wait of 90 seconds and without a failed unit (`systemctl --failed`). The
-     note says "An update was cut short", and where the new kernel was unpacked already (while mkinitcpio builds) the journal of
+     note says "An update didn't finish", and where the new kernel was unpacked already (while mkinitcpio builds) the journal of
      `labyrinth-boot-check` says which image stays as it was and why.
      Once its command, `run0 labyrinth-package-hold repair`, is done, the start after it has the new kernel.
 

@@ -19,7 +19,7 @@ use super::*;
 use crate::hibernation::{head, header, Header};
 
 /// The subvolumes that belong in the system that starts, by name, and what is in them.
-const NESTED: [(&str, &str); 2] = [(".snapshots", "snapshot collection"), (SWAP, "swap file")];
+const NESTED: [(&str, &str); 2] = [(".snapshots", "collection of restore points"), (SWAP, "swap file")];
 
 /// The command that moves them, for somebody at the running system.
 pub const FINISH: &str = "run0 labyrinth-rollback finish";
@@ -58,17 +58,17 @@ pub fn stays(name: &str, place: &str, to: &str, command: &str) -> String {
     let (file, then, end) = if name == SWAP {
         (
             format!("swap file stays in {place}/{SWAP}/swapfile"),
-            format!("starts without it and cannot hibernate until it is moved into @, and deleting {place} would delete it too"),
+            format!("starts without it and can't hibernate until it's moved into @, and deleting {place} would delete it too"),
             match swap_files(to) {
-                Ok(files) if !files.is_empty() => "Once it is moved, the next start turns it on.\n".to_string(),
-                Ok(_) => format!("Its /etc/fstab does not name it. Once it is moved, this turns it on, in that system: {HIBERNATION}\n"),
-                Err(why) => format!("Whether the next start turns it on once it is moved is not known: its {why}.\n"),
+                Ok(files) if !files.is_empty() => "Once it's moved, it's turned on the next time you start your computer.\n".to_string(),
+                Ok(_) => format!("Its /etc/fstab doesn't name it. Once it's moved, run this in that system to turn it on: {HIBERNATION}\n"),
+                Err(why) => format!("Can't tell whether it's turned on at the next start once it's moved: its {why}.\n"),
             },
         )
     } else {
         (
-            format!("snapshot collection stays in {place}/{name}"),
-            format!("has no snapshots until it is moved into @, and deleting {place} would delete them all too"),
+            format!("collection of restore points stays in {place}/{name}"),
+            format!("has no restore points until the collection is moved into @, and deleting {place} would delete them all too"),
             String::new(),
         )
     };
@@ -98,7 +98,11 @@ pub fn elsewhere(st: &St) -> String {
     let collection = left(&*st.ops, &st.top).into_iter().find(|l| l.name == ".snapshots");
     collection.map_or_else(String::new, |l| {
         let name = if l.places.len() > 1 { " NAME" } else { "" };
-        format!(". The snapshot collection is in {}: '{}{name}' moves it back into the system", l.places.join(" and "), command(st))
+        format!(
+            ". The collection of restore points is in {}: '{}{name}' moves it back into the system",
+            l.places.join(" and "),
+            command(st)
+        )
     })
 }
 
@@ -107,9 +111,9 @@ fn taken(top: &str, name: &str) -> Option<String> {
     let place = format!("{top}/@/{name}");
     match fs::symlink_metadata(&place) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => Some(format!("@/{name} cannot be read: {e}")),
+        Err(e) => Some(format!("@/{name} can't be read: {e}")),
         Ok(m) if m.is_dir() && fs::read_dir(&place).is_ok_and(|mut d| d.next().is_none()) => None,
-        Ok(_) => Some(format!("@/{name} holds something else, which has to be looked at first")),
+        Ok(_) => Some(format!("@/{name} has something else in it, which you need to check first")),
     }
 }
 
@@ -126,13 +130,13 @@ pub fn chosen(st: &St) -> Result<(Vec<Left>, Vec<String>), String> {
         all.iter_mut().for_each(|l| l.places.retain(|p| *p == st.arg));
         all.retain(|l| !l.places.is_empty());
         if all.is_empty() {
-            return Err(format!("{} has nothing that the system (@) lacks; see: labyrinth-rollback status", st.arg));
+            return Err(format!("{} has nothing that the system (@) is missing; see: labyrinth-rollback status", st.arg));
         }
     }
     let why = |l: &Left| match (l.places.len(), taken(&st.top, l.name)) {
         (1, None) => None,
         (1, Some(why)) => Some(format!("the {} stays in {}: {why}", l.what, l.places[0])),
-        _ => Some(format!("more than one system has a {}: {}. Say which one: {} NAME", l.what, l.places.join(", "), command(st))),
+        _ => Some(format!("more than one system has a {}: {}. Choose one: {} NAME", l.what, l.places.join(", "), command(st))),
     };
     let stay: Vec<String> = all.iter().filter_map(why).collect();
     all.retain(|l| why(l).is_none());
@@ -145,7 +149,7 @@ pub fn chosen(st: &St) -> Result<(Vec<Left>, Vec<String>), String> {
 /// What the system lacks although there is nothing to move: no other one has it. "" when it has all that it goes by.
 pub fn nowhere(st: &St) -> String {
     let one = |(name, what): (&str, &str)| {
-        let new = if name == SWAP { format!(". This makes a new one, in that system: {HIBERNATION}") } else { String::new() };
+        let new = if name == SWAP { format!(". To make a new one, run this in that system: {HIBERNATION}") } else { String::new() };
         format!("the system (@) has no {what}, and no other system on {} has one{new}", st.device)
     };
     lacks(&format!("{}/@", st.top), &|p| st.ops.is_subvol(p)).into_iter().map(one).collect::<Vec<_>>().join("; ")
@@ -160,19 +164,19 @@ pub fn move_all(st: &mut St) -> Res<()> {
         if !lacks.is_empty() {
             return die(&lacks);
         }
-        say(&format!("Nothing is left to move on {}: the system (@) has what the others there could give it.", st.device));
+        say(&format!("There's nothing left to move on {}: the system (@) already has everything the others could give it.", st.device));
         return Ok(());
     }
     say(&format!("Move what a rollback left behind on {} into the system (@):", st.device));
     for (n, l) in all.iter().enumerate() {
         say(&format!("  {}. the {}, from {}", n + 1, l.what, l.places[0]));
     }
-    wrong.iter().for_each(|why| say(&format!("Not that: {why}")));
+    wrong.iter().for_each(|why| say(&format!("Can't move everything: {why}")));
     if st.dry {
         say("Dry run: nothing was changed.");
         return Ok(());
     }
-    confirm(st, "It takes effect at once.")?;
+    confirm(st, "It takes effect right away.")?;
     for l in &all {
         let place = &l.places[0];
         match move_nested(&*st.ops, &format!("{top}/{place}"), &format!("{top}/@"), l.name) {
@@ -181,7 +185,7 @@ pub fn move_all(st: &mut St) -> Res<()> {
         }
     }
     if let Err(e) = st.ops.flush(&top) {
-        wrong.push(format!("the change could not be written to {}: {e}", st.device));
+        wrong.push(format!("the change couldn't be written to {}: {e}", st.device));
     }
     swap_follows(st, false);
     if !wrong.is_empty() {
@@ -191,11 +195,11 @@ pub fn move_all(st: &mut St) -> Res<()> {
     }
     say(&match (all.iter().any(|l| l.name == SWAP), swap_files(&format!("{top}/@"))) {
         (false, _) => "Done.".into(),
-        (true, Ok(files)) if !files.is_empty() => "Done. The next start turns the swap file on.".into(),
+        (true, Ok(files)) if !files.is_empty() => "Done. The swap file is turned on the next time you start your computer.".into(),
         (true, Ok(_)) => {
-            format!("Done. The system's /etc/fstab does not name the swap file. This turns it on, in that system: {HIBERNATION}")
+            format!("Done. The system's /etc/fstab doesn't name the swap file. To turn it on, run this in that system: {HIBERNATION}")
         }
-        (true, Err(why)) => format!("Done. Whether the next start turns the swap file on is not known: the system's {why}"),
+        (true, Err(why)) => format!("Done. Can't tell whether the swap file is turned on at the next start: the system's {why}."),
     });
     let _ = write!(std::io::stdout(), "{}", other_kernels(st, ""));
     Ok(())
@@ -242,10 +246,10 @@ impl Start<'_> {
         }
         let copy = |path: &String| sh::base(path) == NEXT || own_copy(top, sh::base(path));
         if let Some(path) = sh::glob(top, is_other).iter().find(|path| copy(path)) {
-            return Some(format!("a rollback or an undo was cut short: {} is a copy that it made", sh::base(path)));
+            return Some(format!("a rollback or an undo was interrupted: {} is a copy that it made", sh::base(path)));
         }
         let own = boot::kernels(self.root).iter().any(|(_, version)| version == self.release);
-        (!own).then(|| "the kernel that runs is none of this system's own: a rollback or an update was cut short".into())
+        (!own).then(|| "the kernel that runs is none of this system's own: a rollback or an update was interrupted".into())
     }
 
     /// The same for the swap subvolume of the system at DIR.
@@ -260,8 +264,8 @@ impl Start<'_> {
         files.iter().map(|file| at(dir, file)).find_map(|file| match head(&file, 0).map(|b| header(&b)) {
             Ok(Header::Swap) => used.iter().any(|u| !sh::exists(u) || same(u, &file)).then(|| "it is in use".into()),
             Ok(Header::Image(_)) => Some("it holds the image of a hibernated system".into()),
-            Ok(_) => Some("it does not start as a swap file does".into()),
-            Err(e) => Some(format!("it cannot be read: {e}")),
+            Ok(_) => Some("it doesn't start as a swap file does".into()),
+            Err(e) => Some(format!("it can't be read: {e}")),
         })
     }
 

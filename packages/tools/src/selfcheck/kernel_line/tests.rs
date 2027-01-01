@@ -333,7 +333,7 @@ fn nothing_is_changed_without_room_or_a_mounted_boot_or_while_something_waits() 
     assert!(refused(&|_| Some(largest + boot::MORE - 1)).starts_with("/boot has 1 MB free"));
     assert!(refused(&|_| None).starts_with("/boot has unknown free"));
     put(&r, "/run/labyrinth-rollback-pending", "the rollback to snapshot 7\n");
-    assert!(refused(&plenty).starts_with("restart first: the rollback to snapshot 7 waits"));
+    assert!(refused(&plenty).starts_with("restart first: the rollback to snapshot 7 is waiting"));
     fs::remove_file(at(&r, "/run/labyrinth-rollback-pending")).unwrap();
     // no question before it is known that there is room
     put(&r, "/run/credentials/@system/ssh.key", "x");
