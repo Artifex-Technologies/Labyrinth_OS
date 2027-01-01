@@ -45,6 +45,8 @@ try is green with a warning. The run keeps the pictures of the screen and the co
 - The packages made from this repository alone (`labyrinth-tools`, `labyrinth-system-files`, `labyrinth-distress`,
   `labyrinth-keyring`) are the pull request's. The desktop, Heimdall, Limbo, Sarina and the other packages are the published ones; a
   warning names each of them whose recipe the pull request changes.
+- When the image needed a second try because package files were missing on the download servers (below, "Building the ISO"), a warning
+  and the run's summary say so, here and in the daily check.
 - The same on a computer with KVM, QEMU and OVMF, with any image: `labyrinth-daily-check new --work DIR --image FILE.iso`.
 
 ## Known warnings (not vulnerabilities)
@@ -70,6 +72,9 @@ These need root, a built ISO, a VM or real hardware:
 - **Building the ISO:** `labyrinth-publish-repo build && sudo scripts/build.sh` (the first as a normal user, since makepkg
   refuses root; needs archiso, the CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB).
   Only the files git tracks in `profile/` go into the image; the build names each untracked one it leaves out.
+  When a download server does not have a package file or signature that its own list names (404 or 410: it is out of step for some
+  minutes), the build waits 5 minutes, gets the lists anew and runs mkarchiso a second time, from an empty work folder. Every other
+  error, and a second failure, ends it (`tests/test_build_missing_files.sh`, with a real pacman and a made-up server).
   `scripts/build.sh` ends by comparing AppArmor's switched-off profiles with the image's programs, and stops with an error that
   names them when the image has the program of one (`tests/test_apparmor_profiles.py OnTheImage`, [HARDENING.md](HARDENING.md#apparmor)).
   Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
