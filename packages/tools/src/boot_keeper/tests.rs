@@ -1532,7 +1532,7 @@ fn no_kernel_is_updated_while_boot_is_not_mounted() {
     let (said, code) = mounted(&root, true);
     let said = said.unwrap();
     assert_eq!(code, crate::package_hold::STOP);
-    assert!(said.contains("/etc/fstab cannot be read (") && said.contains("nothing is changed") && !said.contains("mount /boot"), "{said}");
+    assert!(said.contains("/etc/fstab can't be read (") && said.contains("nothing is changed") && !said.contains("mount /boot"), "{said}");
 }
 
 #[test]

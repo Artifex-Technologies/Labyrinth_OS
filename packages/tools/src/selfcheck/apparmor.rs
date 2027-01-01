@@ -1014,8 +1014,8 @@ mod tests {
         let r = root(&d);
         std::fs::create_dir_all(d.p("run")).unwrap();
         std::fs::write(d.p("run/labyrinth-rollback-pending"), "the rollback to snapshot 7\n").unwrap();
-        let why = "restart first: the rollback to snapshot 7 waits for the restart, and start-up images built now would take the place \
-                   of the next system's; nothing changed";
+        let why = "restart first: the rollback to snapshot 7 is waiting for a restart, and startup images built now would replace the \
+                   next system's; nothing changed";
         assert_eq!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap_err(), why);
         assert!(ran.is_empty() && !sh::exists(&d.p("etc/cmdline.d")));
     }

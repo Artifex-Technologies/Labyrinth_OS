@@ -516,7 +516,7 @@ tell the other side.
   shutdown and sleep. For another program that uses pacman's library and goes on running, until it has let go of pacman's
   lock. The hold is a logind inhibitor of root's, however pacman was started, as `ListInhibitors` gives it: what
   `shutdown:sleep:handle-lid-switch`, mode `block`, who `Software update`, why
-  `Programs are being installed, updated or removed. Switching off now can leave this computer unable to start.` logind
+  `Apps are being installed, updated, or removed. If you shut down now, your computer might not start again.` logind
   answers `Reboot`, `PowerOff`, `Suspend` and `Hibernate` with `org.freedesktop.login1.BlockedByInhibitorLock`, for root too;
   the skip-inhibitors flag of the `...WithFlags` calls passes it: for `systemctl reboot -i` with an administrator's password
   (as the user: root is refused where no program can ask for one, as on a text console), and for UPower without one when the

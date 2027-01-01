@@ -1441,7 +1441,7 @@ pub mod tests {
         fs::remove_file(at(&root, "/etc/fstab")).unwrap();
         fs::create_dir(at(&root, "/etc/fstab")).unwrap();
         let why = not_mounted(&root).unwrap();
-        assert!(why.starts_with("whether /var/lib/sbctl is mounted is not known: ") && why.contains("cannot be read ("), "{why}");
+        assert!(why.starts_with("whether /var/lib/sbctl is mounted is not known: ") && why.contains("can't be read ("), "{why}");
         assert_eq!(at_a_start(&on, &root), [format!("{why}: the Secure Boot keys are not looked at")]);
         assert_eq!((trouble(&root), sh::exists(&at(&root, SIGNED_WITH))), (Some(why), true));
         // one that never had any needs none, and one that has them has them
@@ -1451,7 +1451,7 @@ pub mod tests {
         keys_in(&at(&root, DIR), 1);
         assert_eq!((not_mounted(&root), trouble(&root)), (None, None));
         let said = at_a_start(&on, &root);
-        assert!(said.len() == 1 && said[0].starts_with("/etc/fstab cannot be read ("), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with("/etc/fstab can't be read ("), "{said:?}");
         // a system on something else than btrfs
         let t = TempDir::new();
         let (on, root, _) = two_systems(&t, None, Some(1), Some(1));

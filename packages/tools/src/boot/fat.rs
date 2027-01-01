@@ -1005,7 +1005,7 @@ pub mod tests {
         fs::remove_file(d.p("root/etc/fstab")).unwrap();
         fs::create_dir(d.p("root/etc/fstab")).unwrap();
         let said = why("/boot");
-        assert!(said.starts_with("nothing is mounted at /boot, and ") && said.contains("/etc/fstab cannot be read ("), "{said}");
+        assert!(said.starts_with("nothing is mounted at /boot, and ") && said.contains("/etc/fstab can't be read ("), "{said}");
         let other = Fat { mounted: Some(false), ..Fat::new() };
         assert!(sound(&other, "", "/boot").is_ok() && other.asked.borrow().is_empty());
     }

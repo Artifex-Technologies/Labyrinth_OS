@@ -77,7 +77,7 @@ fn transaction(hook: (&str, &str), program: &str, systemctl: &str, busctl: &str,
         c.args(["--ro-bind", &from, to]);
     }
     if place == "pending" {
-        write(&d.p("pending"), "the rollback to snapshot 7\n");
+        write(&d.p("pending"), "the rollback to restore point 7\n");
         c.args(["--ro-bind", &d.p("pending"), "/run/labyrinth-rollback-pending"]);
     } else if place == "chroot" {
         // (the first process has another root there, or none to be seen)
@@ -102,7 +102,7 @@ fn a_restart_under_way_stops_the_transaction_before_the_kernel_goes() {
     for (systemctl, busctl) in [("[ \"$1\" = is-system-running ] && echo stopping; exit 1", "exit 1"), (FAILS, logind)] {
         let Some(Ended { is_in, gone, known, said }) = transaction(PACKAGE_HOOK, HOLD, systemctl, busctl, "") else { return };
         assert!(!is_in && !gone && !known, "{said}");
-        assert!(said.contains("nothing has been changed, please start this again afterwards"), "{said}");
+        assert!(said.contains("Nothing was changed. Try again afterwards."), "{said}");
     }
 }
 
@@ -123,7 +123,7 @@ fn nothing_else_stops_it() {
     ] {
         let Some(Ended { is_in, gone, known, said }) = transaction(PACKAGE_HOOK, program, systemctl, no, place) else { return };
         assert!(is_in && gone, "{program} {place}: {said}");
-        assert_eq!(said.contains("a restart is not held back meanwhile"), !held, "{program} {place}: {said}");
+        assert_eq!(said.contains("Your computer can't block a restart right now"), !held, "{program} {place}: {said}");
         assert_eq!(known, program == HOLD && place.is_empty(), "{program} {place}: {said}");
     }
 }
@@ -143,7 +143,7 @@ fn a_rollback_that_waits_for_the_restart_stops_it_and_a_broken_program_does_not(
     ] {
         let Some(Ended { is_in, gone, said, .. }) = transaction(ROLLBACK_HOOK, program, "exit 1", "exit 1", place) else { return };
         assert!(is_in == goes_on && gone == goes_on, "{program}: {said}");
-        let why = "restart first: the rollback to snapshot 7 waits for the restart";
+        let why = "restart first: the rollback to restore point 7 waits for the restart";
         assert_eq!(said.contains(why), !goes_on, "{program}: {said}");
     }
 }
@@ -352,9 +352,9 @@ const ALL: &str = "\nbefore 2-1\nfirst 1-1\ngiver 2-1\nmade-up 1-1\nnew 1-1\ntak
 
 #[test]
 fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
-    let (cannot_start, short) = ("This computer may not start again", "An update was cut short\"");
-    let (missing, half) = ("made-up: /boot/initramfs-made-up.img is missing", "made-up: is only half there");
-    let (six, seven) = ("still have to be installed again: 6", "still have to be installed again: 7");
+    let (cannot_start, short) = ("Your computer might not start again", "An update didn't finish\"");
+    let (missing, half) = ("made-up: /boot/initramfs-made-up.img is missing", "made-up is only partly installed");
+    let (six, seven) = ("still need to be installed again: 6", "still need to be installed again: 7");
     let all = ALL;
     let some = "\nbefore 1-1\nfirst 1-1\ngiver 1-1\nmade-up 1-1\ntaker 1-1\n";
     // (pacman removes first, and `old` is in the repository as well: asked for by its name, it would stay. No kernel has come yet, and
@@ -391,7 +391,7 @@ fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
         let said = format!("{killed}: {}\n{}\n{}", first.note, first.said, second.said);
         assert!(first.note.contains(title) && first.note.is_empty() == title.is_empty(), "{said}");
         assert!(!first.locked && !second.locked, "{said}");
-        assert!(first.said.contains(line) && first.said.contains("Please do not restart") != line.is_empty(), "{said}");
+        assert!(first.said.contains(line) && first.said.contains("Don't restart") != line.is_empty(), "{said}");
         assert!(first.said.contains(there), "{said}");
         assert_eq!(first.said.contains("by hand it is 0"), title.is_empty(), "{said}");
         // pacman went on after a hook that failed: the last one says it at the terminal
@@ -453,7 +453,7 @@ fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
     let spare = || {
         let Some((first, second)) = kernel_update("nowhere spare restart", false) else { return };
         let said = format!("{}\n{}\n{}", first.note, first.said, second.said);
-        assert!(first.note.contains("Some start-up files are not finished") && first.said.contains("by hand it is 0"), "{said}");
+        assert!(first.note.contains("Some startup files aren't finished") && first.said.contains("by hand it is 0"), "{said}");
         assert!(second.note.is_empty() && second.said.contains("it ended with 0"), "{said}");
     };
     // (each waits for its own programs most of the time)
@@ -467,9 +467,9 @@ fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
         s.spawn(aside);
         s.spawn(spare);
         for case in [
-            ("fails", true, "{}\n", "is gone after a restart"),
-            ("fails restart", true, "", "is gone after a restart"),
-            ("fails aside", false, "{}\n", "has set this system aside"),
+            ("fails", true, "{}\n", "are gone after a restart"),
+            ("fails restart", true, "", "are gone after a restart"),
+            ("fails aside", false, "{}\n", "has replaced this system"),
         ] {
             s.spawn(move || nothing(case));
         }

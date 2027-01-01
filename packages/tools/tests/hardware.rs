@@ -114,7 +114,7 @@ fn a_start_after_an_update_that_was_cut_short_changes_nothing() {
     let w = world(&[NVIDIA], &["vulkan-intel"], true);
     let record = "0x8086:0xa7a0\n";
     write(&w.d.p("record"), record);
-    write(&w.d.p("problem.json"), "{\"title\": \"An update was cut short\"}\n");
+    write(&w.d.p("problem.json"), "{\"title\": \"An update didn't finish\"}\n");
     let said = w.run(&["--if-changed"]);
     assert!(said.contains("repaired first: run0 labyrinth-package-hold repair"), "{said}");
     assert_eq!((w.calls(), read(&w.d.p("record")).as_str()), (vec![], record));

@@ -39,7 +39,7 @@ fn a_file_that_moved_while_it_was_on_is_switched_off_where_it_is_now() {
     let fstab = t.p(&format!("{KEPT}/etc/fstab"));
     std::fs::remove_file(&fstab).unwrap();
     std::fs::create_dir(&fstab).unwrap();
-    assert!(moved(KEPT).unwrap_err().starts_with("/etc/fstab cannot be read ("));
+    assert!(moved(KEPT).unwrap_err().starts_with("/etc/fstab can't be read ("));
     put(&t.p("swaps"), &format!("{HEAD}/mine file 8 0 1\n"));
     assert_eq!(moved(KEPT), Ok(vec![]));
     let t = TempDir::new();

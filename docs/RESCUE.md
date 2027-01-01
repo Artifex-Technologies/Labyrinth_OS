@@ -91,8 +91,8 @@ snapshots from after the update that brought this, and an older one stays as it 
 
 pacman was killed in the middle of an update, or a kernel's start-up image could not be made, and the computer still runs:
 do not restart it, and do not let it hibernate. `/run/labyrinth-update-problem.json` says what is wrong, as far as it was
-noticed ([CONTRACTS.md](CONTRACTS.md), "How it ended", has what is looked at). When it says that the computer starts by
-itself all the same, only a fallback image or a second kernel is unfinished, and a restart is fine. After a power cut in the
+noticed ([CONTRACTS.md](CONTRACTS.md), "How it ended", has what is looked at). When it says "Your computer
+still starts normally", only a fallback image or a second kernel is unfinished, and a restart is fine. After a power cut in the
 middle of an update, and after a restart in spite of that file, the next start writes it again when the computer still starts
 (not the one that says a restart is fine). This installs the packages again and makes their images:
 
@@ -278,7 +278,7 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    says what, and does not call the system repaired: mkinitcpio makes nothing for a kernel that an update left half unpacked,
    and says nothing either. The next step can take the system back to a snapshot from before that update, unless the package database was
    already mounted from elsewhere when that snapshot was made (step 5): then finish the update in the shell (step 6).
-5. **Undo the last rollback, or roll back to a snapshot.** When the system was rolled back and the one from before that is
+5. **Undo the last rollback, or roll back to a snapshot** (`labyrinth-rollback` calls it a restore point, as Settings does). When the system was rolled back and the one from before that is
    still kept, the rescue names it and offers to undo the rollback: `labyrinth-rollback --device DEV --dry-run undo` shows what
    it will do, and after a yes `labyrinth-rollback --device DEV --yes undo` does it. It needs no snapshot, so it is offered also
    when the snapshots cannot be read. A rollback made in the same session is not offered: say no to the restart and start the
@@ -403,8 +403,8 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      Boot keys".
    - A snapshot made while `/var` is apart gets no entry in the boot menu, since its start-up image is not in it. Entries from before the
      move stay until their turn to go.
-   - When both systems mount the same package database from elsewhere, `undo` says that it stays as the present system leaves it:
-     what was installed, updated or removed since the rollback has to be done again.
+   - When both systems mount the same package database from elsewhere, `undo` says that both use the same one:
+     what was installed, updated, or removed since the rollback has to be done again.
    - When only `/opt`, or something in it, is mounted from elsewhere, the rollback goes ahead, and what is there stays as it is today. What does not
      run afterwards has to be installed again. For a package that came after the snapshot pacman finds its files there and stops with "exists in
      filesystem"; this overwrites them:
@@ -585,7 +585,7 @@ was made by it. On GRUB the system that is `@` then starts as it is; on systemd-
 boot files, so put that system back by hand, or repair the boot loader (step 4) for the one that is `@`, and package installs
 wait for the restart after it.
 
-When the command said that the disk takes no more writes, restart first, from the stick when the system does not come up: until
+When the command said that the disk can't be written to anymore, restart first, from the stick when the system does not come up: until
 then the names below are in memory only. Go on when it is not the system from before that starts.
 
 By hand, from the stick or the running system, with the partition and the names the command gave (`SYSTEM`: the previous

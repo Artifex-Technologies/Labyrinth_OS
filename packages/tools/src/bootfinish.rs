@@ -1001,7 +1001,7 @@ mod tests {
         let root = installed(&t, "/boot");
         let _ = fs::remove_file(at(&root, "/etc/fstab"));
         fs::create_dir_all(at(&root, "/etc/fstab")).unwrap();
-        assert!(swap_in_fstab(&root).unwrap_err().contains("/etc/fstab cannot be read ("));
+        assert!(swap_in_fstab(&root).unwrap_err().contains("/etc/fstab can't be read ("));
         let drop_in = at(&root, &format!("{}/{RESUME}", boot::CMDLINE_D));
         let partition = "# labyrinth-install-bootfinish\nresume=UUID=5a5a resumeflags=x-systemd.device-timeout=2min\n";
         for (was, want) in [

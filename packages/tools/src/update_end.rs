@@ -60,7 +60,7 @@ const NO_KERNEL: &str = "has no kernel";
 /// How much of the end of `LOG` is read: a full update of thousands of packages writes less than one of the four.
 const TAIL: u64 = 4 << 20;
 /// What is said while another program changes packages.
-pub const BUSY: &str = "programs are being installed or updated right now: please try again when that is done";
+pub const BUSY: &str = "apps are being installed or updated right now: try again when that's finished";
 /// The exit code of a `repair` that was stopped, a shell's for Ctrl+C.
 const STOPPED: i32 = 130;
 /// How long mkinitcpio goes on by itself, in seconds, when pacman is killed.
@@ -590,7 +590,7 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
             continue;
         };
         if !listed(root, k) {
-            bad(&format!("/usr/lib/modules/{}/modules.dep", k.version), false, "does not list the kernel's modules".into());
+            bad(&format!("/usr/lib/modules/{}/modules.dep", k.version), false, "doesn't list the kernel's modules".into());
         }
         if !mkinitcpio {
             continue;
@@ -607,7 +607,7 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
             text.ok().and_then(|t| bash(VALUES, ["/dev/stdin", &path], &t))
         };
         let Some(names) = names else {
-            bad(&path, false, "cannot be read".into());
+            bad(&path, false, "can't be read".into());
             continue;
         };
         // The file in the column N of a LINE of what VALUES says. Where our image has no unified one beside it, that is made elsewhere
@@ -631,7 +631,7 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
             parts.iter_mut().for_each(|p| p.retain(|(file, _)| !file.starts_with("/boot/")));
             if parts.concat().len() < all {
                 let why = boot::fstab(root).err();
-                bad(boot::BOOT, false, why.map_or("is not mounted".into(), |why| format!("may not be mounted: {why}").into()));
+                bad(boot::BOOT, false, why.map_or("isn't mounted".into(), |why| format!("might not be mounted: {why}").into()));
             }
         }
         let [copies, images, unified] = parts;
@@ -640,7 +640,7 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
         for (file, spare) in copies.iter().filter(|c| !c.0.starts_with("/usr/")) {
             match fs::read(at(root, file)) {
                 Err(_) => bad(file, *spare, "is missing".into()),
-                Ok(copy) if !pe::same(&itself, &copy) => bad(file, *spare, "is not the installed kernel".into()),
+                Ok(copy) if !pe::same(&itself, &copy) => bad(file, *spare, "isn't the installed kernel".into()),
                 Ok(_) => copied = fs::metadata(at(root, file)).ok().map(|m| m.mtime()),
             }
         }
@@ -669,7 +669,7 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
                 Ok(m) if m.len() == 0 => bad(image, *spare, "is empty".into()),
                 Ok(m) if older(&m) => bad(image, *spare, "is older than the installed kernel".into()),
                 // (FAT keeps every other second)
-                Ok(m) if unfinished(image, m.mtime()) => bad(image, *spare, "is not finished".into()),
+                Ok(m) if unfinished(image, m.mtime()) => bad(image, *spare, "isn't finished".into()),
                 Ok(_) => {
                     if let Some(why) = lacks(image, &|| fs::read(at(root, image)).ok()) {
                         bad(image, *spare, why.into());
@@ -688,15 +688,15 @@ fn unmade(root: &str, running: &str, log: &str, start: Option<&Start>, there: &d
             let spare = *spare || grub && first.is_some();
             match pe::section(&path, ".linux") {
                 Err(_) if !sh::exists(&path) => bad(uki, spare, "is missing".into()),
-                Err(_) => bad(uki, spare, "is not a whole unified image".into()),
-                Ok(_) if !pe::whole(&path) => bad(uki, spare, "is not a whole unified image".into()),
-                Ok(kernel) if !pe::same(&itself, &kernel) => bad(uki, spare, "is not made of the installed kernel".into()),
-                _ if signed_only && !pe::signed_file(&path) => bad(uki, spare, "is not signed".into()),
+                Err(_) => bad(uki, spare, "isn't a complete unified image".into()),
+                Ok(_) if !pe::whole(&path) => bad(uki, spare, "isn't a complete unified image".into()),
+                Ok(kernel) if !pe::same(&itself, &kernel) => bad(uki, spare, "isn't made from the installed kernel".into()),
+                _ if signed_only && !pe::signed_file(&path) => bad(uki, spare, "isn't signed".into()),
                 _ if older(uki) && start_up_image(&path) != fs::read(at(root, &boot::image(&k.base))).ok() => {
-                    bad(uki, spare, "is not made of the start-up image that is there now".into())
+                    bad(uki, spare, "isn't made from the current startup image".into())
                 }
                 _ if !older(uki) && put_there(uki).is_some() && !there(uki) => {
-                    bad(uki, spare, "is not the one that labyrinth-boot-keeper put there".into())
+                    bad(uki, spare, "isn't the one that labyrinth-boot-keeper put there".into())
                 }
                 _ => {
                     if let Some(why) = lacks(uki, &|| pe::section(&path, ".initrd").ok()) {
@@ -750,7 +750,8 @@ pub fn packages_away(root: &str) -> bool {
 /// NAMES in words.
 pub fn in_words(names: &[&str]) -> String {
     match names {
-        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        [first, last] => format!("{first} and {last}"),
+        [first @ .., last] if !first.is_empty() => format!("{}, and {last}", first.join(", ")),
         _ => names.concat(),
     }
 }
@@ -758,8 +759,8 @@ pub fn in_words(names: &[&str]) -> String {
 /// How the computer starts while what is BAD is spare.
 fn starts(bad: &[&Bad]) -> &'static str {
     match bad.iter().any(|b| b.before) {
-        true => "Until that is repaired, this computer starts with the kernel from before the update.",
-        false => "This computer starts by itself without that.",
+        true => "Until that's fixed, your computer starts with the kernel from before the update.",
+        false => "Your computer still starts normally.",
     }
 }
 
@@ -776,43 +777,48 @@ fn note(bad: &[&Bad], half: &[String], left: &[String], away: &Result<Vec<&str>,
     if bad.iter().any(|b| b.how == NO_KERNEL) {
         why.push("No kernel is installed.".into());
     } else if !kernels.is_empty() {
-        let (s, have) = if kernels.len() == 1 { ("", "does") } else { ("s", "do") };
-        let without = if unread.is_none() && bad.iter().any(|b| b.file == boot::BOOT) { ": /boot is not mounted" } else { "" };
-        why.push(format!("The kernel{s} {} {have} not have all of the files to start with{without}.", in_words(&kernels)));
+        let (s, are) = if kernels.len() == 1 { ("", "is") } else { ("s", "are") };
+        let without = if unread.is_none() && bad.iter().any(|b| b.file == boot::BOOT) { ": /boot isn't mounted" } else { "" };
+        why.push(format!("The kernel{s} {} {are} missing files that your computer needs to start{without}.", in_words(&kernels)));
     }
     if let Some(unread) = unread {
-        why.push(format!("{unread}, so the next start may not find /boot and the other partitions. {}.", boot::FSTAB_AGAIN));
+        why.push(format!(
+            "{unread}, so your computer might not find /boot and the other partitions when it starts. {}.",
+            boot::FSTAB_AGAIN
+        ));
     }
     if !half.is_empty() {
-        why.push(format!("An update was cut short in the middle of {}.", in_words(&half)));
+        why.push(format!("An update stopped while it was installing {}.", in_words(&half)));
     }
-    let (mut title, mut repair) = ("This computer may not start again", command());
+    let (mut title, mut repair) = ("Your computer might not start again", command());
     let mild = why.is_empty() && left.is_empty();
-    let gone = away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)).map(|dir| {
-        format!("The partition for {dir}, which this computer starts from, is not mounted. Updates do not get there before it is.")
-    });
+    let gone = away
+        .iter()
+        .filter(|dir| !bad.iter().any(|b| b.file == **dir))
+        .map(|dir| format!("The partition for {dir}, which your computer starts from, isn't mounted, so updates can't reach it."));
     if mild {
-        title = "A partition to start from is not mounted";
+        title = "A startup partition isn't mounted";
         if !bad.is_empty() {
             let files: Vec<&str> = bad.iter().map(|b| b.file.as_str()).collect();
-            title = "Some start-up files are not finished";
-            why.push(format!("The update could not finish {}. {}", in_words(&files), starts(bad)));
+            title = "Some startup files aren't finished";
+            why.push(format!("The update couldn't finish {}. {}", in_words(&files), starts(bad)));
         } else if away.is_empty() {
-            title = "This update has no snapshot";
+            title = "This update has no restore point";
             repair = snapshot::COMMAND.into();
         }
         why.extend(gone);
     } else {
         if why.is_empty() {
-            title = "An update was cut short";
-            why.push("Some programs may be only half updated.".into());
+            title = "An update didn't finish";
+            why.push("Some apps might be only partly updated.".into());
         }
         why.extend(gone);
-        why.push("Please do not restart, switch off or hibernate before that is repaired.".into());
+        why.push("Don't restart, shut down, or hibernate until this is fixed.".into());
     }
     if let Some(reason) = unsaved {
         why.push(format!(
-            "No snapshot could be taken from before the last change of the programs, so there is no way back to before it: {reason}"
+            "Couldn't make a restore point before your apps were last changed: {}. You can't go back to before that.",
+            reason.trim_end_matches('.')
         ));
     }
     let mut note = json!({ "title": title, "text": why.join(" "), "command": repair, "packages": left });
@@ -848,7 +854,7 @@ fn left(root: &str, path: &str) -> Vec<String> {
 pub fn words(path: &str) -> Option<(String, String)> {
     let note = read(path);
     let part = |key: &str| note[key].as_str();
-    Some((part("title")?.into(), format!("{} In a terminal: {}", part("text")?, part("command")?)))
+    Some((part("title")?.into(), format!("{} Run this in a terminal: {}", part("text")?, part("command")?)))
 }
 
 /// Whether the note at PATH is no reason against a restart, or there is none. One that cannot be read is.
@@ -927,16 +933,18 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
     match &away {
         Ok(away) => {
             for dir in away.iter().filter(|dir| !bad.iter().any(|b| b.file == **dir)) {
-                say(&format!("{dir} is not mounted, and updates do not get there. This mounts it: {command}"));
+                say(&format!("{dir} isn't mounted, so updates can't reach it. To mount it: {command}"));
             }
         }
-        Err(why) => say(&format!("{why}, so the next start may not find /boot and the other partitions. {}.", boot::FSTAB_AGAIN)),
+        Err(why) => {
+            say(&format!("{why}, so your computer might not find /boot and the other partitions when it starts. {}.", boot::FSTAB_AGAIN))
+        }
     }
     for name in &half {
-        say(&format!("{name}: is only half there"));
+        say(&format!("{name} is only partly installed"));
     }
     if !left.is_empty() {
-        say(&format!("An update was cut short. Packages of it that still have to be installed again: {}", left.len()));
+        say(&format!("An update didn't finish. Packages that still need to be installed again: {}", left.len()));
     }
     // (labyrinth-kernel-modules has said a moment ago that the running kernel is not installed any more)
     let new = || sh::exists(&at(root, kernel_modules::REPLACED)) && known_kernels(root).iter().any(|k| targets.contains(k));
@@ -951,10 +959,10 @@ pub fn look_with(root: &str, end: End, targets: &[String], path: Option<&str>, t
 /// REPLACED, and COMMAND repairs.
 fn last_line(bad: &[&Bad], well: bool, replaced: bool, command: &str) -> Option<String> {
     match bad.iter().any(|b| b.before) {
-        _ if !well => Some(format!("Please do not restart before this is repaired: {command}")),
-        true => Some(format!("{} This finishes the update: {command}", starts(bad))),
+        _ if !well => Some(format!("Don't restart until this is fixed. To fix it: {command}")),
+        true => Some(format!("{} To finish the update: {command}", starts(bad))),
         false if !bad.is_empty() => Some(starts(bad).into()),
-        false => replaced.then(|| "Restart the computer to use the new kernel.".into()),
+        false => replaced.then(|| "Restart your computer to use the new kernel.".into()),
     }
 }
 
@@ -1037,10 +1045,10 @@ fn in_the_way(root: &str, files: &HashSet<(String, String)>) -> Vec<String> {
 /// snapshot has one of its own then, and the rollback refuses it.
 fn no_lists(apart: Result<Option<String>, String>) -> String {
     let what = match apart {
-        Ok(None) => format!("When it does not start at all: {} labyrinth-rollback last-update", sh::AS_ROOT),
-        _ => "The repair can be run again once there is a network, also in the shell of the rescue on the Labyrinth stick.".to_string(),
+        Ok(None) => format!("If pacman doesn't start at all: {} labyrinth-rollback last-update", sh::AS_ROOT),
+        _ => "You can run the repair again once you're online, also from the rescue's shell on the Labyrinth stick.".to_string(),
     };
-    format!("pacman gave no lists of packages. {what}")
+    format!("Couldn't get the package lists from pacman. {what}")
 }
 
 /// Finishes at ROOT what the note at PATH is about: the packages of a transaction that was cut short, the half unpacked ones and
@@ -1061,7 +1069,7 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     let mut before = vec![];
     if !boot_is_there(root) {
         if let Err(why) = boot::fstab(root) {
-            (a.say)(&format!("{why}, and nothing is mounted at /boot, so nothing is repaired. {}.", boot::FSTAB_AGAIN));
+            (a.say)(&format!("{why}, and nothing is mounted at /boot, so nothing was repaired. {}.", boot::FSTAB_AGAIN));
             return 1;
         }
         before = kernels();
@@ -1070,8 +1078,8 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
                 return STOPPED;
             }
             (a.say)(
-                "/boot could not be mounted. What this computer starts with is there, so nothing is repaired without it. When that stays \
-                 so: labyrinth-rescue, on the USB stick, repairs it or puts the computer back to how it was before the update.",
+                "Couldn't mount /boot. Your computer starts from it, so nothing was repaired. If this keeps happening, use \
+                 labyrinth-rescue on the USB stick: it repairs /boot or puts your computer back to how it was before the update.",
             );
             return 1;
         }
@@ -1080,7 +1088,7 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     let (mut mounted, mut stays) = (false, false);
     let away = boot::away(root).unwrap_or_else(|why| {
         stays = true;
-        (a.say)(&format!("{why}, so this computer may not start again, whatever is repaired now. {}.", boot::FSTAB_AGAIN));
+        (a.say)(&format!("{why}, so your computer might not start again, even after this repair. {}.", boot::FSTAB_AGAIN));
         vec![]
     });
     for dir in away.into_iter().filter(|dir| *dir != boot::BOOT) {
@@ -1092,7 +1100,7 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
             return STOPPED;
         }
         stays = true;
-        (a.say)(&format!("{dir} could not be mounted. When that stays so: labyrinth-rescue, on the USB stick, repairs it."));
+        (a.say)(&format!("Couldn't mount {dir}. If this keeps happening, use labyrinth-rescue on the USB stick to repair it."));
     }
     // (left by a repair that was killed)
     if !on_the_database(root, &|| put_back(root, &[])) {
@@ -1150,8 +1158,8 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
         let mut run = |how: &str, names: &[&str]| {
             let over = in_the_way(root, &files);
             if !over.is_empty() && !std::mem::replace(&mut told, true) {
-                let which = if unknown { "come now" } else { "were cut short" };
-                (a.say)(&format!("What lies in the place of a file of the packages that {which} is overwritten, also a file of your own."));
+                let which = if unknown { "the packages that are being installed now" } else { "the unfinished update" };
+                (a.say)(&format!("Files that are in the way of {which} will be overwritten, even if they're your own."));
             }
             let over: Vec<&str> = over.iter().flat_map(|o| ["--overwrite", o]).collect();
             // The newest snapshot from before an update stays the one from before this update: `labyrinth-rollback last-update` and
@@ -1190,15 +1198,15 @@ pub fn repair(root: &str, path: &str, a: &Around) -> i32 {
     // Of those in no repository: what a person has to install again, and what is not there at all. That is said once: nobody can
     // take it out of the note, for pacman does not know it.
     let (mine, absent): (Vec<_>, Vec<_>) = foreign.into_iter().filter(|n| !gone(n)).partition(|n| there.contains(n));
-    let again = "from where it came: pacman -U --overwrite '*' FILE";
+    let again = "from where you got it: pacman -U --overwrite '*' FILE";
     for name in &mine {
-        (a.say)(&format!("{name} is in no repository. Please install it again {again}"));
+        (a.say)(&format!("{name} isn't in any repository. Install it again {again}"));
     }
     for name in &absent {
-        (a.say)(&format!("{name} is not installed, and it is in no repository. If you want it, install it again {again}"));
+        (a.say)(&format!("{name} isn't installed, and it isn't in any repository. If you want it, install it again {again}"));
     }
     for (_, folder) in entries(root, ASIDE).into_iter().filter(|p| out.contains(&p.0)) {
-        (a.say)(&format!("Or, when you do not want it any more, delete {}", folder.display()));
+        (a.say)(&format!("Or, if you don't want it anymore, delete {}", folder.display()));
     }
     if (a.stopped)() {
         return STOPPED;
@@ -1314,11 +1322,11 @@ pub(crate) mod tests {
         let d = system();
         put(&d, IMAGE, "");
         put(&d, KERNEL, "kernel 7.2-9");
-        assert_eq!(bad(&d), [format!("linux-one {KERNEL} is not the installed kernel"), format!("linux-one {IMAGE} is empty")]);
+        assert_eq!(bad(&d), [format!("linux-one {KERNEL} isn't the installed kernel"), format!("linux-one {IMAGE} is empty")]);
         // cut short on a full disk
         put(&d, IMAGE, "an image");
         put(&d, KERNEL, "kernel");
-        assert_eq!(bad(&d), [format!("linux-one {KERNEL} is not the installed kernel")]);
+        assert_eq!(bad(&d), [format!("linux-one {KERNEL} isn't the installed kernel")]);
     }
 
     #[test]
@@ -1361,10 +1369,10 @@ pub(crate) mod tests {
         assert_eq!(with_preset(&skips), [gone("/boot/a.img")]);
         // one that never ends: pacman, its lock and the hold do not wait for it without end
         let begun = std::time::Instant::now();
-        assert_eq!(with_preset("sleep 60"), [format!("linux-one {PRESET} cannot be read")]);
+        assert_eq!(with_preset("sleep 60"), [format!("linux-one {PRESET} can't be read")]);
         assert!(begun.elapsed().as_secs() < 40);
         // mkinitcpio stops at it
-        assert_eq!(with_preset("PRESETS=('default'\n"), [format!("linux-one {PRESET} cannot be read")]);
+        assert_eq!(with_preset("PRESETS=('default'\n"), [format!("linux-one {PRESET} can't be read")]);
         assert_eq!(["/boot//a.img", "/boot/./x/../a.img", "/../boot/a.img/"].map(plain), ["/boot/a.img"; 3]);
     }
 
@@ -1424,7 +1432,7 @@ pub(crate) mod tests {
         pe::tests::sign(&mut signed);
         assert!(signed.len() > kernel.len() && signed[..kernel.len()] != kernel);
         assert_eq!(copy(&signed), Vec::<String>::new());
-        let other = [format!("linux-one {KERNEL} is not the installed kernel")];
+        let other = [format!("linux-one {KERNEL} isn't the installed kernel")];
         let mut changed = signed.clone();
         changed[kernel.len() - 1] ^= 1;
         assert_eq!(copy(&changed), other);
@@ -1504,7 +1512,7 @@ pub(crate) mod tests {
     const UKI: &str = "==> Creating unified kernel image: '/boot/EFI/Linux/one.efi'";
 
     fn unfinished(file: &str) -> [String; 1] {
-        [format!("linux-one {file} is not finished")]
+        [format!("linux-one {file} isn't finished")]
     }
 
     #[test]
@@ -1677,7 +1685,7 @@ pub(crate) mod tests {
         let d = system();
         let (two, list) =
             ("a/nvme-core.ko.zst b/ext4.ko.zst", "kernel/a/nvme-core.ko.zst:\nkernel/b/ext4.ko.zst: kernel/a/nvme-core.ko.zst\n");
-        let not = ["linux-one /usr/lib/modules/7.3-1/modules.dep does not list the kernel's modules"];
+        let not = ["linux-one /usr/lib/modules/7.3-1/modules.dep doesn't list the kernel's modules"];
         with_modules(&d, two, list, true);
         assert!(bad(&d).is_empty());
         // depmod was stopped by a full disk in its first file, or after it
@@ -1843,7 +1851,7 @@ pub(crate) mod tests {
         assert_eq!((bad(&d), spare(&d)), (none(OURS).into(), vec![]), "nothing says which it was");
         assert!(!look(&d.p(""), End::Unbegun, &[], Some(&d.p("problem.json"))));
         let text = said(&d.p("problem.json")).unwrap()["text"].as_str().unwrap().to_string();
-        assert!(text.starts_with("No kernel is installed. Please do not restart, "), "{text}");
+        assert!(text.starts_with("No kernel is installed. Don't restart, "), "{text}");
         // and the repair brings it
         let known = || vec![OURS.to_string()];
         assert_eq!(repaired_with(&d, &|_| 0, &|| false, &known, true).1, ["-Su", &format!("-S {OURS}")]);
@@ -1928,11 +1936,11 @@ pub(crate) mod tests {
         for file in ["/usr/lib/modules/7.3-1/vmlinuz", &boot::kernel_copy("linux-one")] {
             put(&d, file, "kernel 7.3-1 again");
         }
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not made of the installed kernel")]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't made from the installed kernel")]);
         put(&d, LABYRINTHS, "MZ");
         remove(&d, "/boot/EFI/Linux/labyrinth-linux-two.efi");
         let two = "linux-two /boot/EFI/Linux/labyrinth-linux-two.efi is missing".to_string();
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image"), two.clone()]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't a complete unified image"), two.clone()]);
         // mkinitcpio's own have the start-up image behind the kernel: that can be cut short while the kernel is whole
         let mut program = vec![];
         let kernel = fs::read(at(&d.p(""), "/usr/lib/modules/7.3-1/vmlinuz")).unwrap();
@@ -1945,7 +1953,7 @@ pub(crate) mod tests {
         fs::write(at(&d.p(""), LABYRINTHS), &program).unwrap();
         assert_eq!(bad(&d), std::slice::from_ref(&two));
         fs::write(at(&d.p(""), LABYRINTHS), &program[..program.len() - 4000]).unwrap();
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image"), two]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't a complete unified image"), two]);
     }
 
     /// Labyrinth's preset names our start-up image and no unified one: the keeper makes that, and it counts all the same.
@@ -1989,7 +1997,7 @@ pub(crate) mod tests {
         // on GRUB nobody makes one
         put(&d, PRESET, &preset);
         fs::write(at(&root, LABYRINTHS), &image[..image.len() / 2]).unwrap();
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not a whole unified image")]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't a complete unified image")]);
         remove(&d, boot::CMDLINE);
         assert_eq!(bad(&d), Vec::<String>::new());
     }
@@ -2032,7 +2040,7 @@ pub(crate) mod tests {
         assert_eq!(bad(&d), Vec::<String>::new());
         // changed by something else, where nothing but the sum of all of it tells
         fs::write(&uki, [&whole[..], b"x"].concat()).unwrap();
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not the one that labyrinth-boot-keeper put there")]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't the one that labyrinth-boot-keeper put there")]);
         let start = Start { at: 0, kernel: String::new() };
         assert_eq!(unmade(&root, &root, &d.p(&LOG[1..]), Some(&start), &|_| true), [], "after a transaction it is not read to the end");
         // and one that mkinitcpio made is in no list, or the line is an old one: somebody's own preset, or the one for mkinitcpio alone
@@ -2062,7 +2070,7 @@ pub(crate) mod tests {
         assert_eq!(bad(&d), Vec::<String>::new());
         let before = fs::read(at(&root, &image)).unwrap();
         put(&d, &image, "a newer start-up image");
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not made of the start-up image that is there now")]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't made from the current startup image")]);
         fs::write(at(&root, &image), before).unwrap();
         put(&d, PRESET, &boot::preset_text("linux-one"));
         placed::write(&root, &Default::default()).unwrap();
@@ -2071,7 +2079,7 @@ pub(crate) mod tests {
         fs::write(&uki, &whole).unwrap();
         written_down(&d);
         put(&d, &boot::image("linux-one"), "a newer start-up image");
-        let older = [format!("linux-one {LABYRINTHS} is not made of the start-up image that is there now")];
+        let older = [format!("linux-one {LABYRINTHS} isn't made from the current startup image")];
         assert_eq!(bad(&d), older);
         // labyrinth-tools was removed, mkinitcpio made both images by itself, and the package is there again with the old list
         test_build(&root);
@@ -2115,7 +2123,7 @@ pub(crate) mod tests {
     fn a_computer_that_still_starts_with_the_image_from_before_can_be_restarted() {
         let is = |d: &TempDir| -> Vec<(bool, bool)> { all_bad(d, 0, "").iter().map(|b| (b.spare, b.before)).collect() };
         let d = with_the_image_from_before();
-        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} is not made of the installed kernel")]);
+        assert_eq!(bad(&d), [format!("linux-one {LABYRINTHS} isn't made from the installed kernel")]);
         assert_eq!(is(&d), [(true, true)]);
         // whatever else is not finished of the new one
         remove(&d, &boot::image("linux-one"));
@@ -2139,7 +2147,7 @@ pub(crate) mod tests {
             ("one of them has no content", &|d| put(d, "/usr/lib/modules/7.3-1/labyrinth-kept/b.ko.zst", ""), (false, false)),
             ("their lists are not whole", &|d| remove(d, "/usr/lib/modules/7.3-1/modules.devname"), (false, false)),
             ("it has none", &|d| remove(d, "/usr/lib/modules/7.3-1"), (false, false)),
-            ("Secure Boot is on, and it is not signed", &|d| put(d, boot::SECURE_BOOT, "....\x01"), (false, false)),
+            ("Secure Boot is on, and it isn't signed", &|d| put(d, boot::SECURE_BOOT, "....\x01"), (false, false)),
             ("nobody knows whether it is on", &|d| remove(d, "/sys/firmware/efi/efivars"), (false, false)),
             (
                 "somebody's own preset has the menu start another one",
@@ -2200,14 +2208,14 @@ pub(crate) mod tests {
         };
         let (serious, calm, spare) = (bad(false, false), bad(true, true), bad(true, false));
         let last = |bad: &[&Bad], well, replaced| last_line(bad, well, replaced, "repair").unwrap_or_default();
-        let repair = "Please do not restart before this is repaired: repair";
+        let repair = "Don't restart until this is fixed. To fix it: repair";
         // never the restart and the word against it together
         assert_eq!([last(&[&serious], false, true), last(&[], false, true)], [repair, repair], "or a package is only half there");
         let with_the_old_one =
-            "Until that is repaired, this computer starts with the kernel from before the update. This finishes the update: repair";
+            "Until that's fixed, your computer starts with the kernel from before the update. To finish the update: repair";
         assert_eq!(last(&[&spare, &calm], true, true), with_the_old_one);
-        assert_eq!(last(&[&spare], true, true), "This computer starts by itself without that.");
-        assert_eq!((last(&[], true, true).as_str(), last(&[], true, false).as_str()), ("Restart the computer to use the new kernel.", ""));
+        assert_eq!(last(&[&spare], true, true), "Your computer still starts normally.");
+        assert_eq!((last(&[], true, true).as_str(), last(&[], true, false).as_str()), ("Restart your computer to use the new kernel.", ""));
     }
 
     /// The modules of the old kernel are there, and the update has brought another version of NVIDIA's libraries.
@@ -2276,10 +2284,10 @@ pub(crate) mod tests {
             let v = said(&path).unwrap();
             assert_eq!(
                 (v["title"].as_str(), v["may_restart"].as_bool()),
-                (Some("Some start-up files are not finished"), Some(true)),
+                (Some("Some startup files aren't finished"), Some(true)),
                 "{end:?}"
             );
-            assert!(v["text"].as_str().unwrap().ends_with("this computer starts with the kernel from before the update."), "{v}");
+            assert!(v["text"].as_str().unwrap().ends_with("your computer starts with the kernel from before the update."), "{v}");
             assert!(may_restart(&path));
         }
         test_build(&root);
@@ -2293,26 +2301,24 @@ pub(crate) mod tests {
     fn boot_that_is_not_mounted_is_said_and_not_what_lies_there() {
         let d = with_unified_images();
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot/ vfat umask=0077 0 2\n");
-        assert_eq!(bad(&d), names(&["linux-one /boot is not mounted", "linux-two /boot is not mounted"]));
+        assert_eq!(bad(&d), names(&["linux-one /boot isn't mounted", "linux-two /boot isn't mounted"]));
         remove(&d, LABYRINTHS);
         put(&d, "/boot/loader/loader.conf", "timeout 3\ndefault labyrinth-linux-two.efi\n");
         assert_eq!((bad(&d).len(), spare(&d)), (2, names(&["/boot"])), "nothing more is said of it");
         // a kernel that has nothing there starts without it; and the system that a rollback puts in place has it after the restart
         put(&d, "/etc/mkinitcpio.d/linux-two.preset", "ALL_kver=6.18-1\nPRESETS=(a)\na_image=/var/lib/a.img\n");
         put(&d, "/var/lib/a.img", "an image");
-        assert_eq!(bad(&d), names(&["linux-one /boot is not mounted"]));
+        assert_eq!(bad(&d), names(&["linux-one /boot isn't mounted"]));
         assert_eq!(misses(&d.p(""), "/none", &at(&d.p(""), LOG)), Vec::<String>::new());
         // an fstab that cannot be read is no empty one: nobody knows then whether /boot is a partition of its own
         remove(&d, "/etc/fstab");
         fs::create_dir(d.p("etc/fstab")).unwrap();
         let said = bad(&d);
-        assert!(said.len() == 1 && said[0].starts_with("linux-one /boot may not be mounted: /etc/fstab cannot be read ("), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with("linux-one /boot might not be mounted: /etc/fstab can't be read ("), "{said:?}");
         let said = misses(&d.p(""), "/none", "");
-        assert!(said.len() == 1 && said[0].starts_with("the system's /etc/fstab cannot be read ("), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with("the system's /etc/fstab can't be read ("), "{said:?}");
         let path = d.p("problem.json");
-        assert!(
-            !look(&d.p(""), End::Whole, &[], Some(&path)) && fs::read_to_string(&path).unwrap().contains("/etc/fstab cannot be read (")
-        );
+        assert!(!look(&d.p(""), End::Whole, &[], Some(&path)) && fs::read_to_string(&path).unwrap().contains("/etc/fstab can't be read ("));
         fs::remove_dir(d.p("etc/fstab")).unwrap();
         // on GRUB /boot is a folder, and fstab names another one
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot/efi vfat umask=0077 0 2\n");
@@ -2358,9 +2364,9 @@ pub(crate) mod tests {
     #[test]
     fn without_lists_of_packages_a_rollback_is_named_only_where_it_can_be_done() {
         assert!(no_lists(Ok(None)).ends_with("labyrinth-rollback last-update"));
-        for apart in [Ok(Some("/var".to_string())), Err("/etc/fstab cannot be read".to_string())] {
+        for apart in [Ok(Some("/var".to_string())), Err("/etc/fstab can't be read".to_string())] {
             let line = no_lists(apart);
-            assert!(line.contains("once there is a network") && !line.contains("rollback"), "{line}");
+            assert!(line.contains("once you're online") && !line.contains("rollback"), "{line}");
         }
     }
 
@@ -2553,7 +2559,7 @@ pub(crate) mod tests {
             assert_eq!((may_restart(&path), key), (well, (well && sh::exists(&path)).then_some(json!(true))));
             (well, said(&path).map(|v| v["title"].clone()))
         };
-        let calm = Some(json!("Some start-up files are not finished"));
+        let calm = Some(json!("Some startup files aren't finished"));
         // no room for the fallback image: mkinitcpio says so, in this transaction or in one before
         let log = |then: &str| {
             let begun = "[1970-01-01T00:16:59+0000] [ALPM] transaction started\n";
@@ -2568,7 +2574,7 @@ pub(crate) mod tests {
         log("[1970-01-01T01:00:00+0000] [ALPM] transaction started\n");
         assert_eq!(look(End::Whole, &["htop"]), (true, None), "the next update has nothing to do with it");
         assert_eq!(look(End::Whole, &["linux-one"]), (true, calm.clone()));
-        assert_eq!(look(End::Cut, &["htop"]), (false, Some(json!("An update was cut short"))));
+        assert_eq!(look(End::Cut, &["htop"]), (false, Some(json!("An update didn't finish"))));
         assert_eq!(look(End::Whole, &["htop"]), (true, None));
         // a second kernel
         remove(&d, LTS);
@@ -2576,7 +2582,7 @@ pub(crate) mod tests {
         // and never what the computer starts with
         remove(&d, IMAGE);
         for (end, targets) in [(End::Whole, &["htop"][..]), (End::Repaired, &["linux-one"]), (End::Unbegun, &[])] {
-            assert_eq!(look(end, targets), (false, Some(json!("This computer may not start again"))));
+            assert_eq!(look(end, targets), (false, Some(json!("Your computer might not start again"))));
         }
     }
 
@@ -2607,7 +2613,7 @@ pub(crate) mod tests {
         remove(&d, LTS);
         assert!(misses(&d.p(""), "/none", &log).is_empty(), "spare");
         fs::write(&log, logged(&[(0, FROM), (0, TO), (0, FULL)], Some(59))).unwrap();
-        assert_eq!(misses(&d.p(""), "/none", &log), [format!("linux-one: {IMAGE} is not finished")]);
+        assert_eq!(misses(&d.p(""), "/none", &log), [format!("linux-one: {IMAGE} isn't finished")]);
         // on a partition of its own, which is not there now
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot/ vfat umask=0077 0 2\n");
         assert!(misses(&d.p(""), "/none", &log).is_empty());
@@ -2618,7 +2624,7 @@ pub(crate) mod tests {
     #[test]
     fn secure_boot_wants_the_unified_image_signed() {
         let d = with_unified_images();
-        let unsigned = |file: &str| format!("{file} is not signed");
+        let unsigned = |file: &str| format!("{file} isn't signed");
         fs::create_dir_all(at(&d.p(""), crate::sbctl::KEYS)).unwrap();
         for (on, count) in [("\u{6}\0\0\0\0", 0), ("\u{6}\0\0\0\u{1}", 2)] {
             put(&d, boot::SECURE_BOOT, on);
@@ -2664,7 +2670,7 @@ pub(crate) mod tests {
         };
         assert_eq!((look(End::Whole, &["mesa"]), look(End::Unbegun, &["mesa"])), (None, None));
         let short = look(End::Cut, &["zlib", "mesa", "zlib"]).unwrap();
-        assert_eq!((&short["title"], &short["command"]), (&json!("An update was cut short"), &json!("run0 labyrinth-package-hold repair")));
+        assert_eq!((&short["title"], &short["command"]), (&json!("An update didn't finish"), &json!("run0 labyrinth-package-hold repair")));
         assert_eq!(short["packages"], json!(["mesa", "zlib"]));
         assert!(!short["text"].as_str().unwrap().contains(" what "), "{short}");
         // one that changed nothing repairs nothing, and a second one that was cut short adds its own
@@ -2674,12 +2680,12 @@ pub(crate) mod tests {
         remove(&d, IMAGE);
         for end in [End::Cut, End::Whole, End::Unbegun] {
             let v = look(end, &[]).unwrap();
-            assert_eq!((&v["title"], &v["packages"]), (&json!("This computer may not start again"), &json!(["bash", "mesa", "zlib"])));
+            assert_eq!((&v["title"], &v["packages"]), (&json!("Your computer might not start again"), &json!(["bash", "mesa", "zlib"])));
             assert!(
                 v["text"]
                     .as_str()
                     .unwrap()
-                    .starts_with("The kernel linux-one does not have all of the files to start with. Please do not restart, switch off"),
+                    .starts_with("The kernel linux-one is missing files that your computer needs to start. Don't restart, shut down"),
                 "{v}"
             );
         }
@@ -2759,7 +2765,7 @@ pub(crate) mod tests {
 
     #[test]
     fn names_in_words() {
-        assert_eq!([in_words(&["a"]), in_words(&["a", "b"]), in_words(&["a", "b", "c"])], ["a", "a and b", "a, b and c"]);
+        assert_eq!([in_words(&["a"]), in_words(&["a", "b"]), in_words(&["a", "b", "c"])], ["a", "a and b", "a, b, and c"]);
         let bad = |kernel: &str, spare| {
             let file = format!("/boot/{kernel}");
             Bad { kernel: kernel.into(), file, how: "".into(), spare, before: false, now: true }
@@ -2769,53 +2775,55 @@ pub(crate) mod tests {
             format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap())
         };
         let (one, two, three) = (&bad("one", false), &bad("two", false), &bad("three", true));
-        let stay = "Please do not restart, switch off or hibernate before that is repaired.";
-        let worst = "This computer may not start again: The kernel";
-        assert_eq!(text(&[one, one, three], &[]), format!("{worst} one does not have all of the files to start with. {stay}"));
-        assert_eq!(text(&[one, two], &["a"]), format!("{worst}s one and two do not have all of the files to start with. {stay}"));
+        let stay = "Don't restart, shut down, or hibernate until this is fixed.";
+        let worst = "Your computer might not start again: The kernel";
+        assert_eq!(text(&[one, one, three], &[]), format!("{worst} one is missing files that your computer needs to start. {stay}"));
+        assert_eq!(text(&[one, two], &["a"]), format!("{worst}s one and two are missing files that your computer needs to start. {stay}"));
         let away = &Bad { file: boot::BOOT.into(), ..bad("one", false) };
-        let text_of_it = format!("{worst} one does not have all of the files to start with: /boot is not mounted. {stay}");
+        let text_of_it = format!("{worst} one is missing files that your computer needs to start: /boot isn't mounted. {stay}");
         assert_eq!(text(&[away], &[]), text_of_it);
-        let calm =
-            "Some start-up files are not finished: The update could not finish /boot/three. This computer starts by itself without that.";
+        let calm = "Some startup files aren't finished: The update couldn't finish /boot/three. Your computer still starts normally.";
         assert_eq!(text(&[three], &[]), calm);
         let before = Bad { before: true, ..bad("four", true) };
-        let same = "This computer starts by itself without that.";
-        let with = "Until that is repaired, this computer starts with the kernel from before the update.";
+        let same = "Your computer still starts normally.";
+        let with = "Until that's fixed, your computer starts with the kernel from before the update.";
         assert_eq!(text(&[&before], &[]), calm.replace(same, with).replace("three", "four"));
-        assert_eq!(text(&[three], &["a"]), format!("An update was cut short: Some programs may be only half updated. {stay}"));
+        assert_eq!(text(&[three], &["a"]), format!("An update didn't finish: Some apps might be only partly updated. {stay}"));
         // a partition that is not mounted: by itself no reason against a restart, and /boot is not said twice
         let with = |bad: &[&Bad], left: &[&str], dirs: &[&str]| {
             let v = note(bad, &[], &names(left), &Ok(dirs.to_vec()), None);
             (format!("{}: {}", v["title"].as_str().unwrap(), v["text"].as_str().unwrap()), v["may_restart"] == true)
         };
-        let efi = "The partition for /efi, which this computer starts from, is not mounted. Updates do not get there before it is.";
-        assert_eq!(with(&[], &[], &["/efi"]), (format!("A partition to start from is not mounted: {efi}"), true));
+        let efi = "The partition for /efi, which your computer starts from, isn't mounted, so updates can't reach it.";
+        assert_eq!(with(&[], &[], &["/efi"]), (format!("A startup partition isn't mounted: {efi}"), true));
         assert_eq!(with(&[three], &[], &["/efi"]), (format!("{calm} {efi}"), true));
         assert_eq!(with(&[away], &[], &["/boot"]), (text_of_it.clone(), false));
         assert_eq!(with(&[away], &[], &["/boot", "/efi"]), (text_of_it.replace(stay, &format!("{efi} {stay}")), false));
         // an fstab that cannot be read is serious, and /boot is not called missing then
-        let v = note(&[away], &[], &[], &Err("/etc/fstab cannot be read (x)".into()), None);
+        let v = note(&[away], &[], &[], &Err("/etc/fstab can't be read (x)".into()), None);
         let text = v["text"].as_str().unwrap();
-        assert!(text.starts_with("/etc/fstab cannot be read (x), so ") && text.ends_with(stay), "{text}");
-        assert_eq!((v["title"].as_str(), v["may_restart"].is_null()), (Some("This computer may not start again"), true));
-        let v = note(&[one, away], &[], &[], &Err("/etc/fstab cannot be read (x)".into()), None);
+        assert!(text.starts_with("/etc/fstab can't be read (x), so ") && text.ends_with(stay), "{text}");
+        assert_eq!((v["title"].as_str(), v["may_restart"].is_null()), (Some("Your computer might not start again"), true));
+        let v = note(&[one, away], &[], &[], &Err("/etc/fstab can't be read (x)".into()), None);
         let text = v["text"].as_str().unwrap();
         assert!(
-            text.starts_with("The kernel one does not have all of the files to start with. /etc/fstab cannot be read (x), so "),
+            text.starts_with("The kernel one is missing files that your computer needs to start. /etc/fstab can't be read (x), so "),
             "{text}"
         );
         // no snapshot: by itself its own title and command, and never what makes another one mild or serious
         let unsaved = |bad: &[&Bad], dirs: &[&str]| {
             let v = note(bad, &[], &[], &Ok(dirs.to_vec()), Some("full"));
-            assert!(v["text"].as_str().unwrap().ends_with(" there is no way back to before it: full"), "{v}");
+            assert!(
+                v["text"].as_str().unwrap().ends_with(" before your apps were last changed: full. You can't go back to before that."),
+                "{v}"
+            );
             (v["title"].as_str().unwrap().to_string(), v["command"].as_str().unwrap().to_string(), v["may_restart"] == true)
         };
         let it = |title: &str, command: &str, mild| (title.to_string(), command.to_string(), mild);
-        assert_eq!(unsaved(&[], &[]), it("This update has no snapshot", snapshot::COMMAND, true));
-        assert_eq!(unsaved(&[three], &[]), it("Some start-up files are not finished", &command(), true));
-        assert_eq!(unsaved(&[], &["/efi"]), it("A partition to start from is not mounted", &command(), true));
-        assert_eq!(unsaved(&[one], &[]), it("This computer may not start again", &command(), false));
+        assert_eq!(unsaved(&[], &[]), it("This update has no restore point", snapshot::COMMAND, true));
+        assert_eq!(unsaved(&[three], &[]), it("Some startup files aren't finished", &command(), true));
+        assert_eq!(unsaved(&[], &["/efi"]), it("A startup partition isn't mounted", &command(), true));
+        assert_eq!(unsaved(&[one], &[]), it("Your computer might not start again", &command(), false));
     }
 
     /// Package NAME 2-1 as pacman leaves it when it is killed while it unpacks it.
@@ -2839,8 +2847,8 @@ pub(crate) mod tests {
         // `desc` is written first
         put(&d, &format!("{LOCAL}/zlib-1:1.3-4/desc"), "%NAME%\nzlib\n");
         let v = look(End::Whole).unwrap();
-        assert_eq!(v["title"], "This computer may not start again");
-        assert!(v["text"].as_str().unwrap().starts_with("An update was cut short in the middle of lib32-mesa and zlib. "), "{v}");
+        assert_eq!(v["title"], "Your computer might not start again");
+        assert!(v["text"].as_str().unwrap().starts_with("An update stopped while it was installing lib32-mesa and zlib. "), "{v}");
         // a repair that was killed after it had taken one out
         set_aside(&root, &names(&["zlib"])).unwrap();
         assert_eq!(installed(&root), ["lib32-mesa", "linux-one", "linux-one-headers"]);
@@ -3005,7 +3013,7 @@ pub(crate) mod tests {
         assert_eq!(repaired(&d, 1), (1, names(&[first, "?", second])), "without a network the lists stay");
         // pacman ends with 0 also when no image could be made
         assert_eq!(repaired_by(&d, &|_| 0, &|| false), (1, names(&[first])));
-        assert_eq!(said(&d.p("problem.json")).unwrap()["title"], "This computer may not start again");
+        assert_eq!(said(&d.p("problem.json")).unwrap()["title"], "Your computer might not start again");
         put(&d, IMAGE, "made again");
         // the packages whose hooks have not run, and then those that had not come; one of them comes with another. What is in no
         // repository is left, but for one that the update replaced.
@@ -3027,11 +3035,11 @@ pub(crate) mod tests {
         assert_eq!(repaired_by(&d, &with_needed, &|| false), (1, asks));
         assert_eq!(said(&d.p("problem.json")).unwrap()["packages"], json!(["mine"]));
         // nobody is to install the one that was replaced
-        let by_hand = "Please install it again from where it came: pacman -U --overwrite '*' FILE\n";
+        let by_hand = "Install it again from where you got it: pacman -U --overwrite '*' FILE\n";
         let told = || fs::read_to_string(d.p("told")).unwrap();
-        assert!(told().ends_with(&format!("mine is in no repository. {by_hand}")) && !told().contains("old is"), "{}", told());
+        assert!(told().ends_with(&format!("mine isn't in any repository. {by_hand}")) && !told().contains("old is"), "{}", told());
         assert_eq!(repaired(&d, 0), (1, names(&["-Su"])), "and it is still named");
-        assert_eq!(told(), format!("mine is in no repository. {by_hand}"));
+        assert_eq!(told(), format!("mine isn't in any repository. {by_hand}"));
     }
 
     /// What lies in the way of the packages that were cut short is overwritten, and nothing else: pacman stops at a file of the
@@ -3057,10 +3065,7 @@ pub(crate) mod tests {
         let over = "-Su --overwrite usr/bin/given,usr/bin/z,usr/lib/*,usr/share/?x]? y?,usr/share/link,usr/share/linked/";
         assert_eq!(repaired(&d, 0), (0, names(&[&format!("{over} bash zlib")])));
         let told = || fs::read_to_string(d.p("told")).unwrap();
-        assert_eq!(
-            told(),
-            "What lies in the place of a file of the packages that were cut short is overwritten, also a file of your own.\n"
-        );
+        assert_eq!(told(), "Files that are in the way of the unfinished update will be overwritten, even if they're your own.\n");
         // all there, with nothing in the way: nothing is overwritten, and nothing said of it
         cut_short(&d, &["bash"], &[]);
         put(&d, "/brought/bash", "usr/bin/bash");
@@ -3072,7 +3077,11 @@ pub(crate) mod tests {
         put(&d, "/brought/zlib", "usr/bin/z");
         put(&d, "/brought/libgcc", "usr/bin/given");
         assert_eq!(repaired(&d, 0), (0, names(&["-Su --overwrite usr/bin/given,usr/bin/z zlib"])));
-        assert!(told().starts_with("What lies in the place of a file of the packages that come now is overwritten"), "{}", told());
+        assert!(
+            told().starts_with("Files that are in the way of the packages that are being installed now will be overwritten"),
+            "{}",
+            told()
+        );
         cut_in(&d, "zlib");
         cut_short(&d, &["zlib"], &[]);
         assert_eq!(repaired(&d, 0), (0, names(&["-Su --overwrite usr/bin/z zlib"])));
@@ -3142,7 +3151,7 @@ pub(crate) mod tests {
         assert!(look(&root, End::Unbegun, &[], Some(&path)), "it is no reason against a restart");
         assert!(may_restart(&path) && words(&path).unwrap().1.starts_with("The partition for /efi"));
         assert_eq!(repaired_by(&d, &|_| 32, &|| false), (1, names(&["mount /efi"])));
-        assert!(fs::read_to_string(d.p("told")).unwrap().starts_with("/efi could not be mounted."));
+        assert!(fs::read_to_string(d.p("told")).unwrap().starts_with("Couldn't mount /efi."));
         assert_eq!(repaired_by(&d, &|_| 130, &|| true).0, 130, "Ctrl+C");
         let mounts = |_: &[&str]| {
             remove(&d, "/etc/fstab");
@@ -3171,7 +3180,7 @@ pub(crate) mod tests {
         put(&d, "/etc/fstab", "UUID=1 / btrfs subvol=/@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\n");
         assert_eq!(repaired_by(&d, &|_| 32, &|| false), (1, names(&["mount /boot"])));
         let told = || fs::read_to_string(d.p("told")).unwrap();
-        assert!(told().starts_with("/boot could not be mounted.") && told().contains("labyrinth-rescue, on the USB stick"), "{}", told());
+        assert!(told().starts_with("Couldn't mount /boot.") && told().contains("labyrinth-rescue on the USB stick"), "{}", told());
         assert_eq!((repaired_by(&d, &|_| 130, &|| true), told()), ((130, names(&["mount /boot"])), "".into()), "Ctrl+C");
         // (nothing is mounted in a test: without that line /boot counts as there, and it has the files from before)
         let mounts = |argv: &[&str]| {
@@ -3393,7 +3402,7 @@ pub(crate) mod tests {
             assert_eq!(repaired(&d, 0), (1, names(&["-Su"])));
             assert_eq!((there(&d, ASIDE), half(&d.p(""))), (names(&["mine-2-1"]), names(&["mine"])));
             let told = fs::read_to_string(d.p("told")).unwrap();
-            assert!(told.starts_with("mine is ") && told.ends_with(&format!("delete {}/mine-2-1\n", at(&d.p(""), ASIDE))), "{told}");
+            assert!(told.starts_with("mine isn't ") && told.ends_with(&format!("delete {}/mine-2-1\n", at(&d.p(""), ASIDE))), "{told}");
         }
         put_in(&d, "mine");
         assert_eq!(repaired(&d, 0), (0, names(&["-Su"])));

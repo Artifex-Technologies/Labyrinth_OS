@@ -619,8 +619,11 @@ mod tests {
         by(&t, 8, b"pacman\0-S\0new\0", &|a| pre(a, true));
         assert!(failed(&t.p("")).is_some());
         let told = note(&t).expect("a note");
-        assert_eq!((told["title"].as_str(), told["command"].as_str()), (Some("This update has no snapshot"), Some(COMMAND)));
-        assert!(told["text"].as_str().unwrap().ends_with("no way back to before it: IO Error (No space left on device)."), "{told}");
+        assert_eq!((told["title"].as_str(), told["command"].as_str()), (Some("This update has no restore point"), Some(COMMAND)));
+        assert!(
+            told["text"].as_str().unwrap().ends_with("last changed: IO Error (No space left on device). You can't go back to before that."),
+            "{told}"
+        );
         // an app that is installed with a snapshot ends the note; the update still has none
         script(&t.p("snapper"), "echo 42");
         before(&t, 9, b"pacman\0-S\0krita\0");

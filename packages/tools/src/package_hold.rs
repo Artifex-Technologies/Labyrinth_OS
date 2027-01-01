@@ -69,7 +69,7 @@ const PROG: &str = "labyrinth-package-hold";
 /// The hold as logind lists it. The desktop knows it by `WHO` (docs/CONTRACTS.md).
 pub const WHAT: &str = "shutdown:sleep:handle-lid-switch";
 pub const WHO: &str = "Software update";
-pub const WHY: &str = "Programs are being installed, updated or removed. Switching off now can leave this computer unable to start.";
+pub const WHY: &str = "Apps are being installed, updated, or removed. If you shut down now, your computer might not start again.";
 
 /// How far the update is, for the desktop: `packages` and `done`, and the same in words as a bar item's JSON (Yggdrasil's
 /// docs/INTEGRATIONS.md; labyrinth-update.conf names the file). It goes with the hold.
@@ -136,10 +136,10 @@ fn begin(
         now = going();
     }
     if now == Going::Down {
-        println!("this computer is switching off or restarting: nothing has been changed, please start this again afterwards");
+        println!("Your computer is shutting down or restarting. Nothing was changed. Try again afterwards.");
         return STOP;
     }
-    println!("a restart is not held back meanwhile: do not switch off or restart until this is done");
+    println!("Your computer can't block a restart right now. Don't shut down or restart until this is finished.");
     0
 }
 
@@ -324,8 +324,8 @@ fn changes(said: &str) -> bool {
 /// `STATE`'s text while COUNT packages are changed and DONE of them are.
 fn state(count: usize, done: Option<usize>) -> String {
     let mut line = json!({
-        "title": "Installing, updating, removing programs",
-        "note": "Leave the computer on. Restart, shut down and sleep wait until this is done."
+        "title": "Installing, updating, or removing apps",
+        "note": "Leave your computer on. You can restart or shut down when this is finished."
     });
     let mut v = json!({ "packages": count, "title": WHO });
     v["text"] = match done.map(|d| d.min(count)) {
@@ -338,7 +338,7 @@ fn state(count: usize, done: Option<usize>) -> String {
             line["value"] = format!("{d} of {count}").into();
             // pacman's own last steps: the hooks, the start-up images among them
             if d == count {
-                "Updating: last steps".into()
+                "Finishing up".into()
             } else {
                 format!("Updating {d}/{count}").into()
             }
@@ -350,7 +350,7 @@ fn state(count: usize, done: Option<usize>) -> String {
 
 /// `STATE` for a program that is still downloading what it will install: nothing is held yet, a restart breaks nothing.
 pub fn downloading() -> String {
-    let line = json!({ "title": "Downloading programs and updates", "note": "This can take a while. You can go on working." });
+    let line = json!({ "title": "Downloading apps and updates", "note": "This can take a while. You can keep working." });
     format!("{}\n", json!({ "title": WHO, "text": "Downloading updates", "lines": [line] }))
 }
 
@@ -435,7 +435,7 @@ fn offers(said: &str) -> Vec<Offer> {
 /// The files of the packages NAMES in the versions that the lists have (`update_end::Around::files`). They are in the packages themselves,
 /// which come into pacman's cache for that, as they do for the update right after. Without what they need: that is the update's to find.
 fn brought(names: &[&str]) -> Option<Listed> {
-    println!("Fetching the packages first, to see which files they have...");
+    println!("Downloading the packages first to see which files they have...");
     if sh::status(&[&["pacman", "-Swdd", "--noconfirm", "--"], names].concat()) != 0 {
         return None;
     }
@@ -584,11 +584,13 @@ fn by_hand(repair: bool) -> i32 {
     let refused = if sh::euid() != 0 {
         sh::needs_root()
     } else if thrown_away() {
-        "what is changed here is gone after a restart. Start the system itself and run this there. When it does not start: \
-         labyrinth-rescue, on the USB stick, puts it back to how it was before the update"
+        "changes you make here are gone after a restart. Start your computer normally and run this there. If it doesn't start, use \
+         labyrinth-rescue on the USB stick to go back to before the update"
             .into()
     } else if set_aside() {
-        "a rollback has set this system aside: please restart (labyrinth-rollback undo keeps it instead, if it can still start)".into()
+        "a rollback has replaced this system, so restart your computer first. To keep this system instead, if it can still start: \
+         labyrinth-rollback undo"
+            .into()
     } else {
         String::new()
     };
@@ -626,7 +628,7 @@ fn by_hand(repair: bool) -> i32 {
         run: &|argv, snapshot| sh::status_with(argv, if snapshot { &[] } else { &[("SNAP_PAC_SKIP", "y")] }),
         stopped: &sh::interrupted,
         again: &|| {
-            eprint!("That did not work with the lists of packages as they are. Fetch new ones and try once more? [y/N] ");
+            eprint!("That didn't work with the current package lists. Download new ones and try again? [y/N] ");
             matches!(sh::answer().as_deref(), Some("y" | "Y" | "yes"))
         },
         look: &look,
@@ -1296,7 +1298,7 @@ mod tests {
         open(&root, &["linux-one", "linux-two"].map(String::from));
         at_start(&root, &note, false);
         let (title, text) = update_end::words(&note).unwrap();
-        assert_eq!(title, "Some start-up files are not finished");
+        assert_eq!(title, "Some startup files aren't finished");
         assert!(text.contains(&image) && update_end::may_restart(&note), "{text}");
         at_start(&root, &note, false);
         assert!(!sh::exists(&note));
@@ -1334,7 +1336,7 @@ mod tests {
         fs::write(d.p("var/log/pacman.log"), "[2026-12-20T10:00:00-0700] [ALPM] transaction started\n").unwrap();
         for _ in 0..2 {
             at_start(&root, &note, false);
-            assert_eq!(update_end::words(&note).unwrap().0, "An update was cut short");
+            assert_eq!(update_end::words(&note).unwrap().0, "An update didn't finish");
             assert_eq!(Unfinished::read(&root).left, ["bash".to_string()].into());
         }
     }
@@ -1448,7 +1450,7 @@ mod tests {
             let w = waiting(&d, child.id(), 1);
             w.ready.recv_timeout(SOON).unwrap();
             fs::write(d.p("pacman.log"), "[T] [ALPM] transaction started\n[T] [ALPM] upgraded mesa (1-1 -> 2-1)\n").unwrap();
-            says(&d, "Updating: last steps");
+            says(&d, "Finishing up");
             fs::remove_file(d.p("pacman.log")).unwrap();
             if let Some(new) = new {
                 fs::write(d.p("pacman.log"), new).unwrap();
@@ -1537,7 +1539,7 @@ mod tests {
         fs::remove_file(d.p("state.json")).unwrap();
         says(&d, "Updating 2/3");
         log("[2026-12-22T18:00:04+0000] [ALPM] installed zlib-ng (1-1)\n[2026-12-22T18:00:05+0000] [ALPM] transaction completed\n");
-        says(&d, "Updating: last steps");
+        says(&d, "Finishing up");
         assert_eq!(shown(&d)["done"], 3);
         child.kill().unwrap();
         child.wait().unwrap();
@@ -1646,7 +1648,7 @@ mod tests {
         assert!(v.get("packages").is_none() && v.get("done").is_none(), "nothing is changed yet");
         // more lines in the log than packages (another program's), and a transaction without any
         let of = |count, done| serde_json::from_str::<Value>(&state(count, Some(done))).unwrap();
-        assert_eq!((&of(3, 5)["done"], &of(3, 5)["ring"], &of(3, 5)["text"]), (&3.into(), &100.into(), &"Updating: last steps".into()));
+        assert_eq!((&of(3, 5)["done"], &of(3, 5)["ring"], &of(3, 5)["text"]), (&3.into(), &100.into(), &"Finishing up".into()));
         assert_eq!(of(0, 0)["ring"], 0);
         // Yggdrasil's panel cuts a line's title at 40 characters and its note at 80 (packages/panel/src/addons.rs)
         for v in [v, serde_json::from_str(&state(3, Some(1))).unwrap()] {
