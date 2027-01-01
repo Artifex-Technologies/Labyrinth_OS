@@ -6,8 +6,9 @@
 #   2. Copies profile/ (what git tracks) to a work directory, points [labyrinth] at the absolute repo path,
 #      and creates the service symlinks (they are not kept in git: Windows checkouts turn
 #      symlinks into text files).
-#   3. Runs mkarchiso, then writes each new ISO's checksum beside it. The signature of an image that is released is a step of
-#      its own, by the account that has the key: labyrinth-publish-repo sign ISO (docs/RELEASE_CHECKS.md).
+#   3. Runs mkarchiso (a second time, with new package lists, when package files were missing on the servers), then writes each
+#      new ISO's checksum beside it. The signature of an image that is released is a step of its own, by the account that has
+#      the key: labyrinth-publish-repo sign ISO (docs/RELEASE_CHECKS.md).
 #
 # Output: out/labyrinth-VERSION-DATE-x86_64.iso (VERSION: the system version, docs/VERSIONING.md) and its SHA-256 checksum,
 # out/labyrinth-VERSION-DATE-x86_64.iso.sha256, in sha256sum's format with the bare file name, so `cd out && sha256sum -c
@@ -57,6 +58,17 @@ installer_fits() {
   echo "error: this ISO needs yggdrasil-installer $need or newer, and repo/x86_64 has ${have:-none}: update the Yggdrasil checkout," \
     "then run labyrinth-publish-repo build again" >&2
   return 1
+}
+
+# Whether pacman stopped because package files or their signatures were not on the servers, by its messages in the file $1: a server
+# answered 404 (or 410, gone), and then the download as a whole failed. The first alone is no such stop, since pacman asks the next
+# server; the second alone is also what no network or a server's own fault ends with. A list that one server does not have is no
+# package file. Everything else, above all a wrong signature or checksum, is not meant here. These are pacman's English words, so it
+# has to run with LC_ALL=C.UTF-8 (tests/test_build_missing_files.sh runs this function and the tries below with a real pacman and a
+# made-up server).
+files_missing() {
+  grep -qE "failed retrieving file '.*\.pkg\.tar.*' from .* : The requested URL returned error: (404|410)$" "$1" &&
+    grep -qF 'failed to commit transaction (failed to retrieve some files)' "$1"
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -218,33 +230,48 @@ PY
   echo "    enabled $kind unit $name"
 done
 
-# mkarchiso remembers the steps it finished in the work directory and skips them next time, so a second build in the same folder
-# would reuse the first build's packages and ignore everything changed since. Every build starts from nothing.
-echo "==> Clearing the previous mkarchiso work directory"
-rm -rf --one-file-system "${work_dir:?}/iso"
-
-# The package lists the image is built from (mkarchiso removes its own after pacstrap). The live system copies them into
-# /var/lib/pacman/sync at start (etc/tmpfiles.d/labyrinth-live-sync.conf), so the installer's pacman can install a chosen
-# browser from them without a full upgrade; the installed system drops them (labyrinth-install-cleanup). Fetched just before
-# mkarchiso's own pacstrap, with the same pacman.conf.
-echo "==> Saving the package lists for the installer"
-lists=$(mktemp -d)
-pacman -Sy --config "$profile_build_dir/pacman.conf" --dbpath "$lists" --logfile /dev/null >/dev/null
-install -d -m 755 "$profile_build_dir/airootfs/usr/share/labyrinth/sync"
-find "$lists/sync" -maxdepth 1 -type f \( -name '*.db' -o -name '*.db.sig' \) -exec install -m 644 -t "$profile_build_dir/airootfs/usr/share/labyrinth/sync" {} +
-rm -rf --one-file-system "${lists:?}"
-
-echo "==> Running mkarchiso"
 # a folder made here belongs to the checkout's owner: the signature is written into it with their key, not by root
 [[ -d $out_dir ]] || {
   mkdir -p "$out_dir"
   chown -- "$(stat -c %u:%g "$repo_root")" "$out_dir" || echo "note: $out_dir stays root's, and signing needs a folder you can write to" >&2
 }
-# the ISOs this run makes are the ones in out/ newer than this mark (mkarchiso names them; an older one of the same name is
-# overwritten, so it is new again)
 started="$work_dir/mkarchiso-started"
-touch -- "$started"
-mkarchiso -v -w "$work_dir/iso" -o "$out_dir" "$profile_build_dir"
+messages="$work_dir/mkarchiso-messages"
+sync="$profile_build_dir/airootfs/usr/share/labyrinth/sync"
+
+# The servers can be out of step with their own lists for some minutes: a list names a new build that is not there yet (2027-01-01:
+# glibc, gcc). Then, and only then, all of this is done a second time, after a pause.
+for try in 1 2; do
+  # mkarchiso remembers the steps it finished in the work directory and skips them next time, so a second build in the same folder
+  # would reuse the first build's packages and ignore everything changed since. Every build and every try starts from nothing.
+  echo "==> Clearing the previous mkarchiso work directory"
+  rm -rf --one-file-system "${work_dir:?}/iso"
+
+  # The package lists the image is built from (mkarchiso removes its own after pacstrap). The live system copies them into
+  # /var/lib/pacman/sync at start (etc/tmpfiles.d/labyrinth-live-sync.conf), so the installer's pacman can install a chosen
+  # browser from them without a full upgrade; the installed system drops them (labyrinth-install-cleanup). Fetched just before
+  # mkarchiso's own pacstrap, with the same pacman.conf.
+  echo "==> Saving the package lists for the installer"
+  lists=$(mktemp -d)
+  pacman -Sy --config "$profile_build_dir/pacman.conf" --dbpath "$lists" --logfile /dev/null >/dev/null
+  rm -rf -- "$sync"
+  install -d -m 755 "$sync"
+  find "$lists/sync" -maxdepth 1 -type f \( -name '*.db' -o -name '*.db.sig' \) -exec install -m 644 -t "$sync" {} +
+  rm -rf --one-file-system "${lists:?}"
+
+  echo "==> Running mkarchiso"
+  # the ISOs this run makes are the ones in out/ newer than this mark (mkarchiso names them; an older one of the same name is
+  # overwritten, so it is new again)
+  touch -- "$started"
+  # (its error output is kept as well as shown; the normal output stays as it is, with pacman's progress on a terminal)
+  status=0
+  { LC_ALL=C.UTF-8 mkarchiso -v -w "$work_dir/iso" -o "$out_dir" "$profile_build_dir" 2>&1 >&3 3>&- | tee -- "$messages" >&2; } 3>&1 || status=$?
+  ((status)) || break
+  if ((try == 2)) || ! files_missing "$messages"; then exit "$status"; fi
+  # (packages/daily-check/github/image.sh looks for this line)
+  echo "note: package files were missing on the download servers (404): a second try after 5 minutes, with new package lists"
+  sleep 300
+done
 # a profile may only be switched off for a program the image does not have (/etc/apparmor.d/disable, docs/HARDENING.md)
 echo "==> AppArmor's switched-off profiles and the image's programs"
 LABYRINTH_IMAGE_ROOT="$work_dir/iso/x86_64/airootfs" python3 "$repo_root/tests/test_apparmor_profiles.py" OnTheImage

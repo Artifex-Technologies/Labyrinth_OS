@@ -39,6 +39,7 @@ if [ -n "$own" ]; then
   sed -i "s|^\[labyrinth\]$|[own]\nSigLevel = Optional TrustAll\nServer = file:///w/own\n\n&|" "$work/src/profile/pacman.conf"
   grep -q '^\[own\]$' "$work/src/profile/pacman.conf"
 fi
+failed=''
 docker run --rm --privileged -v "$work:/w" docker.io/library/archlinux:latest bash -euc '
   pacman-key --init && pacman-key --populate archlinux
   pacman -Syu --noconfirm --needed git python archiso mtools libisoburn squashfs-tools dosfstools curl
@@ -63,9 +64,15 @@ docker run --rm --privileged -v "$work:/w" docker.io/library/archlinux:latest ba
   for n in "$@"; do
     f=$(basename /w/own/"$n"-[0-9]*.pkg.tar.zst)
     [ -d "/w/work/iso/x86_64/airootfs/var/lib/pacman/local/${f%-*}" ] || { echo "error: the image does not have $f"; exit 1; }
-  done' image "${names[@]}" >"$work/log" 2>&1 || {
+  done' image "${names[@]}" >"$work/log" 2>&1 || failed=yes
+# a build that needed its second try says so, also when it went well
+if again=$(grep -aom1 'package files were missing on the download servers.*' "$work/log"); then
+  echo "::warning title=The image::$again"
+  echo "- The image: $again" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+fi
+if [ -n "$failed" ]; then
   tail -n 60 "$work/log"
   exit 1
-}
+fi
 sudo chown "$(id -u):$(id -g)" "$work"/out/*.iso
 mv "$work"/out/*.iso "$iso"
