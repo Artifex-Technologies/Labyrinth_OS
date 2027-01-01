@@ -557,3 +557,37 @@ fn a_dry_run_changes_nothing() {
     assert!(w.calls().is_empty());
     assert!(!exists(&w.d.p("record")));
 }
+
+/// `--named`, for the installer's Summary (YGG-276): a line for each vendor's chips with their driver, and nothing else is done: no
+/// package asked for, no service, no record. A card that no driver is there for is named as that, with a note.
+#[test]
+fn the_chips_are_named_with_their_drivers_and_nothing_is_done() {
+    const AMD: (&str, &str) = ("0x1002", "0x73bf");
+    const GTX_1080: (&str, &str) = ("0x10de", "0x1b80");
+    let old = "NOTE: This NVIDIA card is older than NVIDIA's driver supports (GeForce GTX 16 and RTX 20 are the first), and there is no \
+               other driver for it here yet: the picture on it may be slow or stay dark.\n";
+    for (chips, said) in [
+        (&[NVIDIA][..], "NVIDIA, driver nvidia-open\n".to_string()),
+        (&[NVIDIA, INTEL], "Intel, driver Mesa (vulkan-intel)\nNVIDIA, driver nvidia-open\n".into()),
+        (&[AMD, AMD], "AMD, driver Mesa (vulkan-radeon)\n".into()),
+        (&[INTEL, GTX_1080], format!("Intel, driver Mesa (vulkan-intel)\nNVIDIA (an older card), no driver\n{old}")),
+        (&[GTX_1080, NVIDIA], format!("NVIDIA, driver nvidia-open\nNVIDIA (an older card), no driver\n{old}")),
+        // a virtual machine's
+        (&[("0x1af4", "0x1050")], String::new()),
+        (&[], String::new()),
+    ] {
+        let w = world(chips, &[], true);
+        assert_eq!(w.run(&["--named"]), said, "{chips:?}");
+        assert!(!exists(&w.d.p("calls")) && !exists(&w.d.p("queries")) && !exists(&w.d.p("record")), "{chips:?}: it only looks");
+    }
+}
+
+/// The set-up itself warns of such a card, in words the install shows on its last page; no other card gets that.
+#[test]
+fn a_card_without_a_driver_is_warned_of() {
+    let said = world(&[("0x10de", "0x1c82")], &[], true).run(&[]);
+    assert!(said.contains("==> WARNING: This NVIDIA card is older than NVIDIA's driver supports"), "{said}");
+    for chips in [&[NVIDIA][..], &[INTEL], &[("0x10de", "0x1e02")], &[("0x10de", "0x2f04")]] {
+        assert!(!world(chips, &[], true).run(&[]).contains("WARNING"), "{chips:?}");
+    }
+}
