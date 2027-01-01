@@ -242,8 +242,8 @@ Plymouth gets the rule, and the installed system's own udev never reads it.
 ## How it is tested
 
 - `tests/test_install_system.py`: Labyrinth's installer settings, lists and image files; with
-  `LABYRINTH_INSTALL_PROGRAM_TEST=1` it runs Yggdrasil's install program's own tests on Labyrinth's files (CI does, from a
-  pinned Yggdrasil commit).
+  `LABYRINTH_INSTALL_PROGRAM_TEST=1` it runs Yggdrasil's install program's own tests on Labyrinth's files (CI does, with
+  Yggdrasil's main).
 - `tests/test_install_cleanup.sh` on the built `labyrinth-install-cleanup`, against a made-up target root.
 - `cargo test` in `packages/tools`, on made-up systems: the clean-up, the last checks (with unified kernel images built from
   a test stub: the drop-ins, the one rebuild and its check, the default), the keeper, the rollback's boot files, the rescue's

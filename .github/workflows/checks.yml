@@ -28,7 +28,7 @@ jobs:
           useradd -m ci
           chown -R ci "$GITHUB_WORKSPACE"
           # a Yggdrasil checkout beside it: the release check parses its package recipes, and tests/test_install_system.py reads
-          # a few of its files; the install program's tests with Labyrinth's files run in the rust job below, from a pinned commit
+          # a few of its files; the install program's tests with Labyrinth's files run in the rust job below
           su ci -c "git clone --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git /home/ci/Yggdrasil"
           su ci -c "cd '$GITHUB_WORKSPACE' && YGGDRASIL_DIR=/home/ci/Yggdrasil scripts/release-check.sh quick"
   rust:
@@ -62,12 +62,11 @@ jobs:
           LABYRINTH_SARINA_SPEAK=$d/labyrinth-sarina-speak python3 tests/test_sarina_speak.py
       - name: Yggdrasil's install program on Labyrinth's lists and settings (LAB-92, LAB-97)
         run: |
-          # pinned: Yggdrasil's main of 2026-12-24, whose installer knows the start-up presets of LAB-143 (its PR #160): the
-          # install program's tests for an OS's own files (its settings, browsers, optional parts and base list) and its reading
-          # of secure_boot and boot_loader = systemd-boot in labyrinth-installer.conf
-          git init --quiet /tmp/Yggdrasil
-          git -C /tmp/Yggdrasil fetch --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git b0b7e0e7b7898e6e2d9889ecd3da66246143a0d6
-          git -C /tmp/Yggdrasil checkout --quiet FETCH_HEAD
+          # Yggdrasil's main, which the next image is built from: the install program's tests for an OS's own files (its settings,
+          # browsers, optional parts and base list) on the files here. Not a pinned commit: one of 2026-12-24 hid that
+          # a part's `needs` (LAB-181) and these tests no longer agreed (YGG-840)
+          git clone --quiet --depth 1 https://github.com/Artifex-Technologies/Yggdrasil.git /tmp/Yggdrasil
+          git -C /tmp/Yggdrasil log -1 --format='Yggdrasil %H of %cs'
           YGGDRASIL_DIR=/tmp/Yggdrasil LABYRINTH_INSTALL_PROGRAM_TEST=1 python3 tests/test_install_system.py -v TheInstallProgram
   # LAB-250: the tests marked "# needs: root", on real btrfs and vfat images: the rollback, its undo, the rescue and the look at a
   # hibernated system. They attach loop devices, mount and switch a swap file on, so their container has the machine's devices; the
