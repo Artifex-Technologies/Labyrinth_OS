@@ -226,6 +226,17 @@ or off. The system's own `/etc/vconsole.conf` stays as it is. Two kinds of compu
 On a system that starts through GRUB with an encrypted `/boot`, GRUB asks for the password first, and this changes nothing
 there. `tests/test_num_lock_hook.sh` (the hook, the drop-in and the unit) and `tests/test_install_system.py`.
 
+A ninth, `/etc/mkinitcpio.conf.d/labyrinth-plymouth-card.conf`, appends the hook **`labyrinth-plymouth-card`** to every image's
+list, after plymouth's. With the graphical boot screen on, some starts of an encrypted system showed nothing for 8 seconds, and a
+password typed in that time was lost. Plymouth looks at a graphics card the moment its driver adds it, but it may not search the
+card for screens itself. The kernel does that a few milliseconds later, for its own console, so a boot screen that was faster
+found no screen, and nothing told it to look again before its timeout (`DeviceTimeout`, 8 seconds). The hook puts
+`90-labyrinth-plymouth-card.rules` in the image. When the console's frame buffer appears, which is right after the kernel's
+search, this udev rule sends a change event for the graphics cards, and Plymouth looks again. A boot screen that is already
+there stays as it is while its screens are the same, and a screen that it missed the first time is added. Only an image with
+Plymouth gets the rule, and the installed system's own udev never reads it.
+`tests/test_plymouth_card_hook.sh` (the hook, the drop-in and the rule) and `tests/test_install_system.py`.
+
 ## How it is tested
 
 - `tests/test_install_system.py`: Labyrinth's installer settings, lists and image files; with

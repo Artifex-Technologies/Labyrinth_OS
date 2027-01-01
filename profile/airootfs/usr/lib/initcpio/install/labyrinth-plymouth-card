@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# labyrinth-plymouth-card: the boot screen (Plymouth) is there as soon as the graphics card is, and takes the disk's password from
+# then on. Without this, a start in which Plymouth looked at the card before the kernel had searched it for screens showed
+# nothing for 8 seconds and lost what was typed. 90-labyrinth-plymouth-card.rules, which this puts in the image, has Plymouth look
+# again, and says how. The rule is this hook's own (labyrinth-system-files ships both), kept in /usr/lib/initcpio/labyrinth: a new
+# version of it builds the images again, and the installed system's udev does not read it. Only in an image with Plymouth's
+# renderer for graphics cards. Appended to every image's hooks by /etc/mkinitcpio.conf.d/labyrinth-plymouth-card.conf, so that it
+# runs after plymouth's wherever that one is in the list.
+
+build() {
+    local rule=90-labyrinth-plymouth-card.rules
+    [[ -e $BUILDROOT/usr/lib/plymouth/renderers/drm.so ]] || return 0
+    add_binary /usr/bin/udevadm
+    add_file "/usr/lib/initcpio/labyrinth/$rule" "/usr/lib/udev/rules.d/$rule"
+}
+
+help() {
+    cat <<HELPEOF
+Has Plymouth look at the graphics card again once the kernel knows which screens are connected, so that the boot screen and its
+password prompt do not wait for Plymouth's timeout of 8 seconds.
+HELPEOF
+}

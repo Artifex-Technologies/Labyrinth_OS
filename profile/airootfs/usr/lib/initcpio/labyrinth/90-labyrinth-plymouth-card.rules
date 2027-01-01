@@ -1,0 +1,8 @@
+# The boot screen looks at the graphics card again once the kernel knows which screens are connected.
+# Plymouth looks at a card the moment its driver adds it. It may not search for screens itself, and the kernel does that only a
+# few milliseconds later, for its own console: a boot screen that was faster found none, and nothing told it to look again before
+# its timeout of 8 seconds. Until then there was no picture, and what was typed was lost. The console's frame buffer appears right
+# after the kernel's search, so that is the moment to send a change of the cards. Plymouth opens one that it could not open
+# before. One that is open keeps its picture while its screens are the same, and gains a screen that was missed the first time.
+# labyrinth-plymouth-card puts this in the start-up image, and only there.
+ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", RUN+="/usr/bin/udevadm trigger --action=change --subsystem-match=drm --sysname-match=card[0-9]"
