@@ -376,7 +376,7 @@ fn ready(socket: Option<std::ffi::OsString>) {
 
 /// Whether this is an overlay (the live medium, an older version started from the boot menu): what is changed here goes with the
 /// restart, and /boot is another system's.
-fn thrown_away() -> bool {
+pub fn thrown_away() -> bool {
     kernel_modules::on_overlay(kernel_modules::MODULES) || boot::volatile_session(&sh::cat("/proc/cmdline").unwrap_or_default())
 }
 
