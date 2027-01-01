@@ -891,7 +891,7 @@ fn boot_step(plan: &boot_files::Plan, root: &str, free: Option<u64>) -> String {
 /// The device of the /boot that the /etc/fstab at ROOT names, when it is FAT and nothing has it mounted. The system may not have started
 /// since the power went then, and only a start makes the file check.
 fn unchecked(root: &str) -> Option<String> {
-    let m = boot_files::boot_mount(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())?;
+    let m = boot_files::boot_mount(&boot::fstab(root).ok()?)?;
     let device = crate::boot_keeper::device(&m[0])?;
     (m[1] == "vfat" && !fat::in_use(&device)).then_some(device)
 }
@@ -987,7 +987,7 @@ impl Ops for Real {
         if sh::run_alone(&["mount", "--bind", sys, &root], Io::Inherit, Io::Inherit) != 0 {
             return Err("the system that starts next could not be mounted".into());
         }
-        let m = boot_files::boot_mount(&fs::read_to_string(at(&root, "/etc/fstab")).unwrap_or_default())
+        let m = boot_files::boot_mount(&boot::fstab(&root).map_err(|e| format!("its {e}"))?)
             .ok_or(format!("its /etc/fstab names no {}", boot::BOOT))?;
         let dir = at(&root, boot::BOOT);
         if let Some(device) = unchecked(&root) {
@@ -1818,14 +1818,9 @@ fn status(st: &mut St) -> Res<()> {
 }
 
 /// The lines, as fields, by which the fstab of the system at ROOT mounts something on a folder but / for which IS says yes. Err: why it
-/// cannot be read. (A comment may be in any encoding.)
+/// cannot be read.
 fn mounts(root: &str, is: impl Fn(&Path) -> bool) -> Result<Vec<Vec<String>>, String> {
-    let path = at(root, "/etc/fstab");
-    let fstab = match fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        read => read.map_err(|e| format!("{path} cannot be read ({e})"))?,
-    };
-    let fstab = String::from_utf8_lossy(&fstab);
+    let fstab = boot::fstab(root)?;
     Ok(boot::fstab_fields(&fstab).filter(|f| Path::new(&f[1]) != Path::new("/") && is(Path::new(&f[1]))).collect())
 }
 
@@ -1881,7 +1876,7 @@ fn has_packages(root: &str) -> bool {
 /// has one. CUR is the present system.
 fn no_packages(n: &str, snap: &str, cur: &str) -> Option<String> {
     let why = match packages_apart(snap) {
-        Err(why) => return Some(format!("whether snapshot {n} has its package database cannot be told: {why}; nothing was changed")),
+        Err(why) => return Some(format!("whether snapshot {n} has its package database cannot be told: its {why}; nothing was changed")),
         Ok(Some(dir)) => format!("has no package database from its time: it mounts {dir} from elsewhere"),
         Ok(None) if !has_packages(snap) => "holds no package database".to_string(),
         Ok(None) => return None,
@@ -2185,11 +2180,14 @@ mod tests {
         }
         assert_eq!(packages_apart(&t.p("none")), Ok(None));
         // a comment in another encoding hides nothing, and what cannot be read is not taken for an empty one
-        let latin = [b"# f\xfcr /var\n", fstab("UUID=v /var ext4 defaults 0 2").as_bytes()].concat();
+        let latin = [b"# f\xfcr /var\n", fstab("UUID=v /var ext4 defaults 0 2\n/swap/swapfile none swap defaults 0 0").as_bytes()].concat();
         fs::write(t.p("etc/fstab"), latin).unwrap();
         assert_eq!(packages_apart(&t.p("")).unwrap().as_deref(), Some("/var"));
+        assert_eq!(super::left::swap_files(&t.p("")).unwrap(), ["/swap/swapfile"]);
         fs::remove_file(t.p("etc/fstab")).unwrap();
         fs::create_dir(t.p("etc/fstab")).unwrap();
+        let said = super::left::stays(SWAP, "@old", &t.p(""), "finish");
+        assert!(said.contains("is not known: ") && said.contains("cannot be read (") && !said.contains("does not name it"), "{said}");
         assert!(packages_apart(&t.p("")).unwrap_err().contains("cannot be read"));
         assert!(no_packages("3", &t.p(""), &t.p("none"))
             .unwrap()

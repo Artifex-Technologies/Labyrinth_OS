@@ -675,12 +675,15 @@ impl<'a> Keeper<'a> {
     fn cannot_sign(&self) -> Result<(), String> {
         let on = boot::secure_boot(&self.root);
         match self.sign {
-            None if keys::not_mounted(&self.root) => Err(keys::NOT_MOUNTED.into()),
-            None if on => {
-                Err("Secure Boot is on, and there are no keys to sign it with. Switch Secure Boot off in the firmware's settings, \
-                               then update again"
-                    .into())
-            }
+            None => match keys::not_mounted(&self.root) {
+                Some(why) => Err(why),
+                None if on => {
+                    Err("Secure Boot is on, and there are no keys to sign it with. Switch Secure Boot off in the firmware's settings, \
+                                   then update again"
+                        .into())
+                }
+                None => Ok(()),
+            },
             Some(_) if on && sbctl::enrolled(&self.root) == Some(false) => Err(sbctl::NOT_ENROLLED.into()),
             _ => Ok(()),
         }
@@ -1068,9 +1071,9 @@ fn look(device: &str) -> i32 {
 
 /// The drop-ins the generator writes for the system at ROOT started with CMDLINE, as (path in its output folder, text): `LOOK_FIRST`; and
 /// in an older version started from the boot menu on a system that starts through systemd-boot, read-only options for /boot and
-/// /efi as fstab mounts them, and `OLDER_SERVICES`.
+/// /efi as fstab mounts them, and `OLDER_SERVICES`. (Nothing for the mounts when fstab cannot be read: systemd makes none then either.)
 pub fn generator_drop_ins(root: &str, cmdline: &str) -> Vec<(String, String)> {
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+    let fstab = boot::fstab(root).unwrap_or_default();
     // (systemd's own word for a start without file checks: then its check ends at once, and nothing is to be asked before it)
     let mode = cmdline.split_whitespace().filter_map(|w| w.strip_prefix("fsck.mode=")).next_back();
     let checks = if mode == Some("skip") { vec![] } else { checks(&fstab) };
@@ -1131,7 +1134,11 @@ pub fn generator_main(args: &[String]) -> i32 {
             eprintln!("labyrinth-boot-generator: {}: {e}", path.display());
         }
     }
-    let dirs = boot::needed(&fs::read_to_string("/etc/fstab").unwrap_or_default());
+    let fstab = boot::fstab("").unwrap_or_else(|why| {
+        eprintln!("labyrinth-boot-generator: {why}");
+        String::new()
+    });
+    let dirs = boot::needed(&fstab);
     if let Some(Err(e)) = args.get(2).map(|early| go_on_without(&dirs, out, early)) {
         eprintln!("labyrinth-boot-generator: the mounts of the boot partitions: {e}");
     }
@@ -1475,8 +1482,8 @@ pub fn database_stays(root: &str, thrown_away: bool) -> (Option<String>, i32) {
     (Some(said), crate::package_hold::STOP)
 }
 
-/// `mounted` for the system at ROOT: what to say and `package_hold::STOP` when its fstab names /boot and nothing is mounted there; else
-/// nothing and 0. (Whoever has no such line has /boot in the system itself, as in a container, or in one that is being installed.)
+/// `mounted` for the system at ROOT: what to say and `package_hold::STOP` when its fstab names /boot, or cannot be read, and nothing is
+/// mounted there; else nothing and 0. (Whoever has no such line has /boot in the system itself, as in a container, or in one that is being installed.)
 /// RUNS: it is the system that runs, and not one in the rescue's shell, where there is no run0.
 pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
     if crate::update_end::boot_is_there(root) {
@@ -1486,10 +1493,17 @@ pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
         true => (format!("{} ", sh::AS_ROOT), "the rescue on the Labyrinth USB stick can repair it"),
         false => (String::new(), "leave this shell with `exit` and have the rescue repair the boot loader"),
     };
-    let said = format!(
-        "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount it \
-         with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
-    );
+    let said = match boot::fstab(root) {
+        Ok(_) => format!(
+            "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount \
+             it with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
+        ),
+        Err(why) => format!(
+            "{why}, and nothing is mounted at /boot, so nothing is changed: the new files might not reach the partition that this computer \
+             starts from. {}",
+            boot::FSTAB_AGAIN
+        ),
+    };
     (Some(said), crate::package_hold::STOP)
 }
 

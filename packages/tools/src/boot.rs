@@ -668,6 +668,20 @@ pub fn unoctal(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The text of the fstab of the system at ROOT, empty when there is none; Err: why it cannot be read, by its name in that system. Every look
+/// at it goes through here (but for hibernation.rs, which reads a disk's as that system follows its links): a comment may be in any encoding,
+/// a file that is not UTF-8 all through is not taken for an empty one, and who asks says what an Err means.
+pub fn fstab(root: &str) -> Result<String, String> {
+    match fs::read(at(root, "/etc/fstab")) {
+        Ok(text) => Ok(String::from_utf8_lossy(&text).into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("/etc/fstab cannot be read ({e})")),
+    }
+}
+
+/// What to do about an fstab that cannot be read.
+pub const FSTAB_AGAIN: &str = "Repair that file first, or copy it from a snapshot when there is one: /.snapshots/NUMBER/snapshot/etc/fstab";
+
 /// fstab's lines as fields, comments and blank lines left out.
 pub fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
     fstab
@@ -678,11 +692,11 @@ pub fn fstab_fields(fstab: &str) -> impl Iterator<Item = Vec<String>> + '_ {
         .filter(|f| f.len() >= 2)
 }
 
-/// Whether the fstab of the system at ROOT has something mounted on DIR.
-pub fn in_fstab(root: &str, dir: &str) -> bool {
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+/// Whether the fstab of the system at ROOT has something mounted on DIR; Err: why that is not to be told.
+pub fn in_fstab(root: &str, dir: &str) -> Result<bool, String> {
+    let fstab = fstab(root)?;
     let named = fstab_fields(&fstab).any(|f| f[1].trim_end_matches('/') == dir);
-    named
+    Ok(named)
 }
 
 /// Where the partitions are mounted that the computer starts from.
@@ -706,20 +720,24 @@ pub fn needed(fstab: &str) -> Vec<&'static str> {
     starts_from(fstab).filter(|(_, options)| !options.iter().any(later)).map(|(dir, _)| dir).collect()
 }
 
-/// Those of `STARTS_FROM` that the fstab of the system at ROOT mounts at a start and that are not mounted.
-pub fn away(root: &str) -> Vec<&'static str> {
-    let fstab = fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default();
+/// Those of `STARTS_FROM` that the fstab of the system at ROOT mounts at a start and that are not mounted; Err: why that is not to be told.
+pub fn away(root: &str) -> Result<Vec<&'static str>, String> {
+    let fstab = fstab(root)?;
     let by_hand = |o: &String| ["noauto", "x-systemd.automount"].contains(&o.as_str());
     // (against the folder that it is in: /boot/efi can lie in a /boot that is mounted itself)
     let folder = |dir: &str| at(root, dir.rsplit_once('/').map_or("", |(folder, _)| folder));
     let there = |dir: &str| fat::Disk::mounted(&fat::Real, &folder(dir), &at(root, dir)).is_some();
-    starts_from(&fstab).filter(|(dir, o)| !o.iter().any(by_hand) && !there(dir)).map(|(dir, _)| dir).collect()
+    Ok(starts_from(&fstab).filter(|(dir, o)| !o.iter().any(by_hand) && !there(dir)).map(|(dir, _)| dir).collect())
 }
 
-/// Where the EFI partition of the system at ROOT is mounted, by its fstab (`esp_in`). Its loader/loader.conf is the only one
-/// systemd-boot reads.
+/// Where the EFI partition of the system at ROOT is mounted, by its fstab (`esp_in`), or by what is mounted now when that cannot be read.
+/// Its loader/loader.conf is the only one systemd-boot reads.
 pub fn esp(root: &str) -> &'static str {
-    esp_in(&fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default())
+    match fstab(root) {
+        Ok(fstab) => esp_in(&fstab),
+        Err(_) if fat::Disk::mounted(&fat::Real, root, &at(root, "/efi")).is_some() => "/efi",
+        Err(_) => BOOT,
+    }
 }
 
 /// Where an fstab (its text) mounts the EFI partition: /efi beside a boot partition at /boot, else /boot (the EFI partition
@@ -1763,6 +1781,34 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(t.p("efi/loader/loader.conf")).unwrap(), loader_conf("labyrinth"), "replaced whole");
         assert_eq!(fstab_fields("a\\040b /x\\011y vfat\n").next().unwrap(), ["a b", "/x\ty", "vfat"]);
         assert_eq!(fstab_fields("\tUUID=1\t/ \t btrfs\tsubvol=/@  0 0\n").next().unwrap(), ["UUID=1", "/", "btrfs", "subvol=/@", "0", "0"]);
+    }
+
+    /// LAB-275: one comment in Latin-1 made an fstab look empty: no /boot to wait for, no EFI partition, no place for the keys.
+    #[test]
+    fn a_comment_in_another_encoding_hides_no_line_of_fstab() {
+        let t = TempDir::new();
+        let root = t.p("");
+        assert_eq!(fstab(&root), Ok(String::new()), "there is none");
+        let lines = "UUID=1 / btrfs subvol=@ 0 0\nUUID=2 /boot vfat umask=0077 0 2\nUUID=3 /efi vfat umask=0077 0 2\n";
+        put(&t, "etc/fstab", lines);
+        let looks = || {
+            let waits = crate::boot_keeper::generator_drop_ins(&root, "root=UUID=1");
+            (in_fstab(&root, "/boot"), esp(&root), away(&root), needed(&fstab(&root).unwrap()), waits)
+        };
+        let plain = looks();
+        assert_eq!((&plain.0, plain.1, &plain.2), (&Ok(true), "/efi", &Ok(vec![BOOT, "/efi"])));
+        assert!(!plain.4.is_empty());
+        fs::write(t.p("etc/fstab"), [b"# f\xfcr den Start\n", lines.as_bytes()].concat()).unwrap();
+        assert_eq!(looks(), plain);
+        // one that cannot be read is no empty one: what is mounted counts then
+        fs::remove_file(t.p("etc/fstab")).unwrap();
+        fs::create_dir(t.p("etc/fstab")).unwrap();
+        let why = fstab(&root).unwrap_err();
+        assert!(why.starts_with("/etc/fstab cannot be read ("), "{why}");
+        assert_eq!((in_fstab(&root, "/boot"), away(&root), esp(&root)), (Err(why.clone()), Err(why), BOOT));
+        // (as good as mounted: a folder of another file system)
+        std::os::unix::fs::symlink("/proc", t.p("efi")).unwrap();
+        assert_eq!(esp(&root), "/efi");
     }
 
     #[test]

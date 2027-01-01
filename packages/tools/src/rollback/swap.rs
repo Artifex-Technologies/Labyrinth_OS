@@ -43,11 +43,13 @@ impl Swap<'_> {
             return Ok(vec![]);
         }
         let on = self.on_now();
-        let gone = |file: &String| !on.iter().any(|(path, _)| path == file) && sh::is_file(&at(system, file));
-        let files: Vec<String> = left::swap_files(self.running).iter().filter(|f| gone(f)).cloned().collect();
         // (the moved file is on under a path that is no file here: without one it was off before, whatever else is on)
-        let lost = on.iter().any(|(path, _)| !sh::is_file(&at(self.running, path)));
-        if !lost || files.is_empty() {
+        if on.iter().all(|(path, _)| sh::is_file(&at(self.running, path))) {
+            return Ok(vec![]);
+        }
+        let gone = |file: &String| !on.iter().any(|(path, _)| path == file) && sh::is_file(&at(system, file));
+        let files: Vec<String> = left::swap_files(self.running)?.into_iter().filter(gone).collect();
+        if files.is_empty() {
             return Ok(vec![]);
         }
         // (which of the lines is theirs cannot be seen: all of them count)

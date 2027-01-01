@@ -216,12 +216,10 @@ fn forbids_hibernation(w: &str) -> bool {
 /// The swap file's line in the fstab of the system at ROOT, unless it is there: a lower priority than zram, so ordinary swapping
 /// stays in memory.
 fn swap_in_fstab(root: &str) -> Result<(), String> {
-    let fstab = at(root, "/etc/fstab");
-    let text = fs::read(&fstab).unwrap_or_default();
-    if boot::fstab_fields(&String::from_utf8_lossy(&text)).any(|f| f[0] == SWAP_FILE) {
+    if boot::fstab_fields(&boot::fstab(root)?).any(|f| f[0] == SWAP_FILE) {
         return Ok(());
     }
-    sh::append_line(&fstab, &format!("{SWAP_FILE} none swap defaults,pri=1 0 0"))
+    sh::append_line(&at(root, "/etc/fstab"), &format!("{SWAP_FILE} none swap defaults,pri=1 0 0"))
         .map_err(|e| format!("could not add it to /etc/fstab ({e})"))
 }
 
@@ -290,8 +288,8 @@ fn swap_file(words: Words) -> Result<(), String> {
 ///
 /// Words of another file on the command line stay as they are, and the drop-in goes when its own would take their place: always
 /// beside their `resume=` (the last one counts, and an offset of the other's with it), and beside their `noresume`, which counts
-/// in any place, when they name nothing. False: a swap file that is there and named could not be looked at, so its words are
-/// left as they were.
+/// in any place, when they name nothing. False: a swap file that is there and named could not be looked at, or fstab not be
+/// read, so words that are there are left as they were.
 fn hibernation(root: &str, make: SwapFile) -> bool {
     let drop_in = format!("{}/{RESUME}", boot::CMDLINE_D);
     let ours = fs::read_to_string(at(root, &drop_in)).unwrap_or_default();
@@ -324,7 +322,15 @@ fn hibernation(root: &str, make: SwapFile) -> bool {
         warn(&format!("{why}; {drop_in} stays as it is"));
         return false;
     }
-    let text = match swap_partition_text(&line, &fs::read_to_string(at(root, "/etc/fstab")).unwrap_or_default()) {
+    let fstab = boot::fstab(root);
+    if let Err(e) = &fstab {
+        warn(&format!("{e}, so whether there is a swap partition is not known"));
+        if ours.lines().any(|l| !l.starts_with('#') && l.split_whitespace().any(resume_word)) {
+            warn(&format!("{why}; {drop_in} stays as it is"));
+            return false;
+        }
+    }
+    let text = match swap_partition_text(&line, fstab.as_deref().unwrap_or_default()) {
         Some(text) => {
             say(&why);
             say("hibernation uses the swap partition that /etc/fstab names");
@@ -339,7 +345,7 @@ fn hibernation(root: &str, make: SwapFile) -> bool {
     if let Err(e) = write(&text) {
         warn(&e);
     }
-    true
+    fstab.is_ok()
 }
 
 /// A file that is there and not empty (no folder).
@@ -973,12 +979,42 @@ mod tests {
             let t = TempDir::new();
             let root = installed(&t, "/boot");
             put(&root, boot::CMDLINE, format!("quiet root={device} rw\n").as_bytes());
-            put(&root, "/etc/fstab", b"UUID=1 / ext4 noatime 0 1\nUUID=2 /boot vfat umask=0077 0 2\nUUID=5a5a none swap defaults 0 0\n");
+            put(
+                &root,
+                "/etc/fstab",
+                b"# f\xfcr /\nUUID=1 / ext4 noatime 0 1\nUUID=2 /boot vfat umask=0077 0 2\nUUID=5a5a none swap defaults 0 0\n",
+            );
             menu(&root).unwrap();
             // the same again when it runs a second time
             for _ in 0..2 {
                 assert_eq!(steps(&root, None, "ext4", 0).0, 0);
                 assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), want, "{device}");
+            }
+        }
+    }
+
+    /// An fstab that cannot be read is no empty one: nothing is added to it, and words that name a place for the memory stay. Without any
+    /// the start-up image would take a memory from wherever the firmware says.
+    #[test]
+    fn without_a_readable_fstab_the_resume_words_stay_and_are_never_missing() {
+        let t = TempDir::new();
+        let root = installed(&t, "/boot");
+        let _ = fs::remove_file(at(&root, "/etc/fstab"));
+        fs::create_dir_all(at(&root, "/etc/fstab")).unwrap();
+        assert!(swap_in_fstab(&root).unwrap_err().contains("/etc/fstab cannot be read ("));
+        let drop_in = at(&root, &format!("{}/{RESUME}", boot::CMDLINE_D));
+        let partition = "# labyrinth-install-bootfinish\nresume=UUID=5a5a resumeflags=x-systemd.device-timeout=2min\n";
+        for (was, want) in [
+            (None, NO_RESUME_TEXT),
+            (Some("# off\n"), NO_RESUME_TEXT),
+            (Some(NO_RESUME_TEXT), NO_RESUME_TEXT),
+            (Some(partition), partition),
+        ] {
+            for not_btrfs in [false, true] {
+                let _ = fs::remove_file(&drop_in);
+                was.iter().for_each(|was| put(&root, &format!("{}/{RESUME}", boot::CMDLINE_D), was.as_bytes()));
+                assert!(!hibernation(&root, &mut |words| if not_btrfs { Err("no swap file: / is not btrfs".into()) } else { words("7") }));
+                assert_eq!(fs::read_to_string(&drop_in).unwrap(), want, "{was:?}");
             }
         }
     }
@@ -1093,14 +1129,17 @@ mod tests {
         put(&root, "/etc/fstab", b"/swap/swapfile none swap defaults,pri=5 0 0\n");
         assert_eq!(hibernation_later(&root, Some("533760"), 0).0, 0);
         assert_eq!(fs::read(at(&root, "/etc/fstab")).unwrap(), b"/swap/swapfile none swap defaults,pri=5 0 0\n");
-        // without the line there are no words: an fstab that cannot be written
-        let t = TempDir::new();
-        let root = installed(&t, "/boot");
-        menu(&root).unwrap();
-        let _ = fs::remove_file(at(&root, "/etc/fstab"));
-        fs::create_dir(at(&root, "/etc/fstab")).unwrap();
-        assert_eq!(hibernation_later(&root, Some("533760"), 0).0, 1);
-        assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), ["noresume"]);
+        // without the line there are no words: an fstab that cannot be written (a folder, and a link into a folder that is not there)
+        for folder in [true, false] {
+            let t = TempDir::new();
+            let root = installed(&t, "/boot");
+            menu(&root).unwrap();
+            let fstab = at(&root, "/etc/fstab");
+            let _ = fs::remove_file(&fstab);
+            if folder { fs::create_dir(&fstab) } else { std::os::unix::fs::symlink(t.p("none/fstab"), &fstab) }.unwrap();
+            assert_eq!(hibernation_later(&root, Some("533760"), 0).0, 1);
+            assert_eq!(resume_words(&boot::cmdline(&root).unwrap()), ["noresume"]);
+        }
     }
 
     #[test]
