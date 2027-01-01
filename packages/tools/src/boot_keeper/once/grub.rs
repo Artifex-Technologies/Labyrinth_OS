@@ -9,7 +9,9 @@
 //! Nobody guards the EFI partition: another system on the computer can write there. So what is read is only compared with the one number that
 //! `ENTRY` has, a file on the system's own disk beside grub.cfg, and never becomes a part of a command, a path or a kernel's line. `ENTRY` has
 //! the whole entry as grub-btrfs' menu had it when the choice was made, and is written for each choice. With another number, without the
-//! file, or with the restore point gone by then, GRUB goes on as if there was no choice.
+//! file, or with the restore point gone by then, GRUB goes on as if there was no choice. It sees that the restore point is gone by the
+//! kernel, which is in the restore point itself. So where `/boot` is a partition of its own, with one kernel for all of them, nothing can be
+//! chosen (`Older::has_kernel`), and the list says why.
 //!
 //! /etc/grub.d/43_labyrinth-start-once puts `block` into each new grub.cfg. In one that was written before there was such a script, the
 //! first choice puts it at the end, as grub-mkconfig would have: nothing else in the file changes. Without that file the computer has no
@@ -24,12 +26,14 @@ use std::os::unix::fs::MetadataExt;
 const GRUB_CFG: &str = "/boot/grub/grub.cfg";
 const SCRIPT: &str = "/etc/grub.d/43_labyrinth-start-once";
 /// The entry of the restore point that was chosen.
-const ENTRY: &str = "/boot/grub/labyrinth-start-once.cfg";
+pub const ENTRY: &str = "/boot/grub/labyrinth-start-once.cfg";
 /// The length of GRUB's environment files. GRUB writes into such a file, and never makes it longer.
 const NOTE_LEN: usize = 1024;
 const SIGN: &str = "# GRUB Environment Block\n";
 const WORD: &str = "labyrinth_once=";
 const AGAIN: &str = "This writes it again: run0 grub-mkconfig -o /boot/grub/grub.cfg";
+const SHARED_BOOT: &str = "/boot is on a partition of its own here, and GRUB cannot see from there whether a restore point still exists. \
+                           Older versions start from the boot menu.";
 
 /// An older version in the menu that grub-btrfs wrote and that starts with a layer in memory (`grub_snapshots`).
 struct Older {
@@ -39,6 +43,13 @@ struct Older {
     kernel: String,
     /// what is between the brackets of its menuentry
     body: String,
+}
+
+impl Older {
+    /// Whether its kernel is in the restore point itself.
+    fn has_kernel(&self) -> bool {
+        self.kernel.contains(&format!("/.snapshots/{}/snapshot/", self.n))
+    }
 }
 
 /// The file on the EFI partition that has the choice.
@@ -188,16 +199,20 @@ impl Once<'_> {
         Some(Note { path: self.p(&format!("{dir}{file}")), file })
     }
 
-    /// The older versions in GRUB's menu, where a choice can be made: nobody has switched its script off.
+    /// The older versions in GRUB's menu, where a choice can be made: nobody has switched its script off. Those that have their kernel, or,
+    /// when none has, all of them, for the list to say why (`grub_why_not`).
     fn in_grub(&self) -> Vec<Older> {
         if !sh::executable(&self.p(SCRIPT)) {
             return vec![];
         }
         let Some((system, _)) = boot::running_root(&self.root).filter(|(_, kind)| kind == "btrfs") else { return vec![] };
-        let menu = sh::cat(&self.p(&grub_snapshots::menu(&self.root))).unwrap_or_default();
-        let all: Vec<Older> = older(&menu, system.trim_matches('/')).into_iter().filter(|o| self.there(o.n)).collect();
+        let menu = grub_snapshots::whole_menu(&self.root);
+        let mut all: Vec<Older> = older(&menu, system.trim_matches('/')).into_iter().filter(|o| self.there(o.n)).collect();
         if all.is_empty() || self.note().is_none() {
             return vec![];
+        }
+        if all.iter().any(Older::has_kernel) {
+            all.retain(Older::has_kernel);
         }
         all
     }
@@ -206,18 +221,16 @@ impl Once<'_> {
         self.in_grub().into_iter().map(|o| Entry { n: o.n, main: o.base == boot::MAIN_KERNEL, base: o.base }).collect()
     }
 
-    /// The restore point that the file on the EFI partition has and `ENTRY` is for, as GRUB takes that file, and its kernel: of any length, and
-    /// with the word there twice GRUB clears only the first, so it starts nothing.
-    fn grub_kept(&self, note: &Note) -> Option<(u64, String)> {
+    /// The restore point that the file on the EFI partition has and `ENTRY` is for, as GRUB takes that file: of any length, and with the word
+    /// there twice GRUB clears only the first, so it starts nothing.
+    fn grub_kept(&self, note: &Note) -> Option<u64> {
         let text = fs::read(&note.path).ok()?;
         let text = String::from_utf8_lossy(&text);
         let mut values = text.strip_prefix(SIGN)?.split('\n').filter_map(|l| l.strip_prefix(WORD));
         let value = values.next().filter(|_| values.next().is_none())?;
         let n = value.parse().ok().filter(|n: &u64| n.to_string() == value)?;
         let entry = sh::cat(&self.p(ENTRY))?;
-        let (_, rest) = entry.split_once(&format!("\nif [ \"$labyrinth_now\" = \"{n}\" ]; then\n"))?;
-        let (_, rest) = rest.split_once("\n    if [ -f \"")?;
-        Some((n, rest.split_once('"')?.0.into()))
+        entry.contains(&format!("\nif [ \"$labyrinth_now\" = \"{n}\" ]; then\n")).then_some(n)
     }
 
     fn there(&self, n: u64) -> bool {
@@ -227,25 +240,21 @@ impl Once<'_> {
     /// What the next start starts. (A grub.cfg with the block of another version reads the same file.)
     pub(super) fn grub_chosen(&self) -> Option<u64> {
         let note = self.note()?;
-        let (n, _) = self.grub_kept(&note).filter(|(n, _)| self.there(*n))?;
+        let n = self.grub_kept(&note).filter(|n| self.there(*n))?;
         sh::cat(&self.p(GRUB_CFG))?.contains(&note.file).then_some(n)
     }
 
-    /// The MENU of the older versions was written anew. A choice that cannot start with its layer any more is taken back: the restore point is
-    /// gone, or its kernel is another one now, on a `/boot` of its own that the restore points do not have a copy of. So is one that waits
-    /// while the script is switched off. A file on the EFI partition that is none of GRUB's is one again.
-    pub fn tidy(&self, menu: &str) -> Option<String> {
+    /// The menu of the older versions was written anew. A choice whose restore point is gone is taken back, and so is one that waits while
+    /// the script is switched off. A file on the EFI partition that is none of GRUB's is one again. (The menu itself says nothing of a
+    /// choice: it has only the newest ones, and GRUB does not look there.)
+    pub fn tidy(&self) -> Option<String> {
         let note = self.note()?;
+        let _alone = self.alone().ok()?;
         if fs::read(&note.path).is_ok_and(|t| !t.is_empty() && !t.starts_with(SIGN.as_bytes())) {
             let _ = self.put_note(&note, "");
         }
-        let (system, _) = boot::running_root(&self.root)?;
-        let (n, kernel) = self.grub_kept(&note)?;
-        let snapshot = format!("/.snapshots/{n}/snapshot");
-        let listed = older(menu, system.trim_matches('/')).iter().any(|o| o.n == n && o.kernel == kernel);
-        // (the menu has only the newest ones, and one with a kernel of its own starts without standing there)
-        let pushed_out = !menu.contains(&snapshot) && kernel.contains(&format!("{snapshot}/"));
-        if (listed || pushed_out) && self.there(n) && sh::executable(&self.p(SCRIPT)) {
+        let n = self.grub_kept(&note)?;
+        if self.there(n) && sh::executable(&self.p(SCRIPT)) {
             return None;
         }
         self.grub_cancel().ok()?;
@@ -264,13 +273,20 @@ impl Once<'_> {
         if !fs::symlink_metadata(&path).map_err(wrong)?.is_file() {
             return Err(format!("{GRUB_CFG} is a link or no plain file, and nothing is added to it."));
         }
+        // (a GRUB that checks signatures opens no file without one: neither this one once it has changed, nor `ENTRY`)
+        if fs::symlink_metadata(format!("{path}.sig")).is_ok() {
+            return Err(format!("{GRUB_CFG} is signed for GRUB, and what is written here would have no signature."));
+        }
         let text = String::from_utf8(fs::read(&path).map_err(wrong)?).map_err(|_| format!("{GRUB_CFG} is no text in UTF-8."))?;
         let new = with_block(&text, block)?;
         Ok((text, new))
     }
 
-    /// Why nothing can be chosen with the grub.cfg that there is.
+    /// Why nothing can be chosen with the kernels and the grub.cfg that there are.
     pub(super) fn grub_why_not(&self) -> Option<String> {
+        if self.in_grub().iter().any(|o| !o.has_kernel()) {
+            return Some(SHARED_BOOT.into());
+        }
         self.cfg(&block(&self.note()?)).err()
     }
 

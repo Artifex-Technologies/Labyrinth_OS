@@ -59,7 +59,7 @@
 
 use crate::boot::fat::{self, Disk};
 use crate::boot::{self, at, Loader};
-use crate::boot_keeper;
+use crate::boot_keeper::{self, once};
 use crate::first_components;
 use crate::hibernation::{self, Found, Looked};
 use crate::own_disk;
@@ -178,6 +178,8 @@ trait Ops {
     fn misses(&self, root: &str, top: &str) -> Vec<String>;
     /// The note that an update left (`problem`), after a switch to NEXT, WELL when that one can start.
     fn problem(&mut self, next: &str, set_aside: &str, well: bool) -> Option<bool>;
+    /// The older version that systemd-boot would start next, and only then, taken back (`once::rolled_back`). What to say, when there was one.
+    fn take_back(&mut self) -> Option<String>;
     /// The swap files that moved into the system at SYSTEM while they were on switched off (`swap::Swap::off`).
     fn swap_off(&mut self, system: &str) -> Result<(), String>;
     /// Those of the system at SYSTEM switched on again, when it is the one that runs (`swap::Swap::on`).
@@ -1052,6 +1054,10 @@ impl Ops for Real {
         waits(PENDING, "/", next)
     }
 
+    fn take_back(&mut self) -> Option<String> {
+        once::rolled_back()
+    }
+
     fn swap_off(&mut self, system: &str) -> Result<(), String> {
         SWAPS.off(system)
     }
@@ -1408,6 +1414,29 @@ fn switch_grub(st: &mut St, next: &str, aside: &str, now: &Now) -> Res<()> {
         return let_go(st, next, now, STOPPED);
     }
     switch(st, next, aside, now, &|| ())
+}
+
+/// A restore point that was chosen for the next start and only then (boot_keeper/once.rs) taken back, at the end of a run that did not fail:
+/// what starts next is what this run says. On systemd-boot (SD) that is a word to the firmware. On GRUB its entry goes, from the
+/// system that is @ now (a snapshot can have been taken while it was chosen) and from the one that was set ASIDE, which an undo puts back.
+/// Without the entry the number on the EFI partition starts nothing, so this does not need that one, which is not mounted on the USB stick.
+/// What to say, when there was one in the system until now.
+fn take_back(st: &mut St, sd: bool, aside: &str) -> Option<String> {
+    let said = if sd {
+        st.ops.take_back()?
+    } else {
+        let entries = [aside, "@"].map(|system| at(&format!("{}/{system}", st.top), once::ENTRY));
+        let was = sh::exists(&entries[0]);
+        let failed = entries.each_ref().map(|entry| sh::rm_f(entry).err().map(|e| format!("could not remove {entry}: {e}")));
+        match failed.into_iter().flatten().next() {
+            // (GRUB clears the number at a start and leaves the entry, so there may have been no choice any more)
+            None if was => "No restore point is chosen for the next start any more.".into(),
+            None => return None,
+            Some(why) => plain(&st.top, &format!("{why}. A restore point that is chosen for the next start stays so")),
+        }
+    };
+    st.ops.note(&said);
+    Some(said)
 }
 
 /// Whether A and B are the same subvolume: btrfs gives each its own device number, whatever the mount it is seen through.
@@ -1990,6 +2019,7 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
         keeper_sync(st);
         st.ops.waits(&format!("{top}/@"))
     };
+    let chosen = if st.unfinished.is_none() { take_back(st, sd, kept) } else { None };
     unsafe { libc::sync() };
     swap_follows(st, false);
     if let Some(why) = st.unfinished.take() {
@@ -2001,6 +2031,7 @@ fn roll_to_the_end(st: &mut St, n: &str, from: &str, kept: &str, sd: bool) -> Re
     } else {
         beware(&misses, if st.one_way.is_none() { ", or go back: labyrinth-rollback undo" } else { "" })
     }];
+    done.extend(chosen);
     done.extend(files.map(|made| format!("Its boot files are in place, {made}.")));
     if wait && well {
         done.push(RESTART_FIRST.into());
@@ -2107,6 +2138,7 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
         keeper_sync(st);
         st.ops.waits(&format!("{top}/@"))
     };
+    let chosen = if st.unfinished.is_none() { take_back(st, sd, aside) } else { None };
     unsafe { libc::sync() };
     swap_follows(st, runs.is_some());
     if let Some(why) = st.unfinished.take() {
@@ -2120,6 +2152,7 @@ fn undo_to_the_end(st: &mut St, name: &str, aside: &str, sd: bool) -> Res<Vec<St
         Some(false) => format!("Done. That is the system that runs now. Do not restart before it is repaired: {}", update_end::command()),
     };
     let mut done = vec![first];
+    done.extend(chosen);
     done.extend(files.map(|made| format!("Its boot files are in place, {made}.")));
     if wait && well {
         done.push(RESTART_FIRST.into());
@@ -2697,6 +2730,8 @@ mod tests {
         runs: Option<bool>,
         /// what `misses` says
         misses: Vec<String>,
+        /// what `take_back` says
+        chosen: Option<&'static str>,
         /// what `secure_boot` says
         secure: bool,
         /// what `refuses` says
@@ -2892,6 +2927,11 @@ mod tests {
 
         fn waits(&mut self, _next: &str) -> bool {
             self.seen.held()
+        }
+
+        fn take_back(&mut self) -> Option<String> {
+            self.log("choice".into());
+            self.chosen.map(String::from)
         }
 
         fn swap_off(&mut self, system: &str) -> Result<(), String> {
@@ -3490,6 +3530,78 @@ mod tests {
             assert!(done[0].ends_with(says) && !done[0].contains("Restart to"), "{done:?}");
             assert_eq!((seen.count("swap off"), seen.count("swap on")), (1, 1), "the running system has its swap file back");
         }
+    }
+
+    /// What was chosen for the next start only is taken back by a run that comes to its end, and by no other.
+    #[test]
+    fn a_rollback_and_its_undo_take_back_what_was_chosen_for_the_next_start() {
+        let chosen = Some("It was taken back.");
+        let t = crate::testutil::TempDir::new();
+        let (mut st, seen) = before(&t, false, Fake { chosen, ..Fake::default() });
+        for undo in [false, true] {
+            let done = if undo { undo_to_the_end(&mut st, KEPT, ASIDE, true) } else { roll_to_the_end(&mut st, "1", FROM, KEPT, true) };
+            unmount_root(&mut st);
+            assert_eq!(done.unwrap()[1], "It was taken back.");
+            let log = seen.log.borrow();
+            let last = |what: &str| log.iter().rposition(|l| l.starts_with(what)).unwrap();
+            assert!(last("flush") < last("choice") && log[last("choice") + 1] == "note It was taken back.", "{log:#?}");
+        }
+        assert_eq!(seen.count("choice"), 2);
+        for fake in [half_way(), no_exchange(), Fake { no_boot: true, ..Fake::default() }] {
+            for undo in [false, true] {
+                let t = crate::testutil::TempDir::new();
+                let fake = Fake { chosen, fails: fake.fails.clone(), no_boot: fake.no_boot, disk: fake.disk.clone(), ..Fake::default() };
+                let (mut st, seen) = if undo { rolled_back(&t, false, fake) } else { before(&t, false, fake) };
+                let end = if undo { undo_to_the_end(&mut st, KEPT, ASIDE, true) } else { roll_to_the_end(&mut st, "1", FROM, KEPT, true) };
+                assert_eq!((end, seen.count("choice")), (Err(1), 0));
+            }
+        }
+    }
+
+    /// Its entry goes from both systems: the undo would bring the one of the system set aside back, with the number still on the EFI partition,
+    /// and a snapshot that was taken while it waited has one too.
+    #[test]
+    fn on_grub_what_was_chosen_for_the_next_start_goes_from_both_systems() {
+        const GONE: &str = "No restore point is chosen for the next start any more.";
+        for undo in [false, true] {
+            let (next, aside) = if undo { (KEPT.to_string(), ASIDE) } else { ("@/.snapshots/1/snapshot".to_string(), KEPT) };
+            let run = |fake: Fake, entries: &[&str]| {
+                let t = crate::testutil::TempDir::new();
+                let (mut st, seen) = if undo { rolled_back(&t, false, fake) } else { before(&t, false, fake) };
+                let top = st.top.clone();
+                for system in ["@", next.as_str()] {
+                    modules(&format!("{top}/{system}"), "same");
+                }
+                for system in entries {
+                    put(&format!("{top}/{system}{}", once::ENTRY), "entry");
+                }
+                let end =
+                    if undo { undo_to_the_end(&mut st, KEPT, ASIDE, false) } else { roll_to_the_end(&mut st, "1", FROM, KEPT, false) };
+                let has = |system: &str| sh::exists(&format!("{top}/{system}{}", once::ENTRY));
+                (end, ["@", aside, next.as_str()].map(has), seen.count(&format!("note {GONE}")))
+            };
+            let said = |end: &Res<Vec<String>>| end.as_ref().unwrap().iter().any(|l| l == GONE);
+            let (end, has, noted) = run(Fake::default(), &["@", &next]);
+            assert_eq!((said(&end), &has[..2], noted), (true, &[false; 2][..], 1), "{undo}");
+            // (nothing was chosen in the system until now)
+            let (end, has, noted) = run(Fake::default(), &[&next]);
+            assert_eq!((said(&end), &has[..2], noted), (false, &[false; 2][..], 0), "{undo}");
+            // one that changes nothing leaves that as well
+            let (end, has, noted) = run(failing(&[("exchange ", 1)]), &["@", &next]);
+            assert_eq!((end, has, noted), (Err(1), [true, false, true], 0), "{undo}");
+        }
+        // one that cannot be removed is said, and the other one goes all the same
+        let t = crate::testutil::TempDir::new();
+        let (mut st, _) = before(&t, false, Fake::default());
+        let top = st.top.clone();
+        for system in ["@", "@/.snapshots/1/snapshot"] {
+            modules(&format!("{top}/{system}"), "same");
+        }
+        put(&format!("{top}/@{}/a-folder", once::ENTRY), "");
+        put(&format!("{top}/@/.snapshots/1/snapshot{}", once::ENTRY), "entry");
+        let done = roll_to_the_end(&mut st, "1", FROM, KEPT, false).unwrap();
+        assert!(done[0].starts_with("Done. ") && done[1].starts_with(&format!("could not remove {KEPT}{}: ", once::ENTRY)), "{done:?}");
+        assert!(!sh::exists(&format!("{top}/@{}", once::ENTRY)));
     }
 
     /// The swap file is switched off, or on again, once everything is on the disk; when that fails, the work is done all the same.

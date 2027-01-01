@@ -29,6 +29,9 @@ that it set aside, and a power cut in the middle of a rollback can leave both th
 start does that by itself (finish --at-start) when nothing about it is in doubt, and says in the journal what it did or why not.
 From a rollback or an undo until the restart the swap file is off, and the computer cannot hibernate; the swap in memory stays on.
 
+A restore point that was chosen for the next start only (Settings > Restore points, labyrinth-start-once) is not started after a
+rollback or an undo: the choice is taken back, and this says so.
+
 On a system that starts through systemd-boot, the system that starts next gets its own boot files, made from its own kernels
 and signed when there are Secure Boot keys (the present ones, which it gets too), before it becomes the system. They take the
 places of the ones on /boot, which go: an undo makes those of the system that it puts back again. When a system lacks

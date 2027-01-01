@@ -10,13 +10,16 @@ real ones. The start after it is the normal one again, also when the older versi
 
   points      the numbers of the restore points that the boot menu has an entry of, the newest first
   why         null, or a sentence that says why none of them can be started now: while the system is hibernated, while an update or a
-              rollback waits for its restart, while packages are being changed, and on GRUB when grub.cfg is not one that grub-mkconfig
-              wrote, or has only a part of what --grub prints. Null too when there are no points, as in an older version
+              rollback waits for its restart, while packages are being changed, and on GRUB when /boot is on a partition of its own, or
+              when grub.cfg is not one that grub-mkconfig wrote, is signed, or has only a part of what --grub prints. Null too when there
+              are no points, as in an older version
   chosen      the number that was chosen here for the next start, or null
   password    true when the older version may ask for the disk's password where the system itself does not: the TPM opens the disk only for
               the image that the system itself starts with, or it cannot be read by what the TPM goes
 
-A restore point that is deleted before the next start is not started: the system itself is.
+A restore point that is deleted before the next start is not started: the system itself is. Installing, updating or removing a program
+before the next start can take the older of the two restore points out of systemd-boot's menu, and then the system itself starts too:
+'list' says what is chosen. A rollback (labyrinth-rollback) and its undo take the choice back.
 
 On a system that starts through GRUB the points are those that come up with a desktop from its menu (labyrinth-grub-snapshots), and the
 choice is in a file on the EFI partition, which GRUB clears before it starts the older version. When the computer is switched off in that

@@ -28,7 +28,8 @@ and the rescue repairs each the way it was installed.
 
 When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
 when they cannot be reached. An older version started from the menu is the system as the snapshot holds it, read-only: what
-changes in it is gone at the next start. Settings > Restore points can start one once, without the menu. To keep it, start
+changes in it is gone at the next start. Settings > Restore points can start one once, without the menu. The desktop says then that it
+is an older version, but not in a restore point from before the update that brought this: restart to come back to the system. To keep the older version, start
 normally and run `run0 labyrinth-rollback N` (or `last-update`) there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
 is read-only. Where `/var` or `/var/lib/pacman` is mounted from elsewhere, do not install, update or remove a package in an older version: the
 package database there is today's and would keep the change for good, while the files are gone at the next start. pacman stops with that
@@ -73,7 +74,8 @@ snapshots from after the update that brought this, and an older one stays as it 
   leaves the menu alone, and a read-only snapshot has no desktop.
 - **Start once** in Settings > Restore points is there for those that come up with a desktop. GRUB clears the choice before it starts
   the older version, so the start after it is the normal one. Only when the computer is switched off in that very moment can the
-  older version start once more; choose the system itself in the menu then, or **Take back** in Settings. To switch this off:
+  older version start once more. Restart the computer then, and the normal system starts. With `/boot` on a partition of its own, or a
+  `grub.cfg` that you have signed for GRUB, nothing can be started once, and Settings says why. To switch this off:
   `chmod -x /etc/grub.d/43_labyrinth-start-once`, until the next update of `labyrinth-tools`. A `grub.cfg` that you wrote yourself is
   never changed for this: Settings then says why nothing can be started once.
 - A snapshot that can be written to (`snapper create --read-write`) starts as it is, and keeps what is changed in it.

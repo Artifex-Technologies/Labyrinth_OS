@@ -352,29 +352,44 @@ tell the other side.
   and `labyrinth-start-once cancel` takes it back; both print nothing and end with 0, or with 1 and a sentence on standard error.
   None of them restarts anything. The choice holds for the next start, also after a shutdown, and for that one only: it is
   systemd-boot's `LoaderEntryOneShot`, which systemd-boot deletes before it starts the entry. With the entry gone by then the
-  system itself starts. `cancel` leaves a choice alone that another program set since, and brings back what was set before.
+  system itself starts. A package change before the restart can do that: it makes a new snapshot, and the older of the two in the menu
+  leaves it. `chosen` is null then, so whoever restarts for a choice asks for `list` once more right before. `cancel` leaves a choice
+  alone that another program set since, and brings back what was set before.
   polkit lets the session in front run `list` and `cancel` without a question, and one behind it `cancel`; `set` asks for an administrator.
   Each of the three words is a polkit action of its own, and every new one has to be: pkexec takes the first action that fits the program,
   in no order, and an action that names no word fits them all.
-- **On GRUB** `points` are the snapshots whose entry has the layer (above). The number is in `/EFI/Labyrinth/start-once-<the root's
-  UUID>.env` on the EFI partition, as `labyrinth_once` in a file of GRUB's own form. The block that `/etc/grub.d/43_labyrinth-start-once`
+- **Two at once** come one after the other: `set`, `cancel`, the end of a rollback on systemd-boot and the look after a new GRUB menu lock
+  `/run/labyrinth-start-once.lock` (flock; only root can open it). `list` does not wait, and in the middle of a change it can say that
+  nothing is chosen. `list` and `set` look for a hibernated system in a mount namespace of their own. Where that is refused, as in a
+  container, they end with 1. `cancel` and `--grub` need none. But for `--grub`, no key in the terminal and no timer that was set before
+  the start ends or stops the program.
+- **A rollback or its undo** (`labyrinth-rollback`, also from the USB stick) takes a choice back when it has come to its end, and says so in
+  one line; one that fails leaves it. On systemd-boot it goes by the firmware: when `LoaderEntryOneShot` names an entry
+  `snapshot-N-<pkgbase>.conf`, whoever set it, that goes, and what `set` found there before comes back. Any other value stays. On GRUB it
+  removes `/boot/grub/labyrinth-start-once.cfg` from the system that starts next and from the one that is set aside.
+- **On GRUB** `points` are the snapshots whose entry has the layer (above) and whose kernel is in the snapshot itself: by that GRUB sees
+  whether the snapshot is still there. With a `/boot` of its own no snapshot has one. `points` are all of them then, and `why` says that
+  none can be started once. The number is in `/EFI/Labyrinth/start-once-<the root's UUID>.env` on the EFI partition, as
+  `labyrinth_once` in a file of GRUB's own form. The block that `/etc/grub.d/43_labyrinth-start-once`
   puts into `grub.cfg` reads it, clears it, and reads it again; only when it is cleared, and the number is the one in
   `/boot/grub/labyrinth-start-once.cfg`, does that file's entry start. Whoever can write to the EFI partition can choose no more than
   that one restore point. A computer that is switched off right while GRUB clears the number can start the older version once more.
-  The entry is the one of grub-btrfs' menu when the choice was made. A `grub.cfg` without the block gets it with the first choice, at its
+  The entry is the one of grub-btrfs' menu when the choice was made. While grub-btrfs writes that menu anew, the old one counts, which it
+  has put aside as `grub-btrfs.cfg.bkp`. A `grub.cfg` without the block gets it with the first choice, at its
   end, and nothing else in it changes; the new file is checked by `grub-script-check` and takes the old one's place whole. That is done only
   to a plain file that `grub-mkconfig` wrote and that has nothing of the block yet. For any other, `why` names the file and what is wrong,
-  and it stays as it is; `run0 grub-mkconfig -o /boot/grub/grub.cfg` writes a new one with the block. There are no points when that script
-  is switched off or there is no EFI partition. `chosen` is what GRUB will start, also when that is not in the menu any more.
-  When grub-btrfs writes its menu anew, `labyrinth-grub-snapshots` takes a choice back that cannot start with the layer any more: the
-  snapshot was deleted, its kernel has changed or may have (with a `/boot` of its own, also when the menu has dropped the snapshot), or the
-  script is switched off. Where the file on the EFI partition, or the entry's own, is missing, the block does nothing: that is also so
+  and it stays as it is; `run0 grub-mkconfig -o /boot/grub/grub.cfg` writes a new one with the block. With a signature beside it
+  (`grub.cfg.sig`) `why` says so, whether the block is there or not: a GRUB that checks signatures would not open the entry's own file.
+  There are no points when that script is switched off or there is no EFI partition. `chosen` is what GRUB will start, also when that is
+  not in the menu any more.
+  When grub-btrfs has written its menu anew, `labyrinth-grub-snapshots` takes a choice back whose snapshot was deleted, and one that waits
+  while the script is switched off. Where the file on the EFI partition, or the entry's own, is missing, the block does nothing: that is also so
   after `labyrinth-tools` was removed.
 - **Who uses it:** Yggdrasil's Settings (Restore points) and its `yggdrasil-logout`, by the key `start_once` of
   `labyrinth-recovery.conf`. An older Yggdrasil ignores the key; without the program Settings offers nothing.
 - **Where:** `packages/tools/src/boot_keeper/once.rs` and `once/grub.rs`, `packages/tools/polkit/org.labyrinth.start-once.policy`, its help
   `packages/tools/src/doc/labyrinth-start-once.txt`. On systemd-boot, what was chosen is in `/run/labyrinth-start-once.json`.
-  `tests/test_start_once.py`.
+  `packages/tools/tests/start_once.rs`, `tests/test_start_once.py`.
 
 ## The images a system starts with on systemd-boot (`labyrinth-boot-keeper`)
 

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 const ONE_SHOT: &str = "/sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 const MADE: &str = "/run/labyrinth-start-once.json";
+const LOCK: &str = "/run/labyrinth-start-once.lock";
 /// The header of a disk that a password opens.
 const PLAIN: &str = r#"{"keyslots":{"0":{}},"tokens":{}}"#;
 /// The runs that ask how the disk is opened (`password`).
@@ -52,6 +53,108 @@ fn with<T>(root: &str, found: Found, header: &str, writes: bool, work: impl FnOn
     };
     let done = work(&Once { root: root.to_string(), look: &look, run: &run });
     (done, log.into_inner())
+}
+
+/// WORK, which the system at ROOT runs in the middle of its own work, in another thread: by the time that this goes on, it has ended, or had
+/// half a second for that.
+fn meanwhile(root: &str, work: fn(&str) -> Result<(), String>) -> std::thread::JoinHandle<Result<(), String>> {
+    let root = root.to_string();
+    let other = std::thread::spawn(move || work(&root));
+    for _ in 0..50 {
+        if other.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    other
+}
+
+fn cancel(root: &str) -> Result<(), String> {
+    with(root, Found::Nothing, PLAIN, true, |o| o.cancel()).0
+}
+
+/// A choice is in the firmware and in memory. Who has changed one of them lets nobody else in before the other one is changed too.
+#[test]
+fn two_at_once_come_one_after_the_other() {
+    // WORK, in which the firmware takes what it is given, and OTHER comes right BEFORE or after that
+    let both = |root: &str, before: bool, work: &dyn Fn(&Once) -> Result<(), String>, other: fn(&str) -> Result<(), String>| {
+        let second = RefCell::new(None);
+        let run = |argv: &[&str]| -> (i32, String) {
+            let ["bootctl", "set-oneshot", entry] = argv else { return (0, String::new()) };
+            let start = || *second.borrow_mut() = Some(meanwhile(root, other));
+            if before {
+                start();
+            }
+            match *entry {
+                "" => fs::remove_file(at(root, ONE_SHOT)).unwrap_or_default(),
+                entry => put(root, ONE_SHOT, &efi_variable(entry)),
+            }
+            if !before {
+                start();
+            }
+            (0, String::new())
+        };
+        let first = work(&Once { root: root.to_string(), look: &|_, _| Found::Nothing, run: &run });
+        (first, second.take().unwrap().join().unwrap())
+    };
+    let t = TempDir::new();
+    let root = menu(&t);
+    // taken back while it is made: it is made first
+    assert_eq!(both(&root, true, &|o| o.choose(7), cancel), (Ok(()), Ok(())));
+    assert_eq!((next(&root), &list(&root)["chosen"], sh::exists(&at(&root, MADE))), (None, &Value::Null, false));
+    // another one while it is made: the last one is what starts, and is shown
+    assert_eq!(both(&root, true, &|o| o.choose(7), |root| choose(root, 5)), (Ok(()), Ok(())));
+    assert_eq!((next(&root).as_deref(), &list(&root)["chosen"]), (Some("snapshot-5-linux-cachyos.conf"), &json!(5)));
+    // made while one is taken back
+    assert_eq!(both(&root, false, &|o| o.cancel(), |root| choose(root, 7)), (Ok(()), Ok(())));
+    assert_eq!((next(&root).as_deref(), &list(&root)["chosen"]), (Some("snapshot-7-linux-cachyos.conf"), &json!(7)));
+    // a rollback comes to its end while one is made
+    let rolled_back = |root: &str| with(root, Found::Nothing, PLAIN, true, |o| o.rolled_back()).0.map(|had| assert!(had));
+    cancel(&root).unwrap();
+    assert_eq!(both(&root, true, &|o| o.choose(7), rolled_back), (Ok(()), Ok(())));
+    assert_eq!((next(&root), &list(&root)["chosen"]), (None, &Value::Null));
+    let mode = fs::metadata(at(&root, LOCK)).unwrap().mode();
+    assert_eq!(mode & 0o777, 0o600, "nobody else can hold it");
+}
+
+/// The rollback has said what the next start is. It goes by what the firmware has.
+#[test]
+fn a_rollback_takes_an_older_version_out_of_the_firmware() {
+    let t = TempDir::new();
+    let root = menu(&t);
+    let rolled_back = |writes: bool| with(&root, Found::Nothing, PLAIN, writes, |o| o.rolled_back());
+    let theirs = "auto-Windows.conf";
+    assert_eq!(rolled_back(true), (Ok(false), vec![]), "nothing was chosen");
+    choose(&root, 7).unwrap();
+    assert_eq!(rolled_back(true), (Ok(true), vec!["bootctl set-oneshot ".to_string()]));
+    assert_eq!((next(&root), sh::exists(&at(&root, MADE))), (None, false));
+    // what was there before comes back
+    put(&root, ONE_SHOT, &efi_variable(theirs));
+    choose(&root, 7).unwrap();
+    assert_eq!(rolled_back(true), (Ok(true), vec![format!("bootctl set-oneshot {theirs}")]));
+    // another program's stays
+    assert_eq!((rolled_back(true), next(&root).as_deref()), ((Ok(false), vec![]), Some(theirs)));
+    for other in ["snapshot-7.conf", "snapshot-x-linux.conf", "labyrinth-linux-cachyos.efi"] {
+        put(&root, ONE_SHOT, &efi_variable(other));
+        assert_eq!((rolled_back(true), next(&root).as_deref()), ((Ok(false), vec![]), Some(other)));
+    }
+    // chosen in the menu's own way, and the restart took the note of this program away: none of the two older versions starts
+    put(&root, ONE_SHOT, &efi_variable("snapshot-5-linux-cachyos.conf"));
+    choose(&root, 7).unwrap();
+    assert_eq!((rolled_back(true).0, next(&root)), (Ok(true), None));
+    choose(&root, 7).unwrap();
+    fs::remove_file(at(&root, MADE)).unwrap();
+    assert_eq!((rolled_back(true).0, next(&root)), (Ok(true), None));
+    // the firmware keeps it: that is said, and it can still be taken back
+    choose(&root, 7).unwrap();
+    assert!(rolled_back(false).0.is_err());
+    assert_eq!(list(&root)["chosen"], 7);
+    // so is one that cannot be done alone, but only when there is a choice
+    fs::remove_file(at(&root, LOCK)).unwrap();
+    fs::create_dir(at(&root, LOCK)).unwrap();
+    assert!(rolled_back(true).0.is_err() && next(&root).is_some());
+    fs::remove_file(at(&root, ONE_SHOT)).unwrap();
+    assert_eq!(rolled_back(true), (Ok(false), vec![]));
 }
 
 fn list(root: &str) -> Value {

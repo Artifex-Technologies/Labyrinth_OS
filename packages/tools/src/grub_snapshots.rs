@@ -71,9 +71,23 @@ fn another_check(root: &str) -> bool {
 }
 
 /// The menu that grub-btrfs at ROOT writes.
-pub fn menu(root: &str) -> String {
+fn menu(root: &str) -> String {
     let folder = setting(root, "GRUB_BTRFS_GBTRFS_DIRNAME").or_else(|| setting(root, "GRUB_BTRFS_GRUB_DIRNAME"));
     format!("{}/grub-btrfs.cfg", folder.unwrap_or_else(|| "/boot/grub".into()).trim_end_matches('/'))
+}
+
+/// Where grub-btrfs puts the old menu aside while it makes a new one for MENU.
+fn old(menu: &str) -> String {
+    format!("{menu}.bkp")
+}
+
+/// The last whole menu that grub-btrfs at ROOT has made. While it makes the next one, which takes long with many snapshots, that is the one
+/// that it has put aside: the menu's own file is missing then, and in the end it is there and not yet whole.
+pub fn whole_menu(root: &str) -> String {
+    let menu = at(root, &menu(root));
+    let old = old(&menu);
+    // (it can be put aside between the first two looks)
+    sh::cat(&old).or_else(|| sh::cat(&menu)).or_else(|| sh::cat(&old)).unwrap_or_default()
 }
 
 /// That menu's file, if it is there and this is to go through it.
@@ -291,7 +305,7 @@ impl System<'_> {
 /// Where grub-btrfs has its menu, and where the old one of that, while FILE is the new one that it has just made.
 fn places(file: &str) -> Option<(String, String)> {
     let menu = format!("{}.cfg", file.strip_suffix(".new")?);
-    let old = format!("{menu}.bkp");
+    let old = old(&menu);
     Some((menu, old))
 }
 
@@ -366,8 +380,7 @@ fn check(file: &str) -> i32 {
 fn through(file: &str) {
     match run("", file, &writable, &|f| check(f) == 0) {
         Ok(said) => {
-            let menu = fs::read_to_string(file).unwrap_or_default();
-            said.into_iter().chain(crate::boot_keeper::once::menu_changed(&menu)).for_each(|m| say(&m));
+            said.into_iter().chain(crate::boot_keeper::once::menu_changed()).for_each(|m| say(&m));
         }
         Err(why) => say(&format!("the older versions in the boot menu stay as grub-btrfs wrote them: {why}")),
     }
