@@ -1205,17 +1205,23 @@ pub mod tests {
         write(format!("{}{FILE}", "UUID=5a /data ext4 defaults 0 2\n".repeat(20_000)).as_bytes());
         assert!(matches!(found(&top, &root), Found::Image(..)));
         // each swap file is looked for among all the lines, and each partition is read, so there is an end to them
-        let start = Instant::now();
-        for spec in ["/none", "UUID=5a"] {
-            let areas = |n: usize| format!("{}{FILE}", format!("{spec} none swap defaults 0 0\n").repeat(n - 1));
-            write(areas(SWAPS).as_bytes());
-            assert!(matches!(found(&top, &root), Found::Image(..)), "{spec}");
-            for n in [SWAPS + 1, 30_000] {
-                write(areas(n).as_bytes());
+        // (ten times as many lines may take about ten times as long, not a hundred times: the best of three, since a busy machine is slow)
+        let best = |spec: &str, n: usize| {
+            write(format!("{}{FILE}", format!("{spec} none swap defaults 0 0\n").repeat(n - 1)).as_bytes());
+            let once = || {
+                let start = Instant::now();
                 unknown_with(found(&top, &root), "its /etc/fstab names more than 64 swap areas");
-            }
+                start.elapsed()
+            };
+            (0..3).map(|_| once()).min().unwrap()
+        };
+        for spec in ["/none", "UUID=5a"] {
+            write(format!("{}{FILE}", format!("{spec} none swap defaults 0 0\n").repeat(SWAPS - 1)).as_bytes());
+            assert!(matches!(found(&top, &root), Found::Image(..)), "{spec}");
+            best(spec, SWAPS + 1);
+            let (few, many) = (best(spec, 3_000), best(spec, 30_000));
+            assert!(many < few * 40, "{spec}: {few:?} for 3,000 lines, {many:?} for 30,000");
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         // a longer one than is read: never as if its end were not there
         let mut long = vec![b'#'; TEXT as usize - FILE.len() - 1];
         long.push(b'\n');
