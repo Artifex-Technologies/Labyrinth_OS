@@ -86,6 +86,41 @@ pub fn chips(controllers: &[String]) -> Chips {
     Chips { nvidia: has(NVIDIA), amd: has(AMD), intel: has(INTEL) }
 }
 
+/// The first NVIDIA chip that the open kernel modules run (Turing: GeForce GTX 16 and RTX 20), by PCI device id. NVIDIA has numbered
+/// its chips upwards, so what is below is an older one.
+const FIRST_OPEN: u32 = 0x1e00;
+
+/// Whether this controller ("vendor:device") is an NVIDIA chip too old for the driver there is here.
+fn too_old(controller: &str) -> bool {
+    let id = controller.strip_prefix(NVIDIA).and_then(|d| d.strip_prefix(":0x")).and_then(|d| u32::from_str_radix(d, 16).ok());
+    id.is_some_and(|d| d < FIRST_OPEN)
+}
+
+/// What to know about a card that no driver is there for (LAB-69).
+pub const TOO_OLD: &str =
+    "this NVIDIA card is older than NVIDIA's driver supports (GeForce GTX 16 and RTX 20 are the first), and there is \
+                           no other driver for it here yet: the picture on it may be slow or stay dark";
+
+/// Each vendor's chips with the driver they get, for the installer's Summary: a line each.
+pub fn named(controllers: &[String]) -> Vec<String> {
+    let of = |v: &str| controllers.iter().any(|c| c.split(':').next() == Some(v) && !too_old(c));
+    let mut out = vec![];
+    for (on, line) in [
+        (of(INTEL), "Intel, driver Mesa (vulkan-intel)"),
+        (of(AMD), "AMD, driver Mesa (vulkan-radeon)"),
+        (of(NVIDIA), "NVIDIA, driver nvidia-open"),
+        (none_for(controllers), "NVIDIA (an older card), no driver"),
+    ] {
+        out.extend(on.then(|| line.to_string()));
+    }
+    out
+}
+
+/// Whether one of them is a chip that no driver is there for (`TOO_OLD`).
+pub fn none_for(controllers: &[String]) -> bool {
+    controllers.iter().any(|c| too_old(c))
+}
+
 /// The kernels installed, by package base (each /usr/lib/modules/*/pkgbase, as labyrinth-install-cleanup reads them).
 pub fn kernels(modules: &str) -> Vec<String> {
     let mut out: Vec<String> = crate::sh::glob(modules, |_| true)
