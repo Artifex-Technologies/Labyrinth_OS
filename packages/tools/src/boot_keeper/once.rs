@@ -1,0 +1,280 @@
+//! labyrinth-start-once: one restore point started at the next start and only then, to look at it before a rollback. Its help is
+//! src/doc/labyrinth-start-once.txt; the desktop runs it (Settings > Restore points, docs/CONTRACTS.md).
+//!
+//! A restore point can be started once when the boot menu has an entry of it that starts as an older version, whose changes to the system go
+//! with its session: the keeper's on systemd-boot, and on GRUB those of `grub_snapshots`. On systemd-boot the choice is its own (`bootctl
+//! set-oneshot`): a variable of the firmware that systemd-boot deletes before it starts the entry, so that the start after it is the normal
+//! one, however the older version ends. When the entry is gone by then, systemd-boot starts what it always does. GRUB has no such thing
+//! here; `grub` has what there is instead.
+//!
+//! polkit lets the person at the computer have the list, and take the choice back, without a question
+//! (polkit/org.labyrinth.start-once.policy). So neither takes a word from whoever asks, the list says nothing that the desktop does not show
+//! anyway, and what is taken back is only a choice that was made here (`MADE`) and is still the firmware's: what another program chose since
+//! then stays, and what was chosen before comes back.
+
+mod grub;
+
+use super::*;
+use serde_json::{json, Value};
+
+pub const PROG: &str = "labyrinth-start-once";
+const DOC: &str = include_str!("../doc/labyrinth-start-once.txt");
+
+/// The entry that systemd-boot starts next, and only then.
+const ONE_SHOT: &str = "LoaderEntryOneShot";
+/// The choice made here: the restore point, its entry, and what the firmware had before. In memory: a restart uses it up.
+const MADE: &str = "/run/labyrinth-start-once.json";
+/// There while pacman changes packages.
+const PACMAN: &str = "/var/lib/pacman/db.lck";
+
+/// What the computer is asked (the tests have a made-up one).
+pub(super) struct Once<'a> {
+    pub root: String,
+    /// What is found of a hibernated system on a btrfs' device, in a subvolume (`hibernation::look_at`)
+    pub look: &'a dyn Fn(&str, &str) -> Found,
+    /// A program run: its exit code and what it printed
+    pub run: &'a dyn Fn(&[&str]) -> (i32, String),
+}
+
+/// An entry of an older version in the menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    n: u64,
+    base: String,
+    /// of the snapshot's kernels, the one that has no version of its own in the menu (`boot::menu_version`)
+    main: bool,
+}
+
+impl Once<'_> {
+    fn p(&self, path: &str) -> String {
+        at(&self.root, path)
+    }
+
+    /// Why no restore point can be started now, in a sentence for the person at the computer.
+    fn why_not(&self) -> Option<String> {
+        let line = proc_cmdline(&self.root);
+        if boot::volatile_session(&line) {
+            return Some("This is an older version already. Restart the computer first.".into());
+        }
+        if sh::exists(&self.p(PENDING)) {
+            return Some("The system changes to another restore point at the next start. Restart the computer first.".into());
+        }
+        if sh::exists(&self.p(PACMAN)) {
+            return Some("Programs are being installed, updated or removed. Wait until that has ended.".into());
+        }
+        if sh::exists(&self.p(crate::kernel_modules::REPLACED)) {
+            return Some("An update waits for its restart. Restart the computer first.".into());
+        }
+        let hibernated = match hibernation::noted(&self.root, Duration::ZERO) {
+            Some(Ok(true)) => true,
+            Some(Err(_)) => return Some("It cannot be checked whether the system is hibernated.".into()),
+            Some(Ok(false)) | None => match root_device(&line) {
+                None => return Some("It cannot be checked whether the system is hibernated.".into()),
+                Some(device) => {
+                    let system = boot::root_subvolume(&line).unwrap_or_default();
+                    match (self.look)(&device, system.trim_matches('/')) {
+                        Found::Image(..) => true,
+                        // (the older version's own guard says so too and goes on: a swap that can never be read would keep every one away)
+                        Found::Nothing | Found::Unknown(_) => false,
+                    }
+                }
+            },
+        };
+        if hibernated {
+            return Some("A hibernated system is waiting to come back, and an older version could damage its files.".into());
+        }
+        if Loader::of(&self.root) == Loader::Grub {
+            self.grub_why_not()
+        } else {
+            None
+        }
+    }
+
+    /// The older versions in the menu whose image and whose restore point are there.
+    fn entries(&self) -> Vec<Entry> {
+        if Loader::of(&self.root) == Loader::Grub {
+            return self.grub_entries();
+        }
+        let Ok(id) = boot::os_id(&self.root) else { return vec![] };
+        let dir = self.p(ENTRIES);
+        let entry = |name: String| {
+            let (n, base) = name.strip_prefix("snapshot-")?.strip_suffix(".conf")?.split_once('-')?;
+            let text = ours(&id, &name, &format!("{dir}/{name}"))?;
+            let n: u64 = n.parse().ok().filter(|_| sh::digits(n))?;
+            let there =
+                sh::non_empty(&self.p(&format!("/boot{}", uki_file(n, base)))) && sh::is_dir(&self.p(&format!("/.snapshots/{n}/snapshot")));
+            let names_it = entry_values(&text, "uki").any(|file| path(file) == path(&uki_file(n, base)));
+            let main = entry_values(&text, "version").any(|v| v == n.to_string());
+            (there && names_it).then(|| Entry { n, base: base.into(), main })
+        };
+        names(&dir).into_iter().filter_map(entry).collect()
+    }
+
+    /// The kernel to start restore point N with: the one that runs now, when it has that one, else its main one.
+    fn base(&self, n: u64) -> Option<String> {
+        let release = sh::cat(&self.p("/proc/sys/kernel/osrelease")).unwrap_or_default();
+        let base = sh::cat(&self.p(&format!("/usr/lib/modules/{}/pkgbase", release.trim()))).unwrap_or_default();
+        let all: Vec<Entry> = self.entries().into_iter().filter(|e| e.n == n).collect();
+        let found = all.iter().find(|e| e.base == base.trim()).or_else(|| all.iter().find(|e| e.main)).or(all.first())?;
+        Some(found.base.clone())
+    }
+
+    /// The restore point that was chosen here and is what the next start starts.
+    fn chosen(&self) -> Option<u64> {
+        match Loader::of(&self.root) {
+            // (what is not in the menu any more can still start: GRUB does not look there)
+            Loader::Grub => self.grub_chosen(),
+            // (a restore point that was deleted since has no entry, and is not what starts)
+            Loader::SystemdBoot => self.made().map(|m| m.0).filter(|n| self.entries().iter().any(|e| e.n == *n)),
+        }
+    }
+
+    /// What was chosen here and is what the firmware has: the restore point, and what the firmware had before.
+    fn made(&self) -> Option<(u64, String)> {
+        let made: Value = serde_json::from_str(&sh::cat(&self.p(MADE))?).ok()?;
+        let entry = made["entry"].as_str()?.to_ascii_lowercase();
+        (chosen(&self.root, ONE_SHOT)? == entry).then_some((made["number"].as_u64()?, made["before"].as_str()?.to_string()))
+    }
+
+    /// Whether an older version may ask for the disk's password where the system itself does not: the TPM opens the disk, and only for what
+    /// was started as the system itself is (PCR 4 and 8 to 13 have the image that was started, its command line and its start-up image).
+    /// So it may when that cannot be read.
+    fn may_ask(&self) -> bool {
+        let Some(device) = root_device(&proc_cmdline(&self.root)) else { return true };
+        let (code, all) = (self.run)(&["lsblk", "-snrpo", "NAME,FSTYPE", &device]);
+        let other = |pcr: &Value| pcr.as_u64().is_none_or(|n| n == 4 || (8..=13).contains(&n));
+        let any = |pcrs: &Value| pcrs.as_array().is_some_and(|all| all.iter().any(other));
+        let by_image = |token: &Value| match token["type"].as_str() {
+            Some("systemd-tpm2") => any(&token["tpm2-pcrs"]) || any(&token["tpm2_pubkey_pcrs"]) || token["tpm2_pcrlock"] == true,
+            Some("clevis") => true,
+            _ => false,
+        };
+        let asks = |disk: &str| {
+            let (code, header) = (self.run)(&["cryptsetup", "luksDump", "--dump-json-metadata", disk]);
+            let header: Option<Value> = serde_json::from_str(&header).ok().filter(|_| code == 0);
+            header.is_none_or(|h| h["tokens"].as_object().is_some_and(|tokens| tokens.values().any(by_image)))
+        };
+        code != 0 || all.lines().filter_map(|l| l.strip_suffix(" crypto_LUKS")).any(asks)
+    }
+
+    /// The answer to `list`, one line of JSON.
+    pub fn list(&self) -> String {
+        let mut points: Vec<u64> = self.entries().iter().map(|e| e.n).collect();
+        points.sort_unstable_by(|a, b| b.cmp(a));
+        points.dedup();
+        let why = if points.is_empty() { None } else { self.why_not() };
+        let password = !points.is_empty() && self.may_ask();
+        json!({ "points": points, "why": why, "chosen": self.chosen(), "password": password }).to_string()
+    }
+
+    /// Restore point N is what the next start starts, once.
+    pub fn choose(&self, n: u64) -> Result<(), String> {
+        if let Some(why) = self.why_not() {
+            return Err(why);
+        }
+        let base = self.base(n).ok_or("The boot menu has no entry of this restore point.")?;
+        if Loader::of(&self.root) == Loader::Grub {
+            return self.grub_choose(n, &base);
+        }
+        let entry = entry_name(n, &base);
+        // (a second choice here: what was before the first one is what comes back)
+        let before = self.made().map_or_else(|| self.one_shot(), |m| m.1);
+        let first = sh::cat(&self.p(MADE));
+        let made = json!({ "number": n, "entry": entry, "before": before }).to_string();
+        sh::replace_file(&self.p(MADE), made.as_bytes(), 0o600, None).map_err(|e| format!("{MADE}: {e}"))?;
+        let (code, _) = (self.run)(&["bootctl", "set-oneshot", &entry]);
+        if code == 0 && self.made().is_some() {
+            return Ok(());
+        }
+        // (when the firmware still has the first choice, that one stays to be seen and taken back)
+        let got_in = self.made().is_some();
+        if got_in {
+            self.set(&before);
+        }
+        let _ = match first.filter(|_| !got_in) {
+            Some(first) => sh::replace_file(&self.p(MADE), first.as_bytes(), 0o600, None),
+            None => sh::rm_f(&self.p(MADE)).map(drop),
+        };
+        Err("The computer's firmware did not take the choice.".into())
+    }
+
+    /// What the firmware has now ("" for nothing), as it is written there.
+    fn one_shot(&self) -> String {
+        let raw = fs::read(self.p(&format!("{LOADER_VARIABLES}/{ONE_SHOT}-{LOADER_VENDOR}"))).ok();
+        raw.and_then(|raw| efi_string(&raw)).unwrap_or_default()
+    }
+
+    /// The firmware has ENTRY for the next start, or nothing when that is empty.
+    fn set(&self, entry: &str) -> bool {
+        (self.run)(&["bootctl", "set-oneshot", entry]).0 == 0
+    }
+
+    /// The choice that was made here taken back. What another program chose since then stays.
+    pub fn cancel(&self) -> Result<(), String> {
+        if Loader::of(&self.root) == Loader::Grub {
+            return self.grub_cancel();
+        }
+        if let Some((_, before)) = self.made() {
+            if !self.set(&before) {
+                return Err("The choice could not be taken back: the computer's firmware did not take that.".into());
+            }
+        }
+        sh::rm_f(&self.p(MADE)).map_err(|e| format!("{MADE}: {e}"))
+    }
+}
+
+/// This computer.
+fn here() -> Once<'static> {
+    Once {
+        root: String::new(),
+        look: &|device, system| hibernation::look_at(device, system, Duration::ZERO),
+        run: &|argv| {
+            let (code, out) = sh::capture(argv, Io::Null);
+            (code, String::from_utf8_lossy(&out).into_owned())
+        },
+    }
+}
+
+/// For `grub_snapshots`, which has just gone through the MENU of the older versions. What it did, in a sentence.
+pub fn menu_changed(menu: &str) -> Option<String> {
+    here().tidy(menu)
+}
+
+/// ARGS without the program's own name. Each thing that polkit lets a person do has a first word of its own: pkexec takes the first action
+/// that fits the program, in no order, and one that names no word fits them all.
+pub fn main(args: &[String]) -> i32 {
+    sh::set_prog(PROG);
+    let once = here();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let work: &dyn Fn() -> Result<(), String> = match words[..] {
+        ["-h" | "--help"] => {
+            print!("{DOC}");
+            return 0;
+        }
+        ["list"] => &|| {
+            println!("{}", once.list());
+            Ok(())
+        },
+        ["cancel"] => &|| once.cancel(),
+        ["--grub"] => &|| {
+            print!("{}", once.grub_block().unwrap_or_default());
+            Ok(())
+        },
+        ["set", n] if sh::digits(n) => &|| once.choose(n.parse().map_err(|_| "There is no such restore point.")?),
+        _ => {
+            eprint!("{DOC}");
+            return 2;
+        }
+    };
+    if sh::euid() != 0 {
+        eprintln!("{PROG}: {}", sh::needs_root());
+        return 1;
+    }
+    match work() {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
+    }
+}

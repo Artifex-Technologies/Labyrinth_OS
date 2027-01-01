@@ -1,0 +1,5 @@
+#!/bin/sh
+# A restore point that was chosen in Settings > Restore points for the next start and only then (labyrinth-start-once): what GRUB does
+# with that choice. `chmod -x` switches it off, and Settings then offers none. (The next update of labyrinth-tools switches it on again.)
+# Whatever happens in here, GRUB gets its new grub.cfg.
+/usr/bin/labyrinth-start-once --grub || :

@@ -436,16 +436,23 @@ class ThePackage(unittest.TestCase):
         text = (TOOLS / "units" / "system" / "grub-btrfsd.service.d" / "10-labyrinth.conf").read_text(encoding="utf-8")
         self.assertEqual([l for l in text.splitlines() if l and not l.startswith("#")],
                          ["[Service]", "Environment=GRUB_BTRFS_SCRIPT_CHECK=labyrinth-grub-snapshots"])
-        self.assertIn(' install -Dm755 "$_src/grub.d/42_labyrinth-snapshots" "$pkgdir/etc/grub.d/42_labyrinth-snapshots"', self.recipe)
+        for script in ("42_labyrinth-snapshots", "43_labyrinth-start-once"):
+            self.assertIn(f' install -Dm755 "$_src/grub.d/{script}" "$pkgdir/etc/grub.d/{script}"', self.recipe)
 
     def test_grub_mkconfig_s_script_is_a_file_of_its_own_that_always_ends_well(self):
         """LAB-133: as a link, `chmod -x` on it (GRUB's way to switch a script off) took the program from grub-btrfs' service, whose menu
-        then never changed again. Another end than 0 would leave the computer without a new grub.cfg, and its output is a part of that."""
-        script = TOOLS / "grub.d" / "42_labyrinth-snapshots"
+        then never changed again. Another end than 0 would leave the computer without a new grub.cfg, and its output is a part of that:
+        43's is meant to be (the choice of labyrinth-start-once), 42's is not."""
+        for name, program, word, rest, said in (
+                ("42_labyrinth-snapshots", "/usr/bin/labyrinth-grub-snapshots", "--menu", " >/dev/null || :", ""),
+                ("43_labyrinth-start-once", "/usr/bin/labyrinth-start-once", "--grub", " || :", "menu\n")):
+            with self.subTest(name):
+                self.one_script_of_grub_mkconfig(TOOLS / "grub.d" / name, program, word, rest, said)
+
+    def one_script_of_grub_mkconfig(self, script, program, word, rest, said):
         self.assertTrue(script.is_file() and not script.is_symlink() and os.access(script, os.X_OK))
         text = script.read_text(encoding="utf-8")
-        program = "/usr/bin/labyrinth-grub-snapshots"
-        self.assertEqual([l for l in text.splitlines() if not l.startswith("#")], [f"{program} --menu >/dev/null || :"])
+        self.assertEqual([l for l in text.splitlines() if not l.startswith("#")], [f"{program} {word}{rest}"])
         with tempfile.TemporaryDirectory() as d:
             for code in (0, 1, None):
                 stand_in = Path(d) / "program"
@@ -454,8 +461,8 @@ class ThePackage(unittest.TestCase):
                     stand_in.write_text(f'#!/bin/sh\necho "$@" > "{d}/asked"\necho menu\nexit {code}\n', encoding="utf-8")
                     stand_in.chmod(0o755)
                 r = subprocess.run(["sh", "-e", "-c", text.replace(program, str(stand_in))], capture_output=True, text=True, timeout=60)
-                self.assertEqual((r.returncode, r.stdout), (0, ""))
-                self.assertEqual((Path(d) / "asked").read_text(encoding="utf-8"), "--menu\n")
+                self.assertEqual((r.returncode, r.stdout), (0, "" if code is None else said))
+                self.assertEqual((Path(d) / "asked").read_text(encoding="utf-8"), f"{word}\n")
 
     def test_snapper_starts_the_keeper_through_its_link_in_the_plugin_folder(self):
         """Deleting the newest snapshot changes no entry of /.snapshots (snapper keeps its folder, UNIQUE_NUMBERS), so the path

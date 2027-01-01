@@ -31,7 +31,7 @@
 //!   grub-btrfs runs it in the place of this one in the first way too.
 
 use crate::boot::{self, at, initramfs};
-use crate::{kernel_modules, sh};
+use crate::{boot_keeper, kernel_modules, rollback, sh};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -71,7 +71,7 @@ fn another_check(root: &str) -> bool {
 }
 
 /// The menu that grub-btrfs at ROOT writes.
-fn menu(root: &str) -> String {
+pub fn menu(root: &str) -> String {
     let folder = setting(root, "GRUB_BTRFS_GBTRFS_DIRNAME").or_else(|| setting(root, "GRUB_BTRFS_GRUB_DIRNAME"));
     format!("{}/grub-btrfs.cfg", folder.unwrap_or_else(|| "/boot/grub".into()).trim_end_matches('/'))
 }
@@ -82,7 +82,7 @@ fn to_go_through(root: &str) -> Option<String> {
 }
 
 /// The files that a line of an entry names, WORD "PATH" "PATH"..., and what comes after the last of them.
-fn named<'a>(line: &'a str, word: &str) -> Option<(Vec<&'a str>, &'a str)> {
+pub fn named<'a>(line: &'a str, word: &str) -> Option<(Vec<&'a str>, &'a str)> {
     let mut rest = line.trim_start().strip_prefix(word)?.strip_prefix(' ')?;
     let mut files = vec![];
     while let Some((file, after)) = rest.trim_start().strip_prefix('"').and_then(|r| r.split_once('"')) {
@@ -206,7 +206,9 @@ impl System<'_> {
         let Some((kernel, words)) = named(linux, "linux") else { return Ok(None) };
         let Some(subvolume) = boot::root_subvolume(words).map(|s| s.trim_matches('/').to_string()) else { return Ok(None) };
         let Some(n) = self.number(&subvolume) else { return Ok(None) };
-        let line = boot::snapshot_line(words, &subvolume);
+        let mut line = boot::snapshot_line(words, &subvolume);
+        // (when it was taken, as on systemd-boot)
+        line.extend(boot_keeper::taken(&rollback::xml(&format!("{}/.snapshots/{n}/info.xml", self.root), "date")).map(|w| format!(" {w}")));
         let start = &linux[..linux.len() - words.len()];
         let new = format!("{start} {line}");
         let snapshot = format!("{}/.snapshots/{n}/snapshot", self.root);
@@ -363,7 +365,10 @@ fn check(file: &str) -> i32 {
 
 fn through(file: &str) {
     match run("", file, &writable, &|f| check(f) == 0) {
-        Ok(said) => said.iter().for_each(|m| say(m)),
+        Ok(said) => {
+            let menu = fs::read_to_string(file).unwrap_or_default();
+            said.into_iter().chain(crate::boot_keeper::once::menu_changed(&menu)).for_each(|m| say(&m));
+        }
         Err(why) => say(&format!("the older versions in the boot menu stay as grub-btrfs wrote them: {why}")),
     }
 }
@@ -533,6 +538,28 @@ mod tests {
         let rest = |t: &str| t.lines().filter(|l| !ours(l)).map(String::from).collect::<Vec<_>>();
         assert_eq!(rest(&new), rest(&menu));
         assert!(new.ends_with("}\n"));
+    }
+
+    /// The line says when the snapshot was taken, as on systemd-boot; a date of another form adds nothing. (`run` counts that a second run
+    /// writes nothing.)
+    #[test]
+    fn the_line_says_when_the_snapshot_was_taken() {
+        let made = Made::new();
+        let (k, i) = ("vmlinuz-linux-cachyos", "initramfs-linux-cachyos.img");
+        for (date, word) in [
+            ("2026-12-28 19:05:09", " labyrinth.taken=2026-12-28T19:05:09Z"),
+            ("2026-02-30 19:05:09", ""),
+            ("2026-12-28 19:05:09; halt", ""),
+            ("", ""),
+        ] {
+            made.snapshot(7);
+            made.put(
+                "/.snapshots/7/info.xml",
+                format!("<?xml version=\"1.0\"?>\n<snapshot>\n  <date>{date}</date>\n</snapshot>\n").as_bytes(),
+            );
+            let (new, said) = made.run(&entry(7, k, &[i], WORDS));
+            assert_eq!((linux_lines(&new), said), (vec![format!("{}{word}", older(7, k, WORDS)).as_str()], vec![]), "{date}");
+        }
     }
 
     #[test]

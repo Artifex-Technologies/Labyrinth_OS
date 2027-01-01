@@ -216,6 +216,12 @@ path = "src/bin/labyrinth-boot-generator.rs"
 name = "labyrinth-hibernated"
 path = "src/bin/labyrinth-hibernated.rs"
 
+# run as root through pkexec by the desktop, its list and cancel without a password (polkit/org.labyrinth.start-once.policy,
+# src/boot_keeper/once.rs), and by grub-mkconfig as /etc/grub.d/43_labyrinth-start-once runs it
+[[bin]]
+name = "labyrinth-start-once"
+path = "src/bin/labyrinth-start-once.rs"
+
 # the running kernel's modules kept until the restart (src/kernel_modules.rs): run as root by four pacman hooks
 # (hooks/*-labyrinth-kernel-modules-*.hook) and at a start by labyrinth-kernel-modules.service and, after an update that was cut
 # short, labyrinth-kernel-modules-restore.service
