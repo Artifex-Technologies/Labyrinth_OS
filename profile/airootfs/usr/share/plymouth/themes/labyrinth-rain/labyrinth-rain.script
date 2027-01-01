@@ -4,8 +4,12 @@
 Window.SetBackgroundTopColor(0.02, 0.01, 0.04);
 Window.SetBackgroundBottomColor(0.02, 0.01, 0.04);
 
-W = Window.GetWidth();
-H = Window.GetHeight();
+# the size that all screens share (the largest width and height), where the lowest line is that all of them show (the bottom of the
+# shortest one, as they lie centered over each other), and the columns: lay_out reads and makes them
+W = 0;
+H = 0;
+bottom = 0;
+ncols = 0;
 COLW = 18;
 STRIPS = 16;
 
@@ -16,21 +20,20 @@ fun pick () {
   return strip[Math.Int(Math.Random() * STRIPS) % STRIPS];
 }
 
-ncols = Math.Int(W / COLW) + 1;
-for (c = 0; c < ncols; c++) {
-  col[c].sprite = Sprite(pick());
-  col[c].sprite.SetX(c * COLW);
-  col[c].sprite.SetZ(1);
+fun add_column () {
+  new.sprite = Sprite(pick());
+  new.sprite.SetX(ncols * COLW);
+  new.sprite.SetZ(1);
   # start anywhere from well above the screen to its middle, so the rain is already falling when it shows
-  col[c].y = -Math.Random() * H * 1.6;
-  col[c].speed = 2.5 + Math.Random() * 6.5;
-  col[c].sprite.SetY(col[c].y);
+  new.y = -Math.Random() * H * 1.6;
+  new.speed = 2.5 + Math.Random() * 6.5;
+  new.sprite.SetY(new.y);
+  global.col[ncols] = new;
+  ncols++;
 }
 
 logo.image = Image("logo.png");
 logo.sprite = Sprite(logo.image);
-logo.sprite.SetX(Math.Int((W - logo.image.GetWidth()) / 2));
-logo.sprite.SetY(Math.Int((H - logo.image.GetHeight()) / 2));
 logo.sprite.SetZ(10);
 
 fun refresh () {
@@ -52,11 +55,15 @@ Plymouth.SetRefreshFunction(refresh);
 # then in `this`, then in the globals, and makes a new name of the call's own when none has it. The call's names go when it
 # returns, and a sprite nothing holds any more leaves the screen. So what must stay on the screen after a callback returns
 # is kept under `global.`.
-fun text_sprite (s, y) {
-  t = Image.Text(s, 0.92, 0.89, 1.0);
-  sp = Sprite(t);
-  sp.SetX(Math.Int((W - t.GetWidth()) / 2));
+fun place_text (sp, y) {
+  if (!sp) return;
+  sp.SetX(Math.Int((W - sp.GetImage().GetWidth()) / 2));
   sp.SetY(y);
+}
+
+fun text_sprite (s, y) {
+  sp = Sprite(Image.Text(s, 0.92, 0.89, 1.0));
+  place_text(sp, y);
   sp.SetZ(20);
   return sp;
 }
@@ -89,7 +96,7 @@ Plymouth.SetDisplayNormalFunction(normal);
 # one message at a time: a new one replaces the last, and it goes when Plymouth hides it
 fun message (text) {
   global.msg.text = text;
-  global.msg.sprite = text_sprite(text, H - 60);
+  global.msg.sprite = text_sprite(text, bottom - 60);
 }
 Plymouth.SetDisplayMessageFunction(message);
 
@@ -100,3 +107,25 @@ fun hide_message (text) {
   }
 }
 Plymouth.SetHideMessageFunction(hide_message);
+
+# ---- the layout, now and each time a screen is added or goes: a second graphics card, or a monitor that wakes late, comes after
+# the boot screen is up. What is shown stays and moves to its new place, the answer typed so far too. The screens lie centered over
+# each other, so columns beyond a size that got smaller are on none of them, and are there again when it grows.
+fun lay_out () {
+  # (no screen at all, while Plymouth exchanges them: the next one calls this again)
+  if (!Window.GetWidth()) return;
+  W = Window.GetWidth();
+  H = Window.GetHeight();
+  low = H;
+  for (n = 0; Window.GetHeight(n); n++)
+    if (Window.GetHeight(n) < low) low = Window.GetHeight(n);
+  bottom = (H + low) / 2;
+  while (ncols * COLW <= W) add_column();
+  logo.sprite.SetX(Math.Int((W - logo.image.GetWidth()) / 2));
+  logo.sprite.SetY(Math.Int((H - logo.image.GetHeight()) / 2));
+  place_text(global.question.sprite, H / 2 + 150);
+  place_text(global.answer.sprite, H / 2 + 180);
+  place_text(global.msg.sprite, bottom - 60);
+}
+Plymouth.SetDisplayHotplugFunction(lay_out);
+lay_out();
