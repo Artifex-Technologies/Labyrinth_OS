@@ -88,7 +88,7 @@ impl Session<'_> {
         self.sys.read(&v(&["udevadm", "settle"]));
         self.devs = self.lsblk();
         self.check()?;
-        match resolve(&self.devs, &e.spec).filter(|new| new.disk == t.disk && new.fstype == "vfat").cloned() {
+        match own(&self.named(&e.spec), t).filter(|new| new.disk == t.disk && new.fstype == "vfat") {
             Some(new) => {
                 self.say(&format!("The first sector of {} is back.", e.dir));
                 Ok(Some(new))

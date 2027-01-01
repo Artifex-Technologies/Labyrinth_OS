@@ -12,7 +12,9 @@ so that it cannot be mounted at all, the boot loader's repair offers to put back
 file system has; the damaged one is kept in the system (/var/lib/labyrinth). When it has damage that the check
 cannot repair, the boot loader's repair offers to make its file system new: the files are copied to the system's own disk
 (labyrinth-boot-copy at the top of the btrfs), mkfs.fat runs, and the files are put back. When that was cut short, the next
-session goes on from the copy before anything else. It shows the snapshots, repairs
+session goes on from the copy before anything else. What the system has on partitions of their own is mounted with it on the
+same disk, a /var also from another one; an encrypted one that /etc/fstab names as /dev/mapper/NAME is opened with the key file
+that the system's /etc/crypttab has for it. When a /var of its own cannot be mounted, systemd-boot is not repaired. It shows the snapshots, repairs
 the boot loader as the installer installed it, undoes the last rollback when the system from before it is still kept, rolls the
 system back to a snapshot (both with labyrinth-rollback) and opens a shell
 inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot (a system

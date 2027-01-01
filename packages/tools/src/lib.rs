@@ -67,6 +67,7 @@ pub mod boot;
 pub mod boot_keeper;
 pub mod bootfinish;
 pub mod bt_privacy;
+pub mod crypttab;
 pub mod ecosystem;
 pub mod etc_refresh;
 pub mod first_components;

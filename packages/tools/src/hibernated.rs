@@ -22,6 +22,7 @@
 
 use crate::boot::fstab_fields;
 use crate::boot_keeper;
+use crate::crypttab;
 use crate::hibernation::{self, Blind, Found, Mounted, Named, Seen, System};
 use crate::py;
 use crate::sh;
@@ -74,6 +75,8 @@ struct Disk {
     open: bool,
     /// it is what an encrypted disk holds
     inner: bool,
+    /// the device that it is on; "" for a whole disk
+    under: String,
     /// udev's links for its UUID, label and so on, of which another disk may have some too
     links: Vec<String>,
 }
@@ -138,12 +141,27 @@ impl Around<'_> {
         all
     }
 
+    /// The same for SPEC in the fstab of another system. What that calls /dev/mapper/NAME is what LINE of its own crypttab opens under this
+    /// name: every Labyrinth has the same names, so the one of this name that is open here may be the running system's.
+    fn means(&self, spec: &str, line: Option<&crypttab::Line>, disks: &[Disk]) -> Vec<String> {
+        let Some(line) = line else { return self.leads(spec, disks) };
+        let encrypted = self.leads(&line.device, disks);
+        let mut all: Vec<String> = vec![];
+        // (cryptsetup puts a device of its own between the two for some kinds of encryption: each of them)
+        while let Some(d) =
+            disks.iter().find(|d| d.inner && !all.contains(&d.device) && (encrypted.contains(&d.under) || all.contains(&d.under)))
+        {
+            all.push(d.device.clone());
+        }
+        all
+    }
+
     /// The system on DEVICE, one of DISKS, which holds this KIND of file system.
     fn system(&self, device: &str, kind: &str, disks: &[Disk]) -> Seen {
         // (a btrfs over several disks is mounted from one of them, and in the middle of that the kernel reads the others)
         let own = disks.iter().find(|d| d.device == device);
         disks.iter().filter(|d| own.is_some_and(|own| d.shares(own))).for_each(|d| (self.wait)(&d.device));
-        (self.see)(device, kind, &|spec| self.leads(spec, disks))
+        (self.see)(device, kind, &|spec, line| self.means(spec, line, disks))
     }
 
     /// Where SYSTEM mounts OWN, one of DISKS, by its fstab.
@@ -153,14 +171,18 @@ impl Around<'_> {
         let root = mounts.iter().find(|f| f[1] == "/").map(|f| &f[0]);
         let mut perhaps = Place::Nowhere;
         for f in &mounts {
-            let to = self.leads(&f[0], disks);
+            let line = system.crypttab.get(&f[0]);
+            let to = self.means(&f[0], line, disks);
             if to.contains(&own.device) || disks.iter().any(|d| to.contains(&d.device) && d.shares(own)) {
                 return Place::At(f[1].clone());
             }
-            // (an encrypted one is open under the name that its opener gave it)
-            let renamed = own.inner && f[0].starts_with("/dev/mapper/")
+            // (an encrypted one is open under the name that its opener gave it. By its UUID it is known all the same)
+            let known = line.is_some_and(|l| l.device.starts_with("UUID="));
+            let renamed = own.inner && f[0].starts_with("/dev/mapper/") && !known
                 || COUNTED.iter().any(|kind| f[0].starts_with(kind) && own.device.starts_with(kind));
-            if to.is_empty() && renamed && Some(&f[0]) != root && perhaps == Place::Nowhere {
+            // (what a line for /dev/sda3 leads to is on today's sda3)
+            let counted = line.is_some_and(|l| COUNTED.iter().any(|kind| l.device.starts_with(kind)));
+            if (to.is_empty() || counted) && renamed && Some(&f[0]) != root && perhaps == Place::Nowhere {
                 perhaps = Place::Perhaps(f[1].clone());
             }
         }
@@ -271,7 +293,7 @@ const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,KNAME,FSTYPE,TYPE,HOT
 
 /// The block devices in what `LSBLK` printed; None when that is no such list.
 fn disks(json: &str) -> Option<Vec<Disk>> {
-    fn walk(v: &Value, on: Option<(&str, bool)>, out: &mut Vec<Disk>) {
+    fn walk(v: &Value, on: Option<(&str, bool)>, under: &str, out: &mut Vec<Disk>) {
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
         let is = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or_default();
         let device = text("kname");
@@ -287,13 +309,14 @@ fn disks(json: &str) -> Option<Vec<Disk>> {
             hotplug,
             open: children.is_some_and(|c| !c.is_empty()),
             inner: text("type") == "crypt",
+            under: under.into(),
             links: ["uuid", "label", "partuuid", "partlabel"].into_iter().filter_map(link).collect(),
         });
-        children.into_iter().flatten().for_each(|c| walk(c, Some((whole, hotplug)), out));
+        children.into_iter().flatten().for_each(|c| walk(c, Some((whole, hotplug)), device, out));
     }
     let mut out = vec![];
     let list: Value = serde_json::from_str(json).ok()?;
-    list.get("blockdevices")?.as_array()?.iter().for_each(|d| walk(d, None, &mut out));
+    list.get("blockdevices")?.as_array()?.iter().for_each(|d| walk(d, None, "", &mut out));
     Some(out)
 }
 

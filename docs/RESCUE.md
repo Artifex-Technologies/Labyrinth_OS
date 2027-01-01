@@ -96,7 +96,8 @@ From the live desktop (the stick's normal entries) the same rescue runs in a ter
 Every step is shown before it runs and asked with yes or no; Enter alone is no. Nothing on a disk changes without a yes.
 
 1. **Find the installed system.** `lsblk` lists the disks; the rescue looks for a btrfs or encrypted (LUKS) partition on a disk
-   other than the stick. With one, it says which; with several, it lists them and asks for a number.
+   other than the stick. With one, it says which; with several, it lists them and asks for a number. An encrypted partition
+   whose label says that it holds something else of a system (`Labyrinth-home-crypt`) is not among them.
 2. **Open it**, when it is encrypted: `cryptsetup open PARTITION labyrinth-root`, the name the installed system gives it
    itself. cryptsetup asks for the disk password (the one typed at each start) on the console; a wrong one can be tried
    again. A partition that is open already is used as it is and left open.
@@ -109,7 +110,9 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
      start is a normal one. Discarding puts the swap signature back, the ten bytes the kernel itself puts back when it
      resumes, and writes nothing else.
    - **It cannot be checked** (an encrypted swap that is not open, a swap file that is not there): the rescue says why,
-     and goes on only after a yes that the system was shut down.
+     and goes on only after a yes that the system was shut down. An encrypted swap partition that the installer made needs no
+     answer: the running system opens it with a key file on its own disk, the start-up image does not, so nothing comes back
+     from it. That is so as long as `/etc/crypttab` and the kernel's command line are as the installer wrote them.
 
    `labyrinth-rollback` makes the same check before a rollback and an undo, on the installed system too, and refuses the same
    way: `labyrinth-rollback discard-hibernation` discards the image, and `--swap-unchecked` goes on when the swap cannot be
@@ -133,6 +136,18 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    and when that has not come to its end after a minute, the one that repairs is not started. When damage is left that it cannot
    repair, the rescue offers to [make the file system new](#a-boot-that-the-file-check-cannot-repair), and without a yes it does
    not repair the boot loader.
+
+   A system on systemd-boot with `/var` on a partition of its own keeps its start-up images and its Secure Boot keys there. The
+   rescue mounts it before all this, also from a second disk when `/etc/fstab` names it by its UUID. An encrypted one, which
+   `/etc/fstab` has to name as `/dev/mapper/NAME`, it opens with the key file that the system's `/etc/crypttab` has for that
+   name (without one in the line, `/etc/cryptsetup-keys.d/NAME.key`), or, when that is not there or does not open it, with its
+   password after a yes. Two cases it leaves alone, and says so: a `/var` that is named like `/dev/sdb3`, since the disks may be
+   counted in another order today, and a `/var` on a second disk while the system's own disk has a copy in the computer. The
+   `/var` may belong to the other one, which may be hibernated: take the copy out first. Without that partition nothing is
+   repaired. (GRUB, whose start-up images are in `/boot`, is written all the same; the rescue then says that it could
+   look neither for Secure Boot keys nor for what a kernel misses.) The same goes for `/var/lib` and its folders `pacman`,
+   `sbctl` and `labyrinth`; what else is mounted below `/var/lib`, such as Docker's folder, does not matter for the repair. A line with `noauto` counts as
+   well, since the folder on `/` is not what the system has there.
 
    **On systemd-boot**, as the installer left it:
 
@@ -311,9 +326,17 @@ Every step is shown before it runs and asked with yes or no; Enter alone is no. 
    rollback there is refused.
 6. **A shell inside the installed system**: the system and all of its file systems on the same disk mounted as its
    `/etc/fstab` says (home, cache, log, the boot and EFI partitions), then `arch-chroot`, as its root user. `exit` comes
-   back to the rescue.
+   back to the rescue. Encrypted ones and a `/var` on a second disk are opened and mounted as in step 4. When `/var` could not
+   be, the rescue says so before the shell starts: run neither `pacman` nor `mkinitcpio` nor `sbctl` there.
+
+   A stick from before this could open them does not know them: it says "`/var` (`/dev/mapper/labyrinth-var`) is not on this
+   computer". Do not repair the boot loader with it. In its shell, open and mount them by hand first; `lsblk -f` shows the
+   encrypted partition:
+
+       cryptsetup open --key-file /etc/cryptsetup-keys.d/labyrinth-var.key /dev/PARTITION labyrinth-var
+       mount /var
 7. **Restart.** Everything the rescue mounted is unmounted (`umount -R`; lazily when something still uses it) and the
-   partition it opened is closed (`cryptsetup close labyrinth-root`) first.
+   partitions it opened are closed (`cryptsetup close labyrinth-root`) first.
 
 Each step unmounts what it mounted when it ends. On every way out of the session (a no, an error, the end of input, Ctrl+C at
 a question or while a program runs) the rescue unmounts and closes everything it mounted and opened before it stops; Ctrl+C
@@ -502,7 +525,9 @@ would go with it. Once they are out of `@labyrinth-rollback-next`, the next roll
 ## What it never does
 
 - Write to any disk but the installed system's in its own steps: an EFI partition or file system on another disk is left
-  alone and said so, and the stick is never a candidate.
+  alone and said so, and the stick is never a candidate. The one exception is the system's own `/var` (step 4), and only when
+  its UUID (or the disk's own name in `/dev/disk/by-id`) names it: not by a name like `/dev/sdb1` that another disk may have today, not when
+  a disk and its copy both have it, and not when the system's own disk has a copy in the computer.
 - Change anything before a yes, or close a partition it did not open.
 - Run a file check on anything but `/boot` and the EFI partition: another FAT partition of the system is mounted as it is.
 - Make a file system new without a yes of its own, or before the copy of its files was read again from the disk.
@@ -634,6 +659,10 @@ A `/boot` made new runs in the same tests on made-up disks that forget what was 
 every step of the runs after that, and at the end all files are back. With a flush left out the test fails. `tests/boot_fat.rs`
 (root only) does it on real FAT file systems with damage that `fsck.fat` gives up on, and `scripts/vm/damage-fat.py` makes such
 damage for a VM.
+
+Encrypted partitions beside the system are in `rescue.rs`'s tests too: opened with the system's keys and closed in the right
+order, also after Ctrl+C, a key that does not fit, `/var` on another disk, on none, on two, on one whose name is not certain, and
+beside a copy of the system's disk.
 
 `hibernation.rs`'s tests look for the image on made-up swap files and partitions: found in each, with pages of 4 to 64 KiB, a
 true reason for each swap that cannot be read, and a discard that changes the signature's ten bytes and no other. `rescue.rs`'s

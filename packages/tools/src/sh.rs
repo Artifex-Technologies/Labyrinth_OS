@@ -91,6 +91,26 @@ pub fn run_alone<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
     exit_code(c.process_group(0).stdin(Stdio::null()).stdout(stdio(out)), err)
 }
 
+/// `run` for one that has the terminal, and may keep it: an interactive shell in a PID namespace of its own (arch-chroot's) cannot give
+/// it back, since our process group has no number there. Whoever reads from a terminal that another group has gets an error. From a
+/// group that is still there nothing is taken: that is the shell that this program was sent into the background of.
+pub fn run_at_terminal<S: AsRef<OsStr>>(argv: &[S]) -> i32 {
+    let ours = unsafe { libc::getpgrp() };
+    let had = unsafe { libc::tcgetpgrp(0) } == ours;
+    let code = status(argv);
+    let now = unsafe { libc::tcgetpgrp(0) };
+    let gone = || unsafe { libc::kill(-now, 0) } == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    if had && now > 1 && now != ours && gone() {
+        // (the kernel stops one that is not in front and takes the terminal, unless it ignores that signal)
+        unsafe {
+            let before = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+            libc::tcsetpgrp(0, ours);
+            libc::signal(libc::SIGTTOU, before);
+        }
+    }
+    code
+}
+
 /// `run`, and the program ends with us (`ends_with_us`).
 pub fn run_with_us<S: AsRef<OsStr>>(argv: &[S], out: Io, err: Io) -> i32 {
     exit_code(ends_with_us(&mut command(argv)).stdout(stdio(out)), err)
@@ -846,6 +866,40 @@ mod tests {
     /// reads from the terminal, and one that writes to it after `stty tostop`, and then nobody lets it go on.
     #[test]
     fn a_step_run_alone_leaves_the_terminal_alone() {
+        at_a_terminal("sh::tests::a_step_run_alone_at_a_terminal");
+    }
+
+    /// Run on its own at a terminal (`the_terminal_comes_back`): a shell that takes it and ends without a word to anybody.
+    #[test]
+    fn a_shell_that_keeps_the_terminal() {
+        if std::env::var_os("LABYRINTH_TEST_TERMINAL").is_none() {
+            return;
+        }
+        let in_front = || unsafe { libc::tcgetpgrp(0) == libc::getpgrp() };
+        let shell = ["bash", "--norc", "--noprofile", "-ic", "kill -KILL $$"];
+        assert!(in_front());
+        assert_eq!(status(&shell), 137);
+        assert!(!in_front(), "that shell takes the terminal with it");
+        unsafe {
+            libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+            libc::tcsetpgrp(0, libc::getpgrp());
+            libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+        }
+        assert_eq!(run_at_terminal(&shell), 137);
+        assert!(in_front());
+        // one that lives has it: this program was sent into the background
+        let stays = ["bash", "--norc", "--noprofile", "-ic", "sh -c 'kill -KILL $0; sleep 5' $$; :"];
+        assert_eq!(run_at_terminal(&stays), 137);
+        assert!(!in_front(), "it is not taken from that one");
+    }
+
+    #[test]
+    fn the_terminal_comes_back() {
+        at_a_terminal("sh::tests::a_shell_that_keeps_the_terminal");
+    }
+
+    /// Runs TEST of this program at a terminal of its own.
+    fn at_a_terminal(test: &str) {
         use std::os::fd::FromRawFd;
         let (mut ours, mut theirs, none) = (0, 0, std::ptr::null_mut::<libc::c_void>());
         if unsafe { libc::openpty(&mut ours, &mut theirs, none.cast(), none.cast(), none.cast()) } != 0 {
@@ -854,7 +908,7 @@ mod tests {
         }
         let (_ours, theirs) = unsafe { (fs::File::from_raw_fd(ours), fs::File::from_raw_fd(theirs)) };
         let mut c = Command::new(std::env::current_exe().unwrap());
-        c.args(["--exact", "sh::tests::a_step_run_alone_at_a_terminal", "--test-threads=1"]).env("LABYRINTH_TEST_TERMINAL", "1");
+        c.args(["--exact", test, "--test-threads=1"]).env("LABYRINTH_TEST_TERMINAL", "1");
         c.stdin(theirs).stdout(Stdio::null()).stderr(Stdio::null());
         let own_session = || match unsafe { (libc::setsid(), libc::ioctl(0, libc::TIOCSCTTY, 0)) } {
             (-1, _) | (_, -1) => Err(io::Error::last_os_error()),
