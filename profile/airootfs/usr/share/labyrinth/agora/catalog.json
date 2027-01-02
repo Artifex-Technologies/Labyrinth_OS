@@ -1404,6 +1404,34 @@
    "publisher": "Microsoft Corporation"
   },
   {
+   "id": "cursor",
+   "name": "Grok Build",
+   "subtitle": "Code editor with AI agents, formerly Cursor",
+   "description": "A code editor with AI agents that write and change code with you. It was called Cursor until November 2026. The AI runs on the maker's servers, so what you ask and the code it works on are sent there. The free plan has limits.",
+   "category": "Develop",
+   "subcategory": "Editors & IDEs",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "cursor-bin"
+    ]
+   },
+   "icon": "co.anysphere.cursor",
+   "reviewed": true,
+   "tags": [
+    "cursor",
+    "grok",
+    "ai",
+    "agent",
+    "code",
+    "ide",
+    "anysphere",
+    "xai"
+   ],
+   "logo": "cursor",
+   "publisher": "Anysphere (SpaceX)"
+  },
+  {
    "id": "neovim",
    "name": "Neovim",
    "subtitle": "Modal text editor",

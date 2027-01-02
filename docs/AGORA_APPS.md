@@ -90,6 +90,7 @@ Made by Artifex, the makers of Labyrinth OS, and built from their own repositori
 | --- | --- | --- |
 | **Lumo** | Proton's private AI assistant | `proton-lumo` (component) |
 | **Visual Studio Code** | Code editor | `vscode` (component) |
+| **Grok Build** | Code editor with AI agents, formerly Cursor | `cursor-bin` |
 | **Neovim** | Modal text editor | `neovim` |
 | **lazygit** | Git in the terminal | `lazygit` |
 | **GitHub CLI** | GitHub in the terminal | `github-cli` |
