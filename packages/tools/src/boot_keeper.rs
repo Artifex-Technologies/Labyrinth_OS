@@ -28,7 +28,8 @@
 //! While the stub or the program that checks the disk is missing or incomplete, as for a moment in an update of their packages, that
 //! can't be told: then a whole UKI of that snapshot, unchanged since it was signed, stays until the next run. And when an update brought
 //! another stub or check, such a UKI stays until the new one has taken its place; where /boot has no room for both, it goes first, and
-//! the older snapshot's before the newer one's.
+//! the older snapshot's before the newer one's. So does one that the firmware refuses while Secure Boot is on, if new ones can be signed
+//! with keys that it has (`refused`): that one is no way back.
 //! snapper numbers a new snapshot after the highest number among its snapshots and the folders in /.snapshots, and with
 //! UNIQUE_NUMBERS (on in snapper's default configuration, which the install uses) it keeps the folder of the
 //! highest-numbered snapshot it deletes, emptied, until it makes the next one, so a number never comes back; it does when
@@ -638,6 +639,16 @@ impl<'a> Keeper<'a> {
         self.sign.is_none() || sbctl::signed(&self.root, file)
     }
 
+    /// Whether it is known that the firmware does not start the image of W, while new ones can be signed with keys that it takes. (Without such
+    /// keys it stays: it is all that there is, should somebody turn Secure Boot off.)
+    fn refused(&self, w: &Want) -> bool {
+        let file = self.file_of(w);
+        self.sign.is_some()
+            && boot::secure_boot(&self.root)
+            && sbctl::enrolled(&self.root) == Some(true)
+            && sbctl::firmware_starts(&self.root, &file) == Some(false)
+    }
+
     /// The images that the computer starts from, one for each kernel of each system on /boot.
     fn images(&self) -> Vec<String> {
         let dir = self.p("/boot/EFI/Linux");
@@ -683,12 +694,15 @@ impl<'a> Keeper<'a> {
             // (another order in the menu, as earlier versions had it, or another title is written over below: its image is right)
             let fits = want.iter().find(|w| entry_name(w.n, &w.base) == name && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)]));
             let fits = fits.map(|w| (w, self.there(w)));
+            let refused = fits.as_ref().is_some_and(|(w, _)| self.refused(w));
+            // (one that is gone or was cut short has another reason)
+            let by_key = refused && fits.as_ref().is_some_and(|(w, _)| boot::pe::whole(&self.file_of(w)));
             match fits {
                 Some((w, There::Unsure(why))) => {
                     have.insert(w.key());
                     unsure.push((w, why));
                 }
-                Some((w, there @ (There::Right | There::WithoutWord | There::Earlier))) => {
+                Some((w, there @ (There::Right | There::WithoutWord | There::Earlier))) if !refused => {
                     let file = uki_file(w.n, &w.base);
                     if text != w.text {
                         if let Err(e) = sound.put(&path, w.text.as_bytes()) {
@@ -705,7 +719,11 @@ impl<'a> Keeper<'a> {
                         }
                     }
                 }
+                // (the firmware refuses it, so it is no way back: it is made again like one that is missing, with the room that this one had)
                 _ => match gone(sound.remove(&path, &images)) {
+                    Ok(()) if by_key => self.say(format!(
+                        "removed the entry {name}: Secure Boot is on, and its image isn't signed with a key that the firmware has"
+                    )),
                     Ok(()) => self.say(format!("removed the entry {name}")),
                     Err(e) => self.say(format!("couldn't remove {path}: {e}")),
                 },

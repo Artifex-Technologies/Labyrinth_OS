@@ -18,10 +18,11 @@ restore points in the boot menu.
   labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest restore points
                                  from before an update (the fresh-install one fills in), but not for a kernel whose
                                  startup image can't start; entries that aren't needed anymore go, and so does the older of the two
-                                 if /boot has too little room for the next update. If the restore point chosen for the
-                                 next start only (labyrinth-start-once) leaves the menu this way, that choice is canceled, but
-                                 not while a rollback is waiting for a restart, nor if its image couldn't be made now and a later
-                                 sync might make it
+                                 if /boot has too little room for the next update. With Secure Boot on, an entry goes as well if
+                                 the firmware wouldn't start its image, and comes back once a new image can be signed. If the
+                                 restore point chosen for the next start only (labyrinth-start-once) leaves the menu this way, that
+                                 choice is canceled, but not while a rollback is waiting for a restart, nor if its image couldn't
+                                 be made now and a later sync might make it
   labyrinth-boot-keeper hide     before the system hibernates (labyrinth-boot-menu-hide.service): those entries out of the menu,
                                  because a restore point must not run meanwhile; their images stay
   labyrinth-boot-keeper show     after it: the entries in the menu again, and the sync that was asked for meanwhile

@@ -3,7 +3,7 @@ use crate::boot::fat::tests::Fat;
 use crate::boot::pe::tests::{section, sections};
 use crate::boot::MORE;
 use crate::hibernation::Place;
-use crate::sbctl::tests::keys;
+use crate::sbctl::tests::{firmware_list, keys};
 use crate::testutil::{efi_variable, script, TempDir};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1700,9 +1700,7 @@ fn an_entry_stays_while_the_keys_cannot_be_used() {
             let sign = sbctl(&root);
             Keeper { own, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
             if stub {
-                let mut other = fs::read(at(&root, boot::STUB)).unwrap();
-                other[0x30] ^= 0xff;
-                put(&root, boot::STUB, &other);
+                another_stub(&root);
             }
             if mounted {
                 fs::remove_dir_all(at(&root, "/var/lib/sbctl")).unwrap();
@@ -2069,6 +2067,124 @@ fn nothing_is_signed_where_nothing_can_make_room() {
         assert_eq!(asked.get(), 0, "{older}: {:#?}", k.said);
         assert!(k.said.iter().any(|l| l.contains("restore point 7") && l.contains("is needed")), "{older}: {:#?}", k.said);
     }
+}
+
+/// With Secure Boot on, an entry whose image the firmware refuses leaves the menu, and the journal says why: no new one could be made. It comes
+/// back with the first that can be signed.
+#[test]
+fn an_entry_that_the_firmware_refuses_goes() {
+    let fail = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1)".into()) };
+    for (theirs, update, room) in [(false, false, true), (true, false, true), (false, true, true), (false, false, false)] {
+        let t = TempDir::new();
+        let root = signed_by_others(&t, theirs);
+        put(&root, crate::sbctl::FIRMWARE_DB, &firmware_list(&[OURS], &[]));
+        if update {
+            put(&root, package_hold::STATE, b"");
+        }
+        let sign = sbctl(&root);
+        let little = |_: &str| Some(boot::reserve(&root, "labyrinth", 0));
+        let sign: boot::Signer = if room { &fail } else { &sign };
+        let free: &dyn Fn(&str) -> Option<u64> = if room { &plenty } else { &little };
+        let why = if room { "sbctl sign failed (exit code 1)" } else { "MB is needed" };
+        let mut k = keeper(&root, Some(sign), free, &none);
+        k.sync();
+        let said = |words: &str, end: &str| k.said.iter().filter(|l| l.contains(words) && l.ends_with(end)).count();
+        assert_eq!(entries(&root), Vec::<String>::new(), "no entry, and no image: {:?}", k.said);
+        assert_eq!(said("removed the entry snapshot-3-linux-cachyos", "isn't signed with a key that the firmware has"), 2, "{:?}", k.said);
+        assert_eq!(said("gets no entry in the boot menu: ", why), 2, "{:?}", k.said);
+        if room {
+            assert_eq!(k.waiting.as_ref().map(Vec::len), Some(2), "the next run tries again");
+        }
+        let sign = sbctl(&root);
+        let mut k = keeper(&root, Some(&sign), &plenty, &none);
+        k.sync();
+        assert_eq!(entries(&root).len(), 4, "{:?}", k.said);
+        assert!(boot::pe::signed_with(&at(&root, "/boot/snapshots/3-linux-cachyos.efi"), OURS));
+    }
+}
+
+/// It stays where the firmware starts it all the same, where nobody knows, and where nothing can be signed with keys that the firmware has:
+/// somebody may turn Secure Boot off to start it.
+#[test]
+fn an_entry_stays_unless_the_firmware_surely_refuses_it() {
+    let fail = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1)".into()) };
+    type Change = fn(&str);
+    fn sums(root: &str) -> [[u8; 32]; 2] {
+        ["", "-lts"].map(|f| boot::pe::sum(&at(root, &format!("/boot/snapshots/3-linux-cachyos{f}.efi"))).unwrap())
+    }
+    let all: [(&str, bool, Change); 9] = [
+        ("the certificate is gone", false, |root| fs::remove_file(at(root, "/var/lib/sbctl/keys/db/db.pem")).unwrap()),
+        ("the certificate is empty", true, |root| put(root, "/var/lib/sbctl/keys/db/db.pem", b"")),
+        ("Secure Boot is off", false, |root| put(root, boot::SECURE_BOOT, &[6, 0, 0, 0, 0])),
+        ("setup mode", false, |root| put(root, boot::SETUP_MODE, &[6, 0, 0, 0, 1])),
+        ("the firmware has their key as well", true, |root| put(root, crate::sbctl::FIRMWARE_DB, &firmware_list(&[THEIRS, OURS], &[]))),
+        ("it doesn't have ours", false, |root| put(root, crate::sbctl::FIRMWARE_DB, &firmware_list(&[THEIRS], &[]))),
+        ("its list is empty", false, |root| put(root, crate::sbctl::FIRMWARE_DB, b"")),
+        ("its list can't be read", false, |root| put(root, crate::sbctl::FIRMWARE_DB, &[&[7, 0, 0, 0][..], OURS].concat())),
+        ("it has the programs themselves", false, |root| put(root, crate::sbctl::FIRMWARE_DB, &firmware_list(&[OURS], &sums(root)))),
+    ];
+    for (what, theirs, change) in all {
+        let t = TempDir::new();
+        let root = signed_by_others(&t, theirs);
+        put(&root, crate::sbctl::FIRMWARE_DB, &firmware_list(&[OURS], &[]));
+        change(&root);
+        let old = all_of_boot(&root);
+        let mut k = keeper(&root, Some(&fail), &plenty, &none);
+        k.sync();
+        assert!(all_of_boot(&root) == old, "{what}: {:?}", k.said);
+    }
+}
+
+/// The journal names the signature only where it is the reason, and not for an image that is gone or was cut short.
+#[test]
+fn an_image_that_is_gone_or_cut_short_is_not_said_to_have_another_signature() {
+    let fail = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1)".into()) };
+    for (what, theirs, left) in [("gone", false, 0), ("cut short", false, 1), ("signed by others, with another stub", true, 2)] {
+        let t = TempDir::new();
+        let root = signed_by_others(&t, theirs);
+        put(&root, crate::sbctl::FIRMWARE_DB, &firmware_list(&[OURS], &[]));
+        let image = at(&root, "/boot/snapshots/3-linux-cachyos.efi");
+        match left {
+            0 => fs::remove_file(&image).unwrap(),
+            1 => {
+                let sign = sbctl(&root);
+                keeper(&root, Some(&sign), &plenty, &none).sync();
+                let b = fs::read(&image).unwrap();
+                let signature = b.windows(OURS.len()).rposition(|w| w == OURS).unwrap();
+                fs::write(&image, &b[..signature]).unwrap();
+            }
+            _ => another_stub(&root),
+        }
+        let mut k = keeper(&root, Some(&fail), &plenty, &none);
+        k.sync();
+        let line = "removed the entry snapshot-3-linux-cachyos.conf";
+        let said: Vec<&String> = k.said.iter().filter(|l| l.starts_with(line)).collect();
+        assert!(said.len() == 1 && (said[0] == line) == (left < 2), "{what}: {:?}", k.said);
+        assert!(!sh::exists(&at(&root, "/boot/loader/entries/snapshot-3-linux-cachyos.conf")), "{what}");
+    }
+}
+
+fn another_stub(root: &str) {
+    let mut other = fs::read(at(root, boot::STUB)).unwrap();
+    other[0x30] ^= 0xff;
+    put(root, boot::STUB, &other);
+}
+
+/// A system with restore point 3, whose images were signed with the keys of somebody else (THEIRS) or not at all, and which has keys now, with
+/// Secure Boot on.
+fn signed_by_others(t: &TempDir, theirs: bool) -> String {
+    let root = system(t, &[(3, "pre", "pacman -Syu")]);
+    if theirs {
+        keys(&root, THEIRS);
+        let sign = sbctl(&root);
+        keeper(&root, Some(&sign), &plenty, &none).sync();
+    } else {
+        keeper(&root, None, &plenty, &none).sync();
+    }
+    assert_eq!(entries(&root).len(), 4);
+    keys(&root, OURS);
+    put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+    root
 }
 
 /// An image from before the keys were there, and no new one: the entry is there, so nobody is told that it has none.
