@@ -75,9 +75,9 @@ class SarinaAsk(unittest.TestCase):
     def test_not_set_up_says_so_instead_of_failing_obscurely(self):
         r = self.run_it(whisper=None)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("not set up", r.stdout)
+        self.assertIn("isn't set up yet", r.stdout)
         r = self.run_it(whisper="echo hi", model=False)
-        self.assertIn("not set up", r.stdout)
+        self.assertIn("isn't set up yet", r.stdout)
 
     def test_model_server_down(self):
         r = self.run_it(whisper="echo hi", ollama=False)
@@ -87,13 +87,13 @@ class SarinaAsk(unittest.TestCase):
     def test_silence(self):
         r = self.run_it(whisper="echo ' [BLANK_AUDIO] '")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("did not catch", r.stdout)
+        self.assertIn("I didn't catch that. Try again", r.stdout)
 
     def test_stock_phrase_on_silence_is_not_a_question(self):
         for heard in ("you", "Thank you.", "Thanks for watching!"):
             r = self.run_it(whisper="echo '%s'" % heard)
             self.assertEqual(r.returncode, 1, heard)
-            self.assertIn("did not catch", r.stdout)
+            self.assertIn("I didn't catch that. Try again", r.stdout)
 
     def test_a_question_that_starts_with_a_dash_is_asked_as_words(self):
         # LAB-125: labyrinth-ask-sarina would read "-v ..." as its own option; after "--" every word is the question
@@ -132,14 +132,12 @@ class SarinaAsk(unittest.TestCase):
         self.assertNotIn("think", r.stdout)
         self.assertIn("Fine.", r.stdout)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_her_own_voice_is_not_an_answer(self):
-        r = self.run_it(whisper="echo the sun is still up", ask="echo 'I did not catch that: it sounded like my own voice.'; exit 3")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("I did not catch that", r.stdout)
+        # (Sarina 1.5 and earlier printed the sentence itself: it is still said once)
+        for ask in ("exit 3", "echo 'I did not catch that: it sounded like my own voice.'; exit 3"):
+            r = self.run_it(whisper="echo the sun is still up", ask=ask)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout, 'Heard: "the sun is still up"\nI didn\'t catch that. It sounded like my own voice.\n')
 
     def test_the_answer_streams_a_sentence_per_line(self):
         r = self.run_it(whisper="echo hello", ask="printf 'First **one**.\\n'; sleep 0.2; printf 'Second.\\n'")
@@ -149,4 +147,8 @@ if __name__ == "__main__":
     def test_stock_phrases_from_silence_are_not_questions(self):
         r = self.run_it(whisper="echo Thanks for watching.")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("did not catch", r.stdout)
+        self.assertIn("I didn't catch that. Try again", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

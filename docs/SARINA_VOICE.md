@@ -8,7 +8,7 @@ continues the same conversation, so "and what about the other one?" works; after
 - **Tap again** while Sarina listens, thinks or talks, and the conversation ends: a recording is dropped, an answer on its
   way is dropped, the speech stops. **Esc** stops the speech too.
 - Listening gives up after 20 seconds without speech; one question is at most a minute long.
-- With **Say answers aloud** off (Settings > Sarina), the answer is a notification instead. A failure ("I did not catch
+- With **Say answers aloud** off (Settings > Sarina), the answer is a notification instead. A failure ("I didn't catch
   that") is a notification, and is also said aloud when answers are.
 
 The desktop side (the key, the recording, the pill and its wave, the end-of-speech detector) is Yggdrasil's panel
@@ -125,7 +125,7 @@ systemctl --user enable --now labyrinth-voiced
 ## Setting it up
 
 - **Listening:** `pacman -S whisper-cpp`, then put `ggml-base.en.bin` (or `ggml-small.en.bin`, more accurate and slower)
-  from whisper.cpp's model list in `~/.local/share/labyrinth/stt/`. Until then a question says "Listening is not set up
+  from whisper.cpp's model list in `~/.local/share/labyrinth/stt/`. Until then a question says "Listening isn't set up
   yet".
 - **Piper:** `labyrinth-sarina-voice-setup [VOICE...]` makes a venv in `~/.local/share/labyrinth/tts/venv` (no root) and
   installs exactly the files pinned with their hashes in `/usr/share/labyrinth/voice/piper-requirements.txt` (wheels only, no

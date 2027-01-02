@@ -57,7 +57,7 @@ class Speak(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         r = self.run_it("Hello", env={"LABYRINTH_SARINA_VOICE": "no-such-voice"})
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("not set up", r.stdout)
+        self.assertIn("isn't set up", r.stdout)
         self.assertFalse(os.path.exists(self.played))
 
     def test_nothing_to_say_is_silence_and_long_text_is_cut(self):
