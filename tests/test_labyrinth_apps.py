@@ -67,6 +67,25 @@ class Generator(unittest.TestCase):
             self.assertNotIn(gone, [c["id"] for c in self.data["components"]])
             self.assertNotIn(gone, [i for ids in self.data["presets"].values() for i in ids])
 
+    def test_who_only_clicks_next_gets_the_light_set(self):
+        """LAB-296: the image for everybody is built from `light`. An install keeps what the medium carries, but for what is on the
+        installer's Optional software page without a tick. So what the medium carries is what somebody gets who only clicks Next."""
+        light = self.data["presets"]["light"]
+        text = gen.compose(self.base, self.data, light)
+        desktop = ("yggdrasil-compositor", "vivaldi", "yggdrasil-minos", "saga-git", "yggdrasil-player", "yggdrasil-pictures", "yggdrasil-agora")
+        security = ("limbo-git", "heimdall-git", "clamav", "ufw", "apparmor")
+        for p in desktop + security + ("yggdrasil-weather",):
+            self.assertIn(f"\n{p}\n", text)
+        with open(os.path.join(os.path.dirname(MANIFEST), "installer-extras.json"), encoding="utf-8") as f:
+            page = json.load(f)["extras"]
+        # what is ticked because the medium carries it, and what only the boot entry with speech ticks
+        on_page = {i: e for e in page for i in e["components"] if i in light}
+        self.assertEqual({i for i, e in on_page.items() if "chosen_if_exists" in e}, {"heimdall"})
+        self.assertEqual(on_page["accessibility"]["chosen_if_cmdline"], "accessibility=on")
+        self.assertNotIn("chosen_if_exists", on_page["accessibility"])
+        # and what nobody is asked about is the weather in the top bar, which every system has
+        self.assertEqual(set(light) - set(on_page), {"weather"})
+
     def test_unknown_component_fails(self):
         with self.assertRaises(KeyError):
             gen.compose(self.base, self.data, ["nope"])

@@ -632,18 +632,10 @@
       "heimdall",
       "dev"
     ],
-    "full": [
-      "steam",
+    "light": [
       "weather",
-      "proton-pass",
-      "proton-vpn",
       "accessibility",
-      "creative",
-      "vscode",
-      "containers",
-      "flatpak",
-      "heimdall",
-      "dev"
+      "heimdall"
     ]
   }
 }

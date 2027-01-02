@@ -17,7 +17,7 @@ Claude Code is not in the ISO itself: it is Anthropic's, updates itself, and sig
 | a terminal and a shell | Ghostty and bash (the base system) |
 | `~/.local/bin` on the PATH | `/etc/profile.d/labyrinth-path.sh`, for login shells and for the desktop session (greetd reads /etc/profile when it signs you in, so a terminal started from the dock has it) |
 | `git`, `curl`, `ssh`, `tar`, `python3` | the base system |
-| Node.js and npm (MCP servers are started with `npx`), `jq`, the GitHub CLI (`gh`), `pip`, `fd` | the `dev` component, on in every preset except `minimal` ([COMPONENTS.md](COMPONENTS.md)) |
+| Node.js and npm (MCP servers are started with `npx`), `jq`, the GitHub CLI (`gh`), `pip`, `fd` | the `dev` component, in Agora ([COMPONENTS.md](COMPONENTS.md)) |
 | `bubblewrap` and `socat` (Claude Code's sandbox) | the `dev` component |
 | `gcc`, `make` | `base-devel`, which the first build from Agora or `labyrinth-apps` installs, or `sudo pacman -S base-devel` |
 | `rg` (ripgrep) | not in the base system: `sudo pacman -S ripgrep` when you want it |
@@ -29,7 +29,7 @@ Credentials are kept by Claude Code in the user's home folder (`~/.claude`); no 
 ## Things to know
 
 - Claude Code's own files live in `~/.claude` and `~/.local/share/claude`; they are the user's, not part of the OS image.
-- The `dev` component is optional (`labyrinth-apps install dev`); with only the `minimal` preset `git` is still there but Node,
+- The `dev` component is optional (`labyrinth-apps install dev`); without it `git` is still there but Node,
   npm and the sandbox are not.
 - The top bar can show Claude's usage limits with the `agent-usage` component, which asks Anthropic with Claude Code's own
   sign-in ([PHONE_HOME.md](PHONE_HOME.md)).
