@@ -27,7 +27,7 @@
 pkgname=labyrinth-tools
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Labyrinth OS's own programs in Rust: malware scan and quarantine, per-app network rules, app launcher, optional software, self-check, ipconfig, Steam Play for all, first-login installs, the engineering agent's gate and session recorder, system rollback and rescue, install steps, agent set-up, Sarina's and the desktop's helpers, Sarina's voice scripts, Bluetooth address privacy, the boot menu's older versions"
+pkgdesc="System tools for Labyrinth OS: malware scan and quarantine, per-app network rules, optional software, snapshots and rollback, boot menu, rescue, and self-check"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')

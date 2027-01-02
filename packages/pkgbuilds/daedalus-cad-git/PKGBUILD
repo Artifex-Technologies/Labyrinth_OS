@@ -7,7 +7,7 @@
 pkgname=daedalus-cad-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Daedalus CAD: SketchUp-style 3D modeling, solid inspector and sheet-metal flat patterns (Rust)'
+pkgdesc="3D modeler in the style of SketchUp, with a solid inspector and sheet metal flat patterns"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Daedalus_CAD'
 license=('MPL-2.0')

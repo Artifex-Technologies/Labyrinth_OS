@@ -9,7 +9,7 @@
 pkgname=heimdall-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Heimdall: a separate security agent that watches Sarina for prompt injection, leaked credentials and permission escalation'
+pkgdesc="Security monitor for files, connections, logins, and malware, which also watches Sarina"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Heimdall'
 license=('MPL-2.0')

@@ -1,7 +1,7 @@
 # Maintainer: Labyrinth OS
 #
 # OpenDyslexic (Abbie Gonzalez): a typeface with heavier letter bottoms, made with dyslexic readers in mind; regular, bold,
-# italic and bold italic. One of the system fonts to choose from in the installer and in Settings > Appearance > Font. Arch's
+# italic and bold italic. One of the system fonts to choose from in the installer and in Settings > Appearance > Fonts. Arch's
 # repositories have it only as a 41 MB Nerd Font (otf-opendyslexic-nerd, with thousands of icons added), so this is my own
 # recipe: the upstream release v0.91.12 (the newest; the sources moved to forge.hackers.town/antijingoist/opendyslexic in
 # 2025, the release files are the same), checksums pinned. Its monospaced cousin is otf-opendyslexic-mono (another licence).

@@ -10,7 +10,7 @@ measurements and the limits are in Heimdall's
 ## What I get
 
 - **The private microphone, on by default.** "Microphone (private)" is the real microphone with those sounds removed as it is
-  recorded (21 ms added, about 1.4 % of one desktop core). Every app records it: calls in Vivaldi (Meet), Teams, Zoom, Webex,
+  recorded (21 ms added, about 1.4% of one desktop core). Every app records it: calls in Vivaldi (Meet), Teams, Zoom, Webex,
   Discord, OBS, the voice recorder, and Sarina's voice input (no exception for Sarina on Labyrinth OS: speech is kept, and an
   exception would be something to bypass). Device lists show only it; an app that asks for the real
   microphone by name gets it anyway. Speech and everything above 2 kHz are kept.

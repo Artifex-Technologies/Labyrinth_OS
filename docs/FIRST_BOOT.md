@@ -61,7 +61,7 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
      (Atkinson Hyperlegible by default; Lexend and OpenDyslexic are there too).
    - **Network:** join a Wi-Fi network (a secured one asks for its password; **Hidden network…** takes a name that is not
      broadcast), or **Skip**. Without a network, device software, browsers not on the stick and the latest updates wait until
-     you connect in Settings > Wi-Fi & Network. With a network cable already connected, or on a computer without Wi-Fi, this
+     you connect in Settings > Wi-Fi & network. With a network cable already connected, or on a computer without Wi-Fi, this
      page is not shown (the summary says when you are offline). The page shows each Wi-Fi adapter's address (MAC) with a Copy
      button, for a network that reserves addresses or lets only known ones in. Heimdall gives each network a private address,
      so the join form has **Use your computer's real address**: select it for such a network, and on the installed system make it
@@ -72,7 +72,7 @@ for an installed system that no longer starts ([RESCUE.md](RESCUE.md)). Try it b
      address for this computer, run `sudo heimdall-wifi-guard trust --home --real-address` while plugged in, or use "This is my
      home network" on the wired network's page in Settings. To let others on one network find this computer (casting,
      printers, Syncthing) whatever its level: `sudo heimdall-wifi-guard discoverable on`, or the switch on the network's page in
-     Settings > Wi-Fi & Network, which asks for the password.
+     Settings > Wi-Fi & network, which asks for the password.
    - Plugged in later: a cable connects by itself (the offline notes go); a USB Wi-Fi adapter brings a **Join a Wi-Fi network**
      button on the page you are on, and you come back there after joining. Once online, the installer already downloads the
      browsers and optional software you chose (the summary says how far it is), so the install is quicker.
@@ -174,7 +174,7 @@ gigabytes). **Sarina Console** opens Sarina's web console in the browser. From a
 ## 8. Monitors
 
 Until you set them, every monitor runs at its fastest mode. Settings > Displays sets the resolution, refresh rate, scale, layout
-and Night Light; it saves them in `~/.config/yggdrasil/monitors.lua`.
+and Night light; it saves them in `~/.config/yggdrasil/monitors.lua`.
 
 ## 9. Coming from Windows
 
@@ -200,7 +200,7 @@ The Windows shortcuts work:
 The full list is Yggdrasil's
 [SHORTCUTS.md](https://github.com/Artifex-Technologies/Yggdrasil/blob/main/docs/SHORTCUTS.md).
 
-**Settings** (Super + I) is Yggdrasil's own: Wi-Fi & Network, Bluetooth, displays, sound, keyboard, printers, power, appearance,
+**Settings** (Super + I) is Yggdrasil's own: Wi-Fi & network, Bluetooth, displays, sound, keyboard, printers, power, appearance,
 apps, games, security, the firewall, restore points, users, date and time.
 
 In a terminal, `cls` clears the screen and `ipconfig` / `ipconfig /all` print the network setup in the Windows layout

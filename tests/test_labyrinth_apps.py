@@ -46,7 +46,7 @@ class Generator(unittest.TestCase):
         self.assertNotIn("yggdrasil-weather", text)
 
     def test_every_install_has_the_cloud_drive_tools(self):
-        """LAB-87: Settings > Cloud Storage and Minos's cloud drives sign in and mount through rclone and FUSE, so both are in the
+        """LAB-87: Settings > Cloud storage and Minos's cloud drives sign in and mount through rclone and FUSE, so both are in the
         base list, on an install that chose no component too (the proton-drive component that carried them is gone)."""
         text = gen.compose(self.base, self.data, [])
         for p in ("rclone", "fuse3"):

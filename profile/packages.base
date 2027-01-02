@@ -27,7 +27,7 @@ wireplumber
 # microphone records, and heimdall-scrub for files (Heimdall's; on every install, with or without Heimdall: LOCATION_SOUNDS.md)
 heimdall-private-mic-git
 # several internet connections at once (Heimdall's heimdall-multilink, MULTILINK.md): off until switched on in Settings >
-# Wi-Fi & Network; small (one Rust binary), so on every install
+# Wi-Fi & network; small (one Rust binary), so on every install
 heimdall-multilink-git
 # kernels: default and the LTS fallback, each with open NVIDIA modules (prebuilt: no headers or dkms needed; the device
 # drivers that build their own module, Razer and Xbox controllers, bring headers and dkms from Agora)
@@ -103,7 +103,7 @@ cachyos-v3-mirrorlist
 archlinux-keyring
 bluez
 bluez-utils
-# firewall: incoming blocked, outgoing allowed (like Windows); System Settings > Firewall
+# firewall: incoming blocked, outgoing allowed (like Windows); Settings > Firewall
 ufw
 # AppArmor: its profile loader (apparmor.service, enabled by scripts/build.sh), apparmor_parser, aa-status and aa-enabled; the
 # kernel word that switches it on is on the boot entries and in labyrinth-installer.conf (tests/test_apparmor.sh)
@@ -145,7 +145,7 @@ nm-connection-editor
 btop
 # emoji font for the bar's weather icons
 noto-fonts-emoji
-# the fonts to choose from for reading (the installer's Font page, Settings > Appearance > Font; about 1.5 MB together): Atkinson
+# the fonts to choose from for reading (the installer's Font page, Settings > Appearance > Fonts; about 1.5 MB together): Atkinson
 # Hyperlegible (Arch's) and Atkinson Hyperlegible Next and Mono for low-vision readers, Lexend, OpenDyslexic and OpenDyslexic
 # Mono; the last five built in this repository (packages/pkgbuilds). Atkinson Hyperlegible and its Mono are the default
 # (yggdrasil-theme's 58-yggdrasil-default-font.conf). yggdrasil-settings depends on all six and yggdrasil-theme on the two
@@ -159,7 +159,7 @@ otf-opendyslexic-mono
 # Yggdrasil's file explorer (Minos) and Settings, from the [labyrinth] repository
 yggdrasil-minos
 yggdrasil-settings
-# spelling: the library and the user service that shares one word list between apps; English to start (more in Settings > Keyboard)
+# spelling: the library and the user service that shares one word list between apps; English to start (more in Settings > Peripherals > Keyboard)
 yggdrasil-spell
 yggdrasil-spell-packs
 hunspell-en_us
@@ -214,7 +214,7 @@ ffmpegthumbnailer
 unrar
 # Minos: partitions (its Partition... item opens GParted)
 gparted
-# cloud drives, built in: Settings > Cloud Storage and Minos's Cloud sign in to Google Drive, OneDrive, Dropbox, Box,
+# cloud drives, built in: Settings > Cloud storage and Minos's Cloud sign in to Google Drive, OneDrive, Dropbox, Box,
 # WebDAV and Proton Drive and mount them through rclone and FUSE. No component may list them: the installer and labyrinth-apps
 # remove a dropped component's packages without looking at this list
 rclone

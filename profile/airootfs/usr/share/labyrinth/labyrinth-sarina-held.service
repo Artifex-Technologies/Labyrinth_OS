@@ -1,6 +1,6 @@
 # systemd USER unit, started by labyrinth-sarina-held.timer (on together with the daily check-up).
 [Unit]
-Description=Sarina: is a program that was there before broken because Heimdall holds its file? (asks Heimdall to check)
+Description=Sarina: check for apps that stopped working because Heimdall holds a file
 
 [Service]
 Type=oneshot

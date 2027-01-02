@@ -13,7 +13,7 @@
 pkgname=labyrinth-sudo-rs
 pkgver=0.2.16
 pkgrel=1
-pkgdesc="sudo from sudo-rs, written in Rust, under the usual names"
+pkgdesc="sudo from sudo-rs, written in Rust, with the usual command names"
 arch=('x86_64')
 url='https://github.com/trifectatechfoundation/sudo-rs'
 license=('Apache-2.0 OR MIT')

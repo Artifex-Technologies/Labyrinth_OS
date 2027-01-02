@@ -4,7 +4,7 @@
 # has no monospaced style; the last one is in the 2016 release of the older repository (antijingoist/open-dyslexic, tag
 # 20160623-Stable, archived), whose fonts are derived from Bitstream Vera Sans and carry the Bitstream Vera licence
 # (redistribution allowed; the font may not be sold on its own; the text is in LICENSE, copied from that release's README).
-# One of the monospace fonts to choose from in the installer and in Settings > Appearance > Font. My own recipe: the one file
+# One of the monospace fonts to choose from in the installer and in Settings > Appearance > Fonts. My own recipe: the one file
 # at the tag's commit, checksum pinned. Its family name is "OpenDyslexicMono".
 
 pkgname=otf-opendyslexic-mono

@@ -12,7 +12,7 @@ pkgrel=1
 # 1 since 2026-11-07: the version names the app folder's last commit (it named Yggdrasil's newest commit, so two builds with
 # the same count were ordered at random), and the rebuild for any 64-bit CPU must reach installed systems as an update
 epoch=1
-pkgdesc="Yggdrasil plugin: game controller battery, lights and notifications"
+pkgdesc="Game controller battery, lights, and notifications in Yggdrasil's top bar"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Yggdrasil'
 license=('MPL-2.0')

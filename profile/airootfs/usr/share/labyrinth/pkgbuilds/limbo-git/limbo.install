@@ -1,9 +1,9 @@
 post_install() {
 	if ! command -v virsh >/dev/null 2>&1; then
-		echo "==> Limbo is installed, but its runtime (libvirt, QEMU, ...) is not."
-		echo "    Check what is missing:   limbo doctor"
-		echo "    Install and enable it:   sudo limbo setup"
-		echo "    (If pacman reports a stale database, run: sudo pacman -Syu  first.)"
+		echo "==> Limbo is installed, but the software it runs on (libvirt, QEMU, and others) isn't."
+		echo "    See what's missing:        limbo doctor"
+		echo "    Install and turn it on:    sudo limbo setup"
+		echo "    If pacman says its database is out of date, run this first:  sudo pacman -Syu"
 	fi
 	start_timers
 }
@@ -29,6 +29,6 @@ start_timers() {
 # A throwaway guest runs on without Limbo, and then nothing would end it before its memory is written to the disk.
 pre_remove() {
 	if [ -d /run/systemd/system ]; then
-		systemctl stop limbo-throwaway.service || echo "==> A throwaway guest may still run: sudo virsh -c qemu:///system list"
+		systemctl stop limbo-throwaway.service || echo "==> A throwaway guest might still be running. To check: sudo virsh -c qemu:///system list"
 	fi
 }

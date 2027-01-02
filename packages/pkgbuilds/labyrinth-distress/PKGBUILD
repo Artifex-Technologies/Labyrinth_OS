@@ -2,7 +2,7 @@
 pkgname=labyrinth-distress
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Labyrinth's distress password: a second password that quietly does something else when it is typed"
+pkgdesc="Distress password: a second password that quietly does something else when you type it"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MIT')

@@ -9,7 +9,7 @@ pkgrel=1
 # 1 since 2026-11-07: the version names the app folder's last commit (it named Yggdrasil's newest commit, so two builds with
 # the same count were ordered at random), and the rebuild for any 64-bit CPU must reach installed systems as an update
 epoch=1
-pkgdesc="2048 for Yggdrasil: slide and merge tiles"
+pkgdesc="The 2048 sliding-tile puzzle for Yggdrasil"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Yggdrasil'
 license=('MPL-2.0')

@@ -390,7 +390,7 @@ class FirmwareUpdates(unittest.TestCase):
 
     def test_offered_under_devices_and_ticked_by_the_hardware(self):
         e = self.entry
-        self.assertEqual((e["group"], e["name"], e["components"]), ("Devices", "Firmware updates (fwupd, LVFS)", ["firmware-updates"]))
+        self.assertEqual((e["group"], e["name"], e["components"]), ("Devices", "Firmware updates", ["firmware-updates"]))
         self.assertNotIn("chosen_if_exists", e)
         self.assertNotIn("chosen", e)
         # any one of: a laptop, a Thunderbolt or USB4 controller (Yggdrasil's device offers since 2026-12-02)
