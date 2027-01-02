@@ -2,6 +2,7 @@
 """Compose profile/packages.x86_64 from the base list plus chosen components.
 
   scripts/gen-packages.py                       # preset "everything" (the owner's ISO)
+  scripts/gen-packages.py --preset light        # the image for everybody
   scripts/gen-packages.py --preset minimal      # base system only
   scripts/gen-packages.py --components steam,obsidian
   scripts/gen-packages.py --check               # exit 1 if the committed file is stale

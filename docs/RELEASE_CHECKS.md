@@ -69,17 +69,19 @@ These need root, a built ISO, a VM or real hardware:
 - **Writing to `/boot` on a real FAT file system** (root; a loop device and a mount of its own that nobody else sees): after a
   change of `packages/tools/src/boot/fat.rs`, `cargo test --test boot_fat --no-run` in `packages/tools` names a program, which is
   run as root. Without root its tests say that they were skipped.
-- **Building the ISO:** `labyrinth-publish-repo build && sudo scripts/build.sh` (the first as a normal user, since makepkg
-  refuses root; needs archiso, the CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB).
-  Only the files git tracks in `profile/` go into the image; the build names each untracked one it leaves out.
-  When a download server does not have a package file or signature that its own list names (404 or 410: it is out of step for some
-  minutes), the build waits 5 minutes, gets the lists anew and runs mkarchiso a second time, from an empty work folder. Every other
-  error, and a second failure, ends it (`tests/test_build_missing_files.sh`, with a real pacman and a made-up server).
-  `scripts/build.sh` ends by comparing AppArmor's switched-off profiles with the image's programs, and stops with an error that
-  names them when the image has the program of one (`tests/test_apparmor_profiles.py OnTheImage`, [HARDENING.md](HARDENING.md#apparmor)).
-  Then it writes each new ISO's SHA-256 checksum beside it, `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in
-  `sha256sum`'s format with the bare file name, so `cd out && sha256sum -c labyrinth-VERSION-DATE-x86_64.iso.sha256` checks
-  the ISO (`tests/test_build_checksum.sh` runs that step on a made-up file).
+- **Building the ISO:** `labyrinth-publish-repo build && sudo LABYRINTH_PRESET=light scripts/build.sh` (the image for
+  everybody, [COMPONENTS.md](COMPONENTS.md); the first as a normal user, since makepkg refuses root; needs archiso, the
+  CachyOS keyring, the Labyrinth signing key or `LABYRINTH_UNSIGNED=1`, and about 15 GB). Only the files git tracks in
+  `profile/` go into the image; the build names each untracked one it leaves out. When a download server does not have a
+  package file or signature that its own list names (404 or 410: it is out of step for some minutes), the build waits 5
+  minutes, gets the lists anew and runs mkarchiso a second time, from an empty work folder. Every other error, and a
+  second failure, ends it (`tests/test_build_missing_files.sh`, with a real pacman and a made-up server).
+  `scripts/build.sh` ends by comparing AppArmor's switched-off profiles with the image's programs, and stops with an error
+  that names them when the image has the program of one (`tests/test_apparmor_profiles.py OnTheImage`,
+  [HARDENING.md](HARDENING.md#apparmor)). Then it writes each new ISO's SHA-256 checksum beside it,
+  `out/labyrinth-VERSION-DATE-x86_64.iso.sha256`, in `sha256sum`'s format with the bare file name, so `cd out && sha256sum
+  -c labyrinth-VERSION-DATE-x86_64.iso.sha256` checks the ISO (`tests/test_build_checksum.sh` runs that step on a made-up
+  file).
 - **Signing the image to release** (needs the signing key): `labyrinth-publish-repo sign out/labyrinth-VERSION-DATE-x86_64.iso`,
   as the normal user who has the key, writes `labyrinth-VERSION-DATE-x86_64.iso.sig` beside it. It refuses an ISO that no
   longer has the checksum the build wrote. Then `scripts/release-check.sh` again, which fails while an ISO of this version in

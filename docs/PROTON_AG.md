@@ -100,7 +100,7 @@ Brave) installs from the browser's store. Proton's command-line `pass-cli` is it
 Proton VPN is in Arch's own `extra` repository (`proton-vpn-gtk-app`, with `proton-vpn-daemon` for split tunnelling).
 Proton's [Arch page](https://protonvpn.com/support/official-linux-vpn-arch) says the Arch package is community-maintained, so
 nothing needs packaging here: it is the optional component `proton-vpn` (Settings > Apps > Optional software, or
-`labyrinth-apps install proton-vpn`), and part of the `everything` and `full` presets.
+`labyrinth-apps install proton-vpn`), and part of the `everything` preset.
 
 - It stores your login in the system keyring. Labyrinth already uses gnome-keyring, which Proton lists as the supported one.
 - Split tunnelling needs `systemd-resolved`, which is off here (it changes how DNS is set up), so that feature stays off until

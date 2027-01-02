@@ -111,7 +111,7 @@ if ((quick)); then warn "quick mode: Rust tests and the dependency audit were sk
 fi
 
 echo
-echo "Not done here (need root or a VM): 1) labyrinth-publish-repo build && sudo scripts/build.sh  (builds the ISO)"
+echo "Not done here (need root or a VM): 1) labyrinth-publish-repo build && sudo LABYRINTH_PRESET=light scripts/build.sh  (builds the ISO)"
 echo "                                   2) boot the ISO in a VM (scripts/vm), run the installer, then run labyrinth-selfcheck"
 ((isos)) ||
   echo "                                   3) no ISO of this version here: sign the one to release, then run this again (docs/RELEASE_CHECKS.md)"

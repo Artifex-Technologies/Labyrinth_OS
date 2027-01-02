@@ -13,8 +13,9 @@
 # Output: out/labyrinth-VERSION-DATE-x86_64.iso (VERSION: the system version, docs/VERSIONING.md) and its SHA-256 checksum,
 # out/labyrinth-VERSION-DATE-x86_64.iso.sha256, in sha256sum's format with the bare file name, so `cd out && sha256sum -c
 # labyrinth-VERSION-DATE-x86_64.iso.sha256` checks it. Env: LABYRINTH_WORK_DIR, LABYRINTH_OUT_DIR override work/ and out/.
-# LABYRINTH_PRESET=minimal (or gaming, creative; see components.json) builds a lighter medium from the same profile: only that
-# preset's components are on it, and the ISO is named labyrinth-PRESET-VERSION-DATE-x86_64.iso (its .sha256 likewise). The installer still offers the browsers and the AI
+# LABYRINTH_PRESET=light (the image for everybody; or minimal, gaming, creative: see components.json) builds a lighter medium from
+# the same profile: only that preset's components are on it, and the ISO is named labyrinth-PRESET-VERSION-DATE-x86_64.iso (its
+# .sha256 likewise). The installer still offers the browsers and the AI
 # (Sarina, Heimdall); what is not on the medium is fetched during the install or at the first login.
 set -euo pipefail
 

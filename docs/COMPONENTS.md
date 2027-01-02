@@ -28,7 +28,7 @@ the machine only when that cannot be reached.
 | `standard-notes` | Standard Notes, from the AUR's `standardnotes-bin` (the app's own release) | A Proton company; its own accounts |
 | `creative` | Darktable and OBS Studio | Krita, GIMP, Ardour and more are in Agora one by one |
 | `waydroid` | Waydroid: Android apps in their own windows | The Android image (about 1 GB) is downloaded from Waydroid's servers at setup |
-| `dev` | Node.js, npm, jq, the GitHub CLI, pip, fd, bubblewrap and socat: what Claude Code and most command-line development want (git is in the base system) | See [CLAUDE_CODE.md](CLAUDE_CODE.md); on in every preset except `minimal` |
+| `dev` | Node.js, npm, jq, the GitHub CLI, pip, fd, bubblewrap and socat: what Claude Code and most command-line development want (git is in the base system) | See [CLAUDE_CODE.md](CLAUDE_CODE.md); in the presets `gaming`, `creative` and `everything` |
 | `sarina` | Sarina, with the reverse-engineering tools (Java for Ghidra, Node for REA, bubblewrap) and eSpeak NG (the phonemes of Sarina's spoken replies, shared with the screen reader) | Optional; the installer offers Sarina |
 | `reverse-engineering` | The same reverse-engineering tools without Sarina: REA and Ghidra, run by `labyrinth-rea` in a bubblewrap sandbox (`labyrinth-rea-setup` downloads them once) | Static analysis only |
 | `local-ai` | Ollama for Sarina (CUDA on NVIDIA, Vulkan otherwise), with Labyrinth's settings for it (`labyrinth-ollama-tuning`) | Not in the image (~6 GB with CUDA); Sarina offers to install it on first use. Competes with games for GPU memory |
@@ -41,7 +41,7 @@ the machine only when that cannot be reached.
 | Hardware: `coolercontrol`, `openrgb`, `thunderbolt` | CoolerControl (fan and pump curves, with liquidctl); OpenRGB (RGB lighting across makers); bolt (approving Thunderbolt and USB4 devices) | Agora or `labyrinth-apps`; the installer does not offer them |
 | Devices: `logitech`, `gaming-mice`, `razer`, `ckb-next`, `xbox-controllers`, `xbox-wireless-adapter`, `hp-printers` | Solaar; Piper + libratbag; OpenRazer and Input Remapper; ckb-next (Corsair); xpadneo; xone; HPLIP | Not on the ISO: the installer offers them (ticked when such a USB device is plugged in) and installs them at the first login. Razer, xpadneo and xone bring dkms and both kernels' headers, which only drivers built on the machine need |
 | Devices: `firmware-updates` | fwupd, from Arch's `extra` repository (CachyOS's rebuild of it where that comes first): firmware for the BIOS, Thunderbolt, docks, fingerprint readers, disks and more from the Linux Vendor Firmware Service (LVFS, no account) | Not on the ISO. Ticked on a laptop, with a Thunderbolt or USB4 controller (`/sys/bus/thunderbolt/devices/domain0`), or with a fingerprint reader fwupd 2.1.10 updates (by exact USB id). Set after the install to share no firmware with other computers on the network (`P2pPolicy=nothing`; passim, which fwupd brings, would offer it). Where the install set Secure Boot up (sbctl (`/usr/bin/sbctl`) and its keys, `/var/lib/sbctl/keys`, which the installer makes), `labyrinth-fwupd-secure-boot` signs fwupd's EFI program with them (`sbctl sign -s -o /usr/lib/fwupd/efi/fwupdx64.efi.signed ...`) and sets `DisableShimForSecureBoot` under `[uefi_capsule]` in fwupd's config, as there is no shim; a pacman hook runs it once fwupd-efi's program is installed (so a plain `pacman -S fwupd` is covered too), a second hook makes the signed copy anew before each run of sbctl's own hook, and a third takes the program out of sbctl's list when fwupd-efi is removed. Settings > General > Software update > Firmware lists and installs the updates (Yggdrasil's docs/APPS_SETTINGS.md) |
-| Accessibility: `accessibility` | Orca (screen reader), Speech Dispatcher with eSpeak NG, brltty (braille displays) | On the ISO (the `everything` and `full` presets) but not in the base system: the installer offers it under "Accessibility", ticked by itself when the stick was started with its boot entry with speech (`accessibility=on` on the kernel command line, `chosen_if_cmdline`); unticked, the install removes it (eSpeak NG stays when Sarina is ticked). Super+Alt+S starts Orca; after the boot entry with speech the live desktop starts it by itself |
+| Accessibility: `accessibility` | Orca (screen reader), Speech Dispatcher with eSpeak NG, brltty (braille displays) | On the ISO (the `light` and `everything` presets) but not in the base system: the installer offers it under "Accessibility", ticked by itself when the stick was started with its boot entry with speech (`accessibility=on` on the kernel command line, `chosen_if_cmdline`); unticked, the install removes it (eSpeak NG stays when Sarina is ticked). Super+Alt+S starts Orca; after the boot entry with speech the live desktop starts it by itself |
 | Languages: `east-asian-fonts` | noto-fonts-cjk: a font for Japanese, Chinese and Korean | Not on the ISO, for its size (190 MB to download). The installer ticks it with one of these languages or keyboards (`chosen_if_language`) and it is installed at the first login; Settings > Appearance > Fonts and Agora offer it on every computer |
 | This laptop: `fingerprint`, `thermald`, `on-screen-keyboard` | fprintd + libfprint; thermald; wvkbd (AUR) | Not on the ISO. Ticked by the hardware: a fingerprint reader libfprint supports (by exact USB id; offered only where the system disk is encrypted and Secure Boot set up, without which it takes no finger), an Intel laptop whose firmware does not run the cooling itself (not a ThinkPad with DYTC: thermald stops there), a tablet-mode switch. Installing fprintd changes nothing in PAM; fingerprint for sudo is a switch in Settings > Users, off until I turn it on. See [HARDWARE.md](HARDWARE.md) |
 
@@ -63,12 +63,25 @@ them on ASUS computers and removes them on others (`labyrinth-hardware-setup`); 
 brings them back. A package that joins the base list later also reaches the systems installed before, with Agora's updates,
 unless it or something it needs was removed there ([PACKAGE_REPO.md](PACKAGE_REPO.md), "What joins the base system later").
 
-**Presets:** `minimal` (nothing extra), `gaming` (steam, dev), `creative` (creative, obsidian, dev), `everything` (steam,
-weather, proton-pass, proton-vpn, accessibility, creative, vscode, containers, flatpak, sarina, heimdall and dev; my own
-setup) and `full` (`everything` but Sarina: the release ISO for other people, where Sarina, the
-reverse-engineering tools and the local AI stay downloads). No preset carries `base-devel`: the first build (an AUR app in
-Agora, or a component built from its recipe by `labyrinth-apps`) installs it. Spotify is in no preset and Obsidian only in
-`creative`: neither is part of the OS, and Agora installs both.
+**Presets:** what an image carries besides the base system.
+
+| Preset | Components | For |
+| --- | --- | --- |
+| `light` | weather, accessibility, heimdall | The image for everybody. Whoever only clicks Next in the installer has the desktop, a browser, Minos, Saga, the player, the picture viewer and the security tools; everything else is in Agora |
+| `minimal` | none | The base system alone |
+| `gaming` | steam, dev | |
+| `creative` | creative, obsidian, dev | |
+| `everything` | steam, weather, proton-pass, proton-vpn, accessibility, creative, vscode, containers, flatpak, sarina, heimdall, dev | My own setup |
+
+An install keeps what its image carries, but for what stands on the installer's Optional software page without a tick. So
+the preset decides what comes with Next alone. Of the `light` ones, Heimdall is on that page with its tick, and the screen
+reader without one: it is on the image for the boot entry with speech, which ticks it. The weather in the top bar is on
+every system and isn't asked about. Steam and Sarina are on the page without a tick, since this image doesn't carry them;
+ticked, they are downloaded at the first login.
+
+No preset carries `base-devel`: the first build (an AUR app in Agora, or a component built from its recipe by
+`labyrinth-apps`) installs it. Spotify is in no preset and Obsidian only in `creative`: neither is part of the OS, and
+Agora installs both.
 
 Limbo is not a component: it and its runtime (QEMU, libvirt, UEFI firmware, a TPM for Windows guests, dnsmasq, nftables,
 libisoburn, waypipe; about 242 MiB) are in the base system, on every install and in every preset, since the quarantine, risky files and apps,
@@ -129,11 +142,12 @@ repos into pacman. They tend to break on library versions, and uninstalling leav
 - **A package two components list** stays while one of them is installed: removing the screen reader (`accessibility`) keeps
   eSpeak NG when Sarina is there, as the installer does when the screen reader is unticked and Sarina ticked.
 - **When building an ISO:** `scripts/gen-packages.py --preset everything` (or
-  `--preset minimal`, or `--components steam,obsidian`) writes `profile/packages.x86_64`
+  `--preset light`, or `--components steam,obsidian`) writes `profile/packages.x86_64`
   from `profile/packages.base` plus the chosen components. Choosing at build time puts
   the software on the ISO, so the install works offline. The committed file is the
   `everything` preset, which is what your ISO would be; `python tests/test_labyrinth_apps.py`
-  fails if the committed file goes stale.
+  fails if the committed file goes stale. `LABYRINTH_PRESET=light scripts/build.sh` builds the image for everybody from
+  the same profile, and puts the preset into its name.
 
 ## Choosing at install time
 

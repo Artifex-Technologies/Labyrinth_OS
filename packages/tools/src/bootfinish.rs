@@ -41,7 +41,7 @@ use std::path::Path;
 
 const DOC: &str = include_str!("doc/labyrinth-install-bootfinish.txt");
 
-/// The system services enabled at install; ratbagd only with libratbag (gaming mice, on the full image only; D-Bus starts it
+/// The system services enabled at install; ratbagd only with libratbag (the `gaming-mice` component; D-Bus starts it
 /// when Piper asks).
 pub const SERVICES: [&str; 8] = [
     "NetworkManager.service",
