@@ -26,10 +26,10 @@ url='https://github.com/Artifex-Technologies/Sarina'
 license=('MPL-2.0')
 depends=('glibc')
 optdepends=(
-  'ollama: a local model server for Sarina to talk to (ollama-cuda on an NVIDIA machine)'
-  'whisper-cpp: speech-to-text for sarina voice-chat (the helper runs whisper-cli with a ggml model)'
-  'espeak-ng: phonemes for sarina voice-chat speech (a Piper voice)'
-  'onnxruntime-cpu: the ML/voice helper; the voice service on the processor when the voice venv is missing'
+  'ollama: runs the AI models on your computer (ollama-cuda for an NVIDIA card)'
+  'whisper-cpp: understand speech in sarina voice-chat (needs a ggml model)'
+  'espeak-ng: speak in sarina voice-chat (needs a Piper voice)'
+  'onnxruntime-cpu: search by meaning and voice chat, and Sarina'\''s voice on the processor'
 )
 makedepends=('cargo' 'git')
 # the recorded cases and the look at the installed build are Python; both need user namespaces
