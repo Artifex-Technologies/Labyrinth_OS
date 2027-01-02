@@ -8,8 +8,10 @@ continues the same conversation, so "and what about the other one?" works; after
 - **Tap again** while Sarina listens, thinks or talks, and the conversation ends: a recording is dropped, an answer on its
   way is dropped, the speech stops. **Esc** stops the speech too.
 - Listening gives up after 20 seconds without speech; one question is at most a minute long.
-- With **Say answers aloud** off (Settings > Sarina), the answer is a notification instead. A failure ("I did not catch
-  that") is a notification, and is also said aloud when answers are.
+- With **Say answers aloud** off (Settings > Sarina), the answer is a notification instead. A failure ("Sarina couldn't
+  answer") is a notification, and is also said aloud when answers are.
+- When nothing was understood, or only Sarina's own voice was heard, a conversation listens once more without a word, and
+  ends after the second time in a row with a notification. A question outside a conversation says "I didn't catch that".
 
 The desktop side (the key, the recording, the pill and its wave, the end-of-speech detector) is Yggdrasil's panel
 (`packages/panel/src/convo.rs`, `voicewave.rs`, `fylgja.rs`). Sarina plugs into it through
@@ -32,7 +34,7 @@ crash watch (`yggdrasil-crashwatch`) its "Ask Sarina" button on crash notices.
    says otherwise. The model is `$LABYRINTH_STT_MODEL`, else the first `ggml-*.bin` in `~/.local/share/labyrinth/stt/` or
    `/usr/share/labyrinth/stt/`. whisper is given the names to expect (the owner's name from `SARINA_OWNER_NAME`, Sarina,
    Heimdall, Fylgja, Limbo and others, plus one comma-separated line of your own in `~/.config/labyrinth/stt-words`).
-   whisper's notes in brackets and the stock phrases it "hears" in silence are dropped; nothing left means "I did not
+   whisper's notes in brackets and the stock phrases it "hears" in silence are dropped; nothing left means "I didn't
    catch that"; laughter alone counts as something said.
 4. It prints `Heard: "..."` at once, which the pill shows while Sarina works, so a misheard question is obvious.
 5. **How it was said**, as a private hint: `sarina-tone` compares the pace, loudness, pitch and pauses with how you
@@ -125,7 +127,7 @@ systemctl --user enable --now labyrinth-voiced
 ## Setting it up
 
 - **Listening:** `pacman -S whisper-cpp`, then put `ggml-base.en.bin` (or `ggml-small.en.bin`, more accurate and slower)
-  from whisper.cpp's model list in `~/.local/share/labyrinth/stt/`. Until then a question says "Listening is not set up
+  from whisper.cpp's model list in `~/.local/share/labyrinth/stt/`. Until then a question says "Listening isn't set up
   yet".
 - **Piper:** `labyrinth-sarina-voice-setup [VOICE...]` makes a venv in `~/.local/share/labyrinth/tts/venv` (no root) and
   installs exactly the files pinned with their hashes in `/usr/share/labyrinth/voice/piper-requirements.txt` (wheels only, no

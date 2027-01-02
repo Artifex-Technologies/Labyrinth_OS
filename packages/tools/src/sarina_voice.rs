@@ -197,16 +197,16 @@ pub fn ask(args: &[String]) -> i32 {
     sh::set_prog("labyrinth-sarina-ask");
     let wav = args.get(1).cloned().unwrap_or_default();
     if !sh::is_file(&wav) {
-        say("There is no recording to send.");
+        say("There's no recording to send.");
         return 1;
     }
     if !sh::have("sarina") {
-        say("Sarina is not installed on this computer yet.");
+        say("Sarina isn't installed on this computer yet.");
         return 1;
     }
     // her model server (Ollama) has to be running already; nothing is started or downloaded here
     if !sh::quiet(&["curl", "-fsS", "-m", "2", "http://127.0.0.1:11434/api/tags"]) {
-        say("Sarina's model server is not running.");
+        say("Sarina's model server isn't running.");
         return 1;
     }
 
@@ -218,7 +218,7 @@ pub fn ask(args: &[String]) -> i32 {
     }
     let whisper = var_or("LABYRINTH_WHISPER", "whisper-cli");
     if !sh::have(&whisper) || model.is_empty() || !sh::is_file(&model) {
-        say("Listening is not set up yet: it needs whisper-cpp and a speech model (see docs/SARINA_VOICE.md).");
+        say("Listening isn't set up yet. It needs whisper-cpp and a speech model (docs/SARINA_VOICE.md).");
         return 1;
     }
     let cfg = format!("{}/labyrinth", config_home());
@@ -251,7 +251,8 @@ pub fn ask(args: &[String]) -> i32 {
         said = "Haha.".into();
     }
     if said.is_empty() {
-        say("I did not catch that. Try again, a little closer to the microphone.");
+        // (Yggdrasil's panel knows both sentences by "I didn't catch that" and listens once more in a conversation)
+        say("I didn't catch that. Try again, a little closer to the microphone.");
         return 1;
     }
 
@@ -334,6 +335,10 @@ pub fn ask(args: &[String]) -> i32 {
                 }
                 buf.retain(|&b| b != 0);
                 let line = String::from_utf8_lossy(&buf);
+                // (said below, once: labyrinth-ask-sarina of Sarina 1.5 and earlier prints it itself)
+                if line == "I did not catch that: it sounded like my own voice." {
+                    continue;
+                }
                 if let Some(l) = answer_line(&line, &mut thinking) {
                     if !printed {
                         println!();
@@ -347,15 +352,15 @@ pub fn ask(args: &[String]) -> i32 {
         }
     };
     if rc == 3 {
-        say("I did not catch that: it sounded like my own voice.");
+        say("I didn't catch that. It sounded like my own voice.");
         return 1;
     }
     if rc != 0 && !printed {
-        say("Sarina could not answer (is her service set up? try: sarina doctor).");
+        say("Sarina couldn't answer. To see why, run: sarina doctor");
         return 1;
     }
     if !printed {
-        say("Sarina had no answer.");
+        say("Sarina didn't have an answer.");
         return 1;
     }
     0
@@ -594,7 +599,7 @@ impl Speak {
         let model = format!("{}/voices/{voice}.onnx", self.dir);
         let py = var_or("LABYRINTH_TTS_PYTHON", &format!("{}/venv/bin/python", self.dir));
         if !(sh::executable(&py) && sh::is_file(&model)) {
-            return Err(format!("Speaking is not set up: Piper or the voice {voice} is missing (see docs/SARINA_VOICE.md)."));
+            return Err(format!("Speaking isn't set up. Piper or the voice {voice} is missing (docs/SARINA_VOICE.md)."));
         }
         Ok((py, model))
     }
@@ -767,7 +772,7 @@ pub fn speak(args: &[OsString]) -> i32 {
         code
     };
     if !run_piper(&py, &model, &wav, &text) {
-        say("The voice could not make that sound.");
+        say("The voice couldn't make that sound.");
         return done(1);
     }
     if !s.to.is_empty() {
