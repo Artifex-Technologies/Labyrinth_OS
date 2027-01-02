@@ -336,7 +336,7 @@ pub fn ask(args: &[String]) -> i32 {
                 buf.retain(|&b| b != 0);
                 let line = String::from_utf8_lossy(&buf);
                 // (said below, once: labyrinth-ask-sarina of Sarina 1.5 and earlier prints it itself)
-                if line.starts_with("I did not catch that: ") {
+                if line == "I did not catch that: it sounded like my own voice." {
                     continue;
                 }
                 if let Some(l) = answer_line(&line, &mut thinking) {
