@@ -140,8 +140,8 @@ systemctl --user enable --now labyrinth-voiced
 
 Yggdrasil's own part: **Say answers aloud** (on by default) and **Wave colors** (Copper, Siri, Accent). Then the controls
 Sarina's integration file declares, run by `labyrinth-sarina-setting`: **Voice** (the Piper voices installed; picking one
-plays a short sentence), **Hear her voice**, **Notice how I sound**, **Forget how I sound** (`sarina-tone --forget`),
-**Agent Forge**, **Daily check-up**, **Learn from our talks** and **Agents she wrote** (the labels as the file words them).
+plays a short sentence), **Hear Sarina's voice**, **Notice how I sound**, **Forget how I sound** (`sarina-tone --forget`),
+**Agent Forge**, **Daily check-up**, **Learn from our conversations** and **Sarina's agents** (the labels as the file words them).
 
 ## Graphics-card memory
 
