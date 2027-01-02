@@ -23,7 +23,7 @@ const UNPACK: [(&[u8], &[&str]); 7] = [
 type See<'a> = &'a mut dyn FnMut(&[u8], u64, &[u8]);
 /// The name of the entry that ends an archive.
 const END: &[u8] = b"TRAILER!!!";
-const NOT_WHOLE: &str = "is not whole, or cannot be unpacked here";
+const NOT_WHOLE: &str = "isn't complete, or can't be unpacked here";
 /// A longer name is no name (Linux's PATH_MAX).
 const LONGEST: u64 = 4096;
 
@@ -73,8 +73,8 @@ pub fn runs_units(data: &[u8]) -> Result<(), String> {
     if by_systemd(&files, &init) {
         Ok(())
     } else {
-        Err("is not started by systemd, so it cannot tell the computer's own disk from others: it needs mkinitcpio's hooks systemd and \
-             sd-encrypt in the place of udev and encrypt"
+        Err("isn't started by systemd, so it can't tell your computer's own disk from others: it needs mkinitcpio's hooks systemd and \
+             sd-encrypt instead of udev and encrypt"
             .into())
     }
 }
@@ -96,7 +96,7 @@ pub fn starts(root: &str, version: &str, line: &str, data: &[u8]) -> Result<(), 
 pub fn starts_older(root: &str, version: &str, line: &str, data: &[u8]) -> Result<(), String> {
     let (files, init) = files_and_init(data).ok_or(NOT_WHOLE)?;
     if !by_systemd(&files, &init) {
-        return Err("is not started by systemd".into());
+        return Err("isn't started by systemd".into());
     }
     // (`has_all` takes what neither list names for built in)
     let known = ["dep", "builtin"].map(|l| fs::read(at(root, &format!("/usr/lib/modules/{version}/modules.{l}"))).unwrap_or_default());
@@ -105,7 +105,7 @@ pub fn starts_older(root: &str, version: &str, line: &str, data: &[u8]) -> Resul
         names.lines().any(|l| module(l.split(':').next().unwrap_or_default()).as_deref() == Some("overlay"))
     };
     if !known.iter().any(overlay) {
-        return Err("is for a kernel without overlayfs, which the layer in memory is made with".into());
+        return Err("is for a kernel without overlayfs, which is needed to keep changes in memory".into());
     }
     has_all(root, version, line, &files)
 }
@@ -352,9 +352,9 @@ pub mod tests {
             cpio(&[("init", SYSTEMD)]),
             [cpio(&[("init", SYSTEMD), program]), cpio(&[("init", b"#!/usr/bin/ash")])].concat(),
         ] {
-            assert!(runs_units(&image).unwrap_err().starts_with("is not started by systemd"));
+            assert!(runs_units(&image).unwrap_err().starts_with("isn't started by systemd"));
         }
-        assert!(runs_units(b"cut").unwrap_err().starts_with("is not whole"));
+        assert!(runs_units(b"cut").unwrap_err().starts_with("isn't complete"));
     }
 
     #[test]
@@ -412,7 +412,7 @@ pub mod tests {
         assert_eq!(less(&[]), Ok(()));
         // what opens an encrypted disk is of no use here
         assert_eq!(less(&["dm-crypt.ko.zst", "systemd-cryptsetup", "crypttab"]), Ok(()));
-        assert_eq!(less(&["init"]), Err("is not whole, or cannot be unpacked here".into()));
+        assert_eq!(less(&["init"]), Err("isn't complete, or can't be unpacked here".into()));
         for list in ["modules.dep.bin", "modules.alias.bin", "modules.softdep"] {
             assert_eq!(less(&[list]), Err("lacks the modules of 7.3-1".into()));
         }

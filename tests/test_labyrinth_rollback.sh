@@ -505,7 +505,7 @@ pass "systemd-boot: the dry run names the kernels and whether their images are s
 
 # snapshot 3's start-up image is half written: the plan is refused before any question
 if out=$(T2 3 --dry-run 2>&1) || T2 3 --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: a snapshot that cannot start is taken: $out"; fi
-why="restore point 3 can't start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here; nothing was changed"
+why="restore point 3 can't start: linux-cachyos: its startup image isn't complete, or can't be unpacked here; nothing was changed"
 grep -qF "$why" <<<"$out" && grep -qF "$why" "$W/err" || fail "systemd-boot: a snapshot that cannot start: $out $(cat "$W/err")"
 [[ $(bstate) == "$before" ]] || fail "systemd-boot: a refused rollback changed /boot"
 pass "systemd-boot: a snapshot whose start-up image is not whole is refused before the question"
@@ -551,7 +551,7 @@ pass "systemd-boot: rollback: pacman's lock from the snapshot is not in the new 
 lts=var/lib/labyrinth/boot/initramfs-linux-cachyos-lts.img
 top2() { look2 bash -c 'm=$2; '"$1" "$SUDO" "$k"; }   # COMMAND on the systemd-boot image, its top at $m; $0: sudo, $1: the kept system
 top2 '$0 mv "$m/$1/'$lts'" "$m/$1/'$lts'.away"' || fail "could not take a start-up image away"
-why="linux-cachyos-lts: no start-up image at /$lts; nothing was changed"
+why="linux-cachyos-lts: no startup image at /$lts; nothing was changed"
 refused_undo() { # its message is one of two beginnings, WHY and then $1; nothing has changed
   before=$(bstate)
   if T2 undo --yes >/dev/null 2>"$W/err"; then fail "systemd-boot: an undo to a system that cannot start went through"; fi
@@ -754,7 +754,7 @@ done
 # (a file there is written only once this look has found no fault)
 grep -qxF "fsck.fat -n /dev/block/$(stat -c %Hr:%Lr "${PLOOP}p1")" "$W/calls" || fail "rescue: loader.conf was written without a look at the file system: $(<"$W/calls")"
 # (mkinitcpio is a stand-in here and made nothing. The system that this runs on is another one, and whole)
-[[ $out == *"the system still misses something"*"has no start-up image of an installed kernel"* && $out != *"is repaired"* ]] || fail "rescue: the end: $out"
+[[ $out == *"the system is still missing something"*"has no startup image of an installed kernel"* && $out != *"is repaired"* ]] || fail "rescue: the end: $out"
 closed || fail "rescue: something is still mounted"
 dd if="$PC" of="$W/pcboot.img" bs=1M skip=1 count=64 status=none
 fsck.fat -n "$W/pcboot.img" >"$W/out" || fail "rescue: the file check of /boot finds a fault: $(<"$W/out")"
@@ -783,7 +783,7 @@ rescue 'no\n|yes\n|no\n|no\n|no\n|no\n'
   fail "rescue: the plan of an undo ($rc): $out"
 top3 '[[ -e $1 && ! -e @/etc/marker && ! -e @log/labyrinth-rollback.log ]]' || fail "rescue: a no to the plan changed something"
 rescue 'no\n|yes\n|yes\n|no\n|no\n|no\n'
-[[ $rc == 0 && $out == *"Done. Restart to go back to the system that was set aside."* && $out == *"Roll the system back to one of the snapshots?"* ]] ||
+[[ $rc == 0 && $out == *"Done. Restart to go back to the system that was set aside."* && $out == *"Roll the system back to one of the restore points?"* ]] ||
   fail "rescue: the undo ($rc): $out"
 top3 '[[ $(cat @/etc/marker) == before && ! -e $1 && ! -e @/.labyrinth-rollback && $(stat -c %i @/.snapshots) == 256 ]] &&
   grep -q " undo: $1 becomes the system again" @log/labyrinth-rollback.log && grep -q " undo done$" @log/labyrinth-rollback.log' ||

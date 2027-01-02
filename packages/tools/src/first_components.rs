@@ -172,7 +172,7 @@ fn failed_before(list: &Value) -> u32 {
 fn manifest() -> R<Manifest> {
     let path = apps::manifest();
     apps::load(&path).map_err(|e| match e {
-        apps::LoadError::Said(e) => Crash(format!("cannot read {path}: {e}")),
+        apps::LoadError::Said(e) => Crash(format!("couldn't read {path}: {e}")),
         apps::LoadError::Crash(c) => c,
     })
 }
@@ -301,7 +301,7 @@ pub fn let_go_of(lock: &str) {
     if !held && same && fs::remove_file(lock).is_ok() {
         // (a rollback goes on when its terminal is gone)
         use std::io::Write;
-        let _ = writeln!(std::io::stdout(), "removed {lock}, which a pacman that was ended left behind");
+        let _ = writeln!(std::io::stdout(), "removed {lock}, left behind by a pacman that was stopped");
     }
 }
 
@@ -339,7 +339,7 @@ pub(crate) fn whole() -> bool {
 /// written down on the list; a restart, which ends this program too, is none, and neither is an update that has to be repaired first.
 fn install(path: &str, now: &Finds, run: &mut dyn FnMut(&[String], &str) -> R<i32>) -> R<i32> {
     if !(now.whole)() {
-        eprintln!("{PROG}: an earlier update was cut short; that has to be repaired first: {}", update_end::command());
+        eprintln!("{PROG}: an earlier update didn't finish, and has to be repaired first: {}", update_end::command());
         return Ok(1);
     }
     let done = install_all(path, now, run);
@@ -435,7 +435,7 @@ pub(crate) fn restart_wanted() -> R<()> {
 /// What to say, title and text each, after an update that left the note at PATH, or none, and that REPLACED the running kernel or
 /// not. Nobody is asked to restart when the note is a reason against it.
 fn about_a_restart(path: &str, replaced: bool) -> Vec<(String, String)> {
-    let restart = ("Please restart the computer when it suits you".into(), "The update brought a new kernel.".into());
+    let restart = ("Restart your computer when it suits you".into(), "The update installed a new kernel.".into());
     update_end::words(path).into_iter().chain((replaced && update_end::may_restart(path)).then_some(restart)).collect()
 }
 
@@ -495,16 +495,20 @@ fn failed(path: &str, m: &Manifest, details: Option<&str>) -> R<i32> {
     if tries(path) >= TRIES {
         return let_go(path, &missing, &open, m, &log, "");
     }
-    let why = if details.is_none() { "No password was given. " } else { "" };
-    let next = if tries(path) + 1 < TRIES { "again at the next two sign-ins" } else { "once more, at the next sign-in" };
-    let agora = if missing.is_empty() { "" } else { " Agora can install it too." };
+    let why = if details.is_none() { "No password was entered. " } else { "" };
+    let next = if tries(path) + 1 < TRIES { "again the next two times you sign in" } else { "once more the next time you sign in" };
+    let agora = match missing.len() + open.len() {
+        _ if missing.is_empty() => "",
+        1 => " You can also install it in Agora.",
+        _ => " You can also install them in Agora.",
+    };
     let title = if missing.is_empty() {
-        format!("The set-up of {} is not finished", apps::names(&open, m)?)
+        format!("Couldn't finish setting up {}", apps::names(&open, m)?)
     } else {
         let left: Vec<String> = ids.iter().filter(|i| missing.contains(i) || open.contains(i)).cloned().collect();
-        format!("Could not install {}", apps::names(&left, m)?)
+        format!("Couldn't install {}", apps::names(&left, m)?)
     };
-    notify(&title, &format!("{why}It is tried {next}.{log}{agora}"))?;
+    notify(&title, &format!("{why}Trying {next}.{log}{agora}"))?;
     restart_wanted()?;
     Ok(0)
 }
@@ -516,12 +520,19 @@ fn let_go(path: &str, missing: &[String], open: &[String], m: &Manifest, log: &s
     let mut shown = true;
     if !missing.is_empty() {
         let them = if missing.len() == 1 { "it" } else { "them" };
-        let how = format!("Not tried again. Agora can install {them} at any time.{log}{why}");
-        shown &= notify(&format!("Could not install {}", apps::names(missing, m)?), &how)?;
+        let how = format!("Not trying again. You can install {them} in Agora at any time.{log}{why}");
+        shown &= notify(&format!("Couldn't install {}", apps::names(missing, m)?), &how)?;
     }
     for id in open {
-        let title = format!("The set-up of {} is not finished", apps::names(std::slice::from_ref(id), m)?);
-        shown &= notify(&title, &format!("In a terminal: {} labyrinth-apps setup {id} (not tried again at sign-in){why}", sh::AS_ROOT))?;
+        let title = format!("Couldn't finish setting up {}", apps::names(std::slice::from_ref(id), m)?);
+        shown &= notify(
+            &title,
+            &format!(
+                "Run this in a terminal: {} labyrinth-apps setup {id} (this won't be tried again when you sign \
+                                          in){why}",
+                sh::AS_ROOT
+            ),
+        )?;
     }
     restart_wanted()?;
     settle();
@@ -555,13 +566,16 @@ fn nobody_can_ask(missing: &[String], open: &[String], m: &Manifest) -> R<i32> {
     }
     let (title, how) = if missing.is_empty() {
         let how = format!("{} labyrinth-apps setup {}", sh::AS_ROOT, open.join(" "));
-        (format!("The set-up of {} is not finished", apps::names(open, m)?), how)
+        (format!("Couldn't finish setting up {}", apps::names(open, m)?), how)
     } else {
         // (its last step is the set-up)
         let them = [missing, open].concat();
-        (format!("Could not install {}", apps::names(&them, m)?), format!("labyrinth-apps install {}", them.join(" ")))
+        (format!("Couldn't install {}", apps::names(&them, m)?), format!("labyrinth-apps install {}", them.join(" ")))
     };
-    notify(&title, &format!("In a terminal: {how} (no password box came up; asked again at the next sign-in)"))?;
+    notify(
+        &title,
+        &format!("Run this in a terminal: {how} (the password box didn't open; you'll be asked again the next time you sign in)"),
+    )?;
     Ok(0)
 }
 
@@ -630,23 +644,23 @@ fn session() -> R<i32> {
         }
         if !online(120.0)? {
             notify(
-                "Optional parts not installed yet",
-                "No internet connection. They will be installed when this computer is online, or get them in Agora.",
+                "Optional apps aren't installed yet",
+                "No internet connection. They'll be installed when you're online, or you can get them in Agora.",
             )?;
             return Ok(0);
         }
         // counted before: a session that ends with the box still open is one of them too. Asked uncounted, it would be without end
         let before = counted();
         if !count(before + 1) {
-            let why = format!(" The number of tries cannot be written to {STATE}.");
+            let why = format!(" Couldn't save the number of tries in {STATE}.");
             return let_go(&list, &missing, &open, &m, "", &why);
         }
-        let what = if missing.is_empty() { format!("finishing the set-up of {}", apps::names(&open, &m)?) } else { apps::names(&ids, &m)? };
+        let what = if missing.is_empty() { format!("finishing the setup of {}", apps::names(&open, &m)?) } else { apps::names(&ids, &m)? };
         notify(
             "Installing what you chose",
             &format!(
-                "Please give your password now, and leave the computer on. Getting the system's updates and {what}. It can take a \
-                 while; the top bar shows how far it is."
+                "Enter your password now, and leave your computer on. Installing updates and {what}. This can take a while; the top bar \
+                 shows the progress."
             ),
         )?;
         match ask(ME)? {
@@ -687,7 +701,7 @@ fn session() -> R<i32> {
         // counted before this box too, which is the likelier one to be left open: it comes after the long update
         let before = counted();
         count_failure();
-        notify("One more step", &format!("Your password is asked once more. {} is built on this computer.", apps::names(&built, &m)?))?;
+        notify("One more step", &format!("Enter your password once more. {} will be built on your computer.", apps::names(&built, &m)?))?;
         let went = build(&built).unwrap_or_else(|e| {
             eprintln!("{PROG}: {}", e.0);
             false
@@ -769,7 +783,7 @@ mod tests {
         let d = TempDir::new();
         let path = d.p("problem.json");
         let titles = |replaced| about_a_restart(&path, replaced).into_iter().map(|s| s.0).collect::<Vec<_>>();
-        let restart = "Please restart the computer when it suits you";
+        let restart = "Restart your computer when it suits you";
         assert_eq!((titles(false), titles(true)), (vec![], vec![restart.to_string()]));
         let (serious, mild) = (
             r#"{"title": "Not now", "text": "t", "command": "c"}"#,

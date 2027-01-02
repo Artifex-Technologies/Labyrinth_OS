@@ -83,14 +83,14 @@ impl Btrfs for Real {
     }
 
     fn at_top(&self, device: &str, work: &mut dyn FnMut(&str)) -> Result<(), String> {
-        let top = sh::mkdtemp("/run/labyrinth-keys.XXXXXX").map_err(|e| format!("no folder could be made in /run: {e}"))?;
+        let top = sh::mkdtemp("/run/labyrinth-keys.XXXXXX").map_err(|e| format!("couldn't make a folder in /run: {e}"))?;
         let mount = ["mount", "-t", "btrfs", "-o", "subvolid=5,nosuid,nodev,noexec", "--", device, &top];
         let mounted = sh::run_alone(&mount, Io::Null, Io::Inherit) == 0;
         if mounted {
             work(&top);
         }
         crate::rollback::unmount("", &top);
-        mounted.then_some(()).ok_or_else(|| format!("the top of the btrfs on {device} could not be mounted"))
+        mounted.then_some(()).ok_or_else(|| format!("couldn't mount the top of the btrfs on {device}"))
     }
 }
 
@@ -193,9 +193,9 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 fn gone(on: &dyn Btrfs, p: &str) -> Result<(), String> {
     if on.is_subvol(p) {
         // (one ended after its work says that it failed)
-        return if on.delete(p) || !sh::exists(p) { Ok(()) } else { Err(format!("{p} could not be deleted")) };
+        return if on.delete(p) || !sh::exists(p) { Ok(()) } else { Err(format!("couldn't delete {p}")) };
     }
-    sh::rm_rf(p).map_err(|e| format!("{p} could not be removed: {e}"))
+    sh::rm_rf(p).map_err(|e| format!("couldn't remove {p}: {e}"))
 }
 
 /// A subvolume made at TO, which is not there, with what the folder FROM has. Err: why not; nothing is there then.
@@ -209,7 +209,7 @@ fn made(on: &dyn Btrfs, from: &str, to: &str) -> Result<(), String> {
         return Ok(());
     }
     let left = gone(on, to).err().map_or(String::new(), |e| format!(", and {e}"));
-    Err(format!("the keys in {from} could not be copied{}{left}", done.err().unwrap_or_default()))
+    Err(format!("couldn't copy the keys in {from}{}{left}", done.err().unwrap_or_default()))
 }
 
 /// What is at ASIDE under the name DIR, and what was there at ASIDE, or gone when nothing was in it. It is on the disk first: after a power
@@ -247,7 +247,7 @@ pub fn own_subvolume(on: &dyn Btrfs, root: &str) -> Result<bool, String> {
     let wrong = |e: io::Error| format!("{dir}: {e}");
     if !sh::exists(&dir) {
         sh::mkdir_p(&at(root, "/var/lib")).map_err(wrong)?;
-        return if on.create(&dir) { Ok(false) } else { Err(format!("no subvolume could be made for {dir}")) };
+        return if on.create(&dir) { Ok(false) } else { Err(format!("couldn't make a subvolume for {dir}")) };
     }
     made(on, &dir, &aside)?;
     if let Err(e) = put(on, &aside, &dir).and_then(|()| on.flush(&dir)).map_err(wrong) {
@@ -329,7 +329,7 @@ pub fn not_mounted(root: &str) -> Option<String> {
         Ok(fstab) => fstab,
         Err(why) => {
             let gone = missing(root) && !there(&at(root, DIR));
-            return gone.then(|| format!("whether {DIR} is mounted is not known: {why}"));
+            return gone.then(|| format!("can't tell whether {DIR} is mounted: {why}"));
         }
     };
     let mut points = boot::fstab_fields(&fstab).filter_map(|f| f.get(1).cloned());
@@ -369,17 +369,17 @@ pub fn at_a_start(on: &dyn Btrfs, root: &str) -> Vec<String> {
     let changed = after_a_change(root);
     let Some(device) = device(root) else { return changed };
     if let Some(why) = not_mounted(root).or_else(|| boot::fstab(root).err()) {
-        return vec![format!("{why}: the Secure Boot keys are not looked at")];
+        return vec![format!("{why}, so the Secure Boot keys weren't checked")];
     }
     let mut said = changed;
     // (while pacman works its hooks can write there)
     match update_end::alone(root, || own_subvolume(on, root)) {
-        Some(Ok(true)) if there(&at(root, DIR)) => said.push("the Secure Boot keys are in no snapshot from now on".to_string()),
-        Some(Err(why)) => said.push(format!("each snapshot gets a copy of the Secure Boot keys still: {why}")),
+        Some(Ok(true)) if there(&at(root, DIR)) => said.push("from now on, restore points don't include the Secure Boot keys".to_string()),
+        Some(Err(why)) => said.push(format!("restore points still get a copy of the Secure Boot keys: {why}")),
         _ => {}
     }
     if let Err(why) = on.at_top(&device, &mut |top| said.extend(tidy(on, root, top))) {
-        said.push(format!("the systems that were set aside are not looked at for the Secure Boot keys: {why}"));
+        said.push(format!("couldn't look for Secure Boot keys in the systems that were set aside: {why}"));
     }
     said
 }
@@ -388,7 +388,9 @@ pub fn at_a_start(on: &dyn Btrfs, root: &str) -> Vec<String> {
 /// to say.
 pub fn at_install(on: &dyn Btrfs, root: &str) -> Option<String> {
     device(root)?;
-    own_subvolume(on, root).err().map(|why| format!("each snapshot gets a copy of the Secure Boot keys, once there are some: {why}"))
+    own_subvolume(on, root)
+        .err()
+        .map(|why| format!("each restore point will get a copy of the Secure Boot keys once there are some: {why}"))
 }
 
 // ---- other keys in place of the present ones
@@ -423,9 +425,9 @@ pub fn renewed(root: &str, make: &dyn Fn(&str, &str) -> (i32, String)) -> Result
     }
     let (code, said) = make(&keys(&new), &format!("{dir}/GUID"));
     if code != 0 || !whole(&new) || same_pair(&new, &dir) {
-        return Err(format!("sbctl made no new keys (exit code {code}, {})", said.trim()));
+        return Err(format!("sbctl didn't make new keys (exit code {code}, {})", said.trim()));
     }
-    let wrong = |e: io::Error| format!("the new keys could not take their place: {e}");
+    let wrong = |e: io::Error| format!("couldn't put the new keys in place: {e}");
     if first {
         // (before they are in their place: a run after a power cut has to know whose they are)
         let text = fs::read(format!("{new}/keys/db/db.pem")).map_err(wrong)?;
@@ -476,8 +478,8 @@ pub fn after_a_change(root: &str) -> Vec<String> {
         let gone = [&at(root, NEW), &old].into_iter().try_for_each(|folder| sh::rm_rf(folder));
         said.push(match gone {
             Ok(()) if first => "the firmware has the Secure Boot keys".to_string(),
-            Ok(()) => "the firmware has the new Secure Boot keys: the old ones are deleted".to_string(),
-            Err(e) => format!("the old Secure Boot keys in {OLD} could not be deleted: {e}"),
+            Ok(()) => "the firmware has the new Secure Boot keys, so the old ones were deleted".to_string(),
+            Err(e) => format!("couldn't delete the old Secure Boot keys in {OLD}: {e}"),
         });
     }
     let of_set_up = fs::read_to_string(at(root, SIGNED_WITH)).ok().and_then(|text| pem(&text, "CERTIFICATE"));
@@ -502,14 +504,14 @@ fn tidy(on: &dyn Btrfs, root: &str, top: &str) -> Vec<String> {
         let others = copies.iter().any(|dir| !same_pair(dir, &own));
         if mine && others && name != NEXT && super::enrolled(root) != Some(true) {
             said.push(format!(
-                "{name} keeps its Secure Boot keys: they are others than the system's own, which the firmware is not known to have"
+                "{name} keeps its Secure Boot keys: they're different from the system's own, which the firmware might not have"
             ));
             continue;
         }
         let goes = |dir: &&String| on.is_subvol(dir) && (mine || !sh::exists(&format!("{dir}/keys"))) || mine && there(dir);
         match dirs.iter().filter(goes).try_for_each(|dir| gone(on, dir)) {
             Ok(()) if mine && !copies.is_empty() => {
-                said.push(format!("took the copy of the Secure Boot keys out of {name}: the system has its own"));
+                said.push(format!("removed the copy of the Secure Boot keys from {name}: the system has its own"));
             }
             Ok(()) => {}
             Err(why) => said.push(format!("{name} still has a folder for Secure Boot keys: {}", short(why))),
@@ -522,10 +524,10 @@ fn tidy(on: &dyn Btrfs, root: &str, top: &str) -> Vec<String> {
             return said;
         }
         match carry(on, &from, root) {
-            Ok(()) => said.push(format!("the system had no Secure Boot keys: it has those of {name} again")),
+            Ok(()) => said.push(format!("the system had no Secure Boot keys, so it got them back from {name}")),
             Err(why) => {
                 let why = short(why);
-                said.push(format!("the system has no Secure Boot keys, and those of {name} could not be taken: {why}. {ONLY_ONES}"));
+                said.push(format!("the system has no Secure Boot keys, and they couldn't be copied from {name}: {why}. {ONLY_ONES}"));
                 return said;
             }
         }
@@ -535,7 +537,7 @@ fn tidy(on: &dyn Btrfs, root: &str, top: &str) -> Vec<String> {
 }
 
 /// What is said of a system that was set aside and has the keys, while the system itself has none.
-const ONLY_ONES: &str = "Do not delete that system, which has the only ones: the next start tries again";
+const ONLY_ONES: &str = "Don't delete that system: it has the only ones, and the next start tries again";
 
 /// The certificate that the installer signed the system with. Yggdrasil's Settings go by it: with it Secure Boot is set up.
 const SIGNED_WITH: &str = "/var/lib/yggdrasil-install/secure-boot.pem";
@@ -543,26 +545,27 @@ const SIGNED_WITH: &str = "/var/lib/yggdrasil-install/secure-boot.pem";
 pub const AWAY: &str = "/var/lib/yggdrasil-install/secure-boot.pem.no-keys";
 
 /// The keys are somewhere else than where they should be: that is not to have none.
-pub const NOT_MOUNTED: &str = "/var/lib/sbctl is not mounted, though /etc/fstab names it";
+pub const NOT_MOUNTED: &str = "/var/lib/sbctl isn't mounted, though /etc/fstab names it";
 
 /// What is to be done at ROOT when nothing can be signed.
 fn way_out(root: &str) -> String {
     let command = format!("{} labyrinth-boot-keeper new-keys", sh::AS_ROOT);
     let anew = match boot::Loader::of(root) {
-        boot::Loader::Grub if boot::setup_mode(root) => return "Only the installer sets Secure Boot up anew".into(),
-        boot::Loader::Grub => "set up anew, which only the installer does".to_string(),
+        boot::Loader::Grub if boot::setup_mode(root) => return "Only the installer can set up Secure Boot again".into(),
+        boot::Loader::Grub => "set up again, which only the installer can do".to_string(),
         // (the old certificate is gone there)
-        boot::Loader::SystemdBoot if boot::setup_mode(root) => return format!("To set Secure Boot up anew: {command}"),
+        boot::Loader::SystemdBoot if boot::setup_mode(root) => return format!("To set up Secure Boot again: {command}"),
         // (nobody is to clear the firmware's keys for a system that cannot have any)
-        boot::Loader::SystemdBoot => format!("set up anew: {command}, which says what has to be done first"),
+        boot::Loader::SystemdBoot => format!("set up again: {command}, which says what to do first"),
     };
     match boot::secure_boot(root) {
         true => format!(
-            "It still starts what was signed before. Switch Secure Boot off in the firmware's settings, and leave it off until it is {anew}"
+            "Your computer still starts what was signed before. Turn off Secure Boot in the firmware's settings, and leave it off until \
+             it's {anew}"
         ),
         false => format!(
-            "The firmware may still have the old certificate, and then it starts nothing of this system with Secure Boot on. Leave that \
-             off until it is {anew}"
+            "The firmware might still have the old certificate, and then nothing of this system starts with Secure Boot on. Leave it off \
+             until it's {anew}"
         ),
     }
 }
@@ -577,23 +580,22 @@ pub fn trouble(root: &str) -> Option<String> {
         // (root alone can read the key, and the self-check is anybody's)
         let hidden = fs::File::open(format!("{dir}/keys/db/db.key")).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
         let odd = !hidden && !whole(&dir) && !elsewhere(&dir);
-        let what = "the keys for Secure Boot are damaged, or of a kind that is not known here, so an update may have no signature for \
-                    what it makes";
+        let what = "the keys for Secure Boot are damaged or of an unknown kind, so updates might not be able to sign what they make";
         let away = format!("{} mv {DIR}/keys /root/secure-boot-keys", sh::AS_ROOT);
         return odd.then(|| match boot::Loader::of(root) {
             boot::Loader::Grub => format!("{what}. {}", way_out(root)),
             _ if !a_start_looks(root) => format!("{what}. Move them away first: {away}. {}", way_out(root)),
             _ => format!(
-                "{what}. Leave Secure Boot off, move them away ({away}) and restart: that start looks for whole ones in the systems that a \
-                 rollback has set aside. `labyrinth-selfcheck` says what to do when there are none"
+                "{what}. Leave Secure Boot off, move them away ({away}), and restart: your computer then looks for undamaged ones in the \
+                 systems that a rollback has set aside. If there are none, `labyrinth-selfcheck` says what to do"
             ),
         });
     }
     if sh::exists(&at(root, AWAY)) || missing(root) && !a_start_looks(root) {
-        return Some(format!("the keys for Secure Boot are gone, so nothing can be signed any more. {}", way_out(root)));
+        return Some(format!("the keys for Secure Boot are gone, so nothing can be signed anymore. {}", way_out(root)));
     }
-    let not_looked = "the system has no keys for Secure Boot now, and nothing can be signed. The next start looks for them in the systems \
-                      that a rollback has set aside: delete none of those before";
+    let not_looked = "the system has no keys for Secure Boot now, so nothing can be signed. The next start looks for them in the systems \
+                      that a rollback has set aside: don't delete any of those before you restart";
     sh::exists(&at(root, SIGNED_WITH)).then(|| not_looked.into())
 }
 
@@ -609,13 +611,13 @@ pub fn elsewhere(dir: &str) -> bool {
 /// that belong to it. What to say then.
 fn certificate_note(root: &str) -> Option<String> {
     let (dir, set_up, away) = (at(root, DIR), at(root, SIGNED_WITH), at(root, AWAY));
-    let renamed = |from: &str, to: &str| fs::rename(from, to).err().map(|e| format!("{from} could not be renamed: {e}"));
+    let renamed = |from: &str, to: &str| fs::rename(from, to).err().map(|e| format!("couldn't rename {from}: {e}"));
     if !there(&dir) {
         return sh::exists(&set_up).then(|| renamed(&set_up, &away).or_else(|| trouble(root)))?;
     }
     let of_away = fs::read_to_string(&away).ok().and_then(|text| pem(&text, "CERTIFICATE"));
     let back = of_away.is_some() && of_away == certificate_in(&dir) && whole(&dir) && !sh::exists(&set_up);
-    back.then(|| renamed(&away, &set_up).unwrap_or_else(|| "the keys for Secure Boot are back: it is set up again".into()))
+    back.then(|| renamed(&away, &set_up).unwrap_or_else(|| "the keys for Secure Boot are back, so it's set up again".into()))
 }
 
 /// The entries of sbctl's list (the text of files.json) with a file on /boot or /efi, to be read or to be written, by the names that
@@ -728,7 +730,7 @@ pub mod tests {
         }
 
         fn replace(&self, p: &str, to: &str) -> io::Result<()> {
-            assert!(!self.is_subvol(to), "{to}: btrfs puts nothing in the place of a subvolume");
+            assert!(!self.is_subvol(to), "{to}: btrfs puts nothing instead of a subvolume");
             self.steps("no replacing", || fs::rename(p, to), "replace")
         }
 
@@ -847,17 +849,17 @@ pub mod tests {
         // what cannot be copied is named
         let link = format!("{from}/keys/link");
         std::os::unix::fs::symlink("db", &link).unwrap();
-        let why = format!("the keys in {from} could not be copied ({link} is neither a file nor a folder)");
+        let why = format!("couldn't copy the keys in {from} ({link} is neither a file nor a folder)");
         assert_eq!((made(&on, &from, &to), sh::exists(&to)), (Err(why), false));
         fs::remove_file(&link).unwrap();
         // the program says that all went well, and a file is not there
         on.is_one(&from);
         on.spoils.set(true);
-        let why = format!("the keys in {from} could not be copied");
+        let why = format!("couldn't copy the keys in {from}");
         assert_eq!((made(&on, &from, &to), sh::exists(&to)), (Err(why.clone()), false));
         on.log.take();
         on.fails.set(Some(1));
-        assert_eq!(made(&on, &from, &to), Err(format!("{why}, and {to} could not be deleted")));
+        assert_eq!(made(&on, &from, &to), Err(format!("{why}, and couldn't delete {to}")));
         // it was ended after its work, and says that it failed
         on.spoils.set(false);
         on.late.set(true);
@@ -907,7 +909,7 @@ pub mod tests {
         let (key, _) = pair(1);
         for (file, content) in [("db.key", &key[..key.len() / 2]), ("db.key", "nothing"), ("db.pem", ""), ("db.pem", "half")] {
             let why = put(file, content).unwrap();
-            assert!(why.starts_with("the keys for Secure Boot are damaged, or of a kind that is not known here"), "{file}: {why}");
+            assert!(why.starts_with("the keys for Secure Boot are damaged or of an unknown kind"), "{file}: {why}");
         }
         // (in the TPM, and on a security key)
         let tpm = key.replace("PRIVATE KEY", "TSS2 PRIVATE KEY");
@@ -1025,7 +1027,7 @@ pub mod tests {
             mounts(&t, "btrfs");
             on.fails.set(Some(0));
             let why = at_install(&on, &t.p("")).unwrap();
-            assert!(why.starts_with("each snapshot gets a copy of the Secure Boot keys, once there are some: "), "{why}");
+            assert!(why.starts_with("each restore point will get a copy of the Secure Boot keys once there are some: "), "{why}");
             assert!(!on.is_subvol(&dir) && sh::exists(&dir) == there);
             on.fails.set(None);
             assert_eq!((at_install(&on, &t.p("")), on.is_subvol(&dir)), (None, true));
@@ -1180,7 +1182,7 @@ pub mod tests {
                 let first = if *what == "what is left of a run before" { 1 } else { 0 };
                 on.fails.set(Some(first));
                 let why = carry(&on, &t.p("own"), &t.p("next")).unwrap_err();
-                assert_eq!(why, format!("the keys in {} could not be copied", t.p("own")), "{what}");
+                assert_eq!(why, format!("couldn't copy the keys in {}", t.p("own")), "{what}");
                 assert_eq!((number(&t.p(dir)), whole(&t.p("own"))), (had, true), "{what}");
                 // whichever step fails, it has what it had, or all of the new ones; and the next run ends it
                 for ends in [false, true] {
@@ -1238,7 +1240,7 @@ pub mod tests {
         assert_eq!(found(), Some(7), "the date counts, and not how it was set aside");
         fs::remove_dir_all(t.p("@broken-2026-12-04-100000")).unwrap();
         fs::remove_file(format!("{}/keys/db/db.pem", of("@rolled-back-2026-12-03-100000"))).unwrap();
-        assert_eq!(found(), Some(2), "that one is not whole");
+        assert_eq!(found(), Some(2), "that one isn't complete");
         fs::rename(of("@broken-2026-12-02-100000"), format!("{}.labyrinth-old", of("@broken-2026-12-02-100000"))).unwrap();
         assert_eq!(found(), Some(2), "a run was cut short in it");
         for system in ["@broken-2026-12-01-100000", "@broken-2026-12-02-100000"] {
@@ -1276,7 +1278,7 @@ pub mod tests {
     fn a_start_takes_the_copies_away_once_the_system_has_its_own() {
         let t = TempDir::new();
         let (on, root, [own, kept]) = two_systems(&t, Some(1), Some(1), Some(1));
-        let gone = "took the copy of the Secure Boot keys out of @broken-2026-12-01-100000: the system has its own";
+        let gone = "removed the copy of the Secure Boot keys from @broken-2026-12-01-100000: the system has its own";
         assert_eq!(tidy(&on, &root, &t.p("")), [gone]);
         assert!(whole(&own) && !sh::exists(&kept) && sh::exists(&at(&root, SIGNED_WITH)));
         assert_eq!(tidy(&on, &root, &t.p("")), [""; 0], "nothing is left to do or to say");
@@ -1291,7 +1293,8 @@ pub mod tests {
         keys_in(&kept, 1);
         on.is_one(&kept);
         on.fails.set(Some(on.log.borrow().len()));
-        let why = "@broken-2026-12-01-100000 still has a folder for Secure Boot keys: @broken-2026-12-01-100000/var/lib/sbctl could not be deleted";
+        let why = "@broken-2026-12-01-100000 still has a folder for Secure Boot keys: couldn't delete \
+                   @broken-2026-12-01-100000/var/lib/sbctl";
         assert_eq!(tidy(&on, &root, &t.p("")), [why]);
         // its own cannot be told to be whole: the copy may be the only one that is
         for file in ["db.key", "db.pem"] {
@@ -1310,7 +1313,8 @@ pub mod tests {
     fn a_start_takes_other_keys_away_only_when_the_firmware_has_the_system_s_own() {
         let t = TempDir::new();
         let (on, root, [_, kept]) = two_systems(&t, Some(1), Some(2), Some(1));
-        let stays = "@broken-2026-12-01-100000 keeps its Secure Boot keys: they are others than the system's own, which the firmware is not known to have";
+        let stays = "@broken-2026-12-01-100000 keeps its Secure Boot keys: they're different from the system's own, which the firmware \
+                     might not have";
         assert_eq!(tidy(&on, &root, &t.p("")), [stays]);
         let list = at(&root, crate::sbctl::FIRMWARE_DB);
         fs::create_dir_all(list.rsplit_once('/').unwrap().0).unwrap();
@@ -1348,15 +1352,15 @@ pub mod tests {
     fn a_system_without_keys_gets_those_of_the_one_set_aside() {
         let t = TempDir::new();
         let (on, root, [own, _]) = two_systems(&t, None, Some(1), Some(1));
-        assert_eq!(tidy(&on, &root, &t.p("")), ["the system had no Secure Boot keys: it has those of @broken-2026-12-01-100000 again"]);
+        assert_eq!(tidy(&on, &root, &t.p("")), ["the system had no Secure Boot keys, so it got them back from @broken-2026-12-01-100000"]);
         assert!(whole(&own) && on.is_subvol(&own) && sh::exists(&at(&root, SIGNED_WITH)));
         // the copy fails: they are not gone, and the next start tries again
         let t = TempDir::new();
         let (on, root, [_, kept]) = two_systems(&t, None, Some(1), Some(1));
         on.fails.set(Some(0));
         let why = format!(
-            "the system has no Secure Boot keys, and those of @broken-2026-12-01-100000 could not be taken: the keys in {kept} could not \
-             be copied. Do not delete that system, which has the only ones: the next start tries again"
+            "the system has no Secure Boot keys, and they couldn't be copied from @broken-2026-12-01-100000: couldn't copy the keys in \
+             {kept}. Don't delete that system: it has the only ones, and the next start tries again"
         );
         assert_eq!(tidy(&on, &root, &t.p("")), [why]);
         assert!(whole(&kept) && sh::exists(&at(&root, SIGNED_WITH)));
@@ -1403,7 +1407,7 @@ pub mod tests {
         let lock = at(&root, "/var/lib/pacman/db.lck");
         let pacman = fs::File::create(&lock).unwrap();
         on.log.take();
-        let gone = "took the copy of the Secure Boot keys out of @broken-2026-12-01-100000: the system has its own";
+        let gone = "removed the copy of the Secure Boot keys from @broken-2026-12-01-100000: the system has its own";
         assert_eq!(start(), (vec![gone.into()], vec!["top", "delete"]));
         assert!(whole(&own) && !on.is_subvol(&own) && sh::exists(&lock));
         drop(pacman);
@@ -1411,10 +1415,10 @@ pub mod tests {
         // a step that fails, and the next start
         on.fails.set(Some(0));
         let said = start().0;
-        assert!(said.len() == 1 && said[0].starts_with("each snapshot gets a copy of the Secure Boot keys still: "), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with("restore points still get a copy of the Secure Boot keys: "), "{said:?}");
         on.fails.set(Some(["create", "flush", "exchange", "flush"].len()));
-        let no_top = "the systems that were set aside are not looked at for the Secure Boot keys: /dev/mapper/x: no top";
-        assert_eq!(start().0, ["the Secure Boot keys are in no snapshot from now on", no_top]);
+        let no_top = "couldn't look for Secure Boot keys in the systems that were set aside: /dev/mapper/x: no top";
+        assert_eq!(start().0, ["from now on, restore points don't include the Secure Boot keys", no_top]);
         on.fails.set(None);
         assert_eq!(start(), (vec![], vec!["top"]));
         assert!(whole(&own) && on.is_subvol(&own) && !sh::exists(&lock));
@@ -1422,7 +1426,7 @@ pub mod tests {
 
     #[test]
     fn a_folder_that_is_only_not_mounted_is_not_one_without_keys() {
-        let words = "/var/lib/sbctl is not mounted, though /etc/fstab names it: the Secure Boot keys are not looked at";
+        let words = "/var/lib/sbctl isn't mounted, though /etc/fstab names it, so the Secure Boot keys weren't checked";
         for (point, mounted, waits) in
             [("/var/lib/sbctl", false, true), ("/var", false, true), ("/var/lib/sbctl", true, false), ("/var/log", false, false)]
         {
@@ -1441,8 +1445,8 @@ pub mod tests {
         fs::remove_file(at(&root, "/etc/fstab")).unwrap();
         fs::create_dir(at(&root, "/etc/fstab")).unwrap();
         let why = not_mounted(&root).unwrap();
-        assert!(why.starts_with("whether /var/lib/sbctl is mounted is not known: ") && why.contains("can't be read ("), "{why}");
-        assert_eq!(at_a_start(&on, &root), [format!("{why}: the Secure Boot keys are not looked at")]);
+        assert!(why.starts_with("can't tell whether /var/lib/sbctl is mounted: ") && why.contains("can't be read ("), "{why}");
+        assert_eq!(at_a_start(&on, &root), [format!("{why}, so the Secure Boot keys weren't checked")]);
         assert_eq!((trouble(&root), sh::exists(&at(&root, SIGNED_WITH))), (Some(why), true));
         // one that never had any needs none, and one that has them has them
         fs::remove_file(at(&root, SIGNED_WITH)).unwrap();
@@ -1472,11 +1476,14 @@ pub mod tests {
         let line = at(&root, "/etc/kernel/cmdline");
         sh::mkdir_p(line.rsplit_once('/').unwrap().0).unwrap();
         fs::write(&line, "rw").unwrap();
-        assert!(trouble(&root).unwrap().ends_with("in the systems that a rollback has set aside: delete none of those before"));
+        assert!(trouble(&root).unwrap().ends_with(
+            "in the systems that a rollback has set aside: don't delete any of those before you \
+                                                   restart"
+        ));
         assert!(!gone_for_good(&root));
         // where no start looks: on another file system, and with GRUB
         let (mounts, anew) =
-            (at(&root, "/proc/self/mountinfo"), "set up anew: run0 labyrinth-boot-keeper new-keys, which says what has to be done first");
+            (at(&root, "/proc/self/mountinfo"), "set up again: run0 labyrinth-boot-keeper new-keys, which says what to do first");
         let btrfs = fs::read(&mounts).unwrap();
         fs::write(&mounts, "29 1 8:2 / / rw - ext4 /dev/x rw\n").unwrap();
         let why = trouble(&root).unwrap();
@@ -1490,14 +1497,14 @@ pub mod tests {
         );
         fs::write(&mounts, btrfs).unwrap();
         let why = trouble(&root).unwrap();
-        assert!(why.contains("(run0 mv /var/lib/sbctl/keys /root/secure-boot-keys) and restart: that start looks"), "{why}");
+        assert!(why.contains("(run0 mv /var/lib/sbctl/keys /root/secure-boot-keys), and restart: your computer then looks"), "{why}");
         fs::remove_file(&line).unwrap();
         let why = trouble(&root).unwrap();
-        assert!(!why.contains(" mv ") && why.ends_with("which only the installer does"), "{why}");
+        assert!(!why.contains(" mv ") && why.ends_with("which only the installer can do"), "{why}");
         fs::remove_dir_all(format!("{own}/keys")).unwrap();
-        let gone = "the keys for Secure Boot are gone, so nothing can be signed any more. The firmware may still have the old \
-                    certificate, and then it starts nothing of this system with Secure Boot on. Leave that off until it is set up anew, \
-                    which only the installer does";
+        let gone = "the keys for Secure Boot are gone, so nothing can be signed anymore. The firmware might still have the old \
+                    certificate, and then nothing of this system starts with Secure Boot on. Leave it off until it's set up again, which \
+                    only the installer can do";
         assert_eq!(tidy(&on, &root, &t.p("")), [gone]);
         assert_eq!((there(), missing(&root), trouble(&root).as_deref()), ([false, true], true, Some(gone)));
         // it runs, so what was signed before still starts
@@ -1506,7 +1513,7 @@ pub mod tests {
         fs::write(&on_now, [6, 0, 0, 0, 1]).unwrap();
         let why = trouble(&root).unwrap();
         assert!(
-            why.contains(" any more. It still starts what was signed before. Switch Secure Boot off in the firmware's settings"),
+            why.contains(" anymore. Your computer still starts what was signed before. Turn off Secure Boot in the firmware's settings"),
             "{why}"
         );
         // (with systemd-boot the command does it, and the firmware has to have no keys for that)
@@ -1515,10 +1522,10 @@ pub mod tests {
         assert!(why.ends_with(anew), "{why}");
         fs::write(at(&root, boot::SETUP_MODE), [6, 0, 0, 0, 1]).unwrap();
         let why = trouble(&root).unwrap();
-        assert!(why.ends_with("can be signed any more. To set Secure Boot up anew: run0 labyrinth-boot-keeper new-keys"), "{why}");
+        assert!(why.ends_with("can be signed anymore. To set up Secure Boot again: run0 labyrinth-boot-keeper new-keys"), "{why}");
         fs::remove_file(&line).unwrap();
         let why = trouble(&root).unwrap();
-        assert!(why.ends_with("can be signed any more. Only the installer sets Secure Boot up anew"), "{why}");
+        assert!(why.ends_with("can be signed anymore. Only the installer can set up Secure Boot again"), "{why}");
         fs::remove_file(at(&root, boot::SETUP_MODE)).unwrap();
         fs::write(&on_now, [6, 0, 0, 0, 0]).unwrap();
         assert_eq!(tidy(&on, &root, &t.p("")), [""; 0], "said once; the self-check says it from then on");
@@ -1536,7 +1543,7 @@ pub mod tests {
         assert_eq!((tidy(&on, &root, &t.p("")), there()), (vec![], [true, true]));
         assert_eq!(fs::read(at(&root, SIGNED_WITH)).unwrap(), b"the new one");
         fs::remove_file(at(&root, SIGNED_WITH)).unwrap();
-        assert_eq!(tidy(&on, &root, &t.p("")), ["the keys for Secure Boot are back: it is set up again"]);
+        assert_eq!(tidy(&on, &root, &t.p("")), ["the keys for Secure Boot are back, so it's set up again"]);
         assert_eq!(there(), [true, false]);
         // a system on which it was never set up
         fs::remove_file(at(&root, SIGNED_WITH)).unwrap();

@@ -45,7 +45,7 @@ impl Plan {
     pub fn made(&self) -> String {
         let kernels: Vec<String> = self.kernels.iter().map(|(base, version)| format!("{base} {version}")).collect();
         let how = if self.signed { "and signed with the Secure Boot keys" } else { "and not signed, since there are no Secure Boot keys" };
-        let without = self.without.iter().map(|(base, why)| format!(". {base} is not in the start menu: {why}")).collect::<String>();
+        let without = self.without.iter().map(|(base, why)| format!(". {base} isn't in the boot menu: {why}")).collect::<String>();
         format!("made from its own kernels ({}) {how}{without}", kernels.join(", "))
     }
 
@@ -88,14 +88,14 @@ const UKIS: &str = "/boot/EFI/Linux";
 fn place(root: &str, id: &str, base: &str) -> Result<String, String> {
     let preset = Preset::of(root, id, base);
     if preset.unread {
-        return Err("its preset names the unified image in a way that cannot be read here".into());
+        return Err("its preset names the unified image in a way that can't be read here".into());
     }
     // (one that names none leaves it where the installer has put it)
     let named = preset.uki.map_or_else(|| boot::main_uki(id, base), |uki| plain(&uki));
     match named.rsplit_once('/') {
         // (FAT does not tell the case of letters apart)
         Some((dir, name)) if dir.eq_ignore_ascii_case(UKIS) && name.to_ascii_lowercase().ends_with(".efi") => Ok(format!("{UKIS}/{name}")),
-        _ => Err(format!("its preset has the unified image at {named}, and the start menu finds only {UKIS}/*.efi")),
+        _ => Err(format!("its preset has the unified image at {named}, but the boot menu only finds {UKIS}/*.efi")),
     }
 }
 
@@ -113,15 +113,15 @@ pub fn look(root: &str, running: &str, secure: Secure) -> Result<Plan, String> {
 }
 
 fn plan(root: &str, running: &str, secure: Secure) -> Result<Plan, String> {
-    let read = |file: &str, e: io::Error| format!("its {file} cannot be read: {e}");
+    let read = |file: &str, e: io::Error| format!("its {file} can't be read: {e}");
     let id = boot::os_id(root).map_err(|e| read("os-release", e))?;
     let line = boot::cmdline(root).map_err(|e| read(boot::CMDLINE, e))?;
     if boot::root_subvolume(&line).is_none() {
-        return Err(format!("its {} names no btrfs subvolume for the root", boot::CMDLINE));
+        return Err(format!("its {} doesn't name a btrfs subvolume for the root", boot::CMDLINE));
     }
     let (kernels, stub) = (boot::kernels(root), stub_for(root, running));
     if kernels.is_empty() {
-        return Err("it holds no kernel".into());
+        return Err("it has no kernel".into());
     }
     if secure.on && !secure.keys {
         return Err("Secure Boot is on, and there are no keys to sign its images with".into());
@@ -223,7 +223,7 @@ pub fn stage<'a>(
     free: &dyn Fn(&str) -> Option<u64>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Staged<'a>, String> {
-    let written = |e: io::Error| format!("{} cannot be written to: {e}", boot::BOOT);
+    let written = |e: io::Error| format!("can't write to {}: {e}", boot::BOOT);
     placed::sweep(&sound, root, &plan.id, &[], &places(old, &plan.id)).map_err(written)?;
     match free(&at(root, boot::BOOT)) {
         Some(free) if free >= plan.need => {}
@@ -272,7 +272,7 @@ pub fn stage<'a>(
 }
 
 /// What `stage` says when STOP said yes.
-pub const STOPPED: &str = "stopped before its boot files were all made";
+pub const STOPPED: &str = "stopped before all of its boot files were made";
 
 impl Staged<'_> {
     /// Each new file in its place and on the disk, and then the files of kernels that only the systems set aside have gone. Ok: those of
@@ -427,20 +427,20 @@ mod tests {
         assert_eq!(lacks(&|_| (), false), format!("{kernels} not signed, since there are no Secure Boot keys"));
         assert_eq!(lacks(&keys, true), format!("{kernels} signed with the Secure Boot keys"));
         assert_eq!(lacks(&|_| (), true), "Secure Boot is on, and there are no keys to sign its images with");
-        assert_eq!(lacks(&remove("/usr/lib/modules"), false), "it holds no kernel");
-        assert!(lacks(&remove(boot::CMDLINE), false).starts_with("its /etc/kernel/cmdline cannot be read: "));
-        assert!(lacks(&remove("/etc/os-release"), false).starts_with("its os-release cannot be read: "));
+        assert_eq!(lacks(&remove("/usr/lib/modules"), false), "it has no kernel");
+        assert!(lacks(&remove(boot::CMDLINE), false).starts_with("its /etc/kernel/cmdline can't be read: "));
+        assert!(lacks(&remove("/etc/os-release"), false).starts_with("its os-release can't be read: "));
         // (an image with such a line finds no system)
         for line in ["", "# a comment\n", "quiet root=UUID=1 rw\n", "quiet root=UUID=1 rootflags=subvol= rw\n", "\0\0\0"] {
             let said = lacks(&|root| put(root, boot::CMDLINE, line.as_bytes()), false);
-            assert_eq!(said, "its /etc/kernel/cmdline names no btrfs subvolume for the root", "{line:?}");
+            assert_eq!(said, "its /etc/kernel/cmdline doesn't name a btrfs subvolume for the root", "{line:?}");
         }
         assert!(lacks(&remove(boot::STUB), false).starts_with("linux-cachyos: /none/usr/lib/initcpio/labyrinth/linuxx64.efi.stub: "));
         // of the kernel that starts by itself
         let image = "/var/lib/labyrinth/boot/initramfs-linux-cachyos.img";
-        assert_eq!(lacks(&remove(image), false), format!("linux-cachyos: no start-up image at {image}"));
+        assert_eq!(lacks(&remove(image), false), format!("linux-cachyos: no startup image at {image}"));
         let broken = lacks(&|root| put(root, image, b"half"), false);
-        assert_eq!(broken, "linux-cachyos: its start-up image is not whole, or cannot be unpacked here");
+        assert_eq!(broken, "linux-cachyos: its startup image isn't complete, or can't be unpacked here");
         // by its own modules and its own file system, not by those of the system that runs
         let empty = lacks(
             &|root| {
@@ -450,22 +450,22 @@ mod tests {
             },
             false,
         );
-        assert_eq!(empty, "linux-cachyos: its start-up image lacks the modules of 6.18.1-2-cachyos, the module ext9");
+        assert_eq!(empty, "linux-cachyos: its startup image lacks the modules of 6.18.1-2-cachyos, the module ext9");
         // and the kernel itself
         let kernel = "/usr/lib/modules/6.18.1-2-cachyos/vmlinuz";
         for whole in [0, 100] {
             let said = lacks(&|root| put(root, kernel, &read(root, kernel)[..whole]), false);
-            assert_eq!(said, format!("linux-cachyos: {kernel} is not whole"));
+            assert_eq!(said, format!("linux-cachyos: {kernel} isn't complete"));
         }
         // its image gets no other place than those that the menu shows
         let of = |line: &str| lacks(&|root| preset(root, "linux-cachyos", line), false);
         for uki in ["/efi/EFI/Linux/a.efi", "/boot/EFI/Linux/a.img", "/boot/a.efi"] {
-            let why = format!("its preset has the unified image at {uki}, and the start menu finds only /boot/EFI/Linux/*.efi");
+            let why = format!("its preset has the unified image at {uki}, but the boot menu only finds /boot/EFI/Linux/*.efi");
             assert_eq!(of(&format!("default_uki={uki}")), format!("linux-cachyos: {why}"));
         }
         // (the menu would keep one of the other system's kernel under that name)
         for line in ["default_uki=\"$esp/EFI/Linux/a.efi\"", "main_uki=/boot/EFI/Linux/a.efi"] {
-            assert_eq!(of(line), "linux-cachyos: its preset names the unified image in a way that cannot be read here");
+            assert_eq!(of(line), "linux-cachyos: its preset names the unified image in a way that can't be read here");
         }
         // a preset that names none leaves it where the installer has put it
         assert!(of("default_image=/boot/a.img").starts_with(kernels));
@@ -594,23 +594,24 @@ mod tests {
         let kernel = "/usr/lib/modules/6.12.10-1-lts/vmlinuz";
         for whole in [0, 100] {
             put(&root, kernel, &boot::test_kernel("6.12.10-1-lts")[..whole]);
-            assert_eq!(said("/none"), format!("{good}. linux-cachyos-lts is not in the start menu: {kernel} is not whole"));
+            assert_eq!(said("/none"), format!("{good}. linux-cachyos-lts isn't in the boot menu: {kernel} isn't complete"));
         }
         put(&root, kernel, &boot::test_kernel("6.12.10-1-lts"));
         put(&root, &image, b"cut short");
-        let broken = "its start-up image is not whole, or cannot be unpacked here";
-        assert_eq!(said("/none"), format!("{good}. linux-cachyos-lts is not in the start menu: {broken}"));
+        let broken = "its startup image isn't complete, or can't be unpacked here";
+        assert_eq!(said("/none"), format!("{good}. linux-cachyos-lts isn't in the boot menu: {broken}"));
         made(&Fat::new(), &root, &old).unwrap().commit().unwrap();
         // not that of the system set aside either, whose modules it does not have; its copy is there, for the next image
         assert!(read(&root, MAIN).starts_with(b"MZ") && !sh::exists(&at(&root, LTS)));
         assert_eq!(read(&root, "/boot/vmlinuz-linux-cachyos-lts"), boot::test_kernel("6.12.10-1-lts"));
         fs::remove_file(at(&root, &image)).unwrap();
-        let missing = format!("no start-up image at {image}");
-        assert_eq!(said("/none"), format!("{good}. linux-cachyos-lts is not in the start menu: {missing}"));
+        let missing = format!("no startup image at {image}");
+        assert_eq!(said("/none"), format!("{good}. linux-cachyos-lts isn't in the boot menu: {missing}"));
         // the same when it is there twice, and pacman's database does not know which one is installed
         boot::test_system(&root, "labyrinth", &[("linux-cachyos-lts", "6.12.11-1-lts")]);
-        assert!(said("/none")
-            .ends_with(". linux-cachyos-lts is not in the start menu: more than one kernel of that package in /usr/lib/modules"));
+        assert!(
+            said("/none").ends_with(". linux-cachyos-lts isn't in the boot menu: more than one kernel of that package in /usr/lib/modules")
+        );
         assert_eq!(off(&root, "/none").unwrap().copies.len(), 2);
         fs::remove_dir_all(at(&root, "/usr/lib/modules/6.12.11-1-lts")).unwrap();
         fs::remove_file(at(&root, &image)).unwrap();
@@ -750,7 +751,7 @@ mod tests {
         let good = fs::read(&image).unwrap();
         fs::write(&image, boot::initramfs::tests::cpio(&[("init", b"#!/usr/bin/ash"), ("usr/bin/cryptsetup", b"x")])).unwrap();
         let said = with(|_, _| Ok(Some(own_disk::tests::own("a")))).map(|p| p.made()).unwrap_or_else(|e| e);
-        assert!(said.contains("is not started by systemd"), "{said}");
+        assert!(said.contains("isn't started by systemd"), "{said}");
         fs::write(&image, good).unwrap();
         let plan = with(|root, line| {
             assert!(root.ends_with("/root") && line.contains("root="), "{root} {line}");
@@ -788,10 +789,10 @@ mod tests {
         assert_eq!(try_it(&sign, plan.need), None);
         assert_eq!(on_boot(&root), before, "not wanted any more");
         let e = try_it(&sign, plan.need - 1).unwrap();
-        assert!(e.starts_with("/boot has 1 MB free, 2 MB are needed"), "{e}");
+        assert!(e.starts_with("/boot has 1 MB free, but 2 MB is needed"), "{e}");
         // what an earlier version kept there is named
         put(&root, "/boot/rollback/@broken-0/labyrinth-linux-cachyos.efi", &[0; 1_200_000]);
-        assert!(try_it(&sign, 0).unwrap().contains("; 2 MB of it are in /boot/rollback, the boot files of earlier systems"));
+        assert!(try_it(&sign, 0).unwrap().contains("; 2 MB is used by /boot/rollback, the boot files of earlier systems"));
     }
 
     #[test]
@@ -832,7 +833,7 @@ mod tests {
         disk.fails.set("exchange");
         disk.spared.set(1);
         let (why, back) = staged.commit().unwrap_err();
-        assert!(!back && why.contains("; and ") && why.contains("could not get its old file back"), "{why}");
+        assert!(!back && why.contains("; and ") && why.contains("couldn't put back the old "), "{why}");
         assert!(read(&root, MAIN).starts_with(b"MZ") && read(&root, LTS) == b"uki lts 6.12");
         let held: Vec<Vec<u8>> = on_boot(&root).into_iter().filter(|f| sh::base(&f.0).starts_with('.')).map(|f| f.1).collect();
         assert!(held.contains(&b"uki 6.19".to_vec()), "the old one is still there");
@@ -927,7 +928,7 @@ mod tests {
         let (disk, before) = (Fat::new(), names(&root));
         disk.fails.set("settle");
         disk.spared.set(said.matches("settle").count() - 1);
-        assert!(of(&disk).unwrap_err().starts_with("/boot cannot be written to"));
+        assert!(of(&disk).unwrap_err().starts_with("can't write to /boot"));
         assert_eq!(names(&root), before);
     }
 

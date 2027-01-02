@@ -259,8 +259,8 @@ fn beside_mesa_git_the_32_bit_driver_is_mesa_gits() {
     let part = "pacman -S --needed --noconfirm lib32-mesa-git";
     for (more, cases, comes, says) in [
         (&[][..], "", true, "need: lib32-mesa-git"),
-        (&[], "'-Si lib32-mesa-git') exit 1;;", false, "there is no package lib32-mesa-git"),
-        (&["lib32-mesa"], "", false, "In a terminal: run0 pacman -S lib32-mesa-git"),
+        (&[], "'-Si lib32-mesa-git') exit 1;;", false, "there's no package lib32-mesa-git"),
+        (&["lib32-mesa"], "", false, "Run this in a terminal: run0 pacman -S lib32-mesa-git"),
     ] {
         let w = world(&[("0x1002", "0x744c"), INTEL], &[&["steam", "mesa-git", "intel-media-driver"], more].concat(), true);
         // (the stand-in answers a -T for one name at a time)
@@ -446,10 +446,10 @@ fn images_that_could_not_be_built_are_tried_once_more() {
     build(false);
     let (rc, built, said, record) = start(&["--if-changed"]);
     assert_eq!((rc, built, record.as_str()), (1, true, once));
-    assert!(said.contains("the next start tries again") && said.contains("hardware setup not finished"), "{said}");
+    assert!(said.contains("trying again at the next start") && said.contains("hardware setup not finished"), "{said}");
     let (rc, built, said, record) = start(&["--if-changed"]);
     assert_eq!((rc, built, record.as_str()), (1, true, twice));
-    assert!(said.contains("not tried again by itself: run0 mkinitcpio -P"), "{said}");
+    assert!(said.contains("this won't be tried again automatically. To do it yourself: run0 mkinitcpio -P"), "{said}");
     // from then on none does: not a start, nor one that has to look for a driver, nor the set-up of Steam, with the internet or without
     assert_eq!(start(&["--if-changed"]), (0, false, String::new(), twice.into()));
     let looks = twice.replace(OLD_IMAGES, &format!("not finished\n{OLD_IMAGES}"));
@@ -552,7 +552,7 @@ fn no_lock_of_pacmans_stays_behind() {
 fn a_dry_run_changes_nothing() {
     let w = world(&[NVIDIA, INTEL], &["vulkan-radeon"], true);
     let said = w.run(&["--dry-run"]);
-    assert!(said.contains("two graphics chips: GPU switching on"), "{said}");
+    assert!(said.contains("two graphics chips: GPU switching is on"), "{said}");
     assert!(said.contains("would run: pacman -Rns --noconfirm vulkan-radeon"), "{said}");
     assert!(w.calls().is_empty());
     assert!(!exists(&w.d.p("record")));

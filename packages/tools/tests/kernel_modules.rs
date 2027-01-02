@@ -71,7 +71,7 @@ impl Sandbox {
     fn new(name: &str) -> Option<Sandbox> {
         let trial = Command::new("bwrap").args("--unshare-all --uid 0 --gid 0 --ro-bind / / --proc /proc true".split(' ')).output();
         if !trial.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: bubblewrap cannot make a sandbox here");
+            eprintln!("skipped: bubblewrap couldn't make a sandbox here");
             return None;
         }
         let dir = std::env::temp_dir().join(format!("labyrinth-kernel-modules-{name}-{}", std::process::id()));
@@ -182,7 +182,7 @@ fn as_root_an_update_and_the_next_start() {
     // the update: everyone can read what is kept and the sign, whatever the umask of the shell pacman was started from
     assert_eq!(s.run("save", Seen::Running), quiet);
     s.update();
-    let said = format!("labyrinth-kernel-modules: the modules of the running kernel ({}) stay until the restart\n", s.version);
+    let said = format!("labyrinth-kernel-modules: the modules of the running kernel ({}) stay until you restart\n", s.version);
     assert_eq!(s.run("restore", Seen::Running), (Some(0), said, String::new()));
     assert_eq!(s.run("index", Seen::Running), quiet);
     assert_eq!(s.file(&format!("{kept}/kernel/loop.ko.zst")).unwrap().0, "a driver");
@@ -198,7 +198,7 @@ fn as_root_an_update_and_the_next_start() {
         assert_eq!(s.run("sign", seen), quiet);
         assert_eq!(sign(), None);
     }
-    let said = format!("labyrinth-kernel-modules: the running kernel ({}) is not installed any more\n", s.version);
+    let said = format!("labyrinth-kernel-modules: the running kernel ({}) isn't installed anymore\n", s.version);
     assert_eq!(s.run("sign", Seen::Running), (Some(0), said, String::new()));
     assert_eq!(sign(), Some((format!("{}\n", s.version), 0o644)));
     // the unit at a start, with the old kernel still there: it needs them
@@ -208,7 +208,7 @@ fn as_root_an_update_and_the_next_start() {
     let old = "modules/1.0-old/labyrinth-kept";
     std::fs::create_dir_all(s.dir.join(old)).unwrap();
     std::fs::write(s.dir.join(old).join("mark"), "a start\n1.0-old\n").unwrap();
-    let said = "labyrinth-kernel-modules: removed the modules kept of the kernel 1.0-old\n".to_string();
+    let said = "labyrinth-kernel-modules: removed the kept modules of the kernel 1.0-old\n".to_string();
     assert_eq!(s.run("clean", Seen::Running), (Some(0), said, String::new()));
     assert!(!s.dir.join("modules/1.0-old").exists());
 }
@@ -220,6 +220,6 @@ fn as_root_a_failure_never_stops_the_transaction() {
     std::fs::remove_file(s.dir.join("modules").join(&s.version).join("modules.dep")).unwrap();
     let (code, out, err) = s.run("save", Seen::Running);
     assert_eq!((code, out.as_str(), err.lines().count()), (Some(0), "", 1), "{err}");
-    let begins = format!("labyrinth-kernel-modules: warning: the modules of the kernel {} could not be put aside (", s.version);
+    let begins = format!("labyrinth-kernel-modules: warning: couldn't set aside the modules of the kernel {} (", s.version);
     assert!(err.starts_with(&begins), "{err}");
 }

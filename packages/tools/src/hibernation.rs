@@ -107,22 +107,22 @@ pub fn refusal(dev: &str, area: &str, in_use: bool) -> String {
     let discard = format!("labyrinth-rollback --device {dev} discard-hibernation");
     if in_use {
         return format!(
-            "{area} holds the image of a hibernated system, but the file system on {dev} is in use and has changed since: a start \
-             that brings the image back would damage it. Discard the image ('{discard}'), then run this again"
+            "{area} has the image of a hibernated system, but the file system on {dev} is in use and has changed since. Resuming from \
+             that image would damage it. Discard the image ('{discard}'), then run this again"
         );
     }
     format!(
-        "the system on {dev} is hibernated: {area} holds what was open, and its next start brings that back. Changing its files \
-         before that would damage the file system then. Start the computer normally once and shut it down, then run this again; or, \
-         when it does not start, discard the image on purpose ('{discard}'): what was open and not saved is then lost"
+        "the system on {dev} is hibernated: {area} has an image of everything that was open, and the system resumes from it at its next \
+         start. Changing its files before that would damage the file system. Start your computer normally once and shut it down, then run \
+         this again. If it doesn't start, discard the image ('{discard}'), but then you lose everything that wasn't saved"
     )
 }
 
 /// Why it cannot be said (WHY) whether the system on DEV is hibernated, and what that means.
 pub fn unknown(dev: &str, why: &str) -> String {
     format!(
-        "whether the system on {dev} is hibernated cannot be checked: {why}. If it is, changing its files now would damage the file \
-         system when it comes back"
+        "can't check whether the system on {dev} is hibernated: {why}. If the system is hibernated, changing its files now would \
+         damage the file system when it resumes"
     )
 }
 
@@ -214,7 +214,7 @@ impl Files {
         // nothing waits for a pipe's other end
         let f = openat2(&self.0, path, libc::O_RDONLY | libc::O_NONBLOCK | nofollow, libc::RESOLVE_IN_ROOT)?;
         if !f.metadata()?.is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "it is not a plain file"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "it isn't a plain file"));
         }
         Ok(f)
     }
@@ -232,7 +232,7 @@ impl Files {
         let mut text = vec![];
         f.take(TEXT + 1).read_to_end(&mut text)?;
         if text.len() as u64 > TEXT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "it is too large"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "it's too large"));
         }
         Ok(Some(String::from_utf8_lossy(&text).into_owned()))
     }
@@ -397,7 +397,7 @@ fn file(top: &str, fstab: &[Vec<String>], subvolume: &str, spec: &str, others: &
             Some(said(area, Place::File(path), head_of(&f, 0).map(|b| header(&b))))
         }
         Err(e) if missing(&e) || e.raw_os_error() == Some(libc::ELOOP) => None,
-        Err(e) => Some(Found::Unknown(format!("{area} that its /etc/fstab names cannot be read: {e}"))),
+        Err(e) => Some(Found::Unknown(format!("{area}, named in its /etc/fstab, can't be read: {e}"))),
     };
     match swap_file(fstab, subvolume, spec) {
         Some((own, path)) => read(area.clone(), &own, &path)
@@ -405,11 +405,11 @@ fn file(top: &str, fstab: &[Vec<String>], subvolume: &str, spec: &str, others: &
                 let others = others.iter().filter(|_| own == subvolume);
                 gravest(others.filter_map(|other| read(format!("{area} (in {other}, where a rollback left it)"), other, &path)))
             })
-            .unwrap_or_else(|| Found::Unknown(format!("{area} that its /etc/fstab names is not in the system (/{own})"))),
+            .unwrap_or_else(|| Found::Unknown(format!("{area}, named in its /etc/fstab, isn't in the system (/{own})"))),
         None => match read(area.clone(), subvolume, spec) {
             // (what is mounted there may be this very file system, by another name for its disk)
             Some(image @ Found::Image(..)) => image,
-            _ => Found::Unknown(format!("{area} that its /etc/fstab names is on a mount of its own, which is not looked into")),
+            _ => Found::Unknown(format!("{area}, named in its /etc/fstab, is on a separate mount, which isn't checked")),
         },
     }
 }
@@ -436,7 +436,7 @@ fn partition(spec: &str, line: Option<&crypttab::Line>, late: bool, named: Named
     gravest(all).unwrap_or_else(|| match late {
         true => Found::Nothing,
         false => Found::Unknown(format!(
-            "{area} that its /etc/fstab names cannot be found: it is encrypted and not open, or not on this computer"
+            "{area}, named in its /etc/fstab, can't be found: it's encrypted and not open, or it isn't in your computer"
         )),
     })
 }
@@ -461,8 +461,8 @@ fn said(area: String, place: Place, found: io::Result<Header>) -> Found {
         Ok(Header::Swap) => Found::Nothing,
         Ok(Header::Image(_)) => Found::Image(area, place),
         Ok(Header::Luks) => Found::Unknown(format!("{area} is encrypted")),
-        Ok(Header::Other) => Found::Unknown(format!("{area} does not start as a swap area does")),
-        Err(e) => Found::Unknown(format!("{area} cannot be read: {e}")),
+        Ok(Header::Other) => Found::Unknown(format!("{area} doesn't start as a swap area does")),
+        Err(e) => Found::Unknown(format!("{area} can't be read: {e}")),
     }
 }
 
@@ -549,7 +549,7 @@ impl Swaps {
         };
         let (fstab, system): (Vec<Vec<String>>, Files) = match Files::of(top, subvolume).and_then(read) {
             Ok(read) => read,
-            Err(e) => return cannot(format!("the /etc/fstab of the system (/{subvolume}), which names its swap, cannot be read: {e}")),
+            Err(e) => return cannot(format!("the /etc/fstab of the system (/{subvolume}), which names its swap, can't be read: {e}")),
         };
         // zram is memory: nothing in it outlasts a shutdown
         let swaps = fstab.iter().filter(|f| f.get(2).is_some_and(|t| t == "swap") && !f[0].starts_with("/dev/zram")).map(|f| &f[0]);
@@ -670,7 +670,7 @@ fn shield(dev: &str) -> Result<Shield, Blind> {
     const GET_FREE: libc::Ioctl = 0x4C82;
     const CONFIGURE: libc::Ioctl = 0x4C0A;
     const READ_ONLY_AND_AUTOCLEAR: u32 = 1 | 4;
-    let cannot = |e| Blind::Here(format!("{dev} cannot be looked at without the kernel writing to it: no loop device: {e}"));
+    let cannot = |e| Blind::Here(format!("{dev} can't be checked without the kernel writing to it: no loop device: {e}"));
     let control = fs::OpenOptions::new().read(true).write(true).open("/dev/loop-control").map_err(cannot)?;
     // (without a number of its own, ADD makes the next one)
     let ask = |what| match unsafe { libc::ioctl(control.as_raw_fd(), what, -1 as libc::c_long) } {
@@ -678,7 +678,7 @@ fn shield(dev: &str) -> Result<Shield, Blind> {
         n => Ok(format!("/dev/loop{n}")),
     };
     let mut free = ask(GET_FREE)?;
-    let disk = fs::File::open(dev).map_err(|e| Blind::Disk(format!("{dev} cannot be opened: {e}")))?;
+    let disk = fs::File::open(dev).map_err(|e| Blind::Disk(format!("{dev} can't be opened: {e}")))?;
     let mut config: LoopConfig = unsafe { std::mem::zeroed() };
     (config.fd, config.flags) = (disk.as_raw_fd() as u32, READ_ONLY_AND_AUTOCLEAR);
     // None: another program was first, or udev has it for a moment
@@ -766,7 +766,7 @@ fn with_top<T>(dev: &str, kind: &str, options: &str, room: &str, f: impl FnOnce(
     wait_for(dev);
     let shield = if kind == "btrfs" { None } else { Some(shield(dev)?) };
     let top = sh::mkdtemp(&format!("{room}/labyrinth-hibernation.XXXXXX"))
-        .map_err(|e| Blind::Here(format!("could not make a folder in {room}: {e}")))?;
+        .map_err(|e| Blind::Here(format!("couldn't make a folder in {room}: {e}")))?;
     let done = if sh::run_alone(&mounting(dev, kind, options, shield.as_ref(), &top), Io::Inherit, Io::Inherit) == 0 {
         let r = f(&top);
         if sh::run_alone(&["umount", &top], Io::Null, Io::Null) != 0 {
@@ -774,7 +774,7 @@ fn with_top<T>(dev: &str, kind: &str, options: &str, room: &str, f: impl FnOnce(
         }
         Ok(r)
     } else {
-        Err(Blind::Disk(format!("{dev} could not be mounted read-only")))
+        Err(Blind::Disk(format!("couldn't mount {dev} read-only")))
     };
     let _ = fs::remove_dir(&top);
     done
@@ -844,14 +844,15 @@ fn system_in(top: &str, subvolume: &str) -> io::Result<Option<(System, Swaps)>> 
 
 /// What `system_in` has READ, with what the swap areas hold, whose partitions are as NAMED finds them.
 fn whole(read: io::Result<Option<(System, Swaps)>>, named: Named) -> Seen {
-    let read = read.map_err(|e| Blind::Disk(format!("the system in it cannot be read: {e}")))?;
+    let read = read.map_err(|e| Blind::Disk(format!("the system in it can't be read: {e}")))?;
     Ok(read.map(|(system, swaps)| System { found: swaps.hold(named, Instant::now()), ..system }))
 }
 
 /// The system on DEV, a file system of KIND (one of `looking`'s), where our installer puts it, mounted on a folder in ROOM for that.
 /// Nothing on a disk changes. The options do not depend on how it is mounted already: that may be another moment's answer.
 pub fn see(dev: &str, kind: &str, room: &str, named: Named) -> Seen {
-    let options = looking(kind).ok_or_else(|| Blind::Disk(format!("{dev} holds {kind}, which no system of ours is on")))?;
+    let options =
+        looking(kind).ok_or_else(|| Blind::Disk(format!("{dev} has {kind} on it, which Labyrinth doesn't use for the system")))?;
     whole(with_top(dev, kind, options, room, |top| system_in(top, if kind == "btrfs" { SYSTEM } else { "" }))?, named)
 }
 
@@ -884,15 +885,15 @@ pub fn noted(root: &str, patience: Duration) -> Option<Result<bool, String>> {
     if !there(&device, Instant::now() + patience) {
         // with resume= on its line the system's own start waits for that disk for ever, and never comes to remove the note
         return Some(Err(format!(
-            "the disk with its swap (UUID={uuid}) is not there (if it is gone for good, start the computer once from the USB stick: \
-             after that an older version starts again)"
+            "the disk with its swap (UUID={uuid}) isn't there (if it's gone for good, start your computer once from the USB stick: after \
+             that, you can start restore points again)"
         )));
     }
     Some(match head(&device, page.saturating_mul(page_size())).map(|b| header(&b)) {
         Ok(Header::Image(_)) => Ok(true),
         Ok(Header::Swap) => Ok(false),
-        Ok(Header::Luks | Header::Other) => Err(format!("its swap (UUID={uuid}, page {page}) does not start as a swap area does")),
-        Err(e) => Err(format!("its swap (UUID={uuid}, page {page}) cannot be read: {e}")),
+        Ok(Header::Luks | Header::Other) => Err(format!("its swap (UUID={uuid}, page {page}) doesn't start as a swap area does")),
+        Err(e) => Err(format!("its swap (UUID={uuid}, page {page}) can't be read: {e}")),
     })
 }
 
@@ -904,10 +905,10 @@ pub fn discard(dev: &str) -> Result<String, String> {
         Found::Image(area, Place::File(path)) => {
             // where the file starts on the device, in pages: the resume offset
             let pages = sh::output(&["btrfs", "inspect-internal", "map-swapfile", "-r", &path]);
-            let pages: u64 = pages.trim().parse().map_err(|_| format!("where {area} lies on {dev} cannot be read"))?;
+            let pages: u64 = pages.trim().parse().map_err(|_| format!("can't read where {area} is on {dev}"))?;
             Ok((area, dev.to_string(), pages.saturating_mul(page_size())))
         }
-        Found::Nothing => Err("there is no image".into()),
+        Found::Nothing => Err("there's no image".into()),
         Found::Unknown(why) => Err(why),
     })
     .map_err(Blind::why)??;
@@ -932,7 +933,7 @@ pub fn wipe(device: &str, start: u64) -> Result<(), String> {
     write().map_err(|e| format!("{device}: {e}"))?;
     match head(device, start).map(|b| header(&b)) {
         Ok(Header::Swap) => Ok(()),
-        _ => Err(format!("{device} still holds the image after the write")),
+        _ => Err(format!("{device} still has the image after writing to it")),
     }
 }
 
@@ -1040,26 +1041,26 @@ pub mod tests {
         let (top, root) = system(&t, "/dev/mapper/swap none swap defaults 0 0\n");
         unknown_with(
             found(&top, &root),
-            "the swap partition /dev/mapper/swap that its /etc/fstab names cannot be found: it is encrypted and not open",
+            "the swap partition /dev/mapper/swap, named in its /etc/fstab, can't be found: it's encrypted and not open",
         );
         put(&t.p("dev/mapper/swap"), b"LUKS\xba\xbe\x00\x02");
         unknown_with(found(&top, &root), "is encrypted");
         put(&t.p("dev/mapper/swap"), &[7; 8192]);
-        unknown_with(found(&top, &root), "does not start as a swap area does");
+        unknown_with(found(&top, &root), "doesn't start as a swap area does");
         // a swap file that is not in @, or is a link: something may be mounted over the file that it leads to
         let t = TempDir::new();
         let (top, root) = system(&t, FILE);
-        unknown_with(found(&top, &root), "the swap file /swap/swapfile that its /etc/fstab names is not in the system (/@)");
+        unknown_with(found(&top, &root), "the swap file /swap/swapfile, named in its /etc/fstab, isn't in the system (/@)");
         put(&format!("{top}/@/elsewhere"), &swap(4096, false));
         fs::create_dir_all(format!("{top}/@/swap")).unwrap();
         std::os::unix::fs::symlink("../elsewhere", format!("{top}/@/swap/swapfile")).unwrap();
-        unknown_with(found(&top, &root), "is not in the system");
+        unknown_with(found(&top, &root), "isn't in the system");
         // an image in one area counts although another cannot be read
         put(&format!("{top}/@/etc/fstab"), format!("{FILE}UUID=5a none swap defaults 0 0\n").as_bytes());
         put(&t.p("dev/disk/by-uuid/5a"), &swap(4096, true));
         assert!(matches!(found(&top, &root), Found::Image(..)));
         fs::remove_file(format!("{top}/@/etc/fstab")).unwrap();
-        unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, cannot be read");
+        unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, can't be read");
     }
 
     /// (rollback/left.rs)
@@ -1071,11 +1072,11 @@ pub mod tests {
         // (a snapshot has an empty folder there, and the systems of others count for nothing)
         fs::create_dir_all(format!("{top}/@/swap")).unwrap();
         put(&left("@mine"), &swap(4096, true));
-        unknown_with(found(&top, &root), "is not in the system (/@)");
+        unknown_with(found(&top, &root), "isn't in the system (/@)");
         put(&left("@broken-1"), &swap(4096, false));
         assert_eq!(found(&top, &root), Found::Nothing);
         put(&left("@rolled-back-2"), b"no swap file");
-        unknown_with(found(&top, &root), "the swap file /swap/swapfile (in @rolled-back-2, where a rollback left it) does not start as");
+        unknown_with(found(&top, &root), "the swap file /swap/swapfile (in @rolled-back-2, where a rollback left it) doesn't start as");
         for system in ["@broken-1", "@rolled-back-2", "@labyrinth-rollback-next", "@set-aside"] {
             put(&left(system), &swap(4096, true));
             let area = format!("the swap file /swap/swapfile (in {system}, where a rollback left it)");
@@ -1086,10 +1087,10 @@ pub mod tests {
         }
         // the guard of an older version would restart the computer for it again and again
         put(&left("@broken-1"), &swap(4096, true));
-        unknown_with(waited(&top, &root, SYSTEM, Duration::ZERO), "is not in the system (/@)");
+        unknown_with(waited(&top, &root, SYSTEM, Duration::ZERO), "isn't in the system (/@)");
         // nor is it that of another system on the same disk
         put(&format!("{top}/@mine-too/etc/fstab"), format!("{ROOT_LINE}{FILE}").as_bytes());
-        unknown_with(system_of(&top, &root, "@mine-too").unwrap().unwrap().found, "is not in the system (/@mine-too)");
+        unknown_with(system_of(&top, &root, "@mine-too").unwrap().unwrap().found, "isn't in the system (/@mine-too)");
         // the system's own counts first
         put(&left("@"), &swap(4096, false));
         assert_eq!(found(&top, &root), Found::Nothing);
@@ -1102,7 +1103,7 @@ pub mod tests {
         for system in ["@rolled-back-2", "@labyrinth-rollback-next", "@set-aside"] {
             put(&left(system), &swap(4096, true));
         }
-        unknown_with(found(&top, &root), "is not in the system (/@)");
+        unknown_with(found(&top, &root), "isn't in the system (/@)");
     }
 
     /// A swap subvolume of its own, beside the system, is moved by no rollback.
@@ -1114,7 +1115,7 @@ pub mod tests {
         for path in ["swapfile", "swap/swapfile"] {
             put(&format!("{top}/@broken-1/{path}"), &swap(4096, true));
         }
-        unknown_with(found(&top, &root), "is not in the system (/@swap)");
+        unknown_with(found(&top, &root), "isn't in the system (/@swap)");
     }
 
     #[test]
@@ -1141,10 +1142,10 @@ pub mod tests {
         // a folder that leads out, and a path that climbs out: an image waits in both files, but not in this system
         put(&t.p("outside/swapfile"), &swap(4096, true));
         link(&t.p("outside"), "@/swap");
-        unknown_with(found(&top, &root), "the swap file /swap/swapfile that its /etc/fstab names is not in the system (/@)");
+        unknown_with(found(&top, &root), "the swap file /swap/swapfile, named in its /etc/fstab, isn't in the system (/@)");
         for climbs in ["/../../outside/swapfile", "/swap/../../../outside/swapfile"] {
             put(&format!("{top}/@/etc/fstab"), format!("{climbs} none swap defaults 0 0\n").as_bytes());
-            unknown_with(found(&top, &root), "is not in the system (/@)");
+            unknown_with(found(&top, &root), "isn't in the system (/@)");
         }
         // links inside it lead where they lead in that system
         fs::remove_file(format!("{top}/@/swap")).unwrap();
@@ -1158,11 +1159,11 @@ pub mod tests {
         // the same words for a link out of it as for a file that is not there
         put(&t.p("outside/fstab"), FILE.as_bytes());
         link(&t.p("outside/fstab"), "@/etc/fstab");
-        unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, cannot be read");
+        unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, can't be read");
         // the system's own folder is a link
         fs::rename(format!("{top}/@"), t.p("outside/system")).unwrap();
         link(&t.p("outside/system"), "@");
-        unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, cannot be read");
+        unknown_with(found(&top, &root), "the /etc/fstab of the system (/@), which names its swap, can't be read");
         assert!(system_of(&top, &root, SYSTEM).is_err());
         link("other", "@");
         put(&format!("{top}/other/etc/fstab"), b"");
@@ -1182,9 +1183,9 @@ pub mod tests {
             assert_eq!(unsafe { libc::mkfifo(std::ffi::CString::new(path).unwrap().as_ptr(), 0o600) }, 0);
         };
         pipe("swap/swapfile");
-        unknown_with(found(&top, &root), "the swap file /swap/swapfile that its /etc/fstab names cannot be read: it is not a plain file");
+        unknown_with(found(&top, &root), "the swap file /swap/swapfile, named in its /etc/fstab, can't be read: it isn't a plain file");
         pipe("etc/fstab");
-        unknown_with(found(&top, &root), "cannot be read: it is not a plain file");
+        unknown_with(found(&top, &root), "can't be read: it isn't a plain file");
         assert!(system_of(&top, &root, SYSTEM).is_err());
     }
 
@@ -1196,7 +1197,7 @@ pub mod tests {
         put(&format!("{top}/@/swap/swapfile"), &swap(4096, true));
         // a name with a NUL byte names nothing, and does not hide the line after it
         write(b"/swap\0file none swap defaults 0 0\n/dev/sd\0a none swap defaults 0 0\n");
-        unknown_with(found(&top, &root), "cannot be read");
+        unknown_with(found(&top, &root), "can't be read");
         write(format!("/swap\0file none swap defaults 0 0\n\u{fffd}\n{FILE}").as_bytes());
         assert!(matches!(found(&top, &root), Found::Image(..)));
         write(&[&[0xff, 0xfe, b'\n'][..], FILE.as_bytes()].concat());
@@ -1229,7 +1230,7 @@ pub mod tests {
         assert!(matches!(found(&top, &root), Found::Image(..)), "exactly as long as is read");
         long.insert(0, b'#');
         write(&[&long, FILE.as_bytes()].concat());
-        unknown_with(found(&top, &root), "cannot be read: it is too large");
+        unknown_with(found(&top, &root), "can't be read: it's too large");
     }
 
     #[test]
@@ -1238,7 +1239,7 @@ pub mod tests {
         // the real /dev: opening or reading some of what is there does something (/dev/watchdog), so nothing but disks is
         for (spec, name) in [("/dev/zero", "/dev/zero"), ("/dev/../etc/passwd", "/dev/../etc/passwd"), ("/dev/./null", "/dev/./null")] {
             let (top, _) = system(&t, &format!("{spec} none swap defaults 0 0\n"));
-            unknown_with(found(&top, ""), &format!("the swap partition {name} that its /etc/fstab names cannot be found"));
+            unknown_with(found(&top, ""), &format!("the swap partition {name}, named in its /etc/fstab, can't be found"));
         }
         put(&t.p("file"), &swap(4096, true));
         for path in ["/dev/zero", "/dev", "/dev/", "/dev/nothing-of-that-name", &t.p("file"), "", "/dev/a\0b"] {
@@ -1369,7 +1370,7 @@ pub mod tests {
         std::os::unix::fs::symlink("../usr/lib/os-release", format!("{top}/@/etc/os-release")).unwrap();
         let system = seen("@").unwrap();
         assert_eq!((system.id.as_deref(), system.fstab.as_str()), (Some("labyrinth"), ""));
-        unknown_with(system.found, "which names its swap, cannot be read");
+        unknown_with(system.found, "which names its swap, can't be read");
         fs::remove_file(format!("{top}/@/etc/os-release")).unwrap();
         assert_eq!(seen("@").unwrap().id.as_deref(), Some("labyrinth"), "only the one in /usr/lib");
         put(&format!("{top}/@/etc/fstab"), FILE.as_bytes());
@@ -1388,7 +1389,7 @@ pub mod tests {
         for gone in ["os-release", "fstab"] {
             fs::remove_file(format!("{top}/nixos/nix/store/etc/{gone}")).unwrap();
             let why = system_of(&top, &root, "nixos").unwrap_err();
-            assert!(matches!(&why, Blind::Disk(why) if why.starts_with("the system in it cannot be read: ")), "{gone}: {why:?}");
+            assert!(matches!(&why, Blind::Disk(why) if why.starts_with("the system in it can't be read: ")), "{gone}: {why:?}");
         }
         // at the top, as on ext4 and xfs, and with nothing that says whose it is
         put(&format!("{top}/etc/fstab"), b"");
@@ -1397,7 +1398,7 @@ pub mod tests {
         put(&t.p("dev/disk/by-uuid/5a10"), &[0; 4096]);
         put(&format!("{top}/etc/fstab"), b"UUID=5a10 none swap defaults 0 0\nUUID=77 none swap defaults 0 0\n");
         let start = Instant::now();
-        unknown_with(seen("").unwrap().found, "does not start as a swap area does");
+        unknown_with(seen("").unwrap().found, "doesn't start as a swap area does");
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
@@ -1436,13 +1437,13 @@ pub mod tests {
             other => panic!("{other:?}"),
         }
         fs::remove_file(format!("{top}/@swap/swapfile")).unwrap();
-        unknown_with(found(&top, &root), "is not in the system (/@swap)");
+        unknown_with(found(&top, &root), "isn't in the system (/@swap)");
         // never the wrong one: a mount from another file system, or one whose subvolume is not named
         for line in
             ["UUID=b /swap ext4 defaults 0 2", "UUID=a /swap btrfs subvolid=300 0 0", "/dev/mapper/a /swap btrfs subvol=/@/swap 0 0"]
         {
             fstab(&format!("UUID=a / btrfs subvol=/@ 0 0\n{line}\n"));
-            unknown_with(found(&top, &root), "that its /etc/fstab names is on a mount of its own, which is not looked into");
+            unknown_with(found(&top, &root), "named in its /etc/fstab, is on a separate mount, which isn't checked");
             // an image below it counts: the line may mean this very file system
             put(&format!("{top}/@/swap/swapfile"), &swap(4096, true));
             assert!(matches!(found(&top, &root), Found::Image(..)), "{line}");
@@ -1501,7 +1502,7 @@ pub mod tests {
         for names in [["one", "closed"], ["closed", "one"]] {
             unknown_with(look(&names), "the swap partition UUID=a is encrypted");
         }
-        unknown_with(look(&[]), "the swap partition UUID=a that its /etc/fstab names cannot be found");
+        unknown_with(look(&[]), "the swap partition UUID=a, named in its /etc/fstab, can't be found");
     }
 
     #[test]
@@ -1538,7 +1539,7 @@ pub mod tests {
         let missing: String = (10..30).map(|n| format!("UUID=5a{n} none swap defaults 0 0\n")).collect();
         let (top, root) = system(&t, &missing);
         let start = Instant::now();
-        unknown_with(waited(&top, &root, SYSTEM, Duration::from_millis(300)), "UUID=5a10 that its /etc/fstab names cannot be found");
+        unknown_with(waited(&top, &root, SYSTEM, Duration::from_millis(300)), "UUID=5a10, named in its /etc/fstab, can't be found");
         assert!((300..5000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
     }
 
@@ -1588,7 +1589,7 @@ pub mod tests {
             assert_eq!((spec, line.unwrap().device.as_str()), ("/dev/mapper/labyrinth-swap", "UUID=5b"));
             vec![]
         };
-        unknown_with(Swaps::of(&top, SYSTEM, &[]).hold(&named, Instant::now()), "it is encrypted and not open");
+        unknown_with(Swaps::of(&top, SYSTEM, &[]).hold(&named, Instant::now()), "it's encrypted and not open");
     }
 
     /// Text that is too much for the command line's files is a doubt, not a reason to use up the memory.
@@ -1678,7 +1679,7 @@ pub mod tests {
             (&linked, &[conf, kernel]),
         ] {
             let (closed, open) = on(crypttab, files);
-            unknown_with(closed, "it is encrypted and not open");
+            unknown_with(closed, "it's encrypted and not open");
             assert!(matches!(open, Found::Image(..)), "{crypttab:?} {files:?}: {open:?}");
         }
     }
@@ -1767,7 +1768,7 @@ pub mod tests {
             assert!(matches!(&found, Some(Err(why)) if why.contains(&format!("(UUID={UUID}, page {page})"))), "{page}: {found:?}");
         }
         let found = noted(&computer(&note(0), None, OS).p(""), Duration::ZERO);
-        assert!(matches!(&found, Some(Err(why)) if why.starts_with(&format!("the disk with its swap (UUID={UUID}) is not there"))));
+        assert!(matches!(&found, Some(Err(why)) if why.starts_with(&format!("the disk with its swap (UUID={UUID}) isn't there"))));
     }
 
     #[test]
@@ -1847,11 +1848,11 @@ pub mod tests {
     fn the_refusal_says_what_to_do() {
         let m = refusal("/dev/x", "the swap file /swap/swapfile", false);
         assert!(
-            m.contains("Start the computer normally once and shut it down") && m.contains("--device /dev/x discard-hibernation"),
+            m.contains("Start your computer normally once and shut it down") && m.contains("--device /dev/x discard-hibernation"),
             "{m}"
         );
         // the running system's own btrfs: bringing the image back is what must never happen
         let m = refusal("/dev/x", "the swap file /swap/swapfile", true);
-        assert!(!m.contains("Start the computer") && m.contains("--device /dev/x discard-hibernation"), "{m}");
+        assert!(!m.contains("Start your computer") && m.contains("--device /dev/x discard-hibernation"), "{m}");
     }
 }

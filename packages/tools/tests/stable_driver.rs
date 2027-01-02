@@ -82,7 +82,7 @@ impl Session {
 
 const ASKED: &str = "ASKED Use the stable graphics driver for games?";
 const PASSWORD: &str = "PASSWORD --disable-internal-agent /usr/bin/labyrinth-stable-driver start";
-const BY_HAND: &str = "In a terminal: run0 pacman -Syu --asdeps lib32-mesa lib32-vulkan-radeon";
+const BY_HAND: &str = "Run this in a terminal: run0 pacman -Syu --asdeps lib32-mesa lib32-vulkan-radeon";
 
 #[test]
 fn a_yes_has_the_password_asked_and_the_driver_changed() {
@@ -90,7 +90,7 @@ fn a_yes_has_the_password_asked_and_the_driver_changed() {
     let said = s.start();
     assert_eq!(said[..2], [ASKED, PASSWORD], "{said:?}");
     assert!(said[2].starts_with("SAID Changing the graphics driver: "), "{said:?}");
-    assert!(said[3].starts_with("SAID The stable graphics driver is in place: "), "{said:?}");
+    assert!(said[3].starts_with("SAID The stable graphics driver is installed: "), "{said:?}");
     assert_eq!(said.len(), 4, "{said:?}");
     assert!(s.start().is_empty(), "nothing is left to change");
 }
@@ -106,10 +106,10 @@ fn any_answer_is_the_last_word() {
 
 #[test]
 fn a_change_that_did_not_come_about_names_the_command() {
-    for (file, why) in [("refused", "No password was given."), ("fails", "Details: journalctl -u labyrinth-stable-driver.")] {
+    for (file, why) in [("refused", "No password was entered."), ("fails", "Details: journalctl -u labyrinth-stable-driver.")] {
         let s = Session::new("stable").with(file);
         let said = s.start();
-        assert_eq!(said.last().unwrap(), &format!("SAID The graphics driver was not changed: {why} {BY_HAND}"), "{said:?}");
+        assert_eq!(said.last().unwrap(), &format!("SAID Couldn't change the graphics driver: {why} {BY_HAND}"), "{said:?}");
         assert!(s.start().is_empty(), "{file}: asked once");
     }
 }
@@ -152,19 +152,19 @@ fn a_yes_that_a_restart_cuts_off_is_not_the_one_time() {
         let s = Session::new("stable").with(with).with("down");
         let said = s.start();
         assert_eq!(said[..2], [ASKED, PASSWORD], "{said:?}");
-        assert!(!said.iter().any(|l| l.contains("not changed")) && !s.told(), "{with}: {said:?}");
+        assert!(!said.iter().any(|l| l.contains("Couldn't change") || l.contains("hasn't been changed")) && !s.told(), "{with}: {said:?}");
         for file in ["down", with] {
             std::fs::remove_file(s.d.p(file)).unwrap();
         }
         write(&s.d.p("state"), "inactive\n");
-        assert!(s.start().last().unwrap().starts_with("SAID The stable graphics driver is in place: "), "{with}");
+        assert!(s.start().last().unwrap().starts_with("SAID The stable graphics driver is installed: "), "{with}");
     }
 }
 
 #[test]
 fn a_yes_at_a_bad_moment_costs_no_password_and_is_asked_for_again() {
     let s = Session::new("stable").with("later");
-    let why = "SAID The graphics driver was not changed yet: There is no internet connection. You are asked again later.";
+    let why = "SAID The graphics driver hasn't been changed yet: There's no internet connection. You'll be asked again later.";
     assert_eq!(s.start(), [ASKED, why]);
     assert!(!s.told());
 }

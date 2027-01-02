@@ -34,7 +34,7 @@ impl Session<'_> {
             match copy(&d) {
                 Ok(s) if found.is_some() || named(&s) => fits.push((d, s)),
                 Ok(s) => why.push(format!(
-                    "{} has no file system that can be mounted; the second copy of its first sector has the ID {}, which is not that",
+                    "{} has no file system that can be mounted; the second copy of its first sector has the ID {}, which doesn't match",
                     d.name, s.id
                 )),
                 Err(e) => why.push(format!("{} has no file system that can be mounted, and {e}", d.name)),
@@ -44,28 +44,28 @@ impl Session<'_> {
             (Some(one), true) => one,
             _ => {
                 match &found {
-                    None => self.say(&format!("{} ({}) is not on this computer: not mounted", e.dir, e.spec)),
-                    Some(_) => self.say(&format!("{} ({}) cannot be mounted", e.dir, e.spec)),
+                    None => self.say(&format!("{} ({}) isn't on your computer: not mounted", e.dir, e.spec)),
+                    Some(_) => self.say(&format!("{} ({}) can't be mounted", e.dir, e.spec)),
                 }
                 why.iter().for_each(|l| self.say(&format!("  {l}")));
                 return Ok(None);
             }
         };
-        self.say(&format!("{} ({}) cannot be mounted: its first sector, which says how the file system is laid out, is", e.dir, d.name));
-        self.say("damaged. This is what differs from the second copy of that sector, which the file system has:");
+        self.say(&format!("{} ({}) can't be mounted: its first sector, which says how the file system is laid out, is", e.dir, d.name));
+        self.say("damaged. These are the differences from the second copy of that sector, which the file system has:");
         s.differs().iter().for_each(|l| self.say(&format!("    {l}")));
-        self.say(&format!("The copy is whole, its ID is {}, and the file system's tables are where it says.", s.id));
+        self.say(&format!("The copy is complete, its ID is {}, and the file system's tables are where it says.", s.id));
         if !repair {
             self.say("The boot loader's repair can put it back.");
             return Ok(None);
         }
         if self.sys.in_use(&d.name) {
-            self.say(&format!("{} is in use. Start the computer from the Labyrinth USB stick for this repair.", d.name));
+            self.say(&format!("{} is in use. For this repair, start your computer from the Labyrinth USB stick.", d.name));
             return Ok(None);
         }
         let kept = format!("{KEPT}-{}", sh::date("%Y-%m-%d-%H%M%S"));
-        self.say("The rescue can put the copy in the place of the first sector. It writes nothing else there. The file check follows.");
-        self.say(&format!("What is there now is kept in the system as {kept}."));
+        self.say("The rescue can replace the first sector with the copy. It writes nothing else there. The file check runs afterwards.");
+        self.say(&format!("The sector that's there now is kept in the system as {kept}."));
         let nothing = format!("Nothing on {} was changed.", e.dir);
         if !self.yes(&format!("Put the first sector of {} back?", e.dir))? {
             self.say(&nothing);
@@ -75,14 +75,14 @@ impl Session<'_> {
         let now = w.partition(&d.partuuid).and_then(|p| Ok((second::find(w, &p)? == s).then_some(p.device)));
         let done = match now {
             Err(e) => Err(e),
-            Ok(None) => Err(format!("{} is no longer what it was a moment ago", d.name)),
+            Ok(None) => Err(format!("{} isn't the same as it was a moment ago", d.name)),
             Ok(Some(device)) => {
                 let aside = self.sys.write(&format!("{ROOT}{kept}"), &s.first);
-                aside.and_then(|()| w.begin_with(&device, &s.data).map_err(|e| format!("{device} cannot be written to: {e}")))
+                aside.and_then(|()| w.begin_with(&device, &s.data).map_err(|e| format!("can't write to {device}: {e}")))
             }
         };
         if let Err(why) = done {
-            self.say(&format!("The first sector of {} could not be put back: {why}.", e.dir));
+            self.say(&format!("Couldn't put the first sector of {} back: {why}.", e.dir));
             return Ok(None);
         }
         self.sys.read(&v(&["udevadm", "settle"]));
@@ -94,7 +94,7 @@ impl Session<'_> {
                 Ok(Some(new))
             }
             None => {
-                self.say(&format!("The first sector of {} is written, but {} is still not found.", e.dir, e.spec));
+                self.say(&format!("The first sector of {} was written, but {} still can't be found.", e.dir, e.spec));
                 Ok(None)
             }
         }

@@ -36,7 +36,7 @@ const HANGS: &str = "mkdir /computer/hangs; exec 9<>/dev/fuse \
 && /usr/bin/mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0 hangs /computer/hangs || exit 8";
 
 /// What is said then.
-const HUNG: &str = "unknown\na disk did not answer within 9 seconds\n";
+const HUNG: &str = "unknown\na disk didn't respond within 9 seconds\n";
 
 struct Sandbox {
     dir: TempDir,
@@ -56,7 +56,7 @@ impl Sandbox {
             .map(|d| format!("/dev/{}", d.file_name().to_string_lossy()))
             .find(|d| std::fs::metadata(d).is_ok_and(|m| m.file_type().is_block_device()));
         let (true, Some(disk)) = (trial.is_ok_and(|o| o.status.success()), disk) else {
-            eprintln!("skipped: no disk, or bubblewrap cannot make a sandbox here");
+            eprintln!("skipped: no disk, or bubblewrap couldn't make a sandbox here");
             return None;
         };
         let s = Sandbox { dir: TempDir::new(), disk, btrfs: false };
@@ -118,7 +118,7 @@ impl Sandbox {
 fn a_hibernated_system_is_found_without_its_log() {
     let Some(s) = Sandbox::new("btrfs", "@") else { return };
     let o = s.run("\"$0\" \"$1\"; code=$?; cat /proc/self/mounts >&2; ls /run /mnt | grep labyrinth; exit $code");
-    let want = "image\nthe system on it is hibernated: the swap file /swap/swapfile holds what was open\n";
+    let want = "image\nthe system on it is hibernated: the swap file /swap/swapfile has an image of everything that was open\n";
     assert_eq!((code(&o), out(&o).as_str()), (0, want), "{}", err(&o));
     let said = s.said("mount");
     let (args, to) = said.trim_end().rsplit_once(' ').unwrap();
@@ -162,7 +162,7 @@ fn a_disk_is_asked_about_by_a_path_in_dev() {
 for path in /computer/link /computer/closed/../../$1 /computer/none/../../$1 /dev/../$1 /computer/none; do
 \"$0\" $path 2>&1 | sed \"s|$path|IT|\"; \"$0\" $path 2>/dev/null; echo $?; done";
     let o = s.run(ask);
-    assert_eq!(out(&o), "labyrinth-hibernated: IT is no disk or partition\n2\n".repeat(5), "{}", err(&o));
+    assert_eq!(out(&o), "labyrinth-hibernated: IT isn't a disk or partition\n2\n".repeat(5), "{}", err(&o));
     // udev's links for it, when it has some
     let links = ["diskseq", "path", "id", "uuid"].iter().flat_map(|by| std::fs::read_dir(format!("/dev/disk/by-{by}"))).flatten().flatten();
     let link = links.map(|l| l.path()).find(|l| std::fs::canonicalize(l).is_ok_and(|to| to == std::path::Path::new(&s.disk)));
@@ -179,7 +179,7 @@ fn a_btrfs_over_two_disks_is_mounted_under_the_name_of_one() {
         return;
     }
     s.stub("findmnt", "for last; do :; done; [ $last = /dev/second ] && echo 'btrfs rw,relatime' || exit 1");
-    for (disks, answer) in [(vec!["second"], "image\n"), (vec!["second", &s.disk.clone()[5..]], "unknown\nit is mounted already")] {
+    for (disks, answer) in [(vec!["second"], "image\n"), (vec!["second", &s.disk.clone()[5..]], "unknown\nit's mounted already")] {
         disks.iter().for_each(|d| write(&s.dir.p(&format!("btrfs/some-uuid/devices/{d}")), ""));
         s.btrfs = true;
         let o = s.run("\"$0\" \"$1\"");
@@ -229,7 +229,7 @@ fn a_system_on_another_disk_counts() {
     for name in ["UUID=AB-1".to_string(), s.disk.clone()] {
         mounts(&format!("{name} /data vfat defaults 0 2"));
         let o = s.run("\"$0\" \"$1\"");
-        assert_eq!(out(&o), "image\nthe system on /dev/other is hibernated and has it open as /data\n", "{name}: {}", err(&o));
+        assert_eq!(out(&o), "image\nthe system on /dev/other is hibernated and uses it as /data\n", "{name}: {}", err(&o));
     }
     // a name of the disk that anybody can make
     let link = format!("/dev/shm/labyrinth-tools-hibernated-{}", std::process::id());

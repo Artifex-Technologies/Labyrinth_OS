@@ -16,15 +16,15 @@ const PLACE: u64 = 6;
 
 /// What stands in the sector: its name, where, and how long. (The rest is code for computers without UEFI.)
 const FIELDS: [(&str, usize, usize); 16] = [
-    ("bytes in a sector", 11, 2),
-    ("sectors in a cluster", 13, 1),
+    ("bytes per sector", 11, 2),
+    ("sectors per cluster", 13, 1),
     ("sectors before the first table", 14, 2),
     ("tables", 16, 1),
-    ("sectors, as FAT12 and FAT16 have it", 19, 2),
+    ("sectors (FAT12 and FAT16)", 19, 2),
     ("kind of disk", 21, 1),
-    ("sectors in a table, as FAT12 and FAT16 have it", 22, 2),
+    ("sectors per table (FAT12 and FAT16)", 22, 2),
     ("sectors", 32, 4),
-    ("sectors in a table", 36, 4),
+    ("sectors per table", 36, 4),
     ("first cluster of the top folder", 44, 4),
     ("sector of the free space", 48, 2),
     ("sector of the copy", 50, 2),
@@ -53,12 +53,12 @@ fn number(b: &[u8], at: usize, n: usize) -> u64 {
 /// The copy on the partition P. Err: why there is none that counts.
 pub fn find(w: &dyn World, p: &Partition) -> Result<Second, String> {
     // (The kernel reads and writes such a partition 4 KiB at a time, in which the copy is as well.)
-    let failing = |e| format!("its first sector cannot be read ({e}). The disk may be failing: save your own files from it first");
+    let failing = |e| format!("its first sector can't be read ({e}). The disk might be failing: save your own files from it first");
     let first = w.read(&p.device, 0, BYTES).map_err(failing)?;
     if tells(&first) {
-        return Err("its first sector says how it is laid out, so the damage is somewhere else".into());
+        return Err("its first sector says how it's laid out, so the damage is somewhere else".into());
     }
-    let mut why = "there is no second copy of its first sector".to_string();
+    let mut why = "there's no second copy of its first sector".to_string();
     for sector in [512, 1024, 2048, 4096] {
         let Ok(data) = w.read(&p.device, PLACE * sector, BYTES) else { continue };
         let Ok(fat) = Fat::of(&data) else { continue };
@@ -71,7 +71,7 @@ pub fn find(w: &dyn World, p: &Partition) -> Result<Second, String> {
                 let label = String::from_utf8_lossy(&data[71..82]).trim_end().to_string();
                 return Ok(Second { data, first, id, label });
             }
-            Err(e) => why = format!("the second copy of its first sector does not fit it: {e}"),
+            Err(e) => why = format!("the second copy of its first sector doesn't fit it: {e}"),
         }
     }
     Err(why)
@@ -84,21 +84,21 @@ pub fn tells(first: &[u8]) -> bool {
 
 fn fits(w: &dyn World, p: &Partition, fat: &Fat, data: &[u8]) -> Result<(), String> {
     if number(data, 50, 2) != PLACE {
-        return Err("it names another place as its own".into());
+        return Err("it says that it belongs in another place".into());
     }
     let sectors = if number(data, 19, 2) != 0 { number(data, 19, 2) } else { number(data, 32, 4) };
     if sectors * fat.sector > p.size {
         return Err("its file system is larger than the partition".into());
     }
     if !(2..fat.clusters + 2).contains(&number(data, 44, 4)) {
-        return Err("its top folder is outside of the file system".into());
+        return Err("its top folder is outside the file system".into());
     }
     for n in 0..fat.fats {
         let at = fat.table.0 + n * fat.table.1;
-        let table = w.read(&p.device, at, BYTES).map_err(|e| format!("the file system's table {} cannot be read: {e}", n + 1))?;
+        let table = w.read(&p.device, at, BYTES).map_err(|e| format!("the file system's table {} can't be read: {e}", n + 1))?;
         // (the first entry repeats the kind of disk; the four bits at its top are nobody's)
         if number(&table, 0, 4) & 0x0fff_ffff != 0x0fff_ff00 | number(data, 21, 1) {
-            return Err(format!("the file system's table {} is not where it says", n + 1));
+            return Err(format!("the file system's table {} isn't where the copy says", n + 1));
         }
     }
     Ok(())
@@ -109,7 +109,7 @@ impl Second {
     pub fn differs(&self) -> Vec<String> {
         let first = &self.first;
         if first.iter().all(|b| *b == 0) {
-            return vec!["it is empty".into()];
+            return vec!["the first sector is empty".into()];
         }
         let shown = |b: &[u8], at: usize, n: usize| match n {
             ..=4 if at == 67 || at == 510 => format!("{:0w$X}", number(b, at, n), w = 2 * n),
@@ -121,7 +121,7 @@ impl Second {
         };
         let other = FIELDS.iter().filter(|(_, at, n)| first[*at..at + n] != self.data[*at..at + n]);
         let lines: Vec<String> = other
-            .map(|(name, at, n)| format!("{name}: {}, and {} in the copy", shown(first, *at, *n), shown(&self.data, *at, *n)))
+            .map(|(name, at, n)| format!("{name}: {}, but {} in the copy", shown(first, *at, *n), shown(&self.data, *at, *n)))
             .collect();
         lines
     }

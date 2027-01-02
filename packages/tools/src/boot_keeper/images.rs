@@ -71,7 +71,7 @@ impl Keeper<'_> {
         let id = match boot::os_id(&self.root) {
             Ok(id) => id,
             Err(e) => {
-                self.tell(format!("ERROR: no unified kernel image is made of {}: the system's ID cannot be read: {e}", made.image));
+                self.tell(format!("ERROR: couldn't make a unified kernel image from {}: the system's ID can't be read: {e}", made.image));
                 return 1;
             }
         };
@@ -85,7 +85,7 @@ impl Keeper<'_> {
         }
         self.tell(format!("Creating unified kernel image: '{path}'"));
         let done = if session == Session::Older {
-            Err("this is an older version started from the boot menu: its boot files are not changed".to_string().into())
+            Err("you're using a restore point, so the boot files aren't changed".to_string().into())
         } else {
             self.main_image(&id, base, Some(&made.version))
         };
@@ -99,15 +99,15 @@ impl Keeper<'_> {
         let idle: Vec<&str> = words.filter(|w| OF_A_UKI.contains(w)).collect();
         if made.uki.is_none() && !idle.is_empty() {
             self.tell(format!(
-                "WARNING: {} in {base}.preset changes nothing: the image has the system's command line ({} and {}), its os-release and \
-                 no picture",
+                "WARNING: {} in {base}.preset has no effect: the image has the system's command line ({} and {}), its os-release, and no \
+                 picture",
                 idle.join(" "),
                 boot::CMDLINE,
                 boot::CMDLINE_D
             ));
         }
         if let (None, Some(why)) = (self.sign, keys::trouble(&self.root)) {
-            self.tell(format!("WARNING: {path} is not signed: {why}"));
+            self.tell(format!("WARNING: {path} isn't signed: {why}"));
         }
         0
     }
@@ -115,9 +115,9 @@ impl Keeper<'_> {
     /// What is said of the image at PATH when that FAILED.
     fn not_made(&self, path: &str, Failed { why, new }: &Failed) -> String {
         match sh::non_empty(&self.p(path)) {
-            true if *new => format!("{path} is the new one, but the disk may still have the one from before: {why}"),
+            true if *new => format!("{path} is the new one, but the disk might still have the old one: {why}"),
             true => format!("{path} stays as it was: {why}"),
-            false => format!("{path} is not there: {why}"),
+            false => format!("{path} isn't there: {why}"),
         }
     }
 
@@ -136,7 +136,7 @@ impl Keeper<'_> {
             // (its entry has another kernel than the preset)
             _ if named(&made.image) => return 0,
             _ => {
-                self.tell(format!("{} is in no entry on /boot: only the image that Labyrinth's own preset names is", made.image));
+                self.tell(format!("{} isn't in any entry on /boot: only the image that Labyrinth's own preset names is", made.image));
                 return 0;
             }
         };
@@ -154,16 +154,17 @@ impl Keeper<'_> {
             // (mkinitcpio runs no program after one that failed)
             _ if self.others_run() => {
                 self.tell(format!(
-                    "WARNING: {file} is not signed yet: when none of the other programs in mkinitcpio's post folders does it now, sign it {by_hand}"
+                    "WARNING: {file} isn't signed yet. If none of the other programs in mkinitcpio's post folders signs it now, sign it \
+                     {by_hand}"
                 ));
                 return 0;
             }
             true => format!(
-                "ERROR: {file} is not signed yet: sbctl has it in its list, and signs it at the end of a kernel's update. After any other \
-                 update sign it {by_hand}"
+                "ERROR: {file} isn't signed yet: sbctl has it in its list, and signs it at the end of a kernel update. After any other \
+                 update, sign it {by_hand}"
             ),
             false => format!(
-                "ERROR: {file} is not signed, and nothing signs it by itself: labyrinth-boot-keeper makes and signs the images of the \
+                "ERROR: {file} isn't signed, and nothing signs it automatically: labyrinth-boot-keeper makes and signs the images of the \
                  presets that it wrote. To sign this one {by_hand}"
             ),
         });
@@ -186,9 +187,9 @@ impl Keeper<'_> {
         let kernels = boot::kernels(&self.root);
         let installed: Vec<&str> = kernels.iter().filter(|(b, _)| b == base).map(|(_, v)| v.as_str()).collect();
         if let ([one], Some(version)) = (&installed[..], version.filter(|v| !installed.contains(v))) {
-            return Err(format!("mkinitcpio made the start-up image for the kernel {version}, and the installed one is {one}").into());
+            return Err(format!("mkinitcpio made the startup image for the kernel {version}, but the installed one is {one}").into());
         }
-        let mut wait = || say("waiting for another program that changes /boot");
+        let mut wait = || say("waiting for another program to finish changing /boot");
         let _locked = boot::lock(&self.root, &mut wait, &|| false)?;
         // (looked for under the lock: a rollback has it until its mark is there)
         if let (Some(why), _) = held(&self.p(PENDING)) {
@@ -200,7 +201,7 @@ impl Keeper<'_> {
         }
         let sound = self.sound()?;
         let all: Vec<&str> = kernels.iter().map(|(b, _)| b.as_str()).collect();
-        placed::sweep(&sound, &self.root, id, &all, &[]).map_err(|e| format!("/boot cannot be written to: {e}"))?;
+        placed::sweep(&sound, &self.root, id, &all, &[]).map_err(|e| format!("can't write to /boot: {e}"))?;
         self.put_in_place(&sound, id, base)
     }
 
@@ -213,7 +214,7 @@ impl Keeper<'_> {
         let path = boot::main_uki(id, base);
         let bare = boot::kernels(&self.root).into_iter().find(|(b, v)| b == base && !kernel_modules::are_there(&self.root, v));
         if let Some((_, version)) = bare.filter(|_| placed::may_start(&self.root, &path)) {
-            return Err(format!("the modules of the kernel {version} are not all there").into());
+            return Err(format!("some modules of the kernel {version} are missing").into());
         }
         // (the old one stays beside it until it is in its place)
         let need = uki.size()? + boot::MORE;
@@ -225,7 +226,7 @@ impl Keeper<'_> {
     }
 
     fn put_in_place(&self, sound: &Sound, id: &str, base: &str) -> Result<(), Failed> {
-        let line = boot::cmdline(&self.root).map_err(|e| format!("the system's command line cannot be read: {e}"))?;
+        let line = boot::cmdline(&self.root).map_err(|e| format!("the system's command line can't be read: {e}"))?;
         let own = self.own_disk(&line)?;
         let from = placed::made_of(&self.root, base, own.as_ref());
         let uki = self.ready(id, base, &line, own.as_ref())?;
@@ -246,7 +247,7 @@ impl Keeper<'_> {
                 let flushed = needs.try_for_each(|dir| self.disk.flush(&self.p(dir)).map_err(|e| format!("{dir}: {e}")));
                 flushed.and_then(|()| placed::write(&self.root, &list).map_err(|e| format!("{}: {e}", placed::LIST)))
             }
-            _ => Err("mkinitcpio made another start-up image meanwhile".into()),
+            _ => Err("mkinitcpio made another startup image in the meantime".into()),
         };
         let back = |why| {
             let _ = placed::write(&self.root, &old);
@@ -267,12 +268,12 @@ impl Keeper<'_> {
         let from = own.ok().and_then(|own| placed::made_of(&self.root, base, own.as_ref()));
         match placed::read(&self.root).get(&path) {
             Some(placed) if Some(&placed.from) == from.as_ref() => {}
-            _ => return Some("none was written down for the present start-up image"),
+            _ => return Some("no image was recorded for the current startup image"),
         }
         if !placed::is_there(&self.root, &path) {
-            return Some("it was not the one that this system made last");
+            return Some("it wasn't the one that this system made last");
         }
-        (!self.signed(&self.p(&path))).then_some("it was not signed with the present Secure Boot keys")
+        (!self.signed(&self.p(&path))).then_some("it wasn't signed with the current Secure Boot keys")
     }
 
     /// Whether the menu starts kernel BASE VERSION: with its main image, or with one that somebody's own preset names, which is whole, has
@@ -304,7 +305,7 @@ impl Keeper<'_> {
         let id = match boot::os_id(&self.root) {
             Ok(id) => id,
             Err(e) => {
-                self.say(format!("the system's ID cannot be read: {e}"));
+                self.say(format!("the system's ID can't be read: {e}"));
                 return 1;
             }
         };
@@ -375,30 +376,33 @@ impl Keeper<'_> {
         if gone.is_empty() || session(&self.root, &proc_cmdline(&self.root)) != Session::Main {
             return 0;
         }
+        let one = gone.len() == 1;
+        let whose = if one { "the kernel isn't" } else { "their kernels aren't" };
         match self.take_away(&id, &gone) {
             Ok(()) => {
-                self.say(format!("removed {}: the kernel is not installed any more", gone.join(" and ")));
+                self.say(format!("removed {}: {whose} installed anymore", gone.join(" and ")));
                 0
             }
             Err(why) => {
-                self.say(format!("{} stays in the boot menu, though the kernel is not installed any more: {why}", gone.join(" and ")));
+                let stays = if one { "stays" } else { "stay" };
+                self.say(format!("{} {stays} in the boot menu, even though {whose} installed anymore: {why}", gone.join(" and ")));
                 1
             }
         }
     }
 
     fn take_away(&self, id: &str, gone: &[String]) -> Result<(), String> {
-        let mut wait = || say("waiting for another program that changes /boot");
+        let mut wait = || say("waiting for another program to finish changing /boot");
         let _locked = boot::lock(&self.root, &mut wait, &|| false)?;
         if let (Some(why), _) = held(&self.p(PENDING)) {
             return Err(why);
         }
         if !boot::kernels(&self.root).iter().any(|(base, version)| self.stands(id, base, version)) {
-            return Err("no other image there is as it should be".into());
+            return Err("there's no other valid image".into());
         }
         let sound = self.sound()?;
         let images: Vec<String> = gone.iter().map(|path| self.p(path)).collect();
-        sound.retire(&images).map_err(|e| format!("/boot cannot be written to: {e}"))?;
+        sound.retire(&images).map_err(|e| format!("can't write to /boot: {e}"))?;
         let mut list = placed::read(&self.root);
         list.retain(|path, _| !gone.contains(path));
         placed::write(&self.root, &list).map_err(|e| format!("{}: {e}", placed::LIST))

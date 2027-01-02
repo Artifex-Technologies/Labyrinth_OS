@@ -76,10 +76,10 @@ pub fn apparmor(sys: &str) -> (Status, String) {
         return (Status::Warn, "this kernel has no AppArmor".into());
     }
     if !on {
-        return (Status::Warn, format!("off: {FIX} puts {APPARMOR_WORD} on the kernel's command line; then restart"));
+        return (Status::Warn, format!("off: {FIX} adds {APPARMOR_WORD} to the kernel's command line. Restart afterwards"));
     }
     let Some(loaded) = profiles(&format!("{sys}/kernel/security/apparmor/policy/profiles")) else {
-        return (Status::Ok, "on (its profiles could not be read)".into());
+        return (Status::Ok, "on (couldn't read its profiles)".into());
     };
     if loaded.is_empty() {
         return (Status::Warn, "on, but no profiles are loaded: sudo systemctl enable --now apparmor.service".into());
@@ -200,10 +200,10 @@ pub(super) fn grub_value(lines: &[&[u8]], name: &str) -> Result<(usize, Range<us
     let line = lines[i];
     let start = line.len() - sh::lstrip(line).len() + key.len() + 1;
     let Some(&q) = line.get(start - 1).filter(|&&c| c == b'"' || c == b'\'') else {
-        return Err(format!("{name}'s value is not in quotes"));
+        return Err(format!("{name}'s value isn't in quotes"));
     };
     let Some(len) = line[start..].iter().position(|&c| c == q) else {
-        return Err(format!("{name}'s value does not end on its own line"));
+        return Err(format!("{name}'s value doesn't end on its own line"));
     };
     let (value, after) = (&line[start..start + len], sh::lstrip(&line[start + len + 1..]));
     if q == b'"' && value.iter().any(|c| matches!(c, b'$' | b'`' | b'\\')) {
@@ -213,7 +213,7 @@ pub(super) fn grub_value(lines: &[&[u8]], name: &str) -> Result<(usize, Range<us
         return Err(format!("{name}'s line goes on after its value"));
     }
     if std::str::from_utf8(value).is_err() {
-        return Err(format!("{name}'s value is not text"));
+        return Err(format!("{name}'s value isn't text"));
     }
     Ok((i, start..start + len))
 }
@@ -238,7 +238,7 @@ pub fn edit_grub(text: &[u8]) -> Result<GrubEdit, String> {
         let mut parts = line.split(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
         // (NAME=apparmor=0 without quotes too)
         if let Some(w) = parts.find_map(|w| [Some(w), w.split_once('=').map(|x| x.1)].into_iter().flatten().find(|w| in_the_way(w))) {
-            return Err(format!("line {} has {w}, and is not one it can read for certain: take that out by hand", i + 1));
+            return Err(format!("line {} has {w}, but can't be read for certain: remove that by hand", i + 1));
         }
     }
     let has_word = |(i, at): &(usize, Range<usize>)| {
@@ -273,7 +273,7 @@ pub fn left_out(lsm: &str) -> Vec<String> {
 fn by_hand(dropped: &[String]) -> String {
     match dropped.iter().find(|m| ["selinux", "smack"].contains(&m.as_str())) {
         Some(other) => format!("the kernel runs either {other} or AppArmor, never both; nothing changed"),
-        None => "put apparmor in that list by hand; nothing changed".into(),
+        None => "add apparmor to that list by hand; nothing changed".into(),
     }
 }
 
@@ -311,7 +311,7 @@ fn may_take(took: &[Took], ask: Ask) -> Result<(), String> {
         let dropped = word.replace('"', "").strip_prefix("lsm=").map(left_out).unwrap_or_default();
         if !dropped.is_empty() {
             return Err(format!(
-                "{word} in {from} names {} too, which {APPARMOR_WORD} would leave out: {}",
+                "{word} in {from} also names {}, which {APPARMOR_WORD} would leave out: {}",
                 dropped.join(", "),
                 by_hand(&dropped)
             ));
@@ -319,13 +319,13 @@ fn may_take(took: &[Took], ask: Ask) -> Result<(), String> {
     }
     let listed: String = took.iter().map(|(word, from)| format!("  {word} in {from}\n")).collect();
     let question = format!(
-        "The kernel's command line switches AppArmor off, or names another list of security modules:\n{listed}\
-         Take that out, and have {APPARMOR_WORD} instead? [y/N] "
+        "The kernel's command line turns AppArmor off, or has a different list of security modules:\n{listed}Remove that and use \
+         {APPARMOR_WORD} instead? [y/N] "
     );
     if took.is_empty() || ask(&question) {
         return Ok(());
     }
-    Err(format!("AppArmor needs {}, and that takes a yes in a terminal; nothing changed", out_of(took)))
+    Err(format!("AppArmor can't be turned on without taking {}, and that needs a yes in a terminal; nothing changed", out_of(took)))
 }
 
 /// The fix on the system under `root` ("" for this one: its /sys, /proc/cmdline, the apparmor package and its service's link;
@@ -336,26 +336,26 @@ pub fn fix(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     let sys = format!("{root}/sys");
     match state(&sys) {
         (false, _) => return Err("this kernel has no AppArmor built in; nothing changed".into()),
-        (true, true) => return Ok("AppArmor is on already; nothing changed".into()),
+        (true, true) => return Ok("AppArmor is already on; nothing changed".into()),
         (true, false) => {}
     }
     if let Some(why) = kernel_line::not_now(root) {
         return Err(format!("{why}; nothing changed"));
     }
     if !sh::exists(&format!("{root}/usr/bin/apparmor_parser")) {
-        return Err("the apparmor package is not installed: sudo pacman -S --needed apparmor, then run this again; nothing changed".into());
+        return Err("the apparmor package isn't installed: sudo pacman -S --needed apparmor, then run this again; nothing changed".into());
     }
     let dropped = left_out(&std::fs::read_to_string(format!("{sys}/kernel/security/lsm")).unwrap_or_default());
     if !dropped.is_empty() {
-        return Err(format!("the kernel runs {} too, which {APPARMOR_WORD} would leave out: {}", dropped.join(", "), by_hand(&dropped)));
+        return Err(format!("the kernel also runs {}, which {APPARMOR_WORD} would leave out: {}", dropped.join(", "), by_hand(&dropped)));
     }
     let mut done = match Loader::of(root) {
         Loader::SystemdBoot => fix_drop_in(root, run, ask)?,
         Loader::Grub => fix_grub(root, run, ask)?,
     };
-    done.push_str(". Restart to switch AppArmor on.");
+    done.push_str(". Restart to turn AppArmor on.");
     if std::fs::symlink_metadata(format!("{root}/etc/systemd/system/multi-user.target.wants/apparmor.service")).is_err() {
-        done.push_str("\napparmor.service is not enabled, so no profile would load: sudo systemctl enable apparmor.service");
+        done.push_str("\napparmor.service isn't turned on, so no profiles would load: sudo systemctl enable apparmor.service");
     }
     Ok(done)
 }
@@ -366,7 +366,7 @@ fn still_off(root: &str) -> Result<(), String> {
     let cmdline = std::fs::read_to_string(format!("{root}/proc/cmdline")).unwrap_or_default();
     if cmdline.split_whitespace().any(|w| w == APPARMOR_WORD) && take_out(cmdline.as_bytes()).1.is_empty() {
         return Err(format!(
-            "this start's kernel line has {APPARMOR_WORD} and AppArmor is still off: see journalctl -k -g apparmor; nothing changed"
+            "your computer started with {APPARMOR_WORD}, but AppArmor is still off: see journalctl -k -g apparmor; nothing changed"
         ));
     }
     Ok(())
@@ -378,7 +378,7 @@ fn still_off(root: &str) -> Result<(), String> {
 /// files are written they stay, also when the build fails: the line is what the system is to have, and the next build that succeeds
 /// puts it into the images.
 fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
-    let unread = |e: std::io::Error| format!("the kernel's command line cannot be read ({e}); nothing changed");
+    let unread = |e: std::io::Error| format!("couldn't read the kernel's command line ({e}); nothing changed");
     let line = boot::cmdline(root).map_err(unread)?;
     let (mut took, mut files) = (vec![], vec![]);
     for name in boot::cmdline_files(root).map_err(unread)? {
@@ -401,7 +401,7 @@ fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     let file = format!("{}/{DROP_IN}", boot::CMDLINE_D);
     let mut written = Ok(());
     for (i, (path, _, new)) in files.iter().enumerate() {
-        written = replace(path, new).map_err(|e| (i, format!("cannot write {path} ({e})")));
+        written = replace(path, new).map_err(|e| (i, format!("couldn't write {path} ({e})")));
         if written.is_err() {
             break;
         }
@@ -413,13 +413,13 @@ fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
             text = "# labyrinth-selfcheck --fix-apparmor: the kernel's security modules, AppArmor among them".into();
         }
         text.push_str(&format!("\n{APPARMOR_WORD}\n"));
-        written = boot::cmdline_drop_in(root, DROP_IN, &text).map_err(|e| (files.len(), format!("cannot write {file} ({e})")));
+        written = boot::cmdline_drop_in(root, DROP_IN, &text).map_err(|e| (files.len(), format!("couldn't write {file} ({e})")));
     }
     if let Err((n, why)) = written {
         let lost: Vec<&str> = files[..n].iter().filter(|(p, old, _)| replace(p, old).is_err()).map(|(p, ..)| p.as_str()).collect();
         return Err(match lost[..] {
             [] => format!("{why}; nothing changed"),
-            _ => format!("{why}, and {} could not be put back: it has lost {}", lost.join(", "), out_of(&took)),
+            _ => format!("{why}, and {} couldn't be put back: it has lost {}", lost.join(", "), out_of(&took)),
         });
     }
     let mut kept = if took.is_empty() { String::new() } else { format!("; {} now", out_of(&took)) };
@@ -433,22 +433,22 @@ fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
             // (An image of somebody's own preset that nothing signs is an error, and one that is made again is unsigned again. After any
             // other error an image can have the word and lack something else.)
             Ok(n) if n > 0 => format!(
-                "mkinitcpio -P ended with an error (exit code {code}), though each start-up image carries the word{kept}: put right what \
-                 it said and run sudo mkinitcpio -P again; an image that it only calls not signed is to be signed as it says instead. \
-                 Then restart"
+                "mkinitcpio -P ended with an error (exit code {code}), but every startup image has the word{kept}. Fix what it reported \
+                 and run sudo mkinitcpio -P again. If it only says that an image isn't signed, sign the image as it says instead. Then \
+                 restart"
             ),
             _ => format!(
-                "mkinitcpio -P failed (exit code {code}), so the start-up images may not carry the word{kept}: put right what it said, \
-                 then run sudo mkinitcpio -P and restart"
+                "mkinitcpio -P failed (exit code {code}), so the startup images might not have the word{kept}. Fix what it reported, then \
+                 run sudo mkinitcpio -P and restart"
             ),
         });
     }
     carried.map_err(|e| format!("after mkinitcpio -P, {e}{kept}"))?;
     let took = if took.is_empty() { String::new() } else { format!("took {}; ", out_of(&took)) };
     Ok(if added {
-        format!("{took}added {APPARMOR_WORD} to the kernel's command line in {file} and built the start-up images again (mkinitcpio -P)")
+        format!("{took}added {APPARMOR_WORD} to the kernel's command line in {file} and rebuilt the startup images (mkinitcpio -P)")
     } else {
-        format!("{took}the kernel's command line has {APPARMOR_WORD} already; built the start-up images again (mkinitcpio -P)")
+        format!("{took}the kernel's command line already has {APPARMOR_WORD}; rebuilt the startup images (mkinitcpio -P)")
     })
 }
 
@@ -457,41 +457,44 @@ fn fix_drop_in(root: &str, run: Run, ask: Ask) -> Result<String, String> {
 fn fix_grub(root: &str, run: Run, ask: Ask) -> Result<String, String> {
     let (grub, cfg) = (format!("{root}/etc/default/grub"), format!("{root}/boot/grub/grub.cfg"));
     if !sh::is_file(&cfg) {
-        return Err(format!("there is no {cfg}: this system's boot menu is not GRUB's at the usual place; nothing changed"));
+        return Err(format!("there's no {cfg}: this system doesn't have GRUB's boot menu in the usual place; nothing changed"));
     }
-    let old = std::fs::read(&grub).map_err(|e| format!("cannot read {grub} ({e}); nothing changed"))?;
+    let old = std::fs::read(&grub).map_err(|e| format!("couldn't read {grub} ({e}); nothing changed"))?;
     let GrubEdit { text, added, took } = edit_grub(&old).map_err(|why| format!("{grub}: {why}; nothing changed"))?;
     may_take(&took, ask)?;
     let changed = text != old;
     if changed {
-        replace(&grub, &text).map_err(|e| format!("cannot write {grub} ({e}); nothing changed"))?;
+        replace(&grub, &text).map_err(|e| format!("couldn't write {grub} ({e}); nothing changed"))?;
     } else {
         still_off(root)?;
     }
     let has_word = |new: &str| match menu_has_word(&std::fs::read(new).unwrap_or_default()) {
         true => Ok(()),
-        false => Err(format!("no entry of the new menu has {APPARMOR_WORD} alone: see what the files in /etc/default/grub.d set")),
+        false => Err(format!(
+            "no entry in the new menu has {APPARMOR_WORD} without a word that conflicts with it: check what the files in \
+                              /etc/default/grub.d set"
+        )),
     };
     if let Err(e) = write_menu(root, run, &has_word) {
         let back = if changed && replace(&grub, &old).is_err() {
-            format!("; {grub} is changed, and could not be put back")
+            format!("; {grub} was changed and couldn't be put back")
         } else {
             format!("; {grub} is as it was")
         };
-        return Err(format!("{cfg} was not written ({e}){back}"));
+        return Err(format!("couldn't write {cfg} ({e}){back}"));
     }
     let took = if took.is_empty() { String::new() } else { format!("took {}; ", out_of(&took)) };
     Ok(if added {
         format!("{took}added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {grub} and wrote {cfg}")
     } else {
-        format!("{took}{grub} has {APPARMOR_WORD} already; wrote {cfg} again")
+        format!("{took}{grub} already has {APPARMOR_WORD}; wrote {cfg} again")
     })
 }
 
 /// `labyrinth-selfcheck --fix-apparmor`: the fix on this system, as root only.
 pub fn fix_main() -> i32 {
     if crate::py::geteuid() != 0 {
-        eprintln!("labyrinth-selfcheck: --fix-apparmor changes the kernel's command line and the boot files: {FIX}");
+        eprintln!("labyrinth-selfcheck: --fix-apparmor changes the kernel's command line and the boot files, so run it as root: {FIX}");
         return 1;
     }
     // (a Ctrl+C or a closed terminal ends grub-mkconfig, and then /etc/default/grub is put back)
@@ -592,8 +595,8 @@ mod tests {
             apparmor(&d.p("")),
             (
                 Status::Warn,
-                "off: run0 labyrinth-selfcheck --fix-apparmor puts lsm=landlock,lockdown,yama,integrity,apparmor,bpf on the \
-                 kernel's command line; then restart"
+                "off: run0 labyrinth-selfcheck --fix-apparmor adds lsm=landlock,lockdown,yama,integrity,apparmor,bpf to the kernel's \
+                 command line. Restart afterwards"
                     .into()
             )
         );
@@ -614,7 +617,7 @@ mod tests {
         assert!(detail.contains("apparmor.service"), "{detail}");
         // on, and the folder cannot be read: no count, no warning
         std::fs::remove_dir_all(d.p("kernel/security/apparmor")).unwrap();
-        assert_eq!(apparmor(&d.p("")), (Status::Ok, "on (its profiles could not be read)".into()));
+        assert_eq!(apparmor(&d.p("")), (Status::Ok, "on (couldn't read its profiles)".into()));
     }
 
     fn added(text: &str) -> String {
@@ -659,8 +662,8 @@ mod tests {
         assert!(refused("GRUB_DEFAULT=0\n").contains("no GRUB_CMDLINE_LINUX_DEFAULT"));
         assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"a\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT b\"\n")
             .contains("more than one"));
-        assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=quiet\n").contains("not in quotes"));
-        assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\nsplash\"\n").contains("does not end"));
+        assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=quiet\n").contains("isn't in quotes"));
+        assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\nsplash\"\n").contains("doesn't end"));
         assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet $EXTRA\"\n").contains("shell"));
         assert!(refused("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\" EXTRA=1\n").contains("goes on"));
         // single quotes take $ as it is
@@ -675,7 +678,7 @@ mod tests {
         ] {
             let line = 1 + other.matches('\n').count();
             let why = refused(&format!("{other}\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n"));
-            assert_eq!(why, format!("line {line} has {word}, and is not one it can read for certain: take that out by hand"), "{other}");
+            assert_eq!(why, format!("line {line} has {word}, but can't be read for certain: remove that by hand"), "{other}");
             added(&format!("{}\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n", other.replace(word, "b")));
         }
         added("#GRUB_CMDLINE_LINUX=\"apparmor=0\"\nGRUB_CMDLINE_LINUX_RECOVERY=\"single apparmor=0\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"q\"\n");
@@ -767,7 +770,7 @@ mod tests {
         let (d, mk) = system(GRUB, MENU);
         let done = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
         assert!(done.starts_with(&format!("added {APPARMOR_WORD} to GRUB_CMDLINE_LINUX_DEFAULT in {}", d.p("etc/default/grub"))), "{done}");
-        assert!(done.ends_with("Restart to switch AppArmor on."), "{done}");
+        assert!(done.ends_with("Restart to turn AppArmor on."), "{done}");
         assert_eq!(
             std::fs::read_to_string(d.p("etc/default/grub")).unwrap(),
             GRUB.replace("splash\"", &format!("splash {APPARMOR_WORD}\""))
@@ -777,7 +780,7 @@ mod tests {
         assert!(!sh::exists(&d.p("boot/grub/grub.cfg.new")) && !sh::exists(&d.p("etc/default/grub.labyrinth-new")));
         // run again before the restart: the word is there, the menu is written again, the file stays as it is
         let again = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
-        assert!(again.contains("has lsm=landlock,lockdown,yama,integrity,apparmor,bpf already; wrote"), "{again}");
+        assert!(again.contains("already has lsm=landlock,lockdown,yama,integrity,apparmor,bpf; wrote"), "{again}");
         assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap().matches(APPARMOR_WORD).count(), 1);
     }
 
@@ -809,9 +812,9 @@ mod tests {
             done
         };
         let why = on("rootflags=subvol=@", "/@broken-2026-12-31-200000").unwrap_err();
-        assert!(why.starts_with("restart first: a rollback has put another system") && why.ends_with("; nothing changed"), "{why}");
+        assert!(why.starts_with("restart first: a rollback has replaced this system") && why.ends_with("; nothing changed"), "{why}");
         let why = on("rootflags=subvol=@/.snapshots/7/snapshot", "/@/.snapshots/7/snapshot").unwrap_err();
-        assert!(why.starts_with("this is an older version started from the boot menu"), "{why}");
+        assert!(why.starts_with("you're using a restore point"), "{why}");
         on("rootflags=subvol=@", "/@").unwrap();
     }
 
@@ -824,7 +827,7 @@ mod tests {
         // the kernel runs a module the word would leave out
         let (d, mk) = system(GRUB, MENU);
         std::fs::write(d.p("sys/kernel/security/lsm"), "capability,landlock,lockdown,yama,selinux,bpf").unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().starts_with("the kernel runs selinux too"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().starts_with("the kernel also runs selinux"));
         unchanged(&d, GRUB);
         // no apparmor package
         let (d, mk) = system(GRUB, MENU);
@@ -839,7 +842,7 @@ mod tests {
         let (d, mk) = system(GRUB, MENU);
         std::fs::write(d.p("sys/module/apparmor/parameters/enabled"), "Y\n").unwrap();
         std::fs::write(d.p("sys/kernel/security/lsm"), ON).unwrap();
-        assert_eq!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap(), "AppArmor is on already; nothing changed");
+        assert_eq!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap(), "AppArmor is already on; nothing changed");
         unchanged(&d, GRUB);
         std::fs::remove_dir_all(d.p("sys/module/apparmor")).unwrap();
         assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().starts_with("this kernel has no AppArmor"));
@@ -847,13 +850,16 @@ mod tests {
         // GRUB's menu is not at the usual place; no /etc/default/grub
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("boot/grub/grub.cfg")).unwrap();
-        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().contains("not GRUB's at the usual place"));
+        assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err().contains(
+            "doesn't have GRUB's boot menu in the usual \
+                                                                                             place"
+        ));
         unchanged(&d, GRUB);
         let (d, mk) = system(GRUB, MENU);
         std::fs::remove_file(d.p("etc/default/grub")).unwrap();
         assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked)
             .unwrap_err()
-            .starts_with(&format!("cannot read {}", d.p("etc/default/grub"))));
+            .starts_with(&format!("couldn't read {}", d.p("etc/default/grub"))));
         assert!(!sh::exists(&d.p("mkconfig-ran")));
     }
 
@@ -889,12 +895,18 @@ mod tests {
                     yes
                 })
             };
-            assert_eq!(answer(false).unwrap_err(), format!("AppArmor needs {took}, and that takes a yes in a terminal; nothing changed"));
+            assert_eq!(
+                answer(false).unwrap_err(),
+                format!(
+                    "AppArmor can't be turned on without taking {took}, and that needs a yes in a \
+                                                            terminal; nothing changed"
+                )
+            );
             assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), was);
             assert!(!sh::exists(&d.p("mkconfig-ran")), "grub-mkconfig did not run");
             // yes
             let done = answer(true).unwrap();
-            assert!(done.starts_with(&format!("took {took}; ")) && done.ends_with("Restart to switch AppArmor on."), "{done}");
+            assert!(done.starts_with(&format!("took {took}; ")) && done.ends_with("Restart to turn AppArmor on."), "{done}");
             assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), want);
             assert_eq!(std::fs::read_to_string(d.p("boot/grub/grub.cfg")).unwrap(), "menuentry \"Labyrinth OS\" {\n}\n");
             assert_eq!(asked.len(), 2);
@@ -913,7 +925,7 @@ mod tests {
         let was = grub("lsm=landlock,selinux,bpf", "quiet");
         let (d, mk) = system(&was, MENU);
         let why = fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap_err();
-        assert!(why.starts_with("lsm=landlock,selinux,bpf in GRUB_CMDLINE_LINUX names selinux too"), "{why}");
+        assert!(why.starts_with("lsm=landlock,selinux,bpf in GRUB_CMDLINE_LINUX also names selinux"), "{why}");
         assert!(why.ends_with(": the kernel runs either selinux or AppArmor, never both; nothing changed"), "{why}");
         assert_eq!(std::fs::read_to_string(d.p("etc/default/grub")).unwrap(), was);
     }
@@ -924,7 +936,7 @@ mod tests {
         std::fs::remove_file(d.p("etc/systemd/system/multi-user.target.wants/apparmor.service")).unwrap();
         assert!(fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked)
             .unwrap()
-            .ends_with("\napparmor.service is not enabled, so no profile would load: sudo systemctl enable apparmor.service"));
+            .ends_with("\napparmor.service isn't turned on, so no profiles would load: sudo systemctl enable apparmor.service"));
     }
 
     const KERNELS: [(&str, &str); 2] = [("linux-cachyos", "6.18.1-2-cachyos"), ("linux-cachyos-lts", "6.12.9-1-cachyos-lts")];
@@ -972,8 +984,8 @@ mod tests {
         assert_eq!(
             done,
             format!(
-                "added {APPARMOR_WORD} to the kernel's command line in /etc/cmdline.d/labyrinth-apparmor.conf and built the start-up \
-                 images again (mkinitcpio -P). Restart to switch AppArmor on."
+                "added {APPARMOR_WORD} to the kernel's command line in /etc/cmdline.d/labyrinth-apparmor.conf and rebuilt the startup \
+                 images (mkinitcpio -P). Restart to turn AppArmor on."
             )
         );
         assert_eq!(ran, ["mkinitcpio -P"]);
@@ -990,7 +1002,7 @@ mod tests {
         }
         assert!(!sh::exists(&d.p("etc/default/grub")) && !sh::exists(&d.p("boot/grub")), "nothing of GRUB's");
         let again = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap();
-        assert!(again.starts_with(&format!("the kernel's command line has {APPARMOR_WORD} already; built the start-up images again")));
+        assert!(again.starts_with(&format!("the kernel's command line already has {APPARMOR_WORD}; rebuilt the startup images")));
         assert_eq!(ran.len(), 2);
         assert_eq!(std::fs::read_to_string(d.p("etc/cmdline.d/labyrinth-apparmor.conf")).unwrap().matches(APPARMOR_WORD).count(), 1);
         // the service's link missing: said, as on GRUB
@@ -1052,7 +1064,7 @@ mod tests {
         std::fs::write(d.p("proc/cmdline"), &started).unwrap();
         fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran), &mut |_: &str| true).unwrap_err();
         let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap();
-        assert!(done.contains("built the start-up images again") && ran.len() == 2, "{done}");
+        assert!(done.contains("rebuilt the startup images") && ran.len() == 2, "{done}");
         let (d, mk) = system(&GRUB.replace("splash\"", &format!("splash {APPARMOR_WORD}\"")), MENU);
         std::fs::write(d.p("proc/cmdline"), &started).unwrap();
         fix(&root(&d), &mut grub_mkconfig(&mk), &mut unasked).unwrap();
@@ -1107,7 +1119,10 @@ mod tests {
             let (d, mut ran) = (system(), vec![]);
             let r = root(&d);
             let why = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut |_: &str| false).unwrap_err();
-            assert_eq!(why, format!("AppArmor needs {took}, and that takes a yes in a terminal; nothing changed"));
+            assert_eq!(
+                why,
+                format!("AppArmor can't be turned on without taking {took}, and that needs a yes in a terminal; nothing changed")
+            );
             assert!(ran.is_empty() && files(&d) == texts(was));
             let done = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut |_: &str| true).unwrap();
             assert!(done.starts_with(&format!("took {took}; ")), "{done}");
@@ -1119,7 +1134,7 @@ mod tests {
             let d = system();
             let r = root(&d);
             let why = fix(&r, &mut mkinitcpio(&r, 1, false, &mut ran), &mut |_: &str| true).unwrap_err();
-            assert!(why.contains(&format!("may not carry the word; {took} now")), "{why}");
+            assert!(why.contains(&format!("might not have the word; {took} now")), "{why}");
             assert_eq!(files(&d), texts(want));
         }
         // a file that cannot be written: the one before it is put back
@@ -1127,13 +1142,13 @@ mod tests {
         let (r, mut ran) = (root(&d), vec![]);
         std::fs::create_dir_all(d.p("etc/cmdline.d/labyrinth-apparmor.conf")).unwrap();
         let why = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut |_: &str| true).unwrap_err();
-        assert!(why.starts_with("cannot write /etc/cmdline.d/labyrinth-apparmor.conf") && why.ends_with("nothing changed"), "{why}");
+        assert!(why.starts_with("couldn't write /etc/cmdline.d/labyrinth-apparmor.conf") && why.ends_with("nothing changed"), "{why}");
         assert!(ran.is_empty() && has(&d, line_file).as_deref() == Some("quiet apparmor=0 rw\n"));
         // a list with a module that the word would leave out is no question
         let d = sd_system("quiet lsm=yama,smack rw\n");
         let r = root(&d);
         let why = fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked).unwrap_err();
-        assert!(why.starts_with("lsm=yama,smack in /etc/kernel/cmdline names smack too") && ran.is_empty(), "{why}");
+        assert!(why.starts_with("lsm=yama,smack in /etc/kernel/cmdline also names smack") && ran.is_empty(), "{why}");
     }
 
     /// A build that fails, or exits 0 and leaves the UKIs as they were: an error that says what is left to do; the drop-in
@@ -1147,9 +1162,9 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "mkinitcpio -P failed (exit code 1), so the start-up images may not carry the word; \
-                 /etc/cmdline.d/labyrinth-apparmor.conf has {APPARMOR_WORD} now: put right what it said, then run sudo \
-                 mkinitcpio -P and restart"
+                "mkinitcpio -P failed (exit code 1), so the startup images might not have the word; \
+                 /etc/cmdline.d/labyrinth-apparmor.conf has {APPARMOR_WORD} now. Fix what it reported, then run sudo mkinitcpio -P and \
+                 restart"
             )
         );
         assert!(sh::exists(&d.p("etc/cmdline.d/labyrinth-apparmor.conf")));
@@ -1161,15 +1176,15 @@ mod tests {
         let err = fix(&r, &mut { made_all_the_same }, &mut unasked).unwrap_err();
         assert_eq!(
             err,
-            "mkinitcpio -P ended with an error (exit code 1), though each start-up image carries the word: put right what it said \
-             and run sudo mkinitcpio -P again; an image that it only calls not signed is to be signed as it says instead. Then restart"
+            "mkinitcpio -P ended with an error (exit code 1), but every startup image has the word. Fix what it reported and run sudo \
+             mkinitcpio -P again. If it only says that an image isn't signed, sign the image as it says instead. Then restart"
         );
         // there is no image that could carry it
         for file in std::fs::read_dir(d.p("boot/EFI/Linux")).unwrap() {
             std::fs::remove_file(file.unwrap().path()).unwrap();
         }
         let err = fix(&r, &mut |_: &[&str]| 1, &mut unasked).unwrap_err();
-        assert!(err.starts_with("mkinitcpio -P failed (exit code 1), so the start-up images may not carry the word: "), "{err}");
+        assert!(err.starts_with("mkinitcpio -P failed (exit code 1), so the startup images might not have the word. "), "{err}");
         // nor a preset that one would be made by
         std::fs::remove_dir_all(d.p("etc/mkinitcpio.d")).unwrap();
         assert_eq!(boot::ukis_carry_cmdline(&r), Ok(0));
@@ -1181,12 +1196,12 @@ mod tests {
         let err = fix(&r, &mut mkinitcpio(&r, 0, true, &mut ran), &mut unasked).unwrap_err();
         assert_eq!(
             err,
-            "after mkinitcpio -P, /boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it \
-             carries 'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
+            "after mkinitcpio -P, /boot/EFI/Linux/labyrinth-linux-cachyos.efi wasn't built with the system's command line: it has 'quiet \
+             splash root=UUID=1 rootflags=subvol=@ rw'"
         );
         assert_eq!(ran, ["mkinitcpio -P", "mkinitcpio -P"]);
         assert!(fix(&r, &mut mkinitcpio(&r, 0, false, &mut ran), &mut unasked)
             .unwrap()
-            .contains("already; built the start-up images again"));
+            .contains(&format!("already has {APPARMOR_WORD}; rebuilt the startup images")));
     }
 }

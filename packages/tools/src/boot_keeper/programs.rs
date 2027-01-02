@@ -52,25 +52,28 @@ pub fn loader(root: &str, sign: Option<(&str, Signer)>) -> Result<Vec<String>, S
     let original = || fs::read(&program).map_err(|e| format!("{PROGRAM}: {e}"));
     let of_it = |original: &[u8]| is_whole(&signed) && fs::read(&signed).is_ok_and(|signed| pe::same_or_signed(original, &signed));
     if !whole {
-        said.push(format!("{PROGRAM} is damaged: `{} pacman -S systemd` brings it again", sh::AS_ROOT));
+        said.push(format!("{PROGRAM} is damaged: `{} pacman -S systemd` restores it", sh::AS_ROOT));
     } else if let Some((work, sign)) = sign {
         let original = original()?;
         if !(of_it(&original) && ours(&signed)) {
             let written = |b: Vec<u8>| boot::write_synced(&signed, &b, 0o644).map_err(|e| e.to_string());
             said.push(match boot::signed_program(&original, work, sign).and_then(written) {
                 Ok(()) => format!("signed {PROGRAM}"),
-                Err(why) => format!("{PROGRAM} could not be signed: {why}"),
+                Err(why) => format!("couldn't sign {PROGRAM}: {why}"),
             });
         }
     } else if boot::starts_unsigned(root) && sh::exists(&signed) && !of_it(&original()?) {
         fs::remove_file(&signed).map_err(|e| format!("{PROGRAM_SIGNED}: {e}"))?;
-        said.push(format!("removed {PROGRAM_SIGNED}: it was not made of {PROGRAM}, and there are no Secure Boot keys to sign that one"));
+        said.push(format!("removed {PROGRAM_SIGNED}: it wasn't made from {PROGRAM}, and there are no Secure Boot keys to sign that one"));
     }
     let (file, name) = if sh::exists(&signed) { (&signed, PROGRAM_SIGNED) } else { (&program, PROGRAM) };
     let why = match sign {
         _ if !is_whole(file) => "is damaged",
-        Some(_) if !ours(file) => "is not signed with the Secure Boot keys",
-        None if boot::secure_boot(root) && !pe::signed_file(file) => "is not signed, and Secure Boot is on, with no keys to sign it with",
+        Some(_) if !ours(file) => "isn't signed with the Secure Boot keys",
+        None if boot::secure_boot(root) && !pe::signed_file(file) => {
+            "isn't signed, Secure Boot is on, and there are no keys to sign it \
+                                                                      with"
+        }
         _ => return Ok(said),
     };
     if whole || name == PROGRAM_SIGNED {
@@ -87,14 +90,14 @@ impl Keeper<'_> {
             // (a systemd-boot that somebody has set up by hand is not looked after here)
             Session::Grub => return 0,
             Session::Older => {
-                self.say("an older version was started from the boot menu: systemd-boot's program stays as it is".into());
+                self.say("you're using a restore point, so systemd-boot's program stays as it is".into());
                 return 1;
             }
         }
         let work = self.p(WORK);
         let sign = self.sign.map(|sign| (work.as_str(), sign));
         // (WORK is one for all)
-        let locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false);
+        let locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false);
         match locked.and_then(|_locked| loader(&self.root, sign)) {
             Ok(said) => {
                 said.into_iter().for_each(|line| self.say(line));
@@ -132,7 +135,7 @@ impl Keeper<'_> {
     /// The memory tester's entry: there once its package has put the program onto /boot, unless somebody's own takes its place, and gone when
     /// the package has. What there is to say of it; Err: why it is not so.
     fn memtest_entry(&self) -> Result<Option<String>, String> {
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         if held(&self.p(PENDING)).1 != 0 {
             return Ok(None);
         }
@@ -140,8 +143,8 @@ impl Keeper<'_> {
         if !update_end::installed(&self.root).iter().any(|name| name == PACKAGE) {
             // (one that somebody has changed stays, and the menu leaves out what names no file)
             if !sh::exists(&program) && fs::read(&entry).is_ok_and(|text| text == MEMTEST_TEXT.as_bytes()) {
-                gone(self.sound()?.remove(&entry, &[])).map_err(|e| format!("{entry} could not be removed: {e}"))?;
-                return Ok(Some("the boot menu has no memory tester any more: its package is gone".into()));
+                gone(self.sound()?.remove(&entry, &[])).map_err(|e| format!("couldn't remove {entry}: {e}"))?;
+                return Ok(Some("removed the memory tester from the boot menu: its package isn't installed anymore".into()));
             }
             return Ok(None);
         }
@@ -149,7 +152,7 @@ impl Keeper<'_> {
         if !sh::non_empty(&program) || self.cannot_sign().is_err() {
             return Ok(None);
         }
-        let named = self.named().map_err(|e| format!("{ENTRIES} cannot be read: {e}"))?;
+        let named = self.named().map_err(|e| format!("can't read {ENTRIES}: {e}"))?;
         // (an entry of that name with other words is somebody's own; one that a cut left empty is written again)
         if sh::non_empty(&entry) || MEMTEST.strip_prefix(boot::BOOT).is_some_and(|name| named.contains(&path(name))) {
             return Ok(None);
@@ -157,13 +160,13 @@ impl Keeper<'_> {
         // (a file check without an end is not made a second time, and nothing goes into the folder below the mount point)
         self.sound()?;
         fat::write(self.disk, &self.root, &entry, MEMTEST_TEXT.as_bytes())?;
-        Ok(Some("the boot menu lists the memory tester (memtest86+) now".into()))
+        Ok(Some("added the memory tester (memtest86+) to the boot menu".into()))
     }
 
     /// What there is to say of it. Err: why it is not as it should be.
     fn memtest(&self) -> Result<Option<String>, String> {
         let Some(certificate) = self.sign.and(sbctl::certificate(&self.root)) else { return Ok(None) };
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         let mut list = placed::read(&self.root);
         // (the certificate stands where an image has its start-up image)
         let from = sha256(&certificate);
@@ -174,8 +177,8 @@ impl Keeper<'_> {
         let own = list.contains_key(MEMTEST) && placed::is_there(&self.root, MEMTEST);
         let Some((size, sum)) = update_end::unpacked_as(&self.root, PACKAGE, MEMTEST) else {
             if update_end::installed(&self.root).iter().any(|name| name == PACKAGE) {
-                let again = format!("`{} pacman -S {PACKAGE}` writes it anew", sh::AS_ROOT);
-                return Err(format!("pacman's list of that package has no {MEMTEST}, or cannot be read: {again}"));
+                let again = format!("`{} pacman -S {PACKAGE}` writes it again", sh::AS_ROOT);
+                return Err(format!("pacman's list of that package has no {MEMTEST}, or can't be read: {again}"));
             }
             // (the package took the one on /boot with it)
             let _ = fs::remove_file(&kept);
@@ -183,7 +186,7 @@ impl Keeper<'_> {
             return Ok(None);
         };
         if self.disk.mounted(&self.root, &self.p(boot::BOOT)).is_none() {
-            return Err("/boot is not mounted".into());
+            return Err("/boot isn't mounted".into());
         }
         let read = |file: &str| (fs::metadata(file).ok()?.len() == size).then(|| fs::read(file).ok())?.filter(|b| sha256(b) == sum);
         let new = read(&path);
@@ -191,7 +194,7 @@ impl Keeper<'_> {
             Some(program) => program,
             // (an install without the medium's files has none)
             None if !sh::exists(&path) => return Ok(None),
-            None => return Err(format!("{MEMTEST} is not its package's. `{} pacman -S {PACKAGE}` brings that one again", sh::AS_ROOT)),
+            None => return Err(format!("{MEMTEST} isn't the one from its package. To restore it: {} pacman -S {PACKAGE}", sh::AS_ROOT)),
         };
         let sign = self.sign.ok_or("there are no keys")?;
         let signed = boot::signed_program(&program, &self.p(WORK), sign)?;
@@ -204,8 +207,8 @@ impl Keeper<'_> {
         fat::write(self.disk, &self.root, &path, &signed)?;
         let done = match new {
             Some(_) => "signed",
-            None if own => "signed with the present Secure Boot keys",
-            None => "put there again, since it was not the one that this system had put there",
+            None if own => "signed with the current Secure Boot keys",
+            None => "put there again, because it wasn't the one that this system had put there",
         };
         Ok(Some(format!("the memory tester in the boot menu was {done}")))
     }

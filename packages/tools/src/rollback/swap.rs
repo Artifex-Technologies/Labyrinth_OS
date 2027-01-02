@@ -95,10 +95,10 @@ impl Swap<'_> {
         let files = self.moved(system)?;
         let used = self.on_now().iter().map(|(_, used)| used).sum::<u64>() / 1024;
         if !files.is_empty() && used >= SHOWN {
-            say(&format!("Switching the swap file off: {used} MB are read back from it (this takes up to a minute) ..."));
+            say(&format!("Turning off the swap file: {used} MB is read back from it (this takes up to a minute) ..."));
         }
         for file in files {
-            sh::append_line(self.was_on, &file).map_err(|e| format!("could not write {}: {e}", self.was_on))?;
+            sh::append_line(self.was_on, &file).map_err(|e| format!("couldn't write {}: {e}", self.was_on))?;
             let code = sh::run_alone(&["timeout", "-k", "5", LIMIT, "swapoff", &at(system, &file)], Io::Null, Io::Null);
             if code != 0 {
                 return Err(why(code));
@@ -111,7 +111,7 @@ impl Swap<'_> {
     pub fn on(&self, system: &str) -> Result<(), String> {
         for unit in self.missing(system) {
             if sh::run_alone(&["systemctl", "start", &unit], Io::Null, Io::Null) != 0 {
-                return Err(format!("{unit} did not start"));
+                return Err(format!("{unit} didn't start"));
             }
         }
         if same(self.running, system) {

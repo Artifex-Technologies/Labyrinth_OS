@@ -122,17 +122,17 @@ impl Fat {
             && reserved > 0
             && matches!(fats, 1 | 2);
         if !sensible {
-            return Err("its first sector does not say how it is laid out".into());
+            return Err("its first sector doesn't say how it's laid out".into());
         }
         if le(22, 2) != 0 {
             return Err(
-                "it is FAT12 or FAT16, and the rescue makes only FAT32 again, which is what Labyrinth OS and Windows use there".into()
+                "it's FAT12 or FAT16, and the rescue can only make FAT32 again, which is what Labyrinth OS and Windows use there".into()
             );
         }
         let (all, table) = (if le(19, 2) != 0 { le(19, 2) } else { le(32, 4) }, le(36, 4));
         let clusters = all.saturating_sub(reserved + fats * table) / cluster;
         if clusters == 0 || (clusters + 2) * 4 > table * sector {
-            return Err("its first sector does not say how it is laid out".into());
+            return Err("its first sector doesn't say how it's laid out".into());
         }
         Ok(Fat { sector, cluster, fats, id: le(67, 4) as u32, clusters, table: (reserved * sector, table * sector) })
     }
@@ -280,7 +280,7 @@ fn look(w: &dyn World, boot: &str, fat: &Fat) -> Result<Tree, String> {
                 t.clusters += fat.clusters_of(e.len);
             }
             if t.clusters + SPARE > fat.clusters {
-                return Err("what its folders name is more than it can hold".into());
+                return Err("its folders list more than it can hold".into());
             }
             if left_over(&e) {
                 continue;
@@ -354,14 +354,14 @@ pub struct Which<'a> {
 /// then no copy is left.
 pub fn copy_off(w: &dyn World, top: &str, boot: &str, which: &Which) -> Result<Copied, String> {
     if unfinished(w, top)?.is_some() {
-        return Err(format!("{COPY} still has files that are to be put back"));
+        return Err(format!("{COPY} still has files that need to be put back"));
     }
     drop_copy(w, top)?;
     let Partition { device, size } = w.partition(which.partuuid)?;
-    let first = w.read(&device, 0, SECTOR).map_err(|e| format!("{device} cannot be read: {e}"))?;
+    let first = w.read(&device, 0, SECTOR).map_err(|e| format!("{device} can't be read: {e}"))?;
     let fat = Fat::of(&first)?;
     if !label_fits(which.label) {
-        return Err("its name has letters that mkfs.fat does not take".into());
+        return Err("its name has characters that mkfs.fat doesn't accept".into());
     }
     let used = w.read(&device, fat.table.0, fat.table.1).ok().map(|table| fat.used(&table));
     let kept = Kept {
@@ -391,10 +391,10 @@ fn copy(w: &dyn World, top: &str, boot: &str, mut kept: Kept, used: Option<u64>)
     let (need, free) = (tree.files.iter().map(|f| f.1.len).sum::<u64>() + ROOM, w.free(top));
     if free < need {
         let mib = |n: u64| n.div_ceil(1 << 20);
-        return Err(format!("the copy needs {} MiB on the system's disk, and {} MiB are free there", mib(need), mib(free)));
+        return Err(format!("the copy needs {} MiB on the system's disk, but only {} MiB is free there", mib(need), mib(free)));
     }
     let files = format!("{top}/{COPY}/files");
-    let no = |e| io_to("the copy could not be written")(e);
+    let no = |e| io_to("couldn't write the copy")(e);
     w.folder(&format!("{top}/{COPY}")).map_err(no)?;
     w.folder(&files).map_err(no)?;
     for f in &tree.folders {
@@ -429,7 +429,7 @@ fn copy(w: &dyn World, top: &str, boot: &str, mut kept: Kept, used: Option<u64>)
 
 /// From here on the copy counts. All of it is on the disk (`copy_off`); so is this when it returns.
 pub fn commit(w: &dyn World, top: &str, kept: &Kept) -> Result<(), String> {
-    let (dir, no) = (format!("{top}/{COPY}"), io_to("the copy could not be finished"));
+    let (dir, no) = (format!("{top}/{COPY}"), io_to("couldn't finish the copy"));
     let new = format!("{dir}/state.new");
     w.write(&new, &mut kept.json().as_bytes(), 0).map_err(&no)?;
     w.flushed(&new).map_err(&no)?;
@@ -449,7 +449,7 @@ pub fn unfinished(w: &dyn World, top: &str) -> Result<Option<Kept>, String> {
     let mut text = String::new();
     let read = w.open(&format!("{dir}/state")).and_then(|mut f| f.read_to_string(&mut text));
     read.map_err(|e| format!("{COPY}/state: {e}"))?;
-    Kept::read(&text).map(Some).ok_or(format!("{COPY}/state cannot be understood"))
+    Kept::read(&text).map(Some).ok_or(format!("{COPY}/state can't be understood"))
 }
 
 /// The files of the copy that are no longer what was copied; `kept` counts them as not read from then on.
@@ -482,8 +482,8 @@ pub fn is_back(w: &dyn World, boot: &str, kept: &Kept) -> Result<bool, String> {
     }
     if let Err(why) = w.sound(&now.device) {
         // (the files may all be back, and newer ones there: the person decides)
-        w.say(&format!("The file check of {} finds damage: {why}. So nobody can say whether all files are back there.", kept.dir));
-        w.say(&format!("If this computer has started since {}, the files on it may be newer than those of the copy.", kept.when));
+        w.say(&format!("The file check of {} found damage: {why}. So there's no way to tell whether all files are back there.", kept.dir));
+        w.say(&format!("If your computer has started since {}, the files there might be newer than the ones in the copy.", kept.when));
         return Ok(false);
     }
     look(&|| all_there(w, boot, kept))
@@ -522,12 +522,12 @@ pub fn renew(w: &dyn World, top: &str, boot: &str, kept: &Kept, fresh: bool) -> 
     let done = put_back(w, top, boot, kept);
     w.umount(boot)?;
     done?;
-    w.sound(&now.device).map_err(|why| format!("the file check finds a fault in the new file system ({why})"))?;
+    w.sound(&now.device).map_err(|why| format!("the file check found a problem in the new file system ({why})"))?;
     drop_copy(w, top)
 }
 
 fn put_back(w: &dyn World, top: &str, boot: &str, kept: &Kept) -> Result<(), String> {
-    let no = |e| io_to("the files could not be written back")(e);
+    let no = |e| io_to("couldn't write the files back")(e);
     // (as it was written there, efi or EFI)
     let efi = kept.folders.iter().find(|f| f.eq_ignore_ascii_case(EFI)).map_or(EFI, String::as_str);
     let to = |name: &str| match name.split_once('/') {
@@ -540,11 +540,11 @@ fn put_back(w: &dyn World, top: &str, boot: &str, kept: &Kept) -> Result<(), Str
         w.folder(&to(f)).map_err(no)?;
     }
     for f in &kept.files {
-        let mut from = w.open(&format!("{top}/{COPY}/files/{}", f.name)).map_err(io_to("the copy cannot be read"))?;
+        let mut from = w.open(&format!("{top}/{COPY}/files/{}", f.name)).map_err(io_to("couldn't read the copy"))?;
         let mut from = summed(&mut *from);
         w.write(&to(&f.name), &mut from, f.time).map_err(no)?;
         if hex(from.sum) != f.sum {
-            return Err(format!("{} in the copy is not what was copied", f.name));
+            return Err(format!("{} in the copy isn't what was copied", f.name));
         }
         w.flushed(&to(&f.name)).map_err(no)?;
     }
@@ -556,7 +556,7 @@ fn put_back(w: &dyn World, top: &str, boot: &str, kept: &Kept) -> Result<(), Str
 
 /// `state` first, then the copy, or what a run before left of one.
 pub fn drop_copy(w: &dyn World, top: &str) -> Result<(), String> {
-    let (dir, no) = (format!("{top}/{COPY}"), io_to("the copy could not be deleted"));
+    let (dir, no) = (format!("{top}/{COPY}"), io_to("couldn't delete the copy"));
     let names = match w.list(&dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         names => names.map_err(&no)?,
@@ -650,10 +650,10 @@ impl World for Here {
     fn partition(&self, partuuid: &str) -> Result<Partition, String> {
         let found = (self.find)(partuuid);
         let [device] = found.as_slice() else {
-            return Err(format!("{} partitions have the PARTUUID {partuuid}, and it has to be one", found.len()));
+            return Err(format!("{} partitions have the PARTUUID {partuuid}, but there has to be exactly one", found.len()));
         };
         let size = fs::File::open(device).and_then(|mut f| f.seek(io::SeekFrom::End(0)));
-        size.map(|size| Partition { device: device.clone(), size }).map_err(|e| format!("{device} cannot be read: {e}"))
+        size.map(|size| Partition { device: device.clone(), size }).map_err(|e| format!("{device} can't be read: {e}"))
     }
     fn read(&self, device: &str, at: u64, len: u64) -> io::Result<Vec<u8>> {
         let (mut f, mut b) = (fs::File::open(device)?, vec![]);
@@ -672,7 +672,7 @@ impl World for Here {
         f.sync_all()?;
         unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         if self.read(device, 0, data.len() as u64)? != data {
-            return Err(io::Error::other("the disk does not give back what was written to it"));
+            return Err(io::Error::other("the disk doesn't return what was written to it"));
         }
         Ok(())
     }

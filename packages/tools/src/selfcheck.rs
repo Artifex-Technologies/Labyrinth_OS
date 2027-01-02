@@ -248,12 +248,19 @@ fn kernel(root: &str, rel: &str) -> R<(Status, &'static str, String)> {
     let same: Vec<String> = installed.iter().filter(|m| m.ends_with(flavour)).cloned().collect();
     let shown = if same.is_empty() { &installed } else { &same };
     Ok(match shown.last() {
-        Some(_) if !installed.iter().any(|m| m == rel) => {
-            (Status::Warn, "running kernel is not installed any more", format!("running {rel}; installed: {}. Reboot.", shown.join(", ")))
-        }
-        Some(newest) if newest != rel => {
-            (Status::Warn, "a newer kernel is installed", format!("running {rel}, installed {newest}. Reboot when convenient."))
-        }
+        Some(_) if !installed.iter().any(|m| m == rel) => (
+            Status::Warn,
+            "running kernel isn't installed anymore",
+            format!("running {rel}; installed: {}. Restart your computer.", shown.join(", ")),
+        ),
+        Some(newest) if newest != rel => (
+            Status::Warn,
+            "a newer kernel is installed",
+            format!(
+                "running {rel}, installed {newest}. Restart your computer when it suits \
+                                                                   you."
+            ),
+        ),
         _ => (Status::Ok, "kernel", rel.to_string()),
     })
 }
@@ -279,20 +286,22 @@ fn secure_boot_keys(root: &str, own: own_disk::Find) -> Option<(Status, String)>
     let waits = new_keys::waits(root);
     let change = format!("{} labyrinth-boot-keeper new-keys", sh::AS_ROOT);
     if boot::setup_mode(root) && !waits {
-        let what =
-            "the firmware has no Secure Boot keys (it is in its setup mode), so this computer starts anything, also what somebody else \
-                    has changed";
+        let what = "the firmware has no Secure Boot keys (it's in setup mode), so your computer starts anything, even if someone else has \
+             changed it";
         // (`new-keys` changes only keys that are files)
         let how = match keys::elsewhere(&at(root, keys::DIR)) {
-            true => format!("To give it those of this system: {}", new_keys::enroll_these()),
+            true => format!("To give it this system's keys: {}", new_keys::enroll_these()),
             false => format!("To make new keys and give them to it: {change}"),
         };
         return Some((Status::Warn, format!("{what}. {how}")));
     }
     if keys::not_taken(root) && !waits {
-        let what = "the firmware has other keys than the new ones that were made for Secure Boot, and starts nothing of this system while \
+        let what = "the firmware has different keys from the new ones that were made for Secure Boot, so this system can't start while \
                     Secure Boot is on";
-        return Some((Status::Warn, format!("{what}. Clear the keys in its settings, start this system, and then: {change}")));
+        return Some((
+            Status::Warn,
+            format!("{what}. Clear the keys in the firmware's settings, start this system, and then run: {change}"),
+        ));
     }
     // (`bootctl` leaves one of the same version there, whoever has signed it)
     let first = format!("{}/EFI/systemd/systemd-bootx64.efi", boot::esp(root));
@@ -300,13 +309,13 @@ fn secure_boot_keys(root: &str, own: own_disk::Find) -> Option<(Status, String)>
     if sbctl::certificate(root).is_some() && boot::pe::whole(&at(root, &first)) && !sbctl::signed(root, &at(root, &first)) {
         let again = format!("{} bootctl install --variables=no", sh::AS_ROOT);
         said.push(format!(
-            "{first} is not signed with the present keys, so nothing starts once the firmware has only those. To renew it: {again}"
+            "{first} isn't signed with the current keys, so nothing starts once the firmware has only those. To install it again: {again}"
         ));
     }
     let outside = keys::outside(&std::fs::read_to_string(at(root, sbctl::FILES_JSON)).unwrap_or_default());
     if !outside.is_empty() {
-        let what = "sbctl signs what it finds on /boot or /efi, where any other system on this computer can put a program of its own";
-        let out = format!("To take a file out of its list: {} sbctl remove-file FILE", sh::AS_ROOT);
+        let what = "sbctl signs whatever it finds on /boot or /efi, where any other system on your computer can put its own programs";
+        let out = format!("To remove a file from its list: {} sbctl remove-file FILE", sh::AS_ROOT);
         said.push(format!("{what}: {}. {out}", outside.join(", ")));
     }
     if boot::starts_unsigned(root) && keys::in_firmware(root) == Some(true) {
@@ -317,7 +326,7 @@ fn secure_boot_keys(root: &str, own: own_disk::Find) -> Option<(Status, String)>
 
 /// The same as the one thing that is looked at.
 fn secure_boot_alone(root: &str, own: own_disk::Find) -> (Status, String, String) {
-    let none = || (Status::Ok, "there are none to look at: it was not set up, or this is an older version from the boot menu".into());
+    let none = || (Status::Ok, "nothing to check: Secure Boot wasn't set up, or you're using a restore point".into());
     let (status, said) = secure_boot_keys(root, own).unwrap_or_else(none);
     (status, "Secure Boot keys".into(), said)
 }
@@ -326,21 +335,21 @@ fn secure_boot_alone(root: &str, own: own_disk::Find) -> (Status, String, String
 /// USB stick needs it so. Or the firmware got the keys only in this start: its variable is from before that. Nobody is to switch it on for
 /// a system that does not start then, and only root can see that.
 fn switched_off(root: &str, own: own_disk::Find) -> String {
-    let what = "Secure Boot is set up and was off at this start, so this computer starts anything, also what somebody else has changed. \
-                That is right if you want it off, or if the firmware got its keys only now: then it needs a restart";
-    let on = "switch it on in the firmware's settings";
+    let what = "Secure Boot is set up but was off when this system started, so your computer starts anything, even if someone else has \
+                changed it. That's fine if you want it off, or if the firmware only just got its keys (then restart your computer)";
+    let on = "turn it on in the firmware's settings";
     let how = match sbctl::certificate(root).map(|_| new_keys::starts_with_secure_boot(root, root, own)) {
         None => format!(
-            "Otherwise, before you {on}: {} labyrinth-selfcheck --secure-boot looks whether all that this system starts with is signed",
+            "Otherwise, before you {on}, check that everything this system starts with is signed: {} labyrinth-selfcheck --secure-boot",
             sh::AS_ROOT
         ),
-        Some(Ok(others)) if others.is_empty() => format!("Otherwise {on}: all that this system starts with is signed"),
+        Some(Ok(others)) if others.is_empty() => format!("Otherwise {on}: everything this system starts with is signed"),
         Some(Ok(others)) => format!(
-            "Otherwise {on}: all that this system starts with is signed. What else is on the EFI partition ({}) starts then only when the \
-             firmware has the key that signed it",
+            "Otherwise {on}: everything this system starts with is signed. Anything else on the EFI partition ({}) then starts only if \
+             the firmware has the key that signed it",
             others.join(", ")
         ),
-        Some(Err(why)) => format!("Do not {on} yet: {why}"),
+        Some(Err(why)) => format!("Don't {on} yet: {why}"),
     };
     format!("{what}. {how}")
 }
@@ -361,7 +370,7 @@ fn left_behind(root: &str) -> Option<(Status, String)> {
     (!lacks.is_empty()).then(|| {
         (
             Status::Warn,
-            format!("this system has no {what}. When a rollback left that in another system, this moves it back: {}", rollback::FINISH),
+            format!("this system has no {what}. If a rollback left that in another system, this moves it back: {}", rollback::FINISH),
         )
     })
 }
@@ -370,11 +379,11 @@ fn left_behind(root: &str) -> Option<(Status, String)> {
 /// points nowhere), `greetd_config` the text of /etc/greetd/config.toml.
 pub fn login_screen_problem(display_manager: &str, greetd_config: &str) -> Option<String> {
     if display_manager.is_empty() {
-        return Some("no login screen is enabled; enable it: sudo systemctl enable greetd".into());
+        return Some("no login screen is turned on. To turn it on: sudo systemctl enable greetd".into());
     }
     let base = py::basename(display_manager);
     if base != "greetd.service" {
-        return Some(format!("the login screen is {base}, not greetd; switch: sudo systemctl enable -f greetd"));
+        return Some(format!("the login screen is {base}, not greetd. To change it: sudo systemctl enable -f greetd"));
     }
     if !has_greeter_command(greetd_config) {
         return Some("/etc/greetd/config.toml has no greeter command".into());
@@ -431,7 +440,7 @@ pub fn missing_greeter_program(greetd_config: &str, exists: impl Fn(&str) -> boo
     } else {
         return None;
     };
-    Some(format!("{missing} is not installed (package yggdrasil-lock)"))
+    Some(format!("{missing} isn't installed (package yggdrasil-lock)"))
 }
 
 /// The checks in order: (status, name, detail).
@@ -453,11 +462,11 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     if !stale.is_empty() {
         add(
             warn,
-            "session older than its packages",
-            &format!("{} upgraded after the session started: log out and in (or reboot) soon.", stale.join(", ")),
+            "your session is older than its packages",
+            &format!("{} updated after the session started. Log out and sign in again soon, or restart.", stale.join(", ")),
         );
     } else if started.is_none() {
-        add(warn, "the compositor", "Yggdrasil's compositor is not running (run this inside the desktop)");
+        add(warn, "the compositor", "Yggdrasil's compositor isn't running (run this in the desktop)");
     } else {
         add(ok, "session matches the installed packages", "");
     }
@@ -491,7 +500,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         add(ok, "screens", &outs.join(", "));
     }
     let panel = !sh::named("yggdrasil-panel").is_empty();
-    add(if panel { ok } else { fail }, "yggdrasil-panel running", if panel { "" } else { "log out and in to start it again" });
+    add(if panel { ok } else { fail }, "yggdrasil-panel running", if panel { "" } else { "log out and sign in again to start it" });
 
     // the login screen (a broken one blocks every login)
     let dmf = "/etc/systemd/system/display-manager.service";
@@ -519,13 +528,13 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
         }
     }
     match owner.first() {
-        Some(w) if w == "yggdrasil-panel" => add(ok, "notifications are served by the Labyrinth panel", ""),
+        Some(w) if w == "yggdrasil-panel" => add(ok, "the Labyrinth panel shows notifications", ""),
         Some(w) => add(
             warn,
-            &format!("notifications are served by {w}, not the Labyrinth panel"),
-            "stop it (systemctl --user stop mako) and the panel takes over within 10 s",
+            &format!("{w} shows notifications, not the Labyrinth panel"),
+            "stop it (systemctl --user stop mako) and the panel takes over within 10 seconds",
         ),
-        None => add(warn, "nobody serves notifications", "restart the panel"),
+        None => add(warn, "nothing shows notifications", "restart the panel"),
     }
 
     // services
@@ -552,7 +561,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
     // heimdall
     let (_, body) = run(&["curl", "-s", "-m", "3", "http://127.0.0.1:8930/healthz"]);
     let answers = body.contains("ok");
-    add(if answers { ok } else { warn }, "Heimdall answers", if answers { "" } else { "no answer on 127.0.0.1:8930" });
+    add(if answers { ok } else { warn }, "connection to Heimdall", if answers { "" } else { "no answer on 127.0.0.1:8930" });
     if let Some(fim) = fim_paths("/etc/heimdall/config.json")? {
         let (_, foreign) = run(&["pacman", "-Qmq"]);
         let mut missing = vec![];
@@ -565,7 +574,7 @@ pub fn checks() -> R<Vec<(Status, String, String)>> {
             }
         }
         if missing.is_empty() {
-            add(ok, "Heimdall watches the AUR apps' binaries", "");
+            add(ok, "the AUR apps' programs are in Heimdall's file-integrity list", "");
         } else {
             add(warn, "not in Heimdall's file-integrity list", &missing.join(", "));
         }
@@ -580,8 +589,8 @@ fn clock(shown: &str) -> Option<(Status, &'static str)> {
         "NTP=yes" => Some((Status::Ok, "set over the network")),
         "NTP=no" => Some((
             Status::Warn,
-            "is not set over the network; when it goes wrong, updates and web pages fail. Settings > General > Date & Time > \"Set time \
-             automatically\", or: timedatectl set-ntp true",
+            "isn't set over the network. If it goes wrong, updates and web pages fail. To turn this on: Settings > General > Date & Time \
+             > \"Set time automatically\", or: timedatectl set-ntp true",
         )),
         _ => None,
     }
@@ -778,7 +787,7 @@ mod tests {
         // the config starts the greeter through greeter-cage: a yggdrasil-lock from before it has the greeter and no way to start it
         assert_eq!(
             missing_greeter_program(THROUGH_GREETER_CAGE, no_greeter_cage).unwrap(),
-            "/usr/lib/yggdrasil/greeter-cage is not installed (package yggdrasil-lock)"
+            "/usr/lib/yggdrasil/greeter-cage isn't installed (package yggdrasil-lock)"
         );
         // an install's own config from before YGG-493 starts cage itself and needs only the greeter
         assert_eq!(missing_greeter_program(CAGE_ITSELF, no_greeter_cage), None);
@@ -788,7 +797,7 @@ mod tests {
         for conf in [THROUGH_GREETER_CAGE, CAGE_ITSELF, ""] {
             assert_eq!(
                 missing_greeter_program(conf, |p| p != "/usr/bin/yggdrasil-greeter").unwrap(),
-                "yggdrasil-greeter is not installed (package yggdrasil-lock)"
+                "yggdrasil-greeter isn't installed (package yggdrasil-lock)"
             );
         }
     }
@@ -851,11 +860,20 @@ mod tests {
         assert_eq!(check(lts), ("kernel", lts.into()));
         // a second package with a newer one, both installed
         install("linux-cachyos-next", new);
-        assert_eq!(check(old), ("a newer kernel is installed", format!("running {old}, installed {new}. Reboot when convenient.")));
+        assert_eq!(
+            check(old),
+            (
+                "a newer kernel is installed",
+                format!(
+                    "running {old}, installed {new}. Restart your computer when it \
+                                                                        suits you."
+                )
+            )
+        );
         // an update: Arch's kernel-modules-hook put the old folder back whole
         std::fs::remove_dir_all(format!("{root}/var/lib/pacman/local/linux-cachyos-{old}")).unwrap();
         install("linux-cachyos", new);
-        let gone = ("running kernel is not installed any more", format!("running {old}; installed: {new}. Reboot."));
+        let gone = ("running kernel isn't installed anymore", format!("running {old}; installed: {new}. Restart your computer."));
         assert_eq!(check(old), gone);
         assert_eq!(check(new), ("kernel", new.into()), "the old folder is no kernel for the new one either");
         // or labyrinth-kernel-modules kept its modules
@@ -865,8 +883,8 @@ mod tests {
         assert_eq!(check(old), gone);
         // removed on purpose, with no other kernel of its kind
         std::fs::remove_dir_all(modules(new)).unwrap();
-        let detail = format!("running {old}; installed: {lts}. Reboot.");
-        assert_eq!(check(old), ("running kernel is not installed any more", detail));
+        let detail = format!("running {old}; installed: {lts}. Restart your computer.");
+        assert_eq!(check(old), ("running kernel isn't installed anymore", detail));
         // a folder whose name is not UTF-8 is looked at under its own name
         let odd = std::path::Path::new(&modules("")).join(std::ffi::OsStr::from_bytes(b"7.4-\xff"));
         std::fs::create_dir_all(&odd).unwrap();
@@ -968,11 +986,11 @@ mod tests {
                 std::fs::write(&program, b).unwrap();
                 let (status, said) = keys_of(&root).unwrap();
                 assert_eq!(status, if right { Status::Ok } else { Status::Warn }, "{said}");
-                assert_eq!(said.starts_with(&format!("{esp}/EFI/systemd/systemd-bootx64.efi is not signed with the present keys")), !right);
+                assert_eq!(said.starts_with(&format!("{esp}/EFI/systemd/systemd-bootx64.efi isn't signed with the current keys")), !right);
             }
             list(&[entry("/boot/a.efi", "/boot/a.efi")]);
             let said = keys_of(&root).unwrap().1;
-            assert!(said.contains(" bootctl install --variables=no. sbctl signs what it finds on /boot or /efi"), "both: {said}");
+            assert!(said.contains(" bootctl install --variables=no. sbctl signs whatever it finds on /boot or /efi"), "both: {said}");
             list(&[]);
             std::fs::remove_file(&program).unwrap();
         }
@@ -1005,7 +1023,7 @@ mod tests {
         let why = keys_of(&root).unwrap().1;
         assert!(
             why.starts_with("the keys for Secure Boot are gone")
-                && why.contains("labyrinth-boot-keeper new-keys. The firmware has no keys now: this"),
+                && why.contains("labyrinth-boot-keeper new-keys. The firmware has no keys now, so your"),
             "{why}"
         );
         // (an older version from the menu has the certificate and no keys, and the system itself has them)
@@ -1027,8 +1045,8 @@ mod tests {
                 std::fs::set_permissions(format!("{db}/{file}"), std::fs::Permissions::from_mode(mode)).unwrap();
             }
             let (status, said) = keys_of(&root).unwrap();
-            assert!(status == Status::Warn && said.starts_with("the firmware has other keys than the new ones"), "{said}");
-            assert!(said.ends_with(", and then: run0 labyrinth-boot-keeper new-keys"), "{said}");
+            assert!(status == Status::Warn && said.starts_with("the firmware has different keys from the new ones"), "{said}");
+            assert!(said.ends_with(", and then run: run0 labyrinth-boot-keeper new-keys"), "{said}");
         }
         // (root reads the certificate all the same: without the file there is only the installer's copy)
         std::fs::rename(format!("{db}/db.pem"), format!("{db}/away")).unwrap();
@@ -1068,8 +1086,8 @@ mod tests {
         let fine = Some((Status::Ok, keys::DIR.to_string()));
         let is_off = || {
             let (status, said) = keys_of(&root).unwrap();
-            assert!(status == Status::Warn && said.starts_with("Secure Boot is set up and was off at this start"), "{said}");
-            assert!(!said.contains("damaged") && said.contains("That is right if you want it off"), "{said}");
+            assert!(status == Status::Warn && said.starts_with("Secure Boot is set up but was off when this system started"), "{said}");
+            assert!(!said.contains("damaged") && said.contains("That's fine if you want it off"), "{said}");
             said
         };
         // on; off, and the firmware has other keys, or none that can be read: nothing is known then
@@ -1081,7 +1099,7 @@ mod tests {
         }
         // root sees what the computer starts
         firmware(0, 0, &own);
-        assert!(is_off().ends_with(". Do not switch it on in the firmware's settings yet: there is no start-up image"));
+        assert!(is_off().ends_with(". Don't turn it on in the firmware's settings yet: there's no startup image"));
         let signed = |sections: &[(&str, boot::pe::Source)]| {
             let mut b = vec![];
             boot::pe::write(&boot::pe::tests::stub(), sections, &mut b).unwrap();
@@ -1092,15 +1110,15 @@ mod tests {
         put("/boot/EFI/Linux/labyrinth-linux.efi", &signed(&image));
         put(boot::PROGRAM_SIGNED, &signed(&[]));
         put("/boot/EFI/systemd/systemd-bootx64.efi", &signed(&[]));
-        let all = ". Otherwise switch it on in the firmware's settings: all that this system starts with is signed";
+        let all = ". Otherwise turn it on in the firmware's settings: everything this system starts with is signed";
         assert!(is_off().ends_with(all), "{}", is_off());
         put("/boot/EFI/arch/grubx64.efi", b"");
-        assert!(is_off().contains(" is signed. What else is on the EFI partition (arch) starts then only when"), "{}", is_off());
+        assert!(is_off().contains(" is signed. Anything else on the EFI partition (arch) then starts only if"), "{}", is_off());
         std::fs::remove_dir_all(at(&root, "/boot/EFI/arch")).unwrap();
         // (the other warnings stay beside it)
         put(sbctl::FILES_JSON, br#"{"/boot/a.efi":{"file":"/boot/a.efi","output_file":"/boot/a.efi"}}"#);
         let said = keys_of(&root).unwrap().1;
-        assert!(said.starts_with("sbctl signs what it finds") && said.ends_with(all), "{said}");
+        assert!(said.starts_with("sbctl signs whatever it finds") && said.ends_with(all), "{said}");
         put(sbctl::FILES_JSON, b"{}");
         // every other account can read the installer's copy of the certificate alone
         let hide = |mode: u32| {
@@ -1111,7 +1129,7 @@ mod tests {
         };
         hide(0o000);
         let root_looks =
-            ". Otherwise, before you switch it on in the firmware's settings: run0 labyrinth-selfcheck --secure-boot looks whether";
+            ". Otherwise, before you turn it on in the firmware's settings, check that everything this system starts with is signed";
         assert!(is_off().contains(if sh::euid() == 0 { all } else { root_looks }), "{}", is_off());
         hide(0o600);
         // the firmware's setup mode has its own words, and GRUB's files are signed otherwise
@@ -1123,7 +1141,7 @@ mod tests {
         std::fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
         assert_eq!(keys_of(&root), fine);
         let (status, _, said) = alone(&d.p("another"));
-        assert!(status == Status::Ok && said.starts_with("there are none to look at"), "{said}");
+        assert!(status == Status::Ok && said.starts_with("nothing to check"), "{said}");
     }
 
     /// Fixed 2026-11-11: a warning before a failure left the exit status at 2 (a warning); a failure is 1 wherever it comes.

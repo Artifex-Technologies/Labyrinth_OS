@@ -40,7 +40,7 @@ struct Ended {
 /// (CI's container).
 fn transaction(hook: (&str, &str), program: &str, systemctl: &str, busctl: &str, place: &str) -> Option<Ended> {
     if !bwrap().arg("true").output().is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: bubblewrap cannot make a sandbox here");
+        eprintln!("skipped: bubblewrap couldn't make a sandbox here");
         return None;
     }
     let d = TempDir::new();
@@ -143,7 +143,7 @@ fn a_rollback_that_waits_for_the_restart_stops_it_and_a_broken_program_does_not(
     ] {
         let Some(Ended { is_in, gone, said, .. }) = transaction(ROLLBACK_HOOK, program, "exit 1", "exit 1", place) else { return };
         assert!(is_in == goes_on && gone == goes_on, "{program}: {said}");
-        let why = "restart first: the rollback to restore point 7 waits for the restart";
+        let why = "restart first: the rollback to restore point 7 is waiting for a restart";
         assert_eq!(said.contains(why), !goes_on, "{program}: {said}");
     }
 }
@@ -183,7 +183,7 @@ fn package(d: &TempDir, folder: &str, content: &str, name: &str, version: &str, 
 /// nothing more just then. "spare": the preset has a fallback image, which mkinitcpio cannot make.
 fn kernel_update(killed: &str, older: bool) -> Option<(Left, Left)> {
     if !bwrap().arg("true").output().is_ok_and(|o| o.status.success()) || !exists("/usr/share/mkinitcpio") {
-        eprintln!("skipped: bubblewrap cannot make a sandbox here, or there is no mkinitcpio");
+        eprintln!("skipped: bubblewrap couldn't make a sandbox here, or there is no mkinitcpio");
         return None;
     }
     let d = TempDir::new();
@@ -306,32 +306,23 @@ fn kernel_update(killed: &str, older: bool) -> Option<(Left, Left)> {
                  restart() { off; labyrinth-package-hold start >> /out/said 2>&1; echo \"the start ended with $?\" >> /out/said; }\n\
                  under_way() { echo \"under way: $(grep -c open /var/lib/labyrinth/update.json)\" >> /out/said; }";
     let script = format!(
-        "{after}\n\
-         pacman -U --noconfirm /old/*.tar > /dev/null 2>&1; gone; pacman -Suyw --noconfirm made-up > /dev/null 2>&1\n\
-         cp /problem.json /run/labyrinth-update-problem.json; rm /out/said; sleep 1\n\
-         [ ! -e /out/forgotten ] || cp /var/log/pacman.log /out/log\n\
-         [ ! -e /out/spare ] || {{\n\
-             echo 'ALL_kver=/boot/vmlinuz-made-up'; echo 'PRESETS=(default fallback)'; echo 'default_image=/boot/initramfs-made-up.img'\n\
-             echo 'fallback_image=/boot/initramfs-made-up-fallback.img'\n\
-         }} > /etc/mkinitcpio.d/made-up.preset\n\
-         [ ! -e /out/aside ] || : > /run/labyrinth-update-problem.json.before-rollback\n\
-         ( [ ! -e /out/unpacking ] || ulimit -f 100; exec pacman -Su --noconfirm made-up ) >> /out/said 2>&1\n\
-         [ ! -e /out/forgotten ] || cp /out/log /var/log/pacman.log\n\
-         [ ! -e /out/power ] || [ -e /out/unseen ] || restart\n\
-         rm -f /out/unpacking /out/package /out/images /out/late /out/fails /out/given /out/removing\n\
-         [ ! -e /out/unseen ] || off\n\
-         [ ! -e /out/end ] || {{\n\
-             rm /var/lib/pacman/db.lck; exec 9> /var/lib/pacman/db.lck\n\
-             labyrinth-package-hold start >> /out/said 2>&1; exec 9>&-; under_way\n\
-             chmod 555 /var/lib/labyrinth; labyrinth-package-hold end >> /out/said 2>&1; chmod 755 /var/lib/labyrinth; under_way\n\
-             labyrinth-package-hold end >> /out/said 2>&1; under_way\n\
-         }}\n\
-         [ ! -e /out/next ] || {{ rm /var/lib/pacman/db.lck; pacman -S --noconfirm first >> /out/said 2>&1; }}\n\
-         after 1; chmod 755 /var/lib/labyrinth; [ -e /out/unseen ] || {{ labyrinth-package-hold end >> /out/by-hand; echo \"by hand it is $?\" >> /out/said1; }}\n\
-         [ ! -e /out/restart ] || {{ restart; cp /run/labyrinth-update-problem.json /out/note3 2> /dev/null; }}\n\
-         [ ! -e /out/lost ] || rm /out/lost /var/lib/pacman/local/taker-2-1\n\
-         while echo; do sleep 0.05; done 2> /dev/null | labyrinth-package-hold repair >> /out/said 2>&1; echo \"it ended with $?\" >> /out/said; after 2\n\
-         echo by a person: $(pacman -Qqe) >> /out/said2; pacman -Qkk >> /out/said2 2>&1; cat /opt/moved /opt/early /opt/given >> /out/said2; echo /var/lib/pacman/* >> /out/said2"
+        "{after}\npacman -U --noconfirm /old/*.tar > /dev/null 2>&1; gone; pacman -Suyw --noconfirm made-up > /dev/null 2>&1\ncp \
+         /problem.json /run/labyrinth-update-problem.json; rm /out/said; sleep 1\n[ ! -e /out/forgotten ] || cp /var/log/pacman.log \
+         /out/log\n[ ! -e /out/spare ] || {{\necho 'ALL_kver=/boot/vmlinuz-made-up'; echo 'PRESETS=(default fallback)'; echo \
+         'default_image=/boot/initramfs-made-up.img'\necho 'fallback_image=/boot/initramfs-made-up-fallback.img'\n}} > \
+         /etc/mkinitcpio.d/made-up.preset\n[ ! -e /out/aside ] || : > /run/labyrinth-update-problem.json.before-rollback\n( [ ! -e \
+         /out/unpacking ] || ulimit -f 100; exec pacman -Su --noconfirm made-up ) >> /out/said 2>&1\n[ ! -e /out/forgotten ] || cp \
+         /out/log /var/log/pacman.log\n[ ! -e /out/power ] || [ -e /out/unseen ] || restart\nrm -f /out/unpacking /out/package \
+         /out/images /out/late /out/fails /out/given /out/removing\n[ ! -e /out/unseen ] || off\n[ ! -e /out/end ] || {{\nrm \
+         /var/lib/pacman/db.lck; exec 9> /var/lib/pacman/db.lck\nlabyrinth-package-hold start >> /out/said 2>&1; exec 9>&-; \
+         under_way\nchmod 555 /var/lib/labyrinth; labyrinth-package-hold end >> /out/said 2>&1; chmod 755 /var/lib/labyrinth; \
+         under_way\nlabyrinth-package-hold end >> /out/said 2>&1; under_way\n}}\n[ ! -e /out/next ] || {{ rm /var/lib/pacman/db.lck; \
+         pacman -S --noconfirm first >> /out/said 2>&1; }}\nafter 1; chmod 755 /var/lib/labyrinth; [ -e /out/unseen ] || {{ \
+         labyrinth-package-hold end >> /out/by-hand; echo \"by hand it is $?\" >> /out/said1; }}\n[ ! -e /out/restart ] || {{ restart; cp \
+         /run/labyrinth-update-problem.json /out/note3 2> /dev/null; }}\n[ ! -e /out/lost ] || rm /out/lost \
+         /var/lib/pacman/local/taker-2-1\nwhile echo; do sleep 0.05; done 2> /dev/null | labyrinth-package-hold repair >> /out/said 2>&1; \
+         echo \"it ended with exit code $?\" >> /out/said; after 2\necho by a person: $(pacman -Qqe) >> /out/said2; pacman -Qkk >> \
+         /out/said2 2>&1; cat /opt/moved /opt/early /opt/given >> /out/said2; echo /var/lib/pacman/* >> /out/said2"
     );
     let out = c.args(["bash", "-c", &script]).stdin(Stdio::null()).output().unwrap();
     let left = |n: u8| Left {
@@ -401,7 +392,7 @@ fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
             "{said}"
         );
         assert_eq!(first.said.contains("command failed to execute correctly"), killed == "fails", "{said}");
-        assert!(second.note.is_empty() && second.said.contains(again) && second.said.contains("it ended with 0"), "{said}");
+        assert!(second.note.is_empty() && second.said.contains(again) && second.said.contains("it ended with exit code 0"), "{said}");
         // a start with nothing wrong says nothing
         assert_eq!(second.said.starts_with("the start ended with 0\n"), title.is_empty() && killed.ends_with("restart"), "{said}");
         assert!(first.said.contains("snapshot: taken") && !second.said.contains("snapshot: taken"), "{said}");
@@ -423,7 +414,7 @@ fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
         let Some((first, second)) = kernel_update(killed, older) else { return };
         let said = format!("{}\n{}\n{}", first.note, first.said, second.said);
         assert!(first.note == "{}\n" && second.note == still && !first.said.contains(missing), "{said}");
-        assert!(second.said.contains(why) && second.said.contains("it ended with 1"), "{said}");
+        assert!(second.said.contains(why) && second.said.contains("it ended with exit code 1"), "{said}");
     };
     // the first to look after a power cut, whoever it is, finds out what was under way; not beside a pacman that is at work
     let unseen = |by: &str| {
@@ -441,20 +432,20 @@ fn an_update_that_ended_badly_leaves_a_note_and_its_command_repairs_it() {
         // (the first of two looks by hand cannot write down what it finds, and says it all the same)
         let times = |what: &str| first.said.matches(what).count();
         assert!(by != "end" || times("under way: 1\n") == 2 && times("under way: 0\n") == 1 && times(six) == 2, "{said}");
-        assert!(second.said.contains(self::ALL) && second.said.contains("it ended with 0") && second.note.is_empty(), "{said}");
+        assert!(second.said.contains(self::ALL) && second.said.contains("it ended with exit code 0") && second.note.is_empty(), "{said}");
     };
     // a whole update between a rollback and its restart, and the undo later (on GRUB nothing holds that update back)
     let aside = || {
         let Some((first, second)) = kernel_update("nowhere aside restart", false) else { return };
         let said = format!("{}\n{}\n{}", first.note, first.said, second.said);
         assert!(first.note == "{}\n" && second.note.is_empty(), "{said}");
-        assert!(second.said.contains("there is nothing to do") && second.said.contains("it ended with 0"), "{said}");
+        assert!(second.said.contains("there is nothing to do") && second.said.contains("it ended with exit code 0"), "{said}");
     };
     let spare = || {
         let Some((first, second)) = kernel_update("nowhere spare restart", false) else { return };
         let said = format!("{}\n{}\n{}", first.note, first.said, second.said);
         assert!(first.note.contains("Some startup files aren't finished") && first.said.contains("by hand it is 0"), "{said}");
-        assert!(second.note.is_empty() && second.said.contains("it ended with 0"), "{said}");
+        assert!(second.note.is_empty() && second.said.contains("it ended with exit code 0"), "{said}");
     };
     // (each waits for its own programs most of the time)
     std::thread::scope(|s| {

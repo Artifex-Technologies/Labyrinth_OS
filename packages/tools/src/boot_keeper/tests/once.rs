@@ -312,13 +312,13 @@ fn a_choice_whose_entry_has_left_the_menu_is_taken_back() {
     let (said, ran) = tidy(&root, false);
     assert!(
         said.is_some_and(
-            |m| m.starts_with("Snapshot 5 was chosen") && m.contains("didn't save the change, so your normal system starts unless")
+            |m| m.starts_with("Restore point 5 was chosen") && m.contains("didn't save the change, so your normal system starts unless")
         ),
         "{ran:?}"
     );
     assert_eq!(state(&root), (Some(chosen.into()), Value::Null, true));
     let (said, ran) = tidy(&root, true);
-    assert!(said.is_some_and(|m| m.starts_with("Snapshot 5 was chosen") && m.ends_with("Your normal system starts instead.")));
+    assert!(said.is_some_and(|m| m.starts_with("Restore point 5 was chosen") && m.ends_with("Your normal system starts instead.")));
     assert_eq!((ran, state(&root)), (vec!["bootctl set-oneshot ".to_string()], (None, Value::Null, false)));
     assert_eq!(tidy(&root, true), (None, vec![]), "once");
     // what was there before comes back, and what another program chose since stays
@@ -367,7 +367,7 @@ fn a_choice_that_was_deleted_is_taken_back_also_when_boot_cannot_be_checked() {
     fs::remove_dir_all(at(&root, "/.snapshots/7")).unwrap();
     fs::create_dir(at(&root, "/.snapshots/7")).unwrap();
     let said = sync();
-    let gone = "Snapshot 7 was chosen for the next restart, but it was deleted. Your normal system starts instead.";
+    let gone = "Restore point 7 was chosen for the next restart, but it was deleted. Your normal system starts instead.";
     assert!(said.iter().any(|m| m == gone), "{said:#?}");
     assert_eq!((next(&root), sh::exists(&at(&root, MADE))), (None, false));
     assert!(sh::exists(&at(&root, &format!("{ENTRIES}/snapshot-7-linux-cachyos.conf"))));
@@ -409,7 +409,7 @@ fn a_choice_waits_for_an_entry_that_comes_back() {
     fs::remove_file(at(&root, &format!("{ENTRIES}/snapshot-5-linux-cachyos.conf"))).unwrap();
     let (_, waiting, chosen, kept, said) = run(|_, _| Ok(None), &|_| Some(0));
     assert_eq!((waiting, chosen, kept), (Some(String::new()), Value::Null, false), "{said:#?}");
-    assert!(said.last().is_some_and(|m| m.starts_with("Snapshot 5 was chosen")), "{said:#?}");
+    assert!(said.last().is_some_and(|m| m.starts_with("Restore point 5 was chosen")), "{said:#?}");
     // nor does it wait for another kernel's entry, which cannot be made
     run(|_, _| Ok(None), &plenty);
     choose(&root, 5).unwrap();

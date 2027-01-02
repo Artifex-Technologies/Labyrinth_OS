@@ -108,8 +108,8 @@ const STEAM: &str = r#"{"user": "ada", "components": ["steam"]}"#;
 const STEAM_LOG: &str = "==> install 6 package(s) with pacman\n    /usr/lib/agora/sudo pacman -S --needed --noconfirm steam\n\
     ==> set up Steam and Proton as administrator: labyrinth-hardware-setup\n    /usr/lib/agora/sudo /usr/bin/labyrinth-apps setup steam\n\
     ==> set up Steam and Proton: labyrinth-hardware-setup\n    labyrinth-hardware-setup\n==> NVIDIA graphics found: keeping its driver\n";
-const STEAM_OPEN: &str = "SAID The set-up of Steam and Proton is not finished: \
-    In a terminal: run0 labyrinth-apps setup steam (not tried again at sign-in)";
+const STEAM_OPEN: &str = "SAID Couldn't finish setting up Steam and Proton: Run this in a terminal: run0 labyrinth-apps setup steam (this \
+                          won't be tried again when you sign in)";
 const ASK: &str = "PASSWORD --disable-internal-agent /usr/bin/labyrinth-first-components start";
 
 #[test]
@@ -117,7 +117,7 @@ fn it_says_what_is_coming_asks_once_and_says_when_it_is_done() {
     let s = Session::new(ALPHA);
     let (rc, said) = s.run();
     assert_eq!((rc, said.len()), (0, 3), "{said:?}");
-    assert!(said[0].contains(" Getting the system's updates and Alpha. "), "{said:?}");
+    assert!(said[0].contains(" Installing updates and Alpha. "), "{said:?}");
     assert_eq!(said[1], ASK);
     assert!(said[2].starts_with("SAID Installed: Alpha is ready."), "{said:?}");
     // the next sign-in: nothing
@@ -132,7 +132,7 @@ fn a_restart_is_asked_for_when_the_update_replaced_the_running_kernel() {
     let (rc, said) = s.run();
     assert_eq!((rc, said.len()), (0, 4), "{said:?}");
     assert!(said[2].starts_with("SAID Installed: Alpha is ready."), "{said:?}");
-    assert_eq!(said[3], "SAID Please restart the computer when it suits you: The update brought a new kernel.");
+    assert_eq!(said[3], "SAID Restart your computer when it suits you: The update installed a new kernel.");
 }
 
 /// An update left something unfinished: the next one would not repair that, and its snapshot would be one of the damaged system.
@@ -144,7 +144,7 @@ fn nothing_is_installed_while_an_update_is_unfinished() {
     let plain = s.command();
     c.env_clear().envs(plain.get_envs().filter_map(|(k, v)| Some((k, v?))));
     if !Command::new("/usr/bin/bwrap").args(["--dev-bind", "/", "/", "/usr/bin/true"]).output().is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: bubblewrap cannot make a sandbox here");
+        eprintln!("skipped: bubblewrap couldn't make a sandbox here");
         return;
     }
     c.arg(plain.get_program());
@@ -211,7 +211,8 @@ fn a_failed_service_is_said_and_waits_for_the_next_sign_in() {
     let (rc, said) = s.run();
     assert_eq!((rc, said.len()), (0, 3), "{said:?}");
     let failed =
-        "SAID Could not install Alpha: It is tried again at the next two sign-ins. Details: journalctl -u labyrinth-first-install. Agora";
+        "SAID Couldn't install Alpha: Trying again the next two times you sign in. Details: journalctl -u labyrinth-first-install. \
+         You can also install it in Agora.";
     assert!(said[2].starts_with(failed), "{said:?}");
     // a reconnect in the same session
     assert_eq!(s.run(), (0, vec![]));
@@ -224,7 +225,7 @@ fn a_refused_password_installs_nothing() {
     write(&s.d.p("refused"), "");
     let (rc, said) = s.run();
     assert_eq!((rc, said.len()), (0, 3), "{said:?}");
-    assert!(said[2].starts_with("SAID Could not install Alpha, Beta: No password was given. It is tried again"), "{said:?}");
+    assert!(said[2].starts_with("SAID Couldn't install Alpha, Beta: No password was entered. Trying again"), "{said:?}");
     assert_eq!(s.list(), BOTH);
 }
 
@@ -239,22 +240,22 @@ fn what_is_built_comes_after_the_service() {
     assert_eq!(
         first,
         [
-            "SAID Installing what you chose: Please give your password now, and leave the computer on",
+            "SAID Installing what you chose: Enter your password now, and leave your computer on",
             ASK,
-            "SAID One more step: Your password is asked once more",
+            "SAID One more step: Enter your password once more",
             "APPS install beta",
-            "SAID Could not install Beta: It is tried again at the next two sign-ins",
+            "SAID Couldn't install Beta: Trying again the next two times you sign in",
         ]
     );
-    assert!(said[0].contains(" Getting the system's updates and Alpha, Beta. "), "{said:?}");
-    assert!(said[2].ends_with(" Beta is built on this computer."), "{said:?}");
+    assert!(said[0].contains(" Installing updates and Alpha, Beta. "), "{said:?}");
+    assert!(said[2].ends_with(" Beta will be built on your computer."), "{said:?}");
     assert!(said[4].contains(" Details: ~/.local/state/labyrinth/first-components.log."), "{said:?}");
     // the next sign-in: only what is left, on a system brought up to date again
     std::fs::remove_file(s.d.p("run/labyrinth-first-components.failed")).unwrap();
     std::fs::remove_file(s.d.p("broken")).unwrap();
     let (rc, said) = s.run();
     assert_eq!((rc, said.len()), (0, 5), "{said:?}");
-    assert!(said[0].contains(" Getting the system's updates and Beta. "), "{said:?}");
+    assert!(said[0].contains(" Installing updates and Beta. "), "{said:?}");
     assert_eq!((said[1].as_str(), said[3].as_str()), (ASK, "APPS install beta"));
     assert!(said[4].starts_with("SAID Installed: Beta is ready."), "{said:?}");
     assert!(!exists(&s.d.p("list.json")));
@@ -293,8 +294,8 @@ fn a_set_up_that_may_be_missing_is_finished() {
     let failed = format!("{STEAM_LOG}error: step failed (exit 1); stopping\n");
     // labyrinth-hardware-setup ended well all the same then
     let no_driver = format!(
-        "{STEAM_LOG}==> could not install them (no internet?): nothing is removed, and the next start tries again\n\
-         ==> hardware setup done (nvidia=1, other graphics=0, maker=unknown)\n\nSteam and Proton: Start Steam once.\n"
+        "{STEAM_LOG}==> could not install them (no internet?): nothing is removed, and the next start tries again\n==> hardware setup \
+         done (nvidia=1, other graphics=0, maker=unknown)\n\nSteam and Proton: Start Steam once.\n"
     );
     // 1.0.0 knew no set-up for Steam
     let older = "==> install 6 package(s) with pacman\n    pacman -S steam\n\nSteam and Proton: Start Steam once.\n";
@@ -317,7 +318,7 @@ fn a_set_up_that_may_be_missing_is_finished() {
         }
         let (rc, said) = s.run();
         assert_eq!((rc, said.len()), (0, 3), "{list} {log}: {said:?}");
-        assert!(said[0].contains("Getting the system's updates and finishing the set-up of Steam and Proton."), "{said:?}");
+        assert!(said[0].contains("Installing updates and finishing the setup of Steam and Proton."), "{said:?}");
         assert_eq!(said[1], ASK);
         assert_eq!(said[2], "SAID Installed: Steam and Proton is ready.");
     }
@@ -337,10 +338,22 @@ fn nobody_is_asked_without_end_and_the_last_word_says_how_to_get_it() {
     let s = Session::new(ALPHA);
     write(&s.d.p("refused"), "");
     let said: Vec<Vec<String>> = (0..4).map(|_| s.sign_in()).collect();
-    let no = "SAID Could not install Alpha: No password was given.";
-    let last = "SAID Could not install Alpha: Not tried again. Agora can install it at any time.";
-    assert_eq!(said[0][1..], [ASK.to_string(), format!("{no} It is tried again at the next two sign-ins. Agora can install it too.")]);
-    assert_eq!(said[1][1..], [ASK.to_string(), format!("{no} It is tried once more, at the next sign-in. Agora can install it too.")]);
+    let no = "SAID Couldn't install Alpha: No password was entered.";
+    let last = "SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time.";
+    assert_eq!(
+        said[0][1..],
+        [
+            ASK.to_string(),
+            format!(
+                "{no} Trying again the next two times you sign in. You can also install it in \
+                                                        Agora."
+            )
+        ]
+    );
+    assert_eq!(
+        said[1][1..],
+        [ASK.to_string(), format!("{no} Trying once more the next time you sign in. You can also install it in Agora.")]
+    );
     assert_eq!(said[2][1..], [ASK.to_string(), last.to_string()]);
     assert_eq!(said[3], Vec::<String>::new());
     assert!(!exists(&s.d.p("list.json")));
@@ -353,7 +366,7 @@ fn a_set_up_that_is_let_go_is_named_with_the_command_for_it() {
     write(&s.d.p("refused"), "");
     s.sign_in();
     let said = s.sign_in();
-    assert!(said[0].contains("finishing the set-up of Steam and Proton."), "Alpha has none: {said:?}");
+    assert!(said[0].contains("finishing the setup of Steam and Proton."), "Alpha has none: {said:?}");
     let last = s.sign_in();
     assert_eq!(last[2..], [STEAM_OPEN]);
     assert!(!exists(&s.d.p("list.json")));
@@ -371,7 +384,7 @@ fn a_session_that_ends_with_the_box_open_counts_and_leaves_the_last_word_to_the_
         assert!(read(&s.d.p("said")).ends_with(&format!("{ASK}\n")));
         assert!(exists(&s.d.p("list.json")));
     }
-    let last = "SAID Could not install Alpha: Not tried again. Agora can install it at any time.";
+    let last = "SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time.";
     assert_eq!(s.sign_in(), [last], "nobody is asked a fourth time");
     assert_eq!((s.sign_in(), exists(&s.d.p("list.json"))), (vec![], false));
 }
@@ -409,8 +422,8 @@ fn a_sign_in_with_the_right_password_is_no_try_unless_something_fails() {
     write(&s.d.p("left"), &format!("{ALPHA}\n"));
     let _ = std::fs::remove_file(s.d.p("said"));
     s.start();
-    let last =
-        "SAID Could not install Alpha: Not tried again. Agora can install it at any time. Details: journalctl -u labyrinth-first-install.";
+    let last = "SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time. Details: journalctl -u \
+         labyrinth-first-install.";
     assert_eq!(read(&s.d.p("said")).trim_end(), last);
 }
 
@@ -419,7 +432,7 @@ fn a_last_word_that_nobody_can_have_read_is_said_again() {
     let s = Session::new(ALPHA);
     std::fs::create_dir_all(s.d.p("home/.local/state/labyrinth")).unwrap();
     write(&s.d.p("home/.local/state/labyrinth/first-components.tries"), &format!("3 {}\n", read("/etc/machine-id").trim_end()));
-    let last = "SAID Could not install Alpha: Not tried again. Agora can install it at any time.";
+    let last = "SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time.";
     // signed out while it is on the screen
     let mut child = s.command().env("LABYRINTH_FIRST_COMPONENTS_SETTLE", "3").stdout(Stdio::null()).spawn().unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -447,7 +460,7 @@ fn a_last_word_that_no_desktop_took_is_said_again() {
     s.sign_in();
     assert!(!s.list().is_empty());
     stub(&s.d.p("bin"), "notify-send", notify.split_once('\n').unwrap().1);
-    assert_eq!(s.sign_in(), ["SAID Could not install Alpha: Not tried again. Agora can install it at any time."]);
+    assert_eq!(s.sign_in(), ["SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time."]);
     assert!(!exists(&s.d.p("list.json")));
 }
 
@@ -457,8 +470,8 @@ fn nobody_is_asked_when_it_cannot_be_counted() {
     // no folder can be made in this home
     write(&s.d.p("home"), "");
     assert_eq!(s.start().status.code(), Some(0));
-    let why = "The number of tries cannot be written to ~/.local/state/labyrinth.";
-    let said = format!("SAID Could not install Alpha: Not tried again. Agora can install it at any time. {why}");
+    let why = "Couldn't save the number of tries in ~/.local/state/labyrinth.";
+    let said = format!("SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time. {why}");
     assert_eq!(read(&s.d.p("said")).trim_end(), said);
     assert!(!exists(&s.d.p("list.json")));
     // what is there and not set up is named with it too
@@ -477,8 +490,8 @@ fn a_list_that_somebody_emptied_is_not_called_ready() {
     stub(&s.d.p("bin"), "pkexec", &format!("echo \"PASSWORD $*\" >> {root}said; : > {root}list.json"));
     write(&s.d.p("installed"), "steam\nalpha-pkg\n");
     let said = s.sign_in();
-    let beta =
-        "SAID Could not install Beta: Not tried again. Agora can install it at any time. Details: journalctl -u labyrinth-first-install.";
+    let beta = "SAID Couldn't install Beta: Not trying again. You can install it in Agora at any time. Details: journalctl -u \
+         labyrinth-first-install.";
     assert_eq!(said[2..], [beta, STEAM_OPEN]);
     assert_eq!((s.sign_in(), exists(&s.d.p("list.json"))), (vec![], false));
     // what is there and has no set-up is ready all the same
@@ -493,7 +506,7 @@ fn a_list_that_somebody_emptied_is_not_called_ready() {
 fn a_session_in_which_nothing_can_ask_for_a_password_is_no_try() {
     let no_agent = "[ \"$1\" = --disable-internal-agent ] && why='executing command as another user: No authentication agent found.'\n\
                     echo \"Error ${why:-creating textual authentication agent: no /dev/tty}\" >&2; exit 127";
-    let how = "(no password box came up; asked again at the next sign-in)";
+    let how = "(the password box didn't open; you'll be asked again the next time you sign in)";
     let s = Session::new(BOTH);
     let (root, pkexec) = (s.d.p(""), read(&s.d.p("bin/pkexec")));
     let sign_in = |s: &Session| {
@@ -507,7 +520,7 @@ fn a_session_in_which_nothing_can_ask_for_a_password_is_no_try() {
     for _ in 0..4 {
         assert_eq!(
             sign_in(&s)[1..],
-            [format!("SAID Could not install Alpha, Beta: In a terminal: labyrinth-apps install alpha beta {how}")]
+            [format!("SAID Couldn't install Alpha, Beta: Run this in a terminal: labyrinth-apps install alpha beta {how}")]
         );
         assert!(s.start().stdout.is_empty(), "said once in a session");
     }
@@ -517,7 +530,7 @@ fn a_session_in_which_nothing_can_ask_for_a_password_is_no_try() {
     let s = Session::new(STEAM);
     write(&s.d.p("installed"), "steam\n");
     stub(&s.d.p("bin"), "pkexec", no_agent);
-    let open = format!("SAID The set-up of Steam and Proton is not finished: In a terminal: run0 labyrinth-apps setup steam {how}");
+    let open = format!("SAID Couldn't finish setting up Steam and Proton: Run this in a terminal: run0 labyrinth-apps setup steam {how}");
     assert_eq!(sign_in(&s)[1..], [open]);
 }
 
@@ -535,7 +548,7 @@ fn a_password_given_when_the_shutdown_has_begun_is_no_try() {
     std::fs::remove_file(s.d.p("down")).unwrap();
     // the same end without a shutdown is one
     stub(&s.d.p("bin"), "pkexec", "exit 1");
-    assert!(s.sign_in()[1].contains("It is tried again at the next two sign-ins"));
+    assert!(s.sign_in()[1].contains("Trying again the next two times you sign in"));
     stub(&s.d.p("bin"), "pkexec", pkexec.split_once('\n').unwrap().1);
     assert_eq!(s.sign_in()[1..], [ASK, "SAID Installed: Alpha is ready."]);
 }
@@ -547,7 +560,7 @@ fn a_build_that_cannot_be_logged_is_a_failure_like_any() {
     std::fs::create_dir_all(s.d.p("home/.local/state/labyrinth/first-components.log")).unwrap();
     assert_eq!(s.start().status.code(), Some(0));
     let said = read(&s.d.p("said"));
-    assert!(said.lines().next_back().unwrap().starts_with("SAID Could not install Beta: It is tried again"), "{said}");
+    assert!(said.lines().next_back().unwrap().starts_with("SAID Couldn't install Beta: Trying again"), "{said}");
 }
 
 #[test]
@@ -556,8 +569,8 @@ fn a_build_that_keeps_failing_ends_too() {
     write(&s.d.p("left"), LEFT);
     write(&s.d.p("broken"), "");
     let last: Vec<String> = (0..3).map(|_| s.sign_in().pop().unwrap()).collect();
-    assert!(last[1].starts_with("SAID Could not install Beta: It is tried once more"), "{last:?}");
-    assert!(last[2].starts_with("SAID Could not install Beta: Not tried again."), "{last:?}");
+    assert!(last[1].starts_with("SAID Couldn't install Beta: Trying once more"), "{last:?}");
+    assert!(last[2].starts_with("SAID Couldn't install Beta: Not trying again."), "{last:?}");
 }
 
 /// systemd ends the service at once, and the session only when the last program of the desktop is gone.
@@ -585,21 +598,21 @@ fn what_fails_after_the_sign_out_is_counted_too() {
         format!("{{\"user\": \"ada\", \"components\": [\"alpha\"], \"begun\": true, \"builds\": [], \"failed\": {failed}}}\n")
     };
     let s = Session::new(&list(3));
-    assert_eq!(s.sign_in(), ["SAID Could not install Alpha: Not tried again. Agora can install it at any time."]);
+    assert_eq!(s.sign_in(), ["SAID Couldn't install Alpha: Not trying again. You can install it in Agora at any time."]);
     assert_eq!((s.sign_in(), exists(&s.d.p("list.json"))), (vec![], false));
     let s = Session::new(&list(1));
     write(&s.d.p("left"), &list(2));
-    assert!(s.sign_in()[2].starts_with("SAID Could not install Alpha: It is tried once more"));
+    assert!(s.sign_in()[2].starts_with("SAID Couldn't install Alpha: Trying once more"));
     // the box is closed at the next one: together three
     write(&s.d.p("refused"), "");
-    assert!(s.sign_in()[2].starts_with("SAID Could not install Alpha: Not tried again."));
+    assert!(s.sign_in()[2].starts_with("SAID Couldn't install Alpha: Not trying again."));
     // a part failed and the build after it as well
     let s = Session::new(BOTH);
     write(&s.d.p("broken"), "");
     let both = "{\"user\": \"ada\", \"components\": [\"alpha\", \"beta\"], \"begun\": true, \"builds\": [\"beta\"], \"failed\": 1}\n";
     write(&s.d.p("left"), both);
     let said = s.sign_in();
-    assert!(said.last().unwrap().contains("It is tried again at the next two sign-ins"), "{said:?} {}", s.list());
+    assert!(said.last().unwrap().contains("Trying again the next two times you sign in"), "{said:?} {}", s.list());
 }
 
 /// The box for what is built comes after the long update, and is the one that is left open.
@@ -621,7 +634,7 @@ fn a_session_that_ends_with_the_builds_box_open_counts() {
     assert!(s.sign_in().last().unwrap().starts_with("SAID Installed: Beta is ready."));
     write(&s.d.p("list.json"), BOTH);
     (0..3).for_each(|_| left_open());
-    assert_eq!(s.sign_in(), ["SAID Could not install Beta: Not tried again. Agora can install it at any time."]);
+    assert_eq!(s.sign_in(), ["SAID Couldn't install Beta: Not trying again. You can install it in Agora at any time."]);
 }
 
 #[test]
@@ -652,7 +665,7 @@ fn the_count_of_another_installation_is_not_this_ones() {
     std::fs::create_dir_all(s.d.p("home/.local/state/labyrinth")).unwrap();
     write(&s.d.p("home/.local/state/labyrinth/first-components.tries"), "3 0123456789abcdef0123456789abcdef\n");
     write(&s.d.p("refused"), "");
-    assert!(s.sign_in()[2].contains("at the next two sign-ins"));
+    assert!(s.sign_in()[2].contains("the next two times you sign in"));
 }
 
 #[test]
@@ -688,7 +701,7 @@ fn what_failed_in_one_part_does_not_keep_another_from_being_built() {
     stub(&s.d.p("bin"), "labyrinth-apps", &format!("echo \"APPS $*\" >> {root}said; echo beta-aur >> {root}installed"));
     let said = s.sign_in();
     assert_eq!((said.len(), said[3].as_str()), (5, "APPS install beta"), "{said:?}");
-    let open = "SAID The set-up of Steam and Proton is not finished: It is tried again at the next two sign-ins. Details: journalctl";
+    let open = "SAID Couldn't finish setting up Steam and Proton: Trying again the next two times you sign in. Details: journalctl";
     assert!(said[4].starts_with(open), "{said:?}");
     assert!(exists(&s.d.p("list.json")));
 }
@@ -700,18 +713,19 @@ fn a_service_that_keeps_failing_ends_too_and_a_new_list_is_counted_anew() {
     write(&s.d.p("left"), "{\"user\": \"ada\", \"components\": [\"steam\", \"beta\"], \"begun\": true, \"builds\": []}\n");
     s.sign_in();
     write(&s.d.p("installed"), "steam\n");
-    assert!(s.sign_in()[2].starts_with("SAID Could not install Steam and Proton, Beta: It is tried once more"));
+    assert!(s.sign_in()[2].starts_with("SAID Couldn't install Steam and Proton, Beta: Trying once more"));
     // each with its own way to get it
     assert_eq!(
         s.sign_in()[2..],
         [
-            "SAID Could not install Beta: Not tried again. Agora can install it at any time. Details: journalctl -u labyrinth-first-install.",
+            "SAID Couldn't install Beta: Not trying again. You can install it in Agora at any time. Details: journalctl -u \
+             labyrinth-first-install.",
             STEAM_OPEN,
         ]
     );
     write(&s.d.p("list.json"), ALPHA);
     write(&s.d.p("refused"), "");
-    assert!(s.sign_in()[2].contains("at the next two sign-ins"));
+    assert!(s.sign_in()[2].contains("the next two times you sign in"));
 }
 
 #[test]
@@ -738,7 +752,7 @@ fn a_service_that_was_stopped_is_no_success() {
         write(&s.d.p("left"), &format!("{left}\n"));
         let (_, said) = s.run();
         assert_eq!(said.len(), 3, "{said:?}");
-        assert!(said[2].starts_with(&format!("SAID Could not install {name}: It is tried again")), "{said:?}");
+        assert!(said[2].starts_with(&format!("SAID Couldn't install {name}: Trying again")), "{said:?}");
     }
 }
 

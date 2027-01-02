@@ -170,11 +170,12 @@ fn mesa_here(c: &Ctx, install: &mut Vec<String>) {
         if let Some(stable) = stable {
             // pacman asks before it takes one package away for another, and is answered no here
             c.say(&format!(
-                "{p} cannot be installed beside {there}, nor {part} while {stable} is there. In a terminal: run0 pacman -S {part}"
+                "{p} can't be installed alongside {there}, and {part} can't be installed while {stable} is there. Run this in a terminal: \
+                 run0 pacman -S {part}"
             ));
         } else if !listed(&part) && listed("mesa") {
             c.say(&format!(
-                "{p} cannot be installed beside {there}, and there is no package {part}: Steam's games have to get it another way"
+                "{p} can't be installed alongside {there}, and there's no package {part}: Steam's games have to get it another way"
             ));
         } else {
             install.push(part);
@@ -249,7 +250,7 @@ fn nvidia_here(c: &Ctx, install: &mut Vec<String>, kernels: &[String]) -> Nvidia
         // nvidia-utils keeps nouveau from being loaded, and such a kernel would have nothing for the chip then
         let without = kernels.iter().find(|k| unknown.contains(&gpu::nvidia_module(k)));
         if let Some(k) = without.filter(|_| install.iter().any(|p| p == "nvidia-utils")) {
-            c.say(&format!("nouveau stays: with NVIDIA's driver {k} would have none for its chip"));
+            c.say(&format!("nouveau stays: with NVIDIA's driver, {k} would have no driver for this chip"));
             install.retain(|p| !p.contains("nvidia"));
             return Nvidia::Waits;
         }
@@ -260,7 +261,7 @@ fn nvidia_here(c: &Ctx, install: &mut Vec<String>, kernels: &[String]) -> Nvidia
         // (a repository that has the kernel has its module too, if there is one)
         let unseen = |k: &&String| unknown.contains(&gpu::nvidia_module(k)) && !listed(k);
         if let Some(k) = kernels.iter().find(unseen).filter(|_| a_list_is_missing()) {
-            c.say(&format!("the list of a repository is missing: the next start looks again for {k}'s module"));
+            c.say(&format!("a repository's package list is missing: looking for {k}'s module again at the next start"));
             return Nvidia::LookAgain;
         }
     }
@@ -316,7 +317,7 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     if at_start && !update_end::may_restart(&env_or("LABYRINTH_HW_PROBLEM", update_end::PROBLEM)) {
-        println!("==> the last update was cut short; that has to be repaired first: {}", update_end::command());
+        println!("==> the last update didn't finish, and has to be repaired first: {}", update_end::command());
         return 0;
     }
     // a card was swapped, added or taken out since the images were built, and not put back
@@ -337,10 +338,10 @@ pub fn main(args: &[String]) -> i32 {
             println!("    would write {NVIDIA_POWER}");
         } else if all {
             if let Err(e) = sh::install_dir("/etc/modprobe.d", 0o755, None) {
-                eprintln!("labyrinth-hardware-setup: cannot make /etc/modprobe.d: {e}");
+                eprintln!("labyrinth-hardware-setup: couldn't make /etc/modprobe.d: {e}");
             }
             if let Err(e) = sh::write(NVIDIA_POWER, b"options nvidia NVreg_PreserveVideoMemoryAllocations=1\n") {
-                eprintln!("labyrinth-hardware-setup: cannot write {NVIDIA_POWER}: {e}");
+                eprintln!("labyrinth-hardware-setup: couldn't write {NVIDIA_POWER}: {e}");
             }
         }
     }
@@ -407,7 +408,7 @@ pub fn main(args: &[String]) -> i32 {
 
     if all {
         if chips.nvidia && chips.two() {
-            c.say("two graphics chips: GPU switching on (apps can be started on the NVIDIA chip)");
+            c.say("two graphics chips: GPU switching is on (you can start apps on the NVIDIA chip)");
             c.run(&["systemctl", "enable", "switcheroo-control.service"]);
         } else {
             c.run(&["systemctl", "disable", "switcheroo-control.service"]);
@@ -428,14 +429,18 @@ pub fn main(args: &[String]) -> i32 {
     let mut images_failed = false;
     if finished && swapped && !given_up {
         // the start-up images hold the drivers and firmware autodetect and labyrinth-gpu-firmware chose for the old chips
-        c.say("the graphics chips changed: rebuilding the start-up images");
+        c.say("the graphics chips changed: rebuilding the startup images");
         if !c.run(&["mkinitcpio", "-P"]) {
             images_failed = true;
             now.given_up = same && old.as_ref().is_some_and(|o| o.failed);
             now.failed = !now.given_up;
             now.images_for = None;
-            let next = if now.given_up { "that is not tried again by itself: run0 mkinitcpio -P" } else { "the next start tries again" };
-            c.say(&format!("they could not all be built ({LOG} says why); {next}"));
+            let next = if now.given_up {
+                "this won't be tried again automatically. To do it yourself: run0 mkinitcpio -P"
+            } else {
+                "trying again at the next start"
+            };
+            c.say(&format!("couldn't build all of them ({LOG} says why); {next}"));
         }
     } else if swapped {
         let still_there = |chips: &Vec<String>| chips.iter().all(|c| controllers.contains(c));
@@ -449,7 +454,7 @@ pub fn main(args: &[String]) -> i32 {
         let _ = sh::install_dir(&record[..record.rfind('/').unwrap_or(0)], 0o755, None);
         now.chips = controllers;
         if let Err(e) = sh::write(&record, now.text().as_bytes()) {
-            eprintln!("labyrinth-hardware-setup: cannot write {record}: {e}");
+            eprintln!("labyrinth-hardware-setup: couldn't write {record}: {e}");
         }
     }
     let maker = if vendor.is_empty() { "unknown" } else { &vendor };

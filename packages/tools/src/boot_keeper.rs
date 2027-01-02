@@ -390,7 +390,7 @@ fn named_files(text: &str) -> Vec<String> {
 fn gone(done: io::Result<bool>) -> io::Result<()> {
     match done? {
         true => Ok(()),
-        false => Err(io::Error::other("its content is also that of a file that is needed")),
+        false => Err(io::Error::other("it shares its content with a file that's needed")),
     }
 }
 
@@ -485,18 +485,24 @@ impl<'a> Keeper<'a> {
             let snap = snaps.iter().find(|s| s.n == n).expect("kept from the list");
             let root = format!("{}/{n}/snapshot", self.p(SNAPSHOTS));
             if Loader::of(&root) != Loader::SystemdBoot {
-                self.say(format!("snapshot {n} is from before the system started through systemd-boot: no entry"));
+                self.say(format!(
+                    "restore point {n} gets no entry in the boot menu: it's from before the system started through \
+                                  systemd-boot"
+                ));
                 continue;
             }
             let line = match boot::cmdline(&root) {
                 Ok(l) => l,
                 Err(e) => {
-                    self.say(format!("snapshot {n}: its command line cannot be read ({e}): no entry"));
+                    self.say(format!("restore point {n} gets no entry in the boot menu: its command line can't be read ({e})"));
                     continue;
                 }
             };
             let Some(subvolume) = boot::root_subvolume(&line) else {
-                self.say(format!("snapshot {n}: its command line names no btrfs subvolume for the root: no entry"));
+                self.say(format!(
+                    "restore point {n} gets no entry in the boot menu: its command line doesn't name a btrfs subvolume for \
+                                  the root"
+                ));
                 continue;
             };
             let line = boot::snapshot_line(&line, &format!("{subvolume}/.snapshots/{n}/snapshot"));
@@ -601,13 +607,13 @@ impl<'a> Keeper<'a> {
                 }
                 _ => match gone(sound.remove(&path, &images)) {
                     Ok(()) => self.say(format!("removed the entry {name}")),
-                    Err(e) => self.say(format!("{path} could not be removed: {e}")),
+                    Err(e) => self.say(format!("couldn't remove {path}: {e}")),
                 },
             }
         }
         // (on the disk before the images go: no entry may ever name one that is gone)
         if let Err(e) = sound.settle() {
-            return self.say(format!("/boot cannot be written to: {e}"));
+            return self.say(format!("can't write to /boot: {e}"));
         }
         self.unnamed(sound, &images);
         // (a rollback and the rescue write to the folders in EFI)
@@ -624,7 +630,7 @@ impl<'a> Keeper<'a> {
         let kernels = boot::kernels(&self.root);
         let kernels: Vec<&str> = kernels.iter().map(|(base, _)| base.as_str()).collect();
         if let Err(e) = placed::sweep(sound, &self.root, id, &kernels, &[]) {
-            return self.say(format!("/boot cannot be written to: {e}"));
+            return self.say(format!("can't write to /boot: {e}"));
         }
         self.room(sound, id, &want, &mut have);
         // what is missing, the newest snapshot first
@@ -675,7 +681,7 @@ impl<'a> Keeper<'a> {
             need = needed(&new);
         }
         let stays = new.first().map(|(w, _)| *w).or_else(|| want.iter().find(there)).map(|w| w.n);
-        let what = if new.is_empty() { "" } else { "the newest version, " };
+        let what = if new.is_empty() { "" } else { "the newest restore point and " };
         for w in want.iter().rev().filter(|w| Some(w.n) != stays) {
             let free = (self.free)(&boot_dir);
             if !have.contains(&(w.n, w.base.clone())) || free.is_none_or(|free| free >= need) {
@@ -691,15 +697,18 @@ impl<'a> Keeper<'a> {
             match took {
                 Ok(()) => {
                     let why = boot::no_room(&self.root, free, need);
-                    self.say(format!("removed the entry {name}: {why}, for {what}the next update or a rollback"));
+                    self.say(format!("removed the entry {name} to make room for {what}the next update or a rollback: {why}"));
                 }
-                Err(e) => return self.say(format!("{entry} could not be removed: {e}")),
+                Err(e) => return self.say(format!("couldn't remove {entry}: {e}")),
             }
             have.remove(&(w.n, w.base.clone()));
         }
         let free = (self.free)(&boot_dir);
         if new.is_empty() && free.is_some_and(|free| free < need) {
-            self.say(format!("the next update or a rollback may find too little room: {}", boot::no_room(&self.root, free, need)));
+            self.say(format!(
+                "there might not be enough room for the next update or a rollback: {}",
+                boot::no_room(&self.root, free, need)
+            ));
         }
     }
 
@@ -721,7 +730,7 @@ impl<'a> Keeper<'a> {
     fn unnamed(&mut self, sound: &Sound, images: &[String]) {
         let named = match self.named() {
             Ok(named) => named,
-            Err(e) => return self.say(format!("{ENTRIES} cannot be read ({e}): the files in {FILES} stay")),
+            Err(e) => return self.say(format!("can't read {ENTRIES} ({e}), so the files in {FILES} stay")),
         };
         for (name, _) in self.disk.names(&self.p(FILES)).unwrap_or_default() {
             let path = self.p(&format!("{FILES}/{name}"));
@@ -731,7 +740,7 @@ impl<'a> Keeper<'a> {
             match gone(sound.remove(&path, images)) {
                 Ok(()) if !name.starts_with('.') => self.say(format!("removed {FILES}/{name}")),
                 Ok(()) => {}
-                Err(err) => self.say(format!("{FILES}/{name} could not be removed: {err}")),
+                Err(err) => self.say(format!("couldn't remove {FILES}/{name}: {err}")),
             }
         }
     }
@@ -744,8 +753,8 @@ impl<'a> Keeper<'a> {
             None => match keys::not_mounted(&self.root) {
                 Some(why) => Err(why),
                 None if on => {
-                    Err("Secure Boot is on, and there are no keys to sign it with. Switch Secure Boot off in the firmware's settings, \
-                                   then update again"
+                    Err("Secure Boot is on, but there are no keys to sign with. Turn off Secure Boot in the firmware's settings, then \
+                         update again"
                         .into())
                 }
                 None => Ok(()),
@@ -774,12 +783,12 @@ impl<'a> Keeper<'a> {
         if over && self.cannot_sign().is_err() {
             return true;
         }
-        let what = format!("snapshot {} ({})", w.n, w.base);
+        let what = format!("restore point {} ({})", w.n, w.base);
         let made = self.cannot_sign().and_then(|()| self.uki(w)).and_then(|uki| Ok((uki.size().map_err(|e| e.to_string())?, uki)));
         let (size, uki) = match made {
             Ok(made) => made,
             Err(e) => {
-                self.say(format!("{what}: no entry: {e}"));
+                self.say(format!("{what} gets no entry in the boot menu: {e}"));
                 return false;
             }
         };
@@ -790,7 +799,7 @@ impl<'a> Keeper<'a> {
             Some(free) if free >= need => {}
             _ if over => return true,
             free => {
-                self.say(format!("{what}: no entry: {}", boot::no_room(&self.root, free, need)));
+                self.say(format!("{what} gets no entry in the boot menu: {}", boot::no_room(&self.root, free, need)));
                 return free.is_some();
             }
         }
@@ -801,7 +810,7 @@ impl<'a> Keeper<'a> {
         let sign = self.sign.map(|sign| (work.as_str(), sign));
         let image = |()| sound.make(&dest, &|f| uki.finish(sign, f).map(drop));
         if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(image) {
-            self.say(format!("{what}: {}: {e}", if over { "its image stays as it was" } else { "no entry" }));
+            self.say(format!("{what} {}: {e}", if over { "keeps its current image" } else { "gets no entry in the boot menu" }));
             return over;
         }
         let entries = self.p(ENTRIES);
@@ -813,10 +822,10 @@ impl<'a> Keeper<'a> {
                 self.say(format!("{what}: entry {} written{}", entry_name(w.n, &w.base), if self.sign.is_some() { ", signed" } else { "" }))
             }
             // (no entry may ever name an image that is gone)
-            Err(e) if sh::non_empty(&entry) => self.say(format!("{what}: its entry could not be written again: {e}")),
+            Err(e) if sh::non_empty(&entry) => self.say(format!("{what}: couldn't write its entry again: {e}")),
             Err(e) => {
                 let _ = sound.remove(&dest, &self.images());
-                self.say(format!("{what}: the entry could not be written ({e}); its image was removed"));
+                self.say(format!("{what}: couldn't write its entry ({e}), so its image was removed"));
                 return false;
             }
         }
@@ -861,9 +870,10 @@ impl<'a> Keeper<'a> {
         }
         for (name, size) in pieces {
             match gone(sound.remove(&self.p(&format!("{}/{name}", boot::BOOT)), images)) {
-                Ok(()) => self
-                    .say(format!("removed /boot/{name} ({size} bytes): pieces of files that the file check has saved after a power cut")),
-                Err(e) => self.say(format!("/boot/{name} could not be removed: {e}")),
+                Ok(()) => {
+                    self.say(format!("removed /boot/{name} ({size} bytes): pieces of files that the file check saved after a power cut"))
+                }
+                Err(e) => self.say(format!("couldn't remove /boot/{name}: {e}")),
             }
         }
     }
@@ -884,12 +894,12 @@ impl<'a> Keeper<'a> {
         }
         kept.sort();
         let Some(subvolumes) = (self.subvolumes)() else {
-            return self.say("the subvolumes could not be listed: /boot/rollback is left as it is".into());
+            return self.say("couldn't list the subvolumes, so /boot/rollback stays as it is".into());
         };
         for name in kept.into_iter().filter(|n| !subvolumes.contains(n)) {
             match gone(sound.remove_all(&format!("{dir}/{name}"), images)) {
                 Ok(()) => self.say(format!("removed /boot/rollback/{name}: the subvolume {name} is gone")),
-                Err(e) => self.say(format!("/boot/rollback/{name} could not be removed: {e}")),
+                Err(e) => self.say(format!("couldn't remove /boot/rollback/{name}: {e}")),
             }
         }
     }
@@ -900,7 +910,7 @@ impl<'a> Keeper<'a> {
         match session(&self.root, &proc_cmdline(&self.root)) {
             Session::Grub => return true,
             Session::Older => {
-                self.say("this is an older version started from the boot menu: its boot files are not changed".into());
+                self.say("you're using a restore point, so the boot files aren't changed".into());
                 return true;
             }
             Session::Main => {}
@@ -910,7 +920,7 @@ impl<'a> Keeper<'a> {
     }
 
     fn follow(&mut self) -> Result<(), String> {
-        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
+        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID can't be read: {e}"))?;
         // one keeper at a time (the service, which snapper's plugin and the path unit start, and the finishing step or a
         // rollback may start one each)
         let _locked = boot::lock(&self.root, &mut || {}, &|| false)?;
@@ -927,7 +937,7 @@ impl<'a> Keeper<'a> {
     /// The same with /boot locked, for the system ID.
     fn look(&mut self, id: &str) -> Result<(), String> {
         if self.put_off() {
-            self.say("the system hibernates: the boot menu follows the snapshots once it is back".into());
+            self.say("your computer is hibernating. The restore points in the boot menu are updated after it resumes".into());
             return Ok(());
         }
         // (left by a hibernation whose system was not taken up again)
@@ -937,8 +947,8 @@ impl<'a> Keeper<'a> {
         // without snapper's configuration has none either.
         if !sh::is_dir(&self.p(SNAPSHOTS)) {
             self.say(format!(
-                "there is no {SNAPSHOTS} (no snapper configuration, or a rollback moved it into the system that starts next): the \
-                 entries are left as they are"
+                "there's no {SNAPSHOTS} (snapper isn't configured, or a rollback moved it into the system that starts next), so the \
+                 entries in the boot menu stay as they are"
             ));
             return Ok(());
         }
@@ -973,13 +983,13 @@ impl<'a> Keeper<'a> {
 pub fn presets(root: &str, cmdline: &str, as_root: bool, asked: bool) -> (Vec<String>, i32) {
     match session(root, cmdline) {
         Session::Grub => return (vec![], 0),
-        Session::Older => return (vec!["this is an older version started from the boot menu: no preset is written".into()], 0),
+        Session::Older => return (vec!["you're using a restore point, so no preset is written".into()], 0),
         Session::Main if !as_root => return (vec![sh::needs_root()], 1),
         Session::Main => {}
     }
     let id = match boot::os_id(root) {
         Ok(id) => id,
-        Err(e) => return (vec![format!("the system's ID cannot be read: {e}")], 1),
+        Err(e) => return (vec![format!("the system's ID can't be read: {e}")], 1),
     };
     let mut said = vec![];
     let mut code = 0;
@@ -994,7 +1004,7 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool, asked: bool) -> (Vec<St
             match fs::rename(&saved, &preset).and_then(|()| boot::sync_dir(&at(root, boot::PRESETS))) {
                 Ok(()) => said.push(format!("put back the preset mkinitcpio saved for {base} ({base}.preset.pacsave)")),
                 Err(e) => {
-                    said.push(format!("the preset for {base} could not be put back from {base}.preset.pacsave: {e}"));
+                    said.push(format!("couldn't put back the preset for {base} from {base}.preset.pacsave: {e}"));
                     code = 1;
                     continue;
                 }
@@ -1004,7 +1014,7 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool, asked: bool) -> (Vec<St
             Ok(text) => Some(String::from_utf8_lossy(&text).into_owned()).filter(|text| !boot::is_our_preset(&id, &base, text)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
-                said.push(format!("{base}.preset cannot be read, and stays: {e}"));
+                said.push(format!("can't read {base}.preset, so it stays as it is: {e}"));
                 code = 1;
                 continue;
             }
@@ -1017,7 +1027,12 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool, asked: bool) -> (Vec<St
                 copy.and_then(|()| boot::post_hook(root)).map(|_| false)
             }
             Some(_) => {
-                said.extend(asked.then(|| format!("{base}.preset is not one of Labyrinth's and stays: its images are made as it says")));
+                said.extend(asked.then(|| {
+                    format!(
+                        "{base}.preset isn't one of Labyrinth's, so it stays as it is, and its images are made \
+                                                   the way it says"
+                    )
+                }));
                 Ok(false)
             }
         };
@@ -1025,7 +1040,7 @@ pub fn presets(root: &str, cmdline: &str, as_root: bool, asked: bool) -> (Vec<St
             Ok(false) => {}
             Ok(true) => said.push(format!("wrote the preset for {base}")),
             Err(e) => {
-                said.push(format!("the preset for {base} could not be written: {e}"));
+                said.push(format!("couldn't write the preset for {base}: {e}"));
                 code = 1;
             }
         }
@@ -1051,16 +1066,19 @@ pub fn leave(root: &str, as_root: bool) -> (Vec<String>, i32) {
         }
         // somebody has changed it
         let line = format!("default_uki=\"{}\"", boot::main_uki(&id, base));
-        let words = format!("{path} makes no unified kernel image from now on. With this line in it mkinitcpio makes one: {line}");
+        let words = format!(
+            "from now on, {path} won't make a unified kernel image. To have mkinitcpio make one, add this line to it: \
+                             {line}"
+        );
         Ok(Preset::read(&id, base, &text).keeper.then_some(words))
     };
     // (also those that mkinitcpio keeps for a kernel that is not there now)
     let presets = sh::glob(&at(root, boot::PRESETS), |n| n.ends_with(".preset") || n.ends_with(".preset.pacsave"));
-    let cannot = |path: &str, e| format!("{path} could not be changed: {e}. It makes no unified kernel image from now on");
+    let cannot = |path: &str, e| format!("couldn't change {path}: {e}. From now on, it won't make a unified kernel image");
     let mut said: Vec<String> = presets.iter().filter_map(|path| alone(path).unwrap_or_else(|e| Some(cannot(path, e)))).collect();
     let script = at(root, boot::SCRIPT);
     let gone = boot::is_our_script(&script).and_then(|ours| if ours == Some(true) { fs::remove_file(&script) } else { Ok(()) });
-    said.extend(gone.err().map(|e| format!("{script} could not be removed: {e}")));
+    said.extend(gone.err().map(|e| format!("couldn't remove {script}: {e}")));
     let code = i32::from(!said.is_empty());
     (said, code)
 }
@@ -1157,8 +1175,8 @@ fn look(device: &str) -> i32 {
     // (`eprintln!` panics where nothing can be written, and then the check would run)
     let _ = writeln!(
         io::stderr(),
-        "{PROG}: the file check of {device}: {}. It is left out at this start, and the damage stays. Nothing should be written there: start \
-         the computer from the Labyrinth USB stick, whose boot loader repair can make the file system new",
+        "{PROG}: the file check of {device}: {}. It was skipped this time, and the damage stays. Don't write anything there: start your \
+         computer from the Labyrinth USB stick, whose boot loader repair can create a new file system",
         fat::NOT_ENDED
     );
     1
@@ -1366,24 +1384,24 @@ impl Guard<'_> {
         }
         let Some(system) = system_of(&line) else { return };
         let choose = match Loader::of(&self.root) {
-            Loader::SystemdBoot => "in the boot menu choose the system itself, not an entry that begins with \"Older version\"",
-            Loader::Grub => "in the boot menu choose the system itself, not one of its snapshots",
+            Loader::SystemdBoot => "choose your normal system in the boot menu, not an entry that begins with \"Older version\"",
+            Loader::Grub => "choose your normal system in the boot menu, not one of its snapshots",
         };
         let hibernated = match hibernation::noted(&self.root, self.patience) {
-            Some(Ok(true)) => "The system is hibernated: its swap holds what was open".to_string(),
-            Some(Err(why)) => format!("The system was hibernated, as systemd noted in the firmware, but {why}"),
+            Some(Ok(true)) => "Your normal system is hibernated: its swap has an image of everything that was open".to_string(),
+            Some(Err(why)) => format!("Your normal system was hibernated, according to a note from systemd in the firmware, but {why}"),
             Some(Ok(false)) | None => match root_device(&line).map_or_else(
-                || Found::Unknown("the kernel's command line does not name the disk of the root (root=)".into()),
+                || Found::Unknown("the kernel's command line doesn't name the disk of the root (root=)".into()),
                 |device| (self.look)(&device, &system),
             ) {
                 Found::Nothing => return,
-                Found::Image(area, _) => format!("The system is hibernated: {area} holds what was open"),
+                Found::Image(area, _) => format!("Your normal system is hibernated: {area} has an image of everything that was open"),
                 Found::Unknown(why) => {
                     self.say(
                         &format!(
-                            "It cannot be checked whether the system was hibernated: {why}. The older version goes on. If you hibernated \
-                             the computer and did not shut it down since, switch it off now and start it again ({choose}): using the \
-                             older version could damage your files."
+                            "Couldn't check whether your computer was hibernated: {why}. The restore point starts anyway. If you \
+                             hibernated your computer and haven't shut it down since, turn it off now and start it again ({choose}): \
+                             using the restore point could damage your files."
                         ),
                         TO_ACT,
                     );
@@ -1395,16 +1413,16 @@ impl Guard<'_> {
             },
         };
         let mut words = format!(
-            "{hibernated}. Starting it again instead of the older version, so that nothing of it is lost. To start an older version, \
-             shut the system down normally first."
+            "{hibernated}. Starting that system again instead of the restore point, so that nothing is lost. To start a restore point, \
+             shut down your computer normally first."
         );
         if !self.system_next() {
-            words += &format!(" If something else starts, restart the computer and {choose}.");
+            words += &format!(" If something else starts, restart your computer and {choose}.");
         }
         self.say(&words, TO_READ);
         // nothing is mounted read-write yet, so the second way, at once and past every service, loses nothing
         if (self.run)(&["systemctl", "--no-block", "reboot"]) != 0 && (self.run)(&["systemctl", "--force", "--force", "reboot"]) != 0 {
-            self.say(&format!("The computer could not be restarted. Switch it off now and start it again ({choose})."), Duration::MAX);
+            self.say(&format!("Couldn't restart your computer. Turn it off now and start it again ({choose})."), Duration::MAX);
         }
     }
 }
@@ -1472,7 +1490,7 @@ fn keys_first(root: &str, on: &dyn keys::Btrfs) -> Vec<String> {
     if session(root, &proc_cmdline(root)) != Session::Main {
         return vec![];
     }
-    let mut wait = || say("waiting for another program that changes /boot");
+    let mut wait = || say("waiting for another program to finish changing /boot");
     // (a rollback or an undo has it from before it gives the next system its keys until its mark is there)
     match boot::lock(root, &mut wait, &|| false) {
         Ok(_locked) if held(&at(root, PENDING)).1 == 0 => keys::at_a_start(on, root),
@@ -1531,7 +1549,7 @@ fn keeper_with(keys: bool, work: Work) -> i32 {
 fn new_keys() -> i32 {
     // (`with_keeper` has nothing to do there, and whoever asks for this has to hear it)
     if Loader::of("/") != Loader::SystemdBoot {
-        say("this system starts through GRUB, where nothing here signs what is started: its keys are not changed");
+        say("this system starts through GRUB, and nothing here signs what GRUB starts, so the keys weren't changed");
         return 1;
     }
     let run = |argv: &[&str]| {
@@ -1585,8 +1603,8 @@ pub fn held(mark: &str) -> (Option<String>, i32) {
     match fs::read_to_string(mark) {
         Ok(what) => (
             Some(format!(
-                "restart first: {} waits for the restart. Until then this system and the one that starts next share /boot, and an \
-                 update here would write this system's kernel and start-up images over those of the system that starts next",
+                "restart first: {} is waiting for a restart. Until then, this system and the next one share /boot, and an update here \
+                 would replace the next system's kernel and startup images with this system's",
                 what.trim()
             )),
             crate::package_hold::STOP,
@@ -1603,9 +1621,9 @@ pub fn database_stays(root: &str, thrown_away: bool) -> (Option<String>, i32) {
     let container = ["/run/systemd/container", "/run/.containerenv", "/.dockerenv"].iter().any(|mark| sh::exists(&at(root, mark)));
     let Some(dir) = crate::rollback::packages_outside(root).ok().flatten().filter(|_| thrown_away && !container) else { return (None, 0) };
     let said = format!(
-        "this is an older version started from the boot menu, so nothing is installed, updated or removed here: what changes in the packages' \
-         files is gone at the restart, but {dir} is mounted from elsewhere, and the package database there would keep the change for good. \
-         Start the system itself first. When it does not start, the rescue on the Labyrinth USB stick can repair it"
+        "you're using a restore point, so nothing was installed, updated, or removed. Changes to the packages' files would be gone after \
+         a restart, but {dir} is mounted from elsewhere, and the package database there would keep the change for good. Start your \
+         computer normally first. If it doesn't start, use the rescue on the Labyrinth USB stick to repair it"
     );
     (Some(said), crate::package_hold::STOP)
 }
@@ -1618,17 +1636,17 @@ pub fn mounted(root: &str, runs: bool) -> (Option<String>, i32) {
         return (None, 0);
     }
     let (before, rescue) = match runs {
-        true => (format!("{} ", sh::AS_ROOT), "the rescue on the Labyrinth USB stick can repair it"),
-        false => (String::new(), "leave this shell with `exit` and have the rescue repair the boot loader"),
+        true => (format!("{} ", sh::AS_ROOT), "use the rescue on the Labyrinth USB stick to repair it"),
+        false => (String::new(), "leave this shell with `exit` and let the rescue repair the boot loader"),
     };
     let said = match boot::fstab(root) {
         Ok(_) => format!(
-            "/boot is not mounted, so nothing is changed: the new files would not reach the partition that this computer starts from. Mount \
-             it with `{before}mount /boot` and try again. When it cannot be mounted, {rescue}"
+            "/boot isn't mounted, so nothing was changed: the new files wouldn't reach the partition that your computer starts from. \
+             Mount it with `{before}mount /boot` and try again. If it can't be mounted, {rescue}"
         ),
         Err(why) => format!(
-            "{why}, and nothing is mounted at /boot, so nothing is changed: the new files might not reach the partition that this computer \
-             starts from. {}",
+            "{why}, and nothing is mounted at /boot, so nothing was changed: the new files might not reach the partition that your \
+             computer starts from. {}",
             boot::FSTAB_AGAIN
         ),
     };

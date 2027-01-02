@@ -1,31 +1,32 @@
-labyrinth-rescue: put an installed Labyrinth OS right from the Labyrinth USB stick when it no longer starts.
+labyrinth-rescue: repair an installed Labyrinth OS that no longer starts, from the Labyrinth USB stick.
 
-  run0 labyrinth-rescue             a guided session: every step is shown, then asked with yes or no
-  run0 labyrinth-rescue --dry-run   print the commands it would run; runs none of them (it only lists the disks)
+  run0 labyrinth-rescue             a guided session: shows every step, then asks yes or no
+  run0 labyrinth-rescue --dry-run   print the commands it would run, and run none of them (it only lists the disks)
   options: --device DEV (the installed system's btrfs or encrypted partition, as lsblk -p names it; found by itself),
-           --console (the rescue console's: at the end it waits for Enter, then its service starts it again)
+           --console (for the rescue console: at the end it waits for Enter, then its service starts it again)
 
-It finds the installed system's partition and opens it with the disk password when it is encrypted, and looks in its swap for
-the image of a hibernated system: while there is one, nothing is changed until it is discarded on purpose. A boot partition
-is checked and repaired before it is mounted (fsck.fat -a), as at each start of the system. When its first sector is damaged,
-so that it cannot be mounted at all, the boot loader's repair offers to put back the second copy of that sector, which the
-file system has; the damaged one is kept in the system (/var/lib/labyrinth). When it has damage that the check
-cannot repair, the boot loader's repair offers to make its file system new: the files are copied to the system's own disk
-(labyrinth-boot-copy at the top of the btrfs), mkfs.fat runs, and the files are put back. When that was cut short, the next
-session goes on from the copy before anything else. What the system has on partitions of their own is mounted with it on the
-same disk, a /var also from another one; an encrypted one that /etc/fstab names as /dev/mapper/NAME is opened with the key file
-that the system's /etc/crypttab has for it. When a /var of its own cannot be mounted, systemd-boot is not repaired. It shows the snapshots, repairs
-the boot loader as the installer installed it, undoes the last rollback when the system from before it is still kept, rolls the
-system back to a snapshot (both with labyrinth-rollback) and opens a shell
+It finds the installed system's partition, opens it with the disk password if it's encrypted, and looks in its swap for the
+image of a hibernated system. If there is one, nothing is changed until you discard it on purpose. A boot partition is checked
+and repaired before it's mounted (fsck.fat -a), as at each start of the system. If its first sector is damaged, so that it
+can't be mounted at all, the boot loader's repair offers to put back the second copy of that sector, which the file system has;
+the damaged one is kept in the system (/var/lib/labyrinth). If it has damage that the check can't repair, the boot loader's
+repair offers to create a new file system: the files are copied to the system's own disk (labyrinth-boot-copy at the top of
+the btrfs), mkfs.fat runs, and the files are put back. If that was interrupted, the next session continues from the copy before
+anything else. What the system has on separate partitions is mounted with it if it's on the same disk, and a separate /var also
+from another one. An encrypted one that /etc/fstab names as /dev/mapper/NAME is opened with the key file that the system's
+/etc/crypttab has for it. If a separate /var can't be mounted, systemd-boot isn't repaired.
+
+It shows the restore points, repairs the boot loader the way the installer installed it, undoes the last rollback if the system
+from before it is still kept, rolls the system back to a restore point (both with labyrinth-rollback), and opens a shell
 inside the system. The repair runs inside the system, with its own programs and Secure Boot keys: on systemd-boot (a system
-with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry when it has none,
-loader.conf when it is missing or empty, the preset of a kernel that has none (labyrinth-boot-keeper preset), the lists of
-its modules when they are missing (depmod), its copy where the preset names it when that is missing or another kernel's,
-mkinitcpio -P, sbctl sign-all when the system has sbctl's keys (never for a file that is cut short; signed copies beside
-a program are made anew first) and labyrinth-boot-keeper sync; when the system's copy of
+with /etc/kernel/cmdline) bootctl or a copy of systemd-boot's program, the firmware's boot entry if it has none,
+loader.conf if it's missing or empty, the preset of a kernel that has none (labyrinth-boot-keeper preset), the lists of
+its modules if they're missing (depmod), its copy where the preset names it if that is missing or another kernel's,
+mkinitcpio -P, sbctl sign-all if the system has sbctl's keys (never for an incomplete file; signed copies beside
+a program are made again first), and labyrinth-boot-keeper sync; if the system's copy of
 systemd-boot's program is damaged, the one on the EFI partition stays; on GRUB grub-install and grub-mkconfig, unsigned (for
-a start with Secure Boot off). At the end it says what the system still misses to start. When something was done, and it
-finds on systemd-boot that all is signed and the firmware has the system's keys, it says that Secure Boot, which the
-stick needs off, can be on again (and nothing when that is not so or not known). On every way out, Ctrl+C included, it
+a start with Secure Boot off). At the end it says what the system is still missing to start. If something was done, and it
+finds on systemd-boot that everything is signed and the firmware has the system's keys, it says that you can turn Secure Boot,
+which the stick needs off, on again (and nothing if that isn't so or can't be told). However it ends, also with Ctrl+C, it
 unmounts what it mounted and closes what it opened. The boot menu's Rescue entries start it on the first console;
 docs/RESCUE.md in the Labyrinth OS repository says more.

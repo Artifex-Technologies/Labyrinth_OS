@@ -60,7 +60,7 @@ pub struct Layout {
 }
 
 fn get<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], String> {
-    b.get(at..at + N).and_then(|s| s.try_into().ok()).ok_or_else(|| "the EFI program is cut short".to_string())
+    b.get(at..at + N).and_then(|s| s.try_into().ok()).ok_or_else(|| "the EFI program is incomplete".to_string())
 }
 
 fn u16_at(b: &[u8], at: usize) -> Result<u16, String> {
@@ -84,7 +84,7 @@ fn round_up(v: u64, to: u64) -> u64 {
 }
 
 fn small(v: u64, what: &str) -> Result<u32, String> {
-    u32::try_from(v).map_err(|_| format!("{what} does not fit a PE header"))
+    u32::try_from(v).map_err(|_| format!("{what} doesn't fit in a PE header"))
 }
 
 /// Where the headers of the program HEAD have the entry of the certificate table. None: they have no such entry. (A program for 32-bit
@@ -224,29 +224,29 @@ pub fn section(path: &str, name: &str) -> Result<Vec<u8>, String> {
 /// The stub with SECTIONS (name, size in bytes) added, in that order.
 pub fn layout(stub: &[u8], sections: &[(&str, u64)]) -> Result<Layout, String> {
     if stub.get(..2) != Some(b"MZ") {
-        return Err("the stub is not an EFI program (no MZ header)".into());
+        return Err("the stub isn't an EFI program (no MZ header)".into());
     }
     let pe = u32_at(stub, 0x3c)? as usize;
     if stub.get(pe..pe + 4) != Some(b"PE\0\0") {
-        return Err("the stub is not an EFI program (no PE header)".into());
+        return Err("the stub isn't an EFI program (no PE header)".into());
     }
     let count = u16_at(stub, pe + 6)? as usize;
     if u32_at(stub, pe + 12)? != 0 {
-        return Err("the stub carries a symbol table".into());
+        return Err("the stub has a symbol table".into());
     }
     let opt_size = u16_at(stub, pe + 20)? as usize;
     let opt = pe + 24;
     if u16_at(stub, opt)? != PE32_PLUS || opt_size < 112 {
-        return Err("the stub is not a PE32+ program".into());
+        return Err("the stub isn't a PE32+ program".into());
     }
     let section_align = u32_at(stub, opt + 32)? as u64;
     let file_align = u32_at(stub, opt + 36)? as u64;
     if !section_align.is_power_of_two() || !file_align.is_power_of_two() {
-        return Err("the stub's alignments are not powers of two".into());
+        return Err("the stub's alignments aren't powers of two".into());
     }
     let head_size = u32_at(stub, opt + 60)? as usize;
     if certificates(stub)?.1 != 0 {
-        return Err("the stub is signed already (it has a certificate table)".into());
+        return Err("the stub is already signed (it has a certificate table)".into());
     }
     let table = opt + opt_size;
     let mut end = 0u64;
@@ -260,7 +260,7 @@ pub fn layout(stub: &[u8], sections: &[(&str, u64)]) -> Result<Layout, String> {
         end = end.max(address + virtual_size.max(raw_size));
         if raw_size > 0 {
             if raw + raw_size > stub.len() as u64 {
-                return Err("a section of the stub lies past its end".into());
+                return Err("a section of the stub is past its end".into());
             }
             first_raw = first_raw.min(raw as usize);
         }
@@ -278,11 +278,11 @@ pub fn layout(stub: &[u8], sections: &[(&str, u64)]) -> Result<Layout, String> {
     for (k, (name, size)) in sections.iter().enumerate() {
         let mut field = [0u8; 8];
         if name.is_empty() || name.len() > 8 {
-            return Err(format!("{name}: a section's name has one to eight bytes"));
+            return Err(format!("{name}: a section name must have one to eight bytes"));
         }
         field[..name.len()].copy_from_slice(name.as_bytes());
         if names.contains(&field) {
-            return Err(format!("the stub has a section {name} already"));
+            return Err(format!("the stub already has a section {name}"));
         }
         names.push(field);
         if *size == 0 {
@@ -394,7 +394,7 @@ fn zeros(out: &mut impl Write, mut n: u64) -> io::Result<()> {
 pub fn write(stub: &[u8], sections: &[(&str, Source)], out: &mut impl Write) -> Result<u64, String> {
     let sizes = sections.iter().map(|(n, s)| s.size().map(|l| (*n, l))).collect::<Result<Vec<_>, _>>()?;
     let layout = layout(stub, &sizes)?;
-    let io = |e: io::Error| format!("writing the image: {e}");
+    let io = |e: io::Error| format!("couldn't write the image: {e}");
     out.write_all(&layout.head).map_err(io)?;
     let mut at = layout.head.len() as u64;
     for (((name, source), start), (_, size)) in sections.iter().zip(&layout.starts).zip(&sizes) {
@@ -410,7 +410,7 @@ pub fn write(stub: &[u8], sections: &[(&str, Source)], out: &mut impl Write) -> 
             let copied = io::copy(&mut (&mut f).take(size), out).map_err(io)?;
             let mut more = [0u8; 1];
             if copied != size || f.read(&mut more).map_err(|e| format!("{p}: {e}"))? != 0 {
-                return Err(format!("{p} changed while the {name} section was written"));
+                return Err(format!("{p} changed while the {name} section was being written"));
             }
         }
         out.write_all(bytes).map_err(io)?;

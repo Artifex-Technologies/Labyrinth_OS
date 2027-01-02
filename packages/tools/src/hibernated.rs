@@ -95,8 +95,8 @@ impl Disk {
 fn holder(kind: &str) -> Option<&'static str> {
     match kind {
         "crypto_LUKS" => Some("encrypted"),
-        "LVM2_member" => Some("a part of an LVM"),
-        "linux_raid_member" => Some("a part of a RAID"),
+        "LVM2_member" => Some("part of an LVM"),
+        "linux_raid_member" => Some("part of a RAID"),
         _ => None,
     }
 }
@@ -208,10 +208,10 @@ fn by_itself(device: &str, kind: &str, disks: &[Disk], around: &Around) -> Answe
         Ok(None) => Answer::Other,
         // whoever's system it is
         Ok(Some(System { found: Found::Image(area, _), .. })) => {
-            Answer::Image(format!("the system on it is hibernated: {area} holds what was open"))
+            Answer::Image(format!("the system on it is hibernated: {area} has an image of everything that was open"))
         }
         Ok(Some(System { found: Found::Unknown(why), .. })) => {
-            Answer::Unknown(format!("whether the system on it is hibernated cannot be checked: {why}"))
+            Answer::Unknown(format!("can't check whether the system on it is hibernated: {why}"))
         }
         Ok(Some(s)) if !around.ours(&s) => Answer::Other,
         Ok(Some(_)) => Answer::Nothing,
@@ -221,20 +221,20 @@ fn by_itself(device: &str, kind: &str, disks: &[Disk], around: &Around) -> Answe
 /// Whether a hibernated system has DEVICE open.
 fn answer(device: &str, around: &Around) -> Answer {
     let Some(disks) = (around.disks)() else {
-        return Answer::Unknown("the disks of this computer cannot be listed".into());
+        return Answer::Unknown("can't list your computer's disks".into());
     };
     let on: Vec<&Disk> = disks.iter().filter(|d| d.device == device).collect();
     let unlisted = Disk { device: device.into(), ..Disk::default() };
     let own = on.first().copied().unwrap_or(&unlisted);
     if (around.mounted)(device).is_some() {
-        return Answer::Unknown("it is mounted already, and it can only be looked at before that".into());
+        return Answer::Unknown("it's mounted already, and it can only be checked before that".into());
     }
     let kind = (around.kind)(device);
     if kind.is_empty() {
-        return Answer::Unknown("nothing on it is known".into());
+        return Answer::Unknown("can't tell what's on it".into());
     }
     if let Some(what) = holder(&kind) {
-        return Answer::Unknown(format!("it is {what}, and what is in it can only be looked at by itself, once it is open"));
+        return Answer::Unknown(format!("it's {what}, so what's in it can only be checked separately, once it's open"));
     }
     let itself = by_itself(device, &kind, &disks, around);
     if matches!(itself, Answer::Image(_)) {
@@ -247,7 +247,7 @@ fn answer(device: &str, around: &Around) -> Answer {
     let mut seen = HashSet::from([device]);
     for d in disks.iter().filter(|d| beside(d) || !hotplug) {
         if let Some(what) = holder(&d.kind).filter(|_| !d.open && beside(d)) {
-            doubt.get_or_insert(format!("a hibernated system in {}, which is {what} and not open, may have it open", d.device));
+            doubt.get_or_insert(format!("a hibernated system in {}, which is {what} and not open, might be using it", d.device));
         }
         if hibernation::looking(&d.kind).is_none() || !seen.insert(&d.device) || (around.mounted)(&d.device) == Some(Mounted::Writing) {
             continue;
@@ -259,7 +259,7 @@ fn answer(device: &str, around: &Around) -> Answer {
                 // (what is wrong with another disk says nothing about this one)
                 if beside(d) || matches!(blind, Blind::Here(_)) {
                     let why = blind.why();
-                    doubt.get_or_insert(format!("a hibernated system on {} may have it open, and cannot be looked at: {why}", d.device));
+                    doubt.get_or_insert(format!("a hibernated system on {} might be using it, but that can't be checked: {why}", d.device));
                 }
                 continue;
             }
@@ -268,15 +268,17 @@ fn answer(device: &str, around: &Around) -> Answer {
         match (&system.found, place) {
             (Found::Nothing, _) | (_, Place::Nowhere) => {}
             (Found::Image(..), Place::At(place)) => {
-                return Answer::Image(format!("the system on {} is hibernated and has it open as {place}", d.device))
+                return Answer::Image(format!("the system on {} is hibernated and uses it as {place}", d.device))
             }
             (Found::Image(..), Place::Perhaps(place)) => {
-                doubt
-                    .get_or_insert(format!("the system on {} is hibernated and may have it open as {place}, under another name", d.device));
+                doubt.get_or_insert(format!(
+                    "the system on {} is hibernated and might be using it as {place}, under another name",
+                    d.device
+                ));
             }
             (Found::Unknown(why), Place::At(place) | Place::Perhaps(place)) => {
                 doubt.get_or_insert(format!(
-                    "the system on {} mounts it as {place}, and whether that is hibernated cannot be checked: {why}",
+                    "can't check whether the system on {}, which mounts it as {place}, is hibernated: {why}",
                     d.device
                 ));
             }
@@ -353,7 +355,7 @@ fn within(worker: &mut Command, limit: Duration) -> String {
     let cannot = |why: String| Answer::Unknown(why).text();
     let mut worker = match worker.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(w) => w,
-        Err(e) => return cannot(format!("the look at it could not be started: {e}")),
+        Err(e) => return cannot(format!("the check couldn't be started: {e}")),
     };
     let (tell, told) = mpsc::channel();
     let out = worker.stdout.take();
@@ -364,10 +366,10 @@ fn within(worker: &mut Command, limit: Duration) -> String {
     });
     match told.recv_timeout(limit) {
         Ok(text) if ["none\n", "image\n", "unknown\n", "other\n"].iter().any(|w| text.starts_with(w)) => text,
-        Ok(_) => cannot("the look at it ended without an answer".into()),
+        Ok(_) => cannot("the check ended without an answer".into()),
         Err(_) => {
             let _ = worker.kill();
-            cannot(format!("a disk did not answer within {} seconds", limit.as_secs()))
+            cannot(format!("a disk didn't respond within {} seconds", limit.as_secs()))
         }
     }
 }
@@ -397,7 +399,7 @@ const LOOK: &str = "LABYRINTH_HIBERNATED_LOOK";
 
 /// The process that does the looking: it prints the answer about DEVICE.
 fn looks(device: &str) {
-    let cannot = |e: Error| print!("{}", Answer::Unknown(format!("no mounts of its own to look at it: {e}")).text());
+    let cannot = |e: Error| print!("{}", Answer::Unknown(format!("couldn't set up private mounts to check it: {e}")).text());
     if let Err(e) = apart() {
         return cannot(e);
     }
@@ -456,7 +458,7 @@ pub fn main(args: &[String]) -> i32 {
     }
     // the same words whatever it is, or whether it is there: who asks may not be allowed to know
     let Some(device) = hibernation::named_device(device) else {
-        eprintln!("labyrinth-hibernated: {device} is no disk or partition");
+        eprintln!("labyrinth-hibernated: {device} isn't a disk or partition");
         return 2;
     };
     // Who starts this may have told the kernel not to keep its processes' exit codes, and that goes on to every program from here: each

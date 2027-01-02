@@ -21,15 +21,15 @@ fn damaged(change: impl Fn(&mut Vec<u8>)) -> Sim {
 #[test]
 fn a_copy_that_does_not_fit_the_partition_does_not_count() {
     let whole = on(&damaged(|_| {})).unwrap();
-    assert_eq!((whole.id.as_str(), whole.differs()), ("00AB-12CD", vec!["it is empty".to_string()]));
+    assert_eq!((whole.id.as_str(), whole.differs()), ("00AB-12CD", vec!["the first sector is empty".to_string()]));
     type Change = fn(&mut Vec<u8>);
     let wrong: [(&str, Change); 6] = [
-        ("there is no second copy of its first sector", |b| b.clear()),
-        ("there is no second copy of its first sector", |b| b[510] = 0),
-        ("names another place", |b| b[50] = 7),
+        ("there's no second copy of its first sector", |b| b.clear()),
+        ("there's no second copy of its first sector", |b| b[510] = 0),
+        ("it belongs in another place", |b| b[50] = 7),
         ("larger than the partition", |b| b[32..36].copy_from_slice(&600_100u32.to_le_bytes())),
         ("top folder is outside", |b| b[44] = 1),
-        ("table 1 is not where it says", |b| b[21] = 0xf0),
+        ("table 1 isn't where the copy says", |b| b[21] = 0xf0),
     ];
     for (says, change) in wrong {
         let why = on(&damaged(change)).unwrap_err();
@@ -42,7 +42,7 @@ fn a_copy_that_does_not_fit_the_partition_does_not_count() {
     // one that cannot be read
     let sim = Sim::new();
     sim.first.borrow_mut().clear();
-    assert!(on(&sim).unwrap_err().contains("The disk may be failing"));
+    assert!(on(&sim).unwrap_err().contains("The disk might be failing"));
 }
 
 #[test]
@@ -59,10 +59,10 @@ fn what_differs_is_said_field_by_field() {
     assert_eq!(
         on(&sim).unwrap().differs(),
         [
-            "bytes in a sector: 0, and 512 in the copy",
-            "ID: 00AB1200, and 00AB12CD in the copy",
-            "name: \"NAME\", and no text in the copy",
-            "kind: no text, and \"FAT32\" in the copy",
+            "bytes per sector: 0, but 512 in the copy",
+            "ID: 00AB1200, but 00AB12CD in the copy",
+            "name: \"NAME\", but no text in the copy",
+            "kind: no text, but \"FAT32\" in the copy",
         ]
     );
 }
@@ -103,6 +103,6 @@ fn a_real_file_system_gets_its_first_sector_back() {
         }
         // the damage has the copy too, or its table
         here.begin_with(&path, &vec![0; 7 * sector.parse::<usize>().unwrap()]).unwrap();
-        assert_eq!(find(&here, &p).unwrap_err(), "there is no second copy of its first sector");
+        assert_eq!(find(&here, &p).unwrap_err(), "there's no second copy of its first sector");
     }
 }

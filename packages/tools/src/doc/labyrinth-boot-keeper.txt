@@ -1,88 +1,88 @@
-labyrinth-boot-keeper: the unified kernel images on a system that starts through systemd-boot, its own and those of the boot
-menu's older versions.
+labyrinth-boot-keeper: the unified kernel images on a system that starts through systemd-boot, for the system itself and for the
+restore points in the boot menu.
 
   labyrinth-boot-keeper image KERNEL IMAGE [UKI]
-                                 the system's own unified kernel image of a start-up image, signed when there are keys for
+                                 the system's own unified kernel image made from a startup image, signed if there are keys for
                                  Secure Boot (mkinitcpio runs it after each image, /etc/initcpio/post/sbctl); the old one stays
-                                 until the new one is whole and on the disk
-  labyrinth-boot-keeper check    compare these images with what was put there last, and make again what is not so; the
-                                 same with the memory tester; and keep the keys for Secure Boot out of the snapshots, and
+                                 until the new one is complete and on the disk
+  labyrinth-boot-keeper check    compare these images with what was put there last, and remake any that differ; the same
+                                 with the memory tester; and keep the keys for Secure Boot out of the snapshots, and
                                  out of a system that a rollback has set aside (labyrinth-boot-check.service, at each start);
-                                 and a sync, for a run that the last shutdown ended
-  labyrinth-boot-keeper removed  the images of kernels that are not installed any more go (a pacman hook)
-  labyrinth-boot-keeper loader   whether the systemd-boot that the system has may be put on the EFI partition: exit code 0
-                                 when it is whole and, with keys, signed with them. A copy that is not is signed again
+                                 and a sync, in case the last shutdown interrupted one
+  labyrinth-boot-keeper removed  remove the images of kernels that aren't installed anymore (a pacman hook)
+  labyrinth-boot-keeper loader   check whether the system's systemd-boot may be put on the EFI partition: exit code 0
+                                 if it's complete and, if there are keys, signed with them. A copy that isn't is signed again
                                  (systemd-boot-update.service asks this first)
   labyrinth-boot-keeper programs loader, and the memory tester signed and in the menu (a pacman hook, after an update of one of
                                  the two); its entry goes with its package
-  labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest snapshots
-                                 from before an update (the fresh-install snapshot fills in), but not for a kernel whose
-                                 start-up image could not start; entries no longer wanted go, and the older one of the two
-                                 when /boot has too little room for the next update. When the restore point chosen for the
-                                 next start alone (labyrinth-start-once) has left the menu by this, that choice is canceled, but
-                                 not while a rollback waits for its restart, nor when its image could not be made now and a later
-                                 sync may make it
+  labyrinth-boot-keeper sync     an entry with its own unified kernel image, per kernel, for each of the two newest restore points
+                                 from before an update (the fresh-install one fills in), but not for a kernel whose
+                                 startup image can't start; entries that aren't needed anymore go, and so does the older of the two
+                                 if /boot has too little room for the next update. If the restore point chosen for the
+                                 next start only (labyrinth-start-once) leaves the menu this way, that choice is canceled, but
+                                 not while a rollback is waiting for a restart, nor if its image couldn't be made now and a later
+                                 sync might make it
   labyrinth-boot-keeper hide     before the system hibernates (labyrinth-boot-menu-hide.service): those entries out of the menu,
-                                 because an older version must not run meanwhile; their images stay
+                                 because a restore point must not run meanwhile; their images stay
   labyrinth-boot-keeper show     after it: the entries in the menu again, and the sync that was asked for meanwhile
-  labyrinth-boot-keeper new-keys other keys for Secure Boot in place of the present ones: the firmware gives up its keys, new
-                                 ones are made, everything that the computer starts is signed with them, and the next start
-                                 gives them to the firmware. Asks first; then restart twice. The same command goes on with a
-                                 change that was cut short. Where the system has no keys it makes the first ones, once the
+  labyrinth-boot-keeper new-keys replace the current keys for Secure Boot: the firmware gives up its keys, new
+                                 ones are made, everything that your computer starts is signed with them, and the next start
+                                 gives them to the firmware. Asks first; then restart twice. The same command continues a
+                                 change that was interrupted. If the system has no keys, it makes the first ones, once the
                                  firmware's own are cleared in its settings
   labyrinth-boot-keeper preset   mkinitcpio's preset for each installed kernel that has none, with all that it needs (a pacman
                                  hook, and the package's scriptlet); one that mkinitcpio saved as <kernel>.preset.pacsave (a
                                  version change, or the kernel removed and installed again) is put back first
   labyrinth-boot-keeper leave    before this package is removed: presets with which mkinitcpio makes both images itself; one
                                  that somebody has changed stays, and the line that it needs from then on is named
-  labyrinth-boot-keeper guard    in an older version started from the boot menu: when the system was hibernated, say so and
-                                 start it again instead; when that cannot be checked, say what to do and go on
+  labyrinth-boot-keeper guard    in a restore point started from the boot menu: if the system was hibernated, say so and
+                                 start it again instead; if that can't be checked, say what to do and continue
                                  (labyrinth-boot-guard.service)
-  labyrinth-boot-keeper hold     exit code 75 while a rollback or its undo waits for the restart, so the pacman hook stops
-                                 every package transaction until then (the running system and the next share /boot); also in an
-                                 older version started from the boot menu, with either boot loader, when its package database is
+  labyrinth-boot-keeper hold     exit code 75 while a rollback or its undo is waiting for a restart, so the pacman hook stops
+                                 every package transaction until then (the running system and the next share /boot); also in a
+                                 restore point started from the boot menu, with either boot loader, if its package database is
                                  mounted from elsewhere (that would keep the change, and the files are gone at the restart)
-  labyrinth-boot-keeper mounted  exit code 75 when /etc/fstab names /boot, or cannot be read, and nothing is mounted there, so
+  labyrinth-boot-keeper mounted  exit code 75 if /etc/fstab names /boot, or can't be read, and nothing is mounted there, so
                                  the pacman hook stops the update of a kernel, or of another package with files for /boot,
                                  before anything has changed
   labyrinth-boot-keeper look DEVICE
-                                 exit code 1 when the file check of the FAT on DEVICE does not come to its end within a minute:
-                                 systemd asks this before its own check at a start, which it leaves out then
+                                 exit code 1 if the file check of the FAT on DEVICE doesn't finish within a minute:
+                                 systemd asks this before its own check at a start, and skips its own in that case
 
 labyrinth-boot-keeper.service runs sync: its path unit starts it when /.snapshots changes, and snapper starts this program
-as its plugin (/usr/lib/snapper/plugins/50-labyrinth-boot-keeper, a link to it) after every snapshot it makes, changes or
+as its plugin (/usr/lib/snapper/plugins/50-labyrinth-boot-keeper, a link to it) after every snapshot it makes, changes, or
 deletes; under that name it only makes the mark /run/labyrinth-boot-keeper.changed and starts the service, without waiting,
 and always exits 0. The service takes the mark away before sync, and runs once more when there is a new one after it. check
-makes the mark too, at each start: the shutdown may have ended a run.
+makes the mark too, at each start: the shutdown might have interrupted a run.
 
-sync changes nothing on a /boot in which the file check (fsck.fat -n) finds a fault: it says which one, and ends with exit
-code 1. The next start checks /boot and repairs most faults, some of them only over two or three starts. But it repairs a
-broken file by cutting it off. So when the fault is in a file under /boot/EFI, make that one again before the restart, with
+sync changes nothing if the file check (fsck.fat -n) finds a fault on /boot: it says which one, and ends with exit code 1.
+The next start checks /boot and repairs most faults, some of them only over two or three starts. But it repairs a broken
+file by cutting it off. So if the fault is in a file under /boot/EFI, make that file again before you restart, with
 the device of /boot in place of DEVICE (findmnt /boot names it):
 
   umount /boot && fsck.fat -a DEVICE; mount /boot && mkinitcpio -P
 
-(for a file in /boot/EFI/BOOT or /boot/EFI/systemd also `bootctl install`). A fault that is still there after three starts
-is one that the check cannot repair: start the computer from the Labyrinth USB stick then. The boot loader's repair in its
-rescue makes the file system of /boot new and keeps the files. The same goes for a check that sync ends after a minute, since
-it did not come to its end: a sound /boot takes less than a second. Do not run fsck.fat -a then: it would not end either, and
-a start leaves it out for that reason.
+(for a file in /boot/EFI/BOOT or /boot/EFI/systemd also `bootctl install`). If a fault is still there after three
+starts, the check can't repair it. Start your computer from the Labyrinth USB stick then: the boot loader repair in its rescue
+creates a new file system for /boot and keeps the files. The same goes for a check that sync stops after a minute because it
+didn't finish: a healthy /boot takes less than a second. Don't run fsck.fat -a then. It wouldn't finish either, which is why a
+start skips it.
 
-check makes a unified image of a start-up image that is there, and never runs mkinitcpio. When an update was cut short before
-that one was whole on the disk, the old image stays, and so does the kernel that this computer starts with;
+check makes a unified image from the startup image that is there, and never runs mkinitcpio. If an update was interrupted
+before that one was complete on the disk, the old image stays, and so does the kernel that your computer starts with;
 `labyrinth-package-hold repair` finishes the update and makes both.
 
-A preset of your own stays as it is. When it has mkinitcpio make a unified kernel image (default_uki), nothing here signs that:
+A preset of your own stays as it is. If it has mkinitcpio make a unified kernel image (default_uki), nothing here signs that:
 with Secure Boot on, sign it after each update with `sbctl sign` and its path (mkinitcpio ends with an error that says so, or
-only warns when a program of your own in /etc/initcpio/post runs after this one, since that may sign it). An entry of your own
-in the boot menu that starts a kernel (linux) needs that one signed in the same way. Do not save either in sbctl's list
-(`sbctl sign -s`): what lies on /boot can be changed by any other system on this computer, and sbctl signs all that its list
+only warns if a program of your own in /etc/initcpio/post runs after this one, since that might sign it). An entry of your own
+in the boot menu that starts a kernel (linux) needs that one signed in the same way. Don't save either in sbctl's list
+(`sbctl sign -s`): what lies on /boot can be changed by any other system on your computer, and sbctl signs all that its list
 names at each kernel update.
 
-sync also takes away what a power cut has left on /boot, and the pieces of files that the check has saved there afterwards
-as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its whole image there, and only when no other
-system has a folder in /boot/EFI, an image in /boot/EFI/Linux or an entry in the boot menu.
+sync also removes what a power cut left on /boot, and the pieces of files that the check saved there afterwards
+as /boot/FSCK0000.REC and so on. Those go once each installed kernel has its complete image there, and only if no other
+system has a folder in /boot/EFI, an image in /boot/EFI/Linux, or an entry in the boot menu.
 
-On a system that starts through GRUB (no /etc/kernel/cmdline) only look, mounted and hold do anything, and guard in an older
-version started from the boot menu; new-keys says that it does nothing. In an older version started from the boot menu, image, check, removed, loader, programs, sync, hide, show, new-keys and
-preset change nothing. Run as root.
+On a system that starts through GRUB (no /etc/kernel/cmdline) only look, mounted, and hold do anything, and guard in a restore
+point started from the boot menu; new-keys says that it does nothing. In a restore point started from the boot menu, image,
+check, removed, loader, programs, sync, hide, show, new-keys, and preset change nothing. Run as root.

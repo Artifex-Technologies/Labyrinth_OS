@@ -74,14 +74,14 @@ impl Keeper<'_> {
         }
         match self.take_out() {
             Ok(0) => {}
-            Ok(n) => self.say(format!("{n} entries of older versions are out of the boot menu while the system is hibernated")),
-            Err(why) => self.say(format!("the older versions stay in the boot menu while the system is hibernated: {why}")),
+            Ok(n) => self.say(format!("{n} restore point entries are out of the boot menu while your computer is hibernated")),
+            Err(why) => self.say(format!("the restore points stay in the boot menu while your computer is hibernated: {why}")),
         }
     }
 
     fn take_out(&self) -> Result<usize, String> {
-        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID can't be read: {e}"))?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         // (one without content is of a run that was cut short, and the next `sync` takes it away)
         let own: Vec<_> = self.own(&id, false).into_iter().filter(|(_, text)| !text.is_empty()).collect();
         if !own.is_empty() {
@@ -99,7 +99,7 @@ impl Keeper<'_> {
         let id = boot::os_id(&self.root).unwrap_or_default();
         // (when `hide` gave up waiting for the lock, this does not wait for it again)
         if !self.own(&id, true).is_empty() {
-            match boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false) {
+            match boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false) {
                 Ok(_locked) => self.bring_back(&id),
                 Err(why) => self.say(why),
             }
@@ -125,8 +125,10 @@ impl Keeper<'_> {
         });
         match done {
             Ok(()) if back.is_empty() => {}
-            Ok(()) => self.say(format!("{} entries of older versions are back in the boot menu", back.len())),
-            Err(why) => self.say(format!("the older versions that a hibernation took out of the boot menu are not all back in it: {why}")),
+            Ok(()) => self.say(format!("{} restore point entries are back in the boot menu", back.len())),
+            Err(why) => {
+                self.say(format!("not all restore points that were taken out of the boot menu for hibernation are back in it: {why}"))
+            }
         }
     }
 }

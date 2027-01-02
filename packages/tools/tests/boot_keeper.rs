@@ -69,7 +69,7 @@ fn only_a_check_without_an_end_has_systemd_leave_its_own_out() {
     };
     let (exit, asked, said) = look(Some("while :; do printf '%0100000d' 0; done"));
     assert_eq!((exit, asked.as_str()), (1, "-n /dev/made-up\n"), "{said}");
-    assert!(said.contains("/dev/made-up: it did not come to its end") && said.contains("USB stick"), "{said}");
+    assert!(said.contains("/dev/made-up: it didn't finish within a minute") && said.contains("USB stick"), "{said}");
     for ends in ["exit 0", "exit 1", "exit 2", "kill -9 $$"] {
         assert_eq!(look(Some(ends)), (0, "-n /dev/made-up\n".into(), String::new()), "{ends}");
     }

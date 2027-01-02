@@ -41,7 +41,7 @@ fn no_older_version_is_in_the_menu_while_the_system_hibernates() {
     let mut k = keeper(&root, None, &plenty, &none);
     k.hide();
     assert_eq!(menu(&root), OTHERS, "another system's entry and the memory tester's stay");
-    assert_eq!(k.said, ["4 entries of older versions are out of the boot menu while the system is hibernated"]);
+    assert_eq!(k.said, ["4 restore point entries are out of the boot menu while your computer is hibernated"]);
     // a second time (the end of the first never came)
     let all = content(&at(&root, "/boot"));
     k.hide();
@@ -53,7 +53,7 @@ fn no_older_version_is_in_the_menu_while_the_system_hibernates() {
     // the system is back: the menu as it was, and the sync that was asked for runs then
     assert!(k.show(), "a sync was asked for");
     assert_eq!((menu(&root), content(&at(&root, "/boot"))), (whole, before));
-    assert_eq!(k.said.last().unwrap(), "4 entries of older versions are back in the boot menu");
+    assert_eq!(k.said.last().unwrap(), "4 restore point entries are back in the boot menu");
     k.sync();
     assert!(menu(&root).contains(&"snapshot-6-linux-cachyos.conf".to_string()), "{:?}", menu(&root));
     // nobody asked for one
@@ -104,7 +104,11 @@ fn a_start_looks_at_the_snapshots_itself_only_when_entries_are_out_of_the_menu()
     damaged.finds.replace(vec![UNSOUND; 30]);
     let mut k = Keeper { disk: &damaged, ..keeper(&root, None, &plenty, &none) };
     assert_eq!((code, k.check(), menu(&root)), (0, 1, OTHERS.map(String::from).to_vec()), "{:?}", k.said);
-    assert!(k.said.iter().any(|s| s.contains("are not all back in it: ") && s.contains(UNSOUND)), "{:?}", k.said);
+    assert!(
+        k.said.iter().any(|s| s.starts_with("not all restore points ") && s.contains(" are back in it: ") && s.contains(UNSOUND)),
+        "{:?}",
+        k.said
+    );
 }
 
 #[test]
@@ -234,7 +238,7 @@ fn hide_takes_only_whole_entries_of_the_keeper_s() {
     let mut k = keeper(&root, None, &plenty, &none);
     k.hide();
     assert!(left.iter().all(|name| sh::exists(&at(&root, &format!("{ENTRIES}/{name}")))), "{:?}", names(&at(&root, ENTRIES)));
-    assert!(k.said[0].starts_with("4 entries"), "{:?}", k.said);
+    assert!(k.said[0].starts_with("4 restore point entries are out of the boot menu"), "{:?}", k.said);
 }
 
 #[test]
@@ -264,7 +268,7 @@ fn what_cannot_be_done_is_said_and_changes_nothing() {
     let before = content(&at(&root, "/boot"));
     let disk = Fat::new();
     let mut k = Keeper { disk: &disk, ..keeper(&root, None, &plenty, &none) };
-    let stays = "the older versions stay in the boot menu while the system is hibernated: ";
+    let stays = "the restore points stay in the boot menu while your computer is hibernated: ";
     // a /boot that is damaged, and one that cannot be written to
     disk.finds.replace(vec![UNSOUND; 3]);
     k.hide();

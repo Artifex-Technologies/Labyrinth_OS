@@ -194,7 +194,7 @@ pub fn judge(device: &str, code: i32, said: &str) -> Result<(), String> {
     findings.retain(|f| !(count(f[0]) || stays(f) || HARMLESS.iter().any(|h| f[0].starts_with(h))));
     match (code, findings.concat()) {
         (0 | 1, wrong) if wrong.is_empty() => Ok(()),
-        (code, wrong) if wrong.is_empty() => Err(format!("it ended with {code}")),
+        (code, wrong) if wrong.is_empty() => Err(format!("it ended with exit code {code}")),
         (_, wrong) => Err(wrong.into_iter().take(3).map(str::trim).collect::<Vec<_>>().join(" ")),
     }
 }
@@ -216,8 +216,8 @@ pub struct Sound<'a> {
 pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>, String> {
     let folder = at(root, dir);
     let away = || match super::in_fstab(root, dir) {
-        Ok(true) => format!("{dir} is not mounted"),
-        Ok(false) => format!("there is no EFI partition at {dir}"),
+        Ok(true) => format!("{dir} isn't mounted"),
+        Ok(false) => format!("there's no EFI partition at {dir}"),
         Err(why) => format!("nothing is mounted at {dir}, and {why}"),
     };
     let (device, fat) = disk.mounted(root, &folder).ok_or_else(away)?;
@@ -230,14 +230,14 @@ pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>,
         if n > 0 {
             disk.wait(Duration::from_secs(1));
         }
-        disk.settle(&sound.dir).map_err(|e| format!("{dir} cannot be written to: {e}"))?;
+        disk.settle(&sound.dir).map_err(|e| format!("can't write to {dir}: {e}"))?;
         let (code, said) = disk.check(&device);
         match judge(&device, code, &said) {
             Ok(()) => return Ok(sound),
             Err(_) if code == NO_END => return Err(not_ended(dir)),
-            Err(why) if code > 1 => wrong = format!("the file check of {dir} could not be made ({why})"),
+            Err(why) if code > 1 => wrong = format!("couldn't run the file check of {dir} ({why})"),
             Err(why) => {
-                wrong = format!("the file check of {dir} finds a fault ({why}); `labyrinth-boot-keeper --help` says how that is repaired")
+                wrong = format!("the file check of {dir} found a problem ({why}); to repair it, see `labyrinth-boot-keeper --help`")
             }
         }
     }
@@ -247,8 +247,8 @@ pub fn sound<'a>(disk: &'a dyn Disk, root: &str, dir: &str) -> Result<Sound<'a>,
 /// What is said when the file check of DIR was ended.
 pub fn not_ended(dir: &str) -> String {
     format!(
-        "the file check of {dir}: {NOT_ENDED}. Start the computer from the Labyrinth USB stick: the boot loader's repair in its rescue can \
-         make the file system new"
+        "the file check of {dir}: {NOT_ENDED}. Start your computer from the Labyrinth USB stick: the boot loader repair in its rescue can \
+         create a new file system"
     )
 }
 
@@ -328,7 +328,7 @@ const SAID: u64 = 16 << 20;
 /// The exit code of a check that was ended, as `timeout` has it. fsck.fat has none above 16.
 pub const NO_END: i32 = 124;
 /// What is said of it.
-pub const NOT_ENDED: &str = "it did not come to its end within a minute";
+pub const NOT_ENDED: &str = "it didn't finish within a minute";
 
 /// `Disk::check`; HOW is -n, or -nl to have each file named before the check looks at it. It changes nothing, so it can be ended.
 pub fn check(device: &str, how: &str) -> (i32, String) {
@@ -394,7 +394,7 @@ impl Sound<'_> {
     fn holds(&self, path: &str) -> io::Result<()> {
         match path.strip_prefix(&self.dir) {
             Some(rest) if rest.starts_with('/') => Ok(()),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{path} is not in {}", self.dir))),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{path} isn't in {}", self.dir))),
         }
     }
 
@@ -416,7 +416,7 @@ impl Sound<'_> {
             make(path)?;
             if self.place(path)? != Some(gap) {
                 let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
-                return Err(io::Error::other(format!("another program writes to {} too", parent(path))));
+                return Err(io::Error::other(format!("another program is also writing to {}", parent(path))));
             }
             Ok(())
         });
@@ -457,7 +457,7 @@ impl Sound<'_> {
                 return Ok(begin);
             }
         }
-        Err(io::Error::other(format!("no place for {path} in {MOST} tries")))
+        Err(io::Error::other(format!("found no place for {path} in {MOST} tries")))
     }
 
     /// The new file for DEST, with what WRITE writes, made beside it and on the disk. DEST stays as it is, or is without content when
@@ -503,10 +503,10 @@ impl Sound<'_> {
                 let wrong = |e: io::Error| format!("{}: {e}", f.dest);
                 let places = (self.place(&f.made).map_err(wrong)?, self.place(&f.dest).map_err(wrong)?);
                 if self.fat && !matches!(places, (Some(made), Some(dest)) if made > dest) {
-                    return Err(format!("{}: another program writes to {} too", f.dest, parent(&f.dest)));
+                    return Err(format!("{}: another program is also writing to {}", f.dest, parent(&f.dest)));
                 }
             }
-            let settled = || self.settle().map_err(|e| format!("{} cannot be written to: {e}", self.dir));
+            let settled = || self.settle().map_err(|e| format!("can't write to {}: {e}", self.dir));
             settled()?;
             for f in files {
                 self.disk.exchange(&f.made, &f.dest).map_err(|e| format!("{}: {e}", f.dest))?;
@@ -525,7 +525,7 @@ impl Sound<'_> {
         let mut back = true;
         for f in files[..done].iter().rev() {
             if let Err(e) = self.disk.exchange(&f.made, &f.dest) {
-                why += &format!("; and {} could not get its old file back: {e}", f.dest);
+                why += &format!("; and couldn't put back the old {}: {e}", f.dest);
                 back = false;
             }
         }
@@ -535,8 +535,8 @@ impl Sound<'_> {
                 Ok(()) => self.leave(files),
                 Err(e) => {
                     why += &format!(
-                        "; and the disk may have some of the new files ({e}): when this computer does not start, labyrinth-rescue on the \
-                         USB stick makes the right ones"
+                        "; and the disk might have some of the new files ({e}): if your computer doesn't start, use labyrinth-rescue on \
+                         the USB stick to make the right ones"
                     )
                 }
             }
@@ -681,7 +681,7 @@ fn gives_back(path: &str, again: &dyn Fn() -> io::Result<Box<dyn Read>>) -> io::
     f.sync_all()?;
     unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     if sum(&mut *again()?)? != written {
-        return Err(io::Error::other("the disk does not give back what was written to it"));
+        return Err(io::Error::other("the disk doesn't return what was written to it"));
     }
     Ok(())
 }
@@ -983,12 +983,12 @@ pub mod tests {
             finds(&["Reclaimed 12 unused clusters"; 2]),
             (None, "settle, check, wait 1, settle, check, wait 1, settle, check".into())
         );
-        let why = "the file check of /boot finds a fault (Reclaimed 12 unused clusters); `labyrinth-boot-keeper --help` says how that is \
-                   repaired";
+        let why =
+            "the file check of /boot found a problem (Reclaimed 12 unused clusters); to repair it, see `labyrinth-boot-keeper --help`";
         assert_eq!(finds(&["Reclaimed 12 unused clusters"; 3]).0.as_deref(), Some(why));
         // what cannot be checked, or put on the disk, is not written to either
         for (fails, why) in
-            [("check", "the file check of /boot could not be made (fsck.fat: it is not there)"), ("settle", "/boot cannot be written to: ")]
+            [("check", "couldn't run the file check of /boot (fsck.fat: it is not there)"), ("settle", "can't write to /boot: ")]
         {
             let f = Fat::new();
             f.fails.set(fails);
@@ -999,9 +999,9 @@ pub mod tests {
         let (root, away) = (d.p("root"), Fat { mounted: None, ..Fat::new() });
         fs::create_dir_all(d.p("root/etc")).unwrap();
         let why = |dir| sound(&away, &root, dir).err().unwrap();
-        assert_eq!(why("/boot"), "there is no EFI partition at /boot");
+        assert_eq!(why("/boot"), "there's no EFI partition at /boot");
         fs::write(d.p("root/etc/fstab"), "#UUID=1 /efi vfat\nUUID=2\t/boot/ vfat umask=0077 0 2\n").unwrap();
-        assert_eq!((why("/boot").as_str(), why("/efi").as_str()), ("/boot is not mounted", "there is no EFI partition at /efi"));
+        assert_eq!((why("/boot").as_str(), why("/efi").as_str()), ("/boot isn't mounted", "there's no EFI partition at /efi"));
         fs::remove_file(d.p("root/etc/fstab")).unwrap();
         fs::create_dir(d.p("root/etc/fstab")).unwrap();
         let said = why("/boot");
@@ -1141,7 +1141,7 @@ pub mod tests {
             empty(p)
         };
         let why = s.name(&new, None, &other).unwrap_err().to_string();
-        assert!(why.starts_with("another program writes to "), "{why}");
+        assert!(why.starts_with("another program is also writing to "), "{why}");
         assert_eq!(there(&dir).unwrap(), ["A", "B"]);
         // files that are there under the names of those that fill the gaps are left alone
         for p in ["FILL0000.TMP", "FILL0002.TMP"] {
@@ -1182,7 +1182,7 @@ pub mod tests {
         let f = Never(Fat::new());
         let s = sound(&f, &full, "").unwrap();
         let why = s.name(&format!("{full}/new.efi"), None, &empty).unwrap_err().to_string();
-        assert!(why.starts_with("no place for ") && there(&full).unwrap().is_empty(), "{why}");
+        assert!(why.starts_with("found no place for ") && there(&full).unwrap().is_empty(), "{why}");
         // a file system of another kind tells no places, and needs none
         let f = Never(Fat { mounted: Some(false), ..Fat::new() });
         sound(&f, &full, "").unwrap().name(&format!("{full}/new.efi"), None, &empty).unwrap();
@@ -1318,7 +1318,7 @@ pub mod tests {
         f.no_end.set(true);
         let why = sound(&f, "", "/boot").err().unwrap();
         assert_eq!(f.said(), "settle, check");
-        let says = "the file check of /boot: it did not come to its end within a minute. Start the computer from the Labyrinth USB stick: ";
+        let says = "the file check of /boot: it didn't finish within a minute. Start your computer from the Labyrinth USB stick: ";
         assert!(why.starts_with(says), "{why}");
     }
 
@@ -1358,7 +1358,7 @@ pub mod tests {
             }
             f.said();
             let (why, back) = s.take(&[third]).unwrap_err();
-            assert!(why.contains("another program writes to ") && back, "{why}");
+            assert!(why.contains("another program is also writing to ") && back, "{why}");
             assert_eq!((f.said().as_str(), sh::exists(&main)), ("settle", again));
             f.makes(&dir, &["main.efi"]);
         }
@@ -1397,7 +1397,7 @@ pub mod tests {
         // the disk takes nothing any more once all are there: the last one goes back first. It may have the exchanges and not that they were
         // taken back; the new files are the ones that count there then, so all stay
         let ((why, back), said) = without("settle", 1, false);
-        assert!(why.contains(" cannot be written to: ") && back, "{why}");
+        assert!(why.starts_with("can't write to ") && back, "{why}");
         let there_and_back =
             "exchange main.efi, exchange lts.efi, exchange vmlinuz, settle, exchange vmlinuz, exchange lts.efi, exchange main.efi";
         assert_eq!(said, format!("settle, {there_and_back}, settle"));
@@ -1409,7 +1409,8 @@ pub mod tests {
         let ((why, back), _) = without("exchange", 2, false);
         assert!(!back, "{why}");
         assert!(
-            why.starts_with(&d.p("vmlinuz: ")) && names[..2].iter().all(|n| why.contains(&format!("; and {} could not", d.p(n)))),
+            why.starts_with(&d.p("vmlinuz: "))
+                && names[..2].iter().all(|n| why.contains(&format!("; and couldn't put back the old {}", d.p(n)))),
             "{why}"
         );
         assert_eq!(texts(), [Some("new".to_string()), Some("new".into()), before[2].clone()]);
@@ -1458,7 +1459,7 @@ pub mod tests {
         // the disk takes everything until the exchange, and nothing afterwards
         f.fails.set("settle");
         f.spared.set(1);
-        assert!(s.put(&main, b"new").unwrap_err().contains("the disk may have some of the new files"));
+        assert!(s.put(&main, b"new").unwrap_err().contains("the disk might have some of the new files"));
         assert_eq!(read(&main), "main.efi");
         // the disk may have the exchange and not that it was taken back: then the new file is the main one there, and it stays
         assert_eq!(there(&dir).unwrap().len(), 2);
@@ -1467,7 +1468,7 @@ pub mod tests {
         f.once.set(true);
         f.spared.set(1);
         let why = s.put(&main, b"new").unwrap_err();
-        assert!(why.contains("cannot be written to") && !why.contains("the disk may have"), "{why}");
+        assert!(why.contains("can't write to") && !why.contains("the disk might have"), "{why}");
         // and none when nothing was exchanged
         let (d, f) = (TempDir::new(), Fat::new());
         let (dir, main) = (boot(&d), d.p("main.efi"));
@@ -1475,7 +1476,7 @@ pub mod tests {
         let s = sound(&f, &dir, "").unwrap();
         f.fails.set("settle");
         let why = s.put(&main, b"new").unwrap_err();
-        assert!(why.contains("cannot be written to") && !why.contains("the disk may have"), "{why}");
+        assert!(why.contains("can't write to") && !why.contains("the disk might have"), "{why}");
         assert_eq!((read(&main).as_str(), there(&dir).unwrap().len()), ("main.efi", 1));
         assert_eq!((read(&main), there(&dir).unwrap()), ("main.efi".into(), vec!["main.efi".to_string()]));
     }
@@ -1606,7 +1607,7 @@ pub mod tests {
         assert_eq!((read(&program), f.twice.take()), ("program".into(), vec![]));
         // a boot partition with a fault is left alone
         *f.finds.borrow_mut() = vec!["/EFI: a fault"; 3];
-        assert!(write(&f, &root, &program, b"other").unwrap_err().contains("finds a fault"));
+        assert!(write(&f, &root, &program, b"other").unwrap_err().contains("found a problem"));
         assert_eq!(read(&program), "program");
         // in the system itself, and where nothing is mounted, no order of the names matters
         f.said();

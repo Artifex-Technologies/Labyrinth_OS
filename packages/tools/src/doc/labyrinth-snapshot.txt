@@ -1,26 +1,25 @@
-labyrinth-snapshot: snapper's snapshots of the system from before and after each change of the packages.
+labyrinth-snapshot: makes restore points (snapper's snapshots) before and after each change to your packages.
 
-  labyrinth-snapshot now        as root: a snapshot of the system as it is, for after an update that had none.
-                                Exit code 1, and snapper's words, when that fails too
+  labyrinth-snapshot now        as root: makes a restore point of the system as it is, for after an update that
+                                had none. Exit code 1, and snapper's words, if that fails too
   labyrinth-snapshot pre        from the pacman hook 05-labyrinth-snapshot.hook
   labyrinth-snapshot post       from the pacman hook zz-snapshot-labyrinth.hook, with the names of the packages
                                 on standard input
-  labyrinth-snapshot take-over  from this package's scriptlet: snap-pac's hooks are switched off, where it is
-                                installed
-  labyrinth-snapshot leave      switches them on again: from the scriptlet when this package goes, and by hand
-                                before going back to a version of it that does not have this program
+  labyrinth-snapshot take-over  from this package's scriptlet: turns off snap-pac's hooks, if it's installed
+  labyrinth-snapshot leave      turns them on again: from the scriptlet when this package is removed, and by
+                                hand before you go back to a version of it that doesn't have this program
 
-`labyrinth-rollback last-update` goes back to the snapshot from before the last update, and the boot menu's
-older versions are made of the newest ones from before a change. `snapper list` shows them all; snapper
+`labyrinth-rollback last-update` goes back to the restore point from before the last update, and the restore
+points in the boot menu are the newest ones from before a change. `snapper list` shows them all; snapper
 deletes old ones by number.
 
-When no snapshot can be taken, the change goes on without one. The terminal says so, and so does the
-desktop, and `labyrinth-rollback last-update` says it before its question.
+If a restore point can't be made, the change continues without one. You're told in the terminal and on the
+desktop, and `labyrinth-rollback last-update` says so before its question.
 
-With SNAP_PAC_SKIP=y in pacman's environment there are none (`run0 env SNAP_PAC_SKIP=y pacman -S NAME`):
-that is for what belongs to the change right before it.
+With SNAP_PAC_SKIP=y in pacman's environment, none are made (`run0 env SNAP_PAC_SKIP=y pacman -S NAME`): use
+it for something that belongs to the change right before it.
 
-To have none at all: links to /dev/null with the names of the two hooks in /etc/pacman.d/hooks.
+To never make any, add links to /dev/null with the names of the two hooks in /etc/pacman.d/hooks.
 
-This does what snap-pac does with its settings untouched. Where a file of your own has the name of one of
-snap-pac's hooks in /etc/pacman.d/hooks, snap-pac goes on, and this program takes none.
+This does what snap-pac does with its default settings. If a file of your own in /etc/pacman.d/hooks has the
+name of one of snap-pac's hooks, snap-pac stays on, and this program makes none.

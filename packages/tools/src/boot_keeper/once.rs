@@ -203,7 +203,7 @@ impl Once<'_> {
         }
         let there = sh::is_dir(&self.p(&format!("/.snapshots/{n}/snapshot")));
         let why = if there { "its entry is no longer in the boot menu" } else { "it was deleted" };
-        let was = format!("Snapshot {n} was chosen for the next restart, but {why}");
+        let was = format!("Restore point {n} was chosen for the next restart, but {why}");
         if !self.set(&before) {
             return Some(format!(
                 "{was}. The firmware didn't save the change, so your normal system starts unless the restore point is back in the boot \
@@ -437,7 +437,7 @@ pub fn main(args: &[String]) -> i32 {
     // wherever that can be done.
     if ["list", "set"].contains(&words[0]) {
         if let Err(e) = mounts_of_its_own() {
-            eprintln!("{PROG}: no mounts of its own to look at the disk: {e}");
+            eprintln!("{PROG}: couldn't set up its own mounts to look at the disk: {e}");
             return 1;
         }
     }

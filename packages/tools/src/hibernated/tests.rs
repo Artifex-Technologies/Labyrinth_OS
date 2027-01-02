@@ -114,9 +114,20 @@ fn a_system_of_ours_waits_or_does_not_or_cannot_be_checked() {
         let ask = |found| Computer::new(&[("/dev/a2", kind, Some(ours(found)))]).ask("/dev/a2");
         assert_eq!(ask(Found::Nothing), Answer::Nothing, "{kind}");
         let a = ask(image());
-        assert!(matches!(a, Answer::Image(_)) && says(&a, "hibernated: the swap file /swap/swapfile holds what was open"), "{a:?}");
+        assert!(
+            matches!(a, Answer::Image(_))
+                && says(
+                    &a,
+                    "hibernated: the swap file /swap/swapfile has an image of everything that was \
+                                                           open"
+                ),
+            "{a:?}"
+        );
         let a = ask(closed());
-        assert!(matches!(a, Answer::Unknown(_)) && says(&a, "cannot be checked: the swap is encrypted"), "{a:?}");
+        assert!(
+            matches!(a, Answer::Unknown(_)) && says(&a, "can't check whether the system on it is hibernated: the swap is encrypted"),
+            "{a:?}"
+        );
     }
     // the system this runs in, by another name than Labyrinth's, knows its own
     let own = Computer::new(&[("/dev/a2", "btrfs", Some(system("running", Found::Nothing, "")))]);
@@ -143,12 +154,12 @@ fn what_holds_no_system_of_ours_is_other() {
 
 #[test]
 fn what_cannot_be_looked_at_is_never_none_or_other() {
-    for (kind, what) in [("crypto_LUKS", "encrypted"), ("LVM2_member", "a part of an LVM"), ("linux_raid_member", "a part of a RAID")] {
+    for (kind, what) in [("crypto_LUKS", "encrypted"), ("LVM2_member", "part of an LVM"), ("linux_raid_member", "part of a RAID")] {
         let mut c = Computer::new(&[("/dev/a2", kind, None)]);
         for open in [vec![], vec!["/dev/a2"]] {
             c.open = open;
             let a = c.ask("/dev/a2");
-            assert!(matches!(a, Answer::Unknown(_)) && says(&a, &format!("it is {what}, and what is in it")), "{a:?}");
+            assert!(matches!(a, Answer::Unknown(_)) && says(&a, &format!("it's {what}, so what's in it")), "{a:?}");
         }
     }
     let a = Computer::new(&[("/dev/a2", "", None)]).ask("/dev/a2");
@@ -216,12 +227,19 @@ fn a_disk_that_a_hibernated_system_has_open_is_not_to_be_written_to() {
     };
     for (device, place) in [("/dev/b1", "/home"), ("/dev/a1", "/boot")] {
         let a = computer(image()).ask(device);
+        assert!(matches!(a, Answer::Image(_)) && says(&a, &format!("the system on /dev/a2 is hibernated and uses it as {place}")), "{a:?}");
+        let a = computer(closed()).ask(device);
         assert!(
-            matches!(a, Answer::Image(_)) && says(&a, &format!("the system on /dev/a2 is hibernated and has it open as {place}")),
+            matches!(a, Answer::Unknown(_))
+                && says(
+                    &a,
+                    &format!(
+                        "can't check whether the system on /dev/a2, which mounts it as \
+                                                                      {place}, is hibernated"
+                    )
+                ),
             "{a:?}"
         );
-        let a = computer(closed()).ask(device);
-        assert!(matches!(a, Answer::Unknown(_)) && says(&a, &format!("the system on /dev/a2 mounts it as {place}")), "{a:?}");
         assert_eq!(computer(Found::Nothing).ask(device), Answer::Other);
     }
     // its fstab does not name these
@@ -273,7 +291,7 @@ fn a_system_that_cannot_be_read_leaves_a_doubt_on_its_own_disk_only() {
     let mut c =
         Computer::new(&[("/dev/a1", "vfat", None), ("/dev/a2", "btrfs", None), ("/dev/a3", "ext4", None), ("/dev/c1", "vfat", None)]);
     c.systems.insert("/dev/a2", Err(Blind::Disk("damaged".into())));
-    let doubt = |why| Answer::Unknown(format!("a hibernated system on /dev/a2 may have it open, and cannot be looked at: {why}"));
+    let doubt = |why| Answer::Unknown(format!("a hibernated system on /dev/a2 might be using it, but that can't be checked: {why}"));
     for device in ["/dev/a1", "/dev/a3"] {
         assert_eq!(c.ask(device), doubt("damaged"), "{device}");
     }
@@ -303,7 +321,7 @@ fn a_btrfs_over_two_disks_that_is_named_by_one_of_them() {
         c.systems.insert("/dev/a2", Ok(Some(uses(spec))));
         for device in ["/dev/b1", "/dev/c1"] {
             let a = c.ask(device);
-            assert!(matches!(a, Answer::Image(_)) && says(&a, "has it open as /home"), "{spec}, {device}: {a:?}");
+            assert!(matches!(a, Answer::Image(_)) && says(&a, "uses it as /home"), "{spec}, {device}: {a:?}");
         }
         assert_eq!(c.ask("/dev/c2"), Answer::Other, "{spec}: one of another UUID");
     }
@@ -316,9 +334,9 @@ fn an_encrypted_disk_that_is_not_open_leaves_a_doubt_on_its_own_disk_only() {
     let a = c.ask("/dev/a1");
     assert!(matches!(a, Answer::Unknown(_)) && says(&a, "/dev/a2, which is encrypted and not open"), "{a:?}");
     c.kinds.insert("/dev/a2", "LVM2_member");
-    assert!(says(&c.ask("/dev/a1"), "/dev/a2, which is a part of an LVM and not open"));
+    assert!(says(&c.ask("/dev/a1"), "/dev/a2, which is part of an LVM and not open"));
     c.kinds.insert("/dev/a2", "linux_raid_member");
-    assert!(says(&c.ask("/dev/a1"), "/dev/a2, which is a part of a RAID and not open"));
+    assert!(says(&c.ask("/dev/a1"), "/dev/a2, which is part of a RAID and not open"));
     for device in ["/dev/b1", "/dev/u1"] {
         assert_eq!(c.ask(device), Answer::Other, "{device}");
     }
@@ -342,7 +360,7 @@ fn an_encrypted_disk_may_be_open_under_another_name() {
         c.inner = vec!["/dev/dm-1"];
         c
     };
-    for (found, what) in [(image(), "may have it open as /home, under another name"), (closed(), "mounts it as /home")] {
+    for (found, what) in [(image(), "might be using it as /home, under another name"), (closed(), "mounts it as /home")] {
         let a = computer(found.clone(), "/dev/mapper/home").ask("/dev/dm-1");
         assert!(matches!(a, Answer::Unknown(_)) && says(&a, what), "{a:?}");
         // one that is not encrypted is no such one
@@ -398,7 +416,7 @@ fn another_systems_name_for_an_encrypted_disk_is_its_own() {
         c
     };
     let a = computer(image()).ask("/dev/dm-3");
-    assert!(matches!(a, Answer::Image(_)) && says(&a, "is hibernated and has it open as /home"), "{a:?}");
+    assert!(matches!(a, Answer::Image(_)) && says(&a, "is hibernated and uses it as /home"), "{a:?}");
     let a = computer(closed()).ask("/dev/dm-3");
     assert!(matches!(a, Answer::Unknown(_)) && says(&a, "mounts it as /home"), "{a:?}");
     assert_eq!(computer(Found::Nothing).ask("/dev/dm-3"), Answer::Other);
@@ -422,7 +440,7 @@ fn another_systems_name_for_an_encrypted_disk_is_its_own() {
     c.under.insert("/dev/dm-9", "/dev/sdb1");
     c.open.push("/dev/sdb1");
     let a = c.ask("/dev/dm-3");
-    assert!(matches!(a, Answer::Unknown(_)) && says(&a, "may have it open as /home, under another name"), "{a:?}");
+    assert!(matches!(a, Answer::Unknown(_)) && says(&a, "might be using it as /home, under another name"), "{a:?}");
 }
 
 #[test]
@@ -432,7 +450,7 @@ fn the_kernel_counts_its_disks_anew_at_every_start() {
         Computer::new(&[("/dev/a2", "ext4", Some(uses)), (device, "ext4", None)]).ask(device)
     };
     for (spec, device) in [("/dev/md0", "/dev/md127"), ("/dev/sdb1", "/dev/sda1"), ("/dev/nvme1n1p1", "/dev/nvme0n1p1")] {
-        for (found, what) in [(image(), "may have it open as /data, under another name"), (closed(), "mounts it as /data")] {
+        for (found, what) in [(image(), "might be using it as /data, under another name"), (closed(), "mounts it as /data")] {
             let a = ask(spec, device, found);
             assert!(matches!(a, Answer::Unknown(_)) && says(&a, what), "{spec} {device}: {a:?}");
         }
@@ -475,7 +493,7 @@ fn what_is_on_two_disks_is_beside_the_parts_of_both() {
     let mut c = Computer::new(&[("/dev/a5", "ext4", None), ("/dev/b1", "vfat", None), ("/dev/c1", "vfat", None)]);
     c.systems.insert("/dev/a5", Err(Blind::Disk("damaged".into())));
     c.also_on = vec![("/dev/a5", "/dev/b")];
-    assert!(says(&c.ask("/dev/b1"), "a hibernated system on /dev/a5 may have it open") && c.ask("/dev/c1") == Answer::Other);
+    assert!(says(&c.ask("/dev/b1"), "a hibernated system on /dev/a5 might be using it") && c.ask("/dev/c1") == Answer::Other);
     // each system is looked at once, and it can be unplugged when all it is on can be
     let system = system("labyrinth", Found::Nothing, "");
     let mut c = Computer::new(&[("/dev/a2", "btrfs", Some(system)), ("/dev/u1", "ext4", None)]);
@@ -607,13 +625,13 @@ fn a_disk_that_does_not_answer_is_not_waited_for() {
         let text = within(&mut shell(broken), long);
         assert!(text.starts_with("unknown\n") && text.contains("without an answer"), "{broken:?}: {text:?}");
     }
-    assert!(within(&mut Command::new("/nothing/here"), long).starts_with("unknown\nthe look at it could not be started"));
+    assert!(within(&mut Command::new("/nothing/here"), long).starts_with("unknown\nthe check couldn't be started"));
     // it is ended, and a program of its own that holds its output (a mount that hangs) is not waited for
     let t = TempDir::new();
     let start = Instant::now();
     let text =
         within(&mut shell(&format!("echo $$ > {0}; sleep 30 & echo none; sleep 30; echo late >> {0}", t.p("pid"))), Duration::from_secs(1));
-    assert_eq!(text, "unknown\na disk did not answer within 1 seconds\n");
+    assert_eq!(text, "unknown\na disk didn't respond within 1 seconds\n");
     assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     let pid = std::fs::read_to_string(t.p("pid")).unwrap();
     let stat = || std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
