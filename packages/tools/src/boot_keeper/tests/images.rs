@@ -376,11 +376,11 @@ fn a_start_signs_the_main_images_with_the_present_keys() {
 }
 
 /// What the file /disk of the system says of its encrypted disk: a letter for its secret, or why no image may be signed.
-fn on_a_disk(root: &str, line: &str) -> Result<Option<Own>, String> {
+fn on_a_disk(root: &str, line: &str) -> Result<Option<Own>, Refused> {
     assert!(line.contains("root="), "{line}");
     match fs::read_to_string(at(root, "/disk")).unwrap() {
         s if s.len() == 1 => Ok(Some(crate::own_disk::tests::own(&s))),
-        why => Err(why),
+        why => Err(why.into()),
     }
 }
 

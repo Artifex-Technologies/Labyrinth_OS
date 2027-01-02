@@ -305,7 +305,7 @@ pub fn write(disk: &dyn Disk, root: &str, path: &str, data: &[u8]) -> Result<(),
 /// A new file on the disk that waits for its place (`Sound::beside`): under the hidden name MADE, behind DEST.
 #[derive(Debug)]
 pub struct Beside {
-    made: String,
+    pub made: String,
     dest: String,
     /// there was no DEST: until `Sound::take` it is a file without content
     new: bool,
@@ -727,6 +727,8 @@ pub mod tests {
         pub away: Option<&'static str>,
         /// looks at the files each time that all of them are on the disk
         pub watch: RefCell<Box<dyn Fn()>>,
+        /// looks at them before each thing that is asked, as if all that was written so far were on the disk
+        pub each: RefCell<Box<dyn Fn()>>,
     }
 
     impl Default for Fat {
@@ -754,10 +756,12 @@ pub mod tests {
                 unread: None,
                 away: None,
                 watch: RefCell::new(Box::new(|| ())),
+                each: RefCell::new(Box::new(|| ())),
             }
         }
 
         fn ask(&self, what: String) -> io::Result<()> {
+            (self.each.borrow())();
             let fails = what.starts_with(self.fails.get()) && self.spared.replace(self.spared.get().saturating_sub(1)) == 0;
             if fails && self.once.get() {
                 self.fails.set("-");

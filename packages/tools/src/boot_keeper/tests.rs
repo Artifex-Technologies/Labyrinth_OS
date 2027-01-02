@@ -6,6 +6,7 @@ use crate::hibernation::Place;
 use crate::sbctl::tests::keys;
 use crate::testutil::{efi_variable, script, TempDir};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -267,7 +268,7 @@ fn an_image_without_the_time_stays_until_the_new_one_is_whole() {
     broken.fails.set("exchange 5-linux-cachyos.");
     let mut k = Keeper { disk: &broken, ..keeper(&root, None, &plenty, &none) };
     k.sync();
-    assert!(k.said.iter().any(|l| l.starts_with("restore point 5 (linux-cachyos) keeps its current image: ")), "{:?}", k.said);
+    assert!(k.said.iter().any(|l| l.starts_with("restore point 5 (linux-cachyos) keeps its current image for now: ")), "{:?}", k.said);
     assert!(now(&images[..1]) == old[..1] && now(&images[1..]) == new[1..] && entries(&root) == right);
     // at every moment each entry has its old image or its new one, whole, and no more than one is between the two
     earlier();
@@ -1029,7 +1030,8 @@ fn an_image_whose_entry_cannot_be_written_goes() {
     let mut k = Keeper { disk: &disk, ..keeper(&root, None, &plenty, &none) };
     k.sync();
     assert_eq!((entries(&root), k.said.len()), (vec![], 2));
-    let removed = |l: &String| l.contains(": couldn't write its entry (") && l.ends_with("so its image was removed");
+    let removed =
+        |l: &String| l.contains(" gets no entry in the boot menu: couldn't write its entry (") && l.ends_with("so its image was removed");
     assert!(k.said.iter().all(removed), "{:?}", k.said);
     // the disk takes the image and nothing after it: the entry that was begun goes too
     let (disk, folder): (&'static Fat, _) = (Box::leak(Box::new(Fat::new())), at(&root, "/boot/snapshots"));
@@ -1097,6 +1099,1041 @@ fn an_older_version_knows_this_system_s_disk() {
     assert!(behind("a", image(for_a).0.unwrap()));
     assert_eq!(image(for_a).1, Vec::<String>::new(), "it stays as it is");
     assert!(behind("b", image(|_, _| Ok(Some(own_disk::tests::own("b")))).0.unwrap()));
+}
+
+/// In the middle of an update of these programs the one that checks the disk is missing, or half there, and so is the stub in an update of its
+/// package. What is in the menu stays as it is until it can be compared again.
+#[test]
+fn an_entry_stays_while_this_system_s_own_file_is_missing() {
+    let without = "can't check the restore points in the boot menu right now, so their entries stay as they are: ";
+    let has: own_disk::Find = |_, _| Ok(Some(own_disk::tests::own("a")));
+    let gone: own_disk::Find = |_, _| Err(Refused { why: "own-disk: gone".into(), for_now: true });
+    for (signed, time) in [(true, true), (false, true), (true, false)] {
+        let t = TempDir::new();
+        let root = system(&t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -Syu")]);
+        let ours = signed.then(|| {
+            keys(&root, OURS);
+            sbctl(&root)
+        });
+        let sign = ours.as_ref().map(|ours| ours as boot::Signer);
+        let run = |own: own_disk::Find| {
+            let mut k = Keeper { own, ..keeper(&root, sign, &plenty, &none) };
+            k.sync();
+            k.said
+        };
+        let all =
+            || tree(&at(&root, "/boot")).into_iter().map(|f| (fs::read(at(&root, &format!("/boot/{f}"))).unwrap(), f)).collect::<Vec<_>>();
+        run(has);
+        if !time {
+            without_the_time(&root, has);
+        }
+        let (made, stub) = (all(), fs::read(at(&root, boot::STUB)).unwrap());
+        assert_eq!(entries(&root).len(), 8);
+        if signed {
+            assert_eq!(run(gone), [format!("{without}own-disk: gone")]);
+            assert!(all() == made);
+        }
+        for half in [Some(stub.len() - 1), Some(0), None] {
+            fs::remove_file(at(&root, boot::STUB)).unwrap();
+            if let Some(half) = half {
+                put(&root, boot::STUB, &stub[..half]);
+            }
+            let said = run(has);
+            assert!(said.len() == 1 && said[0].starts_with(&format!("{without}{}", at(&root, boot::STUB))), "{said:?}");
+            assert!(all() == made, "{half:?}");
+        }
+        put(&root, boot::STUB, &stub);
+        let said = run(has);
+        assert_eq!((said.len(), all() == made), if time { (0, true) } else { (4, false) }, "the right ones aren't built again: {said:?}");
+    }
+}
+
+/// But only one that is the snapshot's own, whole, and as it was signed; and a disk for which nothing may be signed is a reason for good. The
+/// same goes for one with an earlier check: any other is out of the menu before the first new image is made.
+#[test]
+fn an_entry_goes_when_its_image_is_not_right_while_the_check_is_missing_or_another_one() {
+    let gone: own_disk::Find = |_, _| Err(Refused { why: "own-disk: gone".into(), for_now: true });
+    let never: own_disk::Find = |_, _| Err("the file system is on more than one disk".into());
+    let image = "/boot/snapshots/3-linux-cachyos.efi";
+    let byte = |root: &str, section: &str| {
+        let mut b = fs::read(at(root, image)).unwrap();
+        flip(&mut b, section);
+        b
+    };
+    type Change<'a> = (&'a str, &'a dyn Fn(&str));
+    // (a longer one in the snapshot, and the image as it was signed)
+    let longer = |root: &str, file: &str| {
+        let path = at(root, &format!("/.snapshots/3/snapshot{file}"));
+        fs::write(&path, [fs::read(&path).unwrap(), vec![0; 512]].concat()).unwrap();
+    };
+    let changes: [Change; 13] = [
+        ("none", &|_| {}),
+        ("the disk", &|_| {}),
+        ("the disk, without the stub", &|root| fs::remove_file(at(root, boot::STUB)).unwrap()),
+        ("the kernel", &|root| put(root, image, &byte(root, ".linux"))),
+        ("the startup image", &|root| put(root, image, &byte(root, ".initrd"))),
+        ("the command line", &|root| put(root, image, &byte(root, ".cmdline"))),
+        ("cut short", &|root| {
+            let b = fs::read(at(root, image)).unwrap();
+            put(root, image, &b[..b.len() - 1]);
+        }),
+        ("changed, and signed by somebody else", &|root| {
+            let line = boot::uki_cmdline(&at(root, image)).unwrap();
+            let mut b = unsigned(root, 3, "linux-cachyos", &line, CHECK);
+            flip(&mut b, ".linux");
+            boot::pe::tests::sign_with(&mut b, THEIRS);
+            put(root, image, &b);
+            assert!(boot::pe::as_signed(&at(root, image)));
+        }),
+        ("the keys", &|root| keys(root, b"the certificate of new keys")),
+        ("the snapshot", &|root| remake_snapshot(root, 3)),
+        ("the snapshot's os-release", &|root| {
+            let path = at(root, "/.snapshots/3/snapshot/etc/os-release");
+            fs::write(&path, [fs::read(&path).unwrap(), b"BUILD_ID=another\n".to_vec()].concat()).unwrap();
+        }),
+        ("the snapshot's kernel", &|root| longer(root, &boot::kernel("6.18.3-1-cachyos"))),
+        ("the snapshot's startup image", &|root| longer(root, &boot::image("linux-cachyos"))),
+    ];
+    for (what, change) in changes {
+        for (missing, own) in [(true, gone), (false, NEW_CHECK)] {
+            let t = TempDir::new();
+            let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+            keys(&root, OURS);
+            let sign = sbctl(&root);
+            Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+            change(&root);
+            let (own, sign) = (if what.starts_with("the disk") { never } else { own }, sbctl(&root));
+            let mut k = Keeper { own, ..keeper(&root, Some(&sign), &plenty, &none) };
+            k.sync();
+            let there = entries(&root).contains(&"loader/entries/snapshot-3-linux-cachyos.conf".to_string());
+            assert_eq!(there, what == "none" || (!missing && !what.starts_with("the disk")), "{what} {missing}: {:?}", k.said);
+            let line = |words: &str| k.said.iter().position(|l| l == words || l.ends_with(words)).unwrap_or(99);
+            let at_first = line("removed the entry snapshot-3-linux-cachyos.conf") < line("written, signed");
+            assert_eq!(at_first, what != "none", "{what} {missing}: {:?}", k.said);
+        }
+    }
+}
+
+/// While nothing can be signed so that the firmware takes it, one that is signed by other keys stays too, but only as it was signed.
+#[test]
+fn an_image_that_was_changed_goes_whoever_signed_it() {
+    let gone: own_disk::Find = |_, _| Err(Refused { why: "own-disk: gone".into(), for_now: true });
+    for (mounted, changed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let t = TempDir::new();
+        let root = with_checks(&t);
+        let image = "/boot/snapshots/3-linux-cachyos.efi";
+        if changed {
+            let mut b = fs::read(at(&root, image)).unwrap();
+            flip(&mut b, ".linux");
+            put(&root, image, &b);
+        }
+        keys(&root, b"the certificate of new keys");
+        let sign = sbctl(&root);
+        put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+        put(&root, crate::sbctl::FIRMWARE_DB, &[&[7, 0, 0, 0][..], OURS].concat());
+        // (without keys there is no check either, and the stub is what is missing)
+        fs::remove_file(at(&root, boot::STUB)).unwrap();
+        let mut k = Keeper { own: gone, ..keeper(&root, mounted.then_some(&sign as boot::Signer), &plenty, &none) };
+        k.sync();
+        assert_eq!(entries(&root).contains(&image["/boot/".len()..].to_string()), !changed, "{mounted}: {:?}", k.said);
+        assert_eq!(entries(&root).len(), if changed { 6 } else { 8 }, "{mounted}: {:?}", k.said);
+    }
+}
+
+/// Without keys there is no signature to compare: then it has to be there up to its end.
+#[test]
+fn an_image_without_a_signature_goes_when_it_was_cut_short() {
+    for cut in [0, 1] {
+        let t = TempDir::new();
+        let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+        keeper(&root, None, &plenty, &none).sync();
+        let image = "/boot/snapshots/3-linux-cachyos.efi";
+        let b = fs::read(at(&root, image)).unwrap();
+        put(&root, image, &b[..b.len() - cut]);
+        fs::remove_file(at(&root, boot::STUB)).unwrap();
+        let mut k = keeper(&root, None, &plenty, &none);
+        k.sync();
+        assert_eq!(entries(&root).len(), 4 - 2 * cut, "{:?}", k.said);
+    }
+}
+
+/// The image of restore point N with the kernel BASE and the command line LINE, as it is before it is signed.
+fn unsigned(root: &str, n: u64, base: &str, line: &str, own: own_disk::Find) -> Vec<u8> {
+    let (snapshot, out) = (at(root, &format!("/.snapshots/{n}/snapshot")), at(root, "/unsigned.efi"));
+    let uki = boot::Uki::with(fs::read(at(root, boot::STUB)).unwrap(), &snapshot, base, line, own("", line).unwrap().as_ref()).unwrap();
+    uki.write(&out).unwrap();
+    let image = fs::read(&out).unwrap();
+    fs::remove_file(&out).unwrap();
+    image
+}
+
+/// A byte of SECTION in the image B, another one.
+fn flip(b: &mut [u8], section: &str) {
+    let (_, _, _, _, raw, _) = sections(b).into_iter().find(|s| s.0 == section).unwrap();
+    b[raw as usize + 8] ^= 0xff;
+}
+
+/// Each image of a restore point as an earlier keeper made it, without the word that says when it was taken; signed when it was.
+fn without_the_time(root: &str, own: own_disk::Find) {
+    for name in tree(&at(root, "/boot/snapshots")) {
+        let (n, base) = name.strip_suffix(".efi").unwrap().split_once('-').unwrap();
+        let path = format!("/boot/snapshots/{name}");
+        let (line, signed) = (boot::uki_cmdline(&at(root, &path)).unwrap(), boot::pe::signed_file(&at(root, &path)));
+        let line = line.split_once(" labyrinth.taken=").unwrap().0;
+        let mut image = unsigned(root, n.parse().unwrap(), base, line, own);
+        if signed {
+            boot::pe::tests::sign_with(&mut image, &crate::sbctl::certificate(root).unwrap());
+        }
+        put(root, &path, &image);
+    }
+}
+
+const CHECK: own_disk::Find = |_, _| Ok(Some(own_disk::tests::own("a")));
+/// The same disk, and the program that an update brought.
+const NEW_CHECK: own_disk::Find = |_, _| Ok(Some(Own { program: b"\x7fELF, a longer program".to_vec(), ..own_disk::tests::own("a") }));
+
+/// The system of a test with the restore points 3 and 5, each with its signed images, made with CHECK.
+fn with_checks(t: &TempDir) -> String {
+    let root = system(t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -S x")]);
+    keys(&root, OURS);
+    let sign = sbctl(&root);
+    Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+    assert_eq!(entries(&root).len(), 8);
+    root
+}
+
+/// Each file on /boot with what is in it.
+fn all_of_boot(root: &str) -> HashMap<String, Vec<u8>> {
+    tree(&at(root, "/boot")).into_iter().map(|f| (f.clone(), fs::read(at(root, &format!("/boot/{f}"))).unwrap())).collect()
+}
+
+/// An update brought another check of the disk or another stub: each image is made again, and its entry is there all the while. Where /boot
+/// has no room for the two at once the old one goes first. The power may go at each step: each entry then has an image that is whole, the
+/// old one or the new one, and the next run leaves nothing over. (Looked at is the order of the steps: what was written before one counts as
+/// on the disk. That it is there is what the tests of boot/fat.rs look at.)
+#[test]
+fn an_entry_stands_until_its_new_image_has_taken_the_place_of_the_old_one() {
+    let confs = ["3-linux-cachyos", "3-linux-cachyos-lts", "5-linux-cachyos", "5-linux-cachyos-lts"];
+    for (what, room) in [("the check", true), ("the stub", true), ("the check, of images without the time", true), ("the check", false)] {
+        let t = TempDir::new();
+        let root = with_checks(&t);
+        if what.ends_with("the time") {
+            without_the_time(&root, CHECK);
+        }
+        let old = all_of_boot(&root);
+        let own = if what != "the stub" {
+            NEW_CHECK
+        } else {
+            let mut stub = boot::pe::tests::stub();
+            stub[0x30] ^= 0xff;
+            put(&root, boot::STUB, &stub);
+            CHECK
+        };
+        let sign = sbctl(&root);
+        // (as much as is there now, and less than one image more than the reserve needs)
+        let used = |root: &str| all_of_boot(root).values().map(|b| b.len() as u64).sum::<u64>();
+        let largest = old.iter().filter(|(f, _)| f.starts_with("snapshots/")).map(|(_, b)| b.len() as u64).max().unwrap();
+        let size = used(&root) + boot::reserve(&root, "labyrinth", largest) + MORE + if room { 2 * largest } else { largest / 2 };
+        let free = |root: &str| {
+            let root = root.to_string();
+            move |_: &str| Some(size.saturating_sub(all_of_boot(&root).values().map(|b| b.len() as u64).sum::<u64>()))
+        };
+        let (disk, cuts) = (Fat::new(), std::rc::Rc::new(RefCell::new(vec![])));
+        let (seen, from, folder) = (cuts.clone(), root.clone(), t.p(""));
+        *disk.each.borrow_mut() = Box::new(move || {
+            let copy = format!("{folder}/cut{}", seen.borrow().len());
+            assert!(std::process::Command::new("cp").args(["-a", &from, &copy]).status().unwrap().success());
+            seen.borrow_mut().push(copy);
+        });
+        let has = free(&root);
+        let mut k = Keeper { own, disk: &disk, ..keeper(&root, Some(&sign), &has, &none) };
+        k.sync();
+        assert_eq!(k.said.iter().filter(|l| l.ends_with("written, signed")).count(), 4, "{what} {room}: {:?}", k.said);
+        assert_eq!(k.said.len(), 4, "{what} {room}: {:?}", k.said);
+        let new = all_of_boot(&root);
+        assert!(
+            old.len() == new.len() && old.iter().all(|(f, b)| (new[f] != *b) == f.starts_with("snapshots/")),
+            "{what}: each image is new"
+        );
+        let cuts = cuts.take();
+        let mut away = 0;
+        for cut in &cuts {
+            let there = all_of_boot(cut);
+            let mut missing = 0;
+            for name in confs {
+                let (conf, image) = (format!("loader/entries/snapshot-{name}.conf"), format!("snapshots/{name}.efi"));
+                match there.get(&conf).filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        assert_eq!(*text, new[&conf], "{cut}");
+                        let image = (&there[&image], &old[&image], &new[&image]);
+                        assert!(image.0 == image.1 || image.0 == image.2, "{what} {room} {cut}: {name} names an image that isn't whole");
+                    }
+                    None => missing += 1,
+                }
+            }
+            away = away.max(missing);
+            // what was not yet on the disk of the file beside an image, and what the file check makes of it
+            let beside = |f: &&String| f.starts_with("snapshots/.");
+            for left in [None, Some(0), Some(there.keys().find(beside).map_or(0, |f| there[f].len() / 2))] {
+                for (f, b) in there.iter().filter(|(f, _)| beside(f)) {
+                    put(cut, &format!("/boot/{f}"), &b[..left.unwrap_or(b.len())]);
+                }
+                if left.is_some() && !there.keys().any(|f| beside(&f)) {
+                    continue;
+                }
+                let again = format!("{cut}-again");
+                assert!(std::process::Command::new("cp").args(["-a", cut, &again]).status().unwrap().success());
+                let (has, sign) = (free(&again), sbctl(&again));
+                let mut k = Keeper { own, ..keeper(&again, Some(&sign), &has, &none) };
+                k.sync();
+                assert!(all_of_boot(&again) == new, "{what} {room} {cut} {left:?}: {:?} {:?}", tree(&at(&again, "/boot")), k.said);
+                fs::remove_dir_all(&again).unwrap();
+            }
+        }
+        assert_eq!(away, if room { 0 } else { 1 }, "{what}: how many entries are away at once");
+        assert!(cuts.len() > 12, "{}", cuts.len());
+        // and then nothing is made again
+        let mut k = Keeper { own, ..keeper(&root, Some(&sign), &has, &none) };
+        k.sync();
+        assert_eq!((k.said, all_of_boot(&root) == new), (vec![], true));
+    }
+}
+
+/// No entry with an earlier check or stub is left when there can be no new image: nothing signs, or the firmware would not take it. But while
+/// the program of the check is missing, nobody knows. And while packages change what can't be made or signed may come a moment later: what is
+/// in the menu stays, and waits for the next run. That is so with little room too: nothing goes for an image that can't be signed.
+#[test]
+fn an_entry_with_an_earlier_check_goes_when_no_new_image_can_be_made() {
+    let fail = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1)".into()) };
+    let all = ["no signature", "no signature for a whole image", "other keys in the firmware", "somebody else's signature", "gone again"];
+    for (what, update, room) in all.iter().flat_map(|w| [(*w, false, true), (*w, true, true), (*w, true, false)]) {
+        let t = TempDir::new();
+        let root = with_checks(&t);
+        let left = if update || what == "gone again" { 8 } else { 0 };
+        if update {
+            put(&root, package_hold::STATE, b"");
+        }
+        // (too little for a new image beside the old one)
+        let little = |_: &str| Some(MORE / 2);
+        let free: &dyn Fn(&str) -> Option<u64> = if room { &plenty } else { &little };
+        let (old, ours) = (all_of_boot(&root), sbctl(&root));
+        let theirs = |from: &str, to: &str| -> Result<(), String> {
+            let mut b = fs::read(from).map_err(|e| e.to_string())?;
+            crate::boot::pe::tests::sign_with(&mut b, THEIRS);
+            fs::write(to, b).map_err(|e| e.to_string())
+        };
+        // (the root has room for the stub, and not for more)
+        let small = |from: &str, to: &str| -> Result<(), String> {
+            let whole = fs::metadata(from).unwrap().len() > fs::metadata(at(&root, boot::STUB)).unwrap().len();
+            if whole {
+                fail(from, to)
+            } else {
+                ours(from, to)
+            }
+        };
+        let sign: boot::Signer = match what {
+            "no signature" => &fail,
+            "no signature for a whole image" => &small,
+            "somebody else's signature" => &theirs,
+            _ => &ours,
+        };
+        if what == "other keys in the firmware" {
+            put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+            put(&root, crate::sbctl::FIRMWARE_DB, &[&[7, 0, 0, 0][..], THEIRS].concat());
+        }
+        // (there when the entries are looked at, which asks for each image's two lines, and gone when the first is made)
+        thread_local!(static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        ASKED.set(0);
+        let for_a_while: own_disk::Find = |root, line| {
+            ASKED.set(ASKED.get() + 1);
+            if ASKED.get() > 8 {
+                Err(Refused { why: "own-disk: gone".into(), for_now: true })
+            } else {
+                NEW_CHECK(root, line)
+            }
+        };
+        let own = if what == "gone again" { for_a_while } else { NEW_CHECK };
+        let disk = Fat::new();
+        never_in_the_menu(&disk, &root, THEIRS);
+        let mut k = Keeper { own, disk: &disk, ..keeper(&root, Some(sign), free, &none) };
+        k.sync();
+        let what = format!("{what}, update {update}, room {room}");
+        assert_eq!(entries(&root).len(), left, "{what}: {:?}", k.said);
+        let why = match what.split(',').next().unwrap() {
+            "no signature" | "no signature for a whole image" => "sbctl sign failed",
+            "other keys in the firmware" => crate::sbctl::NOT_ENROLLED,
+            "gone again" => " keeps its current image for now: own-disk: gone",
+            _ => "it wasn't signed with the current Secure Boot keys",
+        };
+        assert!(k.said.len() == 4 && k.said.iter().all(|l| l.contains(why)), "{what}: {:?}", k.said);
+        let stays = |l: &String| l.contains(" keeps its current image for now: ");
+        assert!(left == 0 || all_of_boot(&root) == old && k.said.iter().all(stays), "{what}: {:?}", k.said);
+        let waits = if what.starts_with("gone again") { 0 } else { 4 };
+        assert_eq!(k.waiting.unwrap().len(), waits, "{what}");
+    }
+}
+
+/// At each step none of the images that an entry can name has the signature of the keys with CERTIFICATE.
+fn never_in_the_menu(disk: &Fat, root: &str, certificate: &'static [u8]) {
+    let folder = at(root, "/boot/snapshots");
+    *disk.each.borrow_mut() = Box::new(move || {
+        for name in tree(&folder).iter().filter(|name| !name.starts_with('.')) {
+            assert!(
+                !boot::pe::signed_with(&format!("{folder}/{name}"), certificate),
+                "{name} got there before anyone looked at its signature"
+            );
+        }
+    });
+}
+
+/// One that only lacks the time keeps its image when the new one has somebody else's signature, which is seen before that one is in its place.
+#[test]
+fn an_image_stays_when_the_new_one_has_another_signature() {
+    let t = TempDir::new();
+    let root = with_checks(&t);
+    without_the_time(&root, CHECK);
+    let (old, disk) = (all_of_boot(&root), Fat::new());
+    never_in_the_menu(&disk, &root, THEIRS);
+    let theirs = |from: &str, to: &str| -> Result<(), String> {
+        let mut b = fs::read(from).map_err(|e| e.to_string())?;
+        boot::pe::tests::sign_with(&mut b, THEIRS);
+        fs::write(to, b).map_err(|e| e.to_string())
+    };
+    let mut k = Keeper { own: CHECK, disk: &disk, ..keeper(&root, Some(&theirs), &plenty, &none) };
+    k.sync();
+    let stays = " keeps its current image for now: it wasn't signed with the current Secure Boot keys";
+    assert!(k.said.len() == 4 && k.said.iter().all(|l| l.ends_with(stays)), "{:?}", k.said);
+    assert!(all_of_boot(&root) == old);
+}
+
+/// Where /boot has room for an update and little more, or not even that, the newest restore point gets its new images, whatever the next
+/// update needs besides: one that fits is made beside the old one, and for one that doesn't the older one's go, the last one first, and then
+/// its own. The older one has to leave the next update's room. This is so while packages change as well.
+#[test]
+fn the_newest_restore_point_gets_its_new_images_first_where_there_is_little_room() {
+    let of = |root: &str| {
+        let names = tree(&at(root, "/boot/loader/entries")).join(" ").replace("snapshot-", "").replace(".conf", "");
+        let mut names: Vec<&str> = names.split(' ').collect();
+        names.sort();
+        names.join(" ")
+    };
+    let all = "3-linux-cachyos 3-linux-cachyos-lts 5-linux-cachyos 5-linux-cachyos-lts";
+    // (what is free, more than the next update needs or than nothing at all; who leaves the menu for the first image of 5)
+    for (what, free, update, goes, left) in [
+        ("less than an update needs, while one runs", Err(-1), true, "", "3-linux-cachyos 5-linux-cachyos 5-linux-cachyos-lts"),
+        ("less than an update needs", Err(-1), false, "", "3-linux-cachyos 5-linux-cachyos 5-linux-cachyos-lts"),
+        ("just that", Err(0), false, "", "3-linux-cachyos 5-linux-cachyos 5-linux-cachyos-lts"),
+        ("a byte too little for an image besides", Err(MORE as i64 - 1), false, "", all),
+        ("the place of the old one is enough, while an update runs", Ok(MORE), true, "5", "5-linux-cachyos 5-linux-cachyos-lts"),
+        ("it takes one of the older one's, while an update runs", Ok(MORE / 2), true, "3 5", "5-linux-cachyos 5-linux-cachyos-lts"),
+        ("a new one, while an update runs", Err(-1), true, "new", "7-linux-cachyos"),
+    ] {
+        let t = TempDir::new();
+        let root = with_large_images(&t);
+        let sign = sbctl(&root);
+        assert_eq!(of(&root), all);
+        let size = match free {
+            Err(more) => (boot_used(&root) + boot::reserve(&root, "labyrinth", 0)).strict_add_signed(more),
+            Ok(free) => boot_used(&root) + free,
+        };
+        let size = size - if goes == "new" { a_new_one_for_3(&root) } else { 0 };
+        let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+        if update {
+            put(&root, package_hold::STATE, b"");
+        }
+        let (disk, folder, seen) = (Fat::new(), at(&root, "/boot/loader/entries"), std::rc::Rc::new(RefCell::new(vec![])));
+        let (log, r, old) = (seen.clone(), root.clone(), all_of_boot(&root));
+        *disk.each.borrow_mut() = Box::new(move || {
+            let there = |name: &str| sh::exists(&format!("{folder}/snapshot-{name}.conf"));
+            let made = fs::read(at(&r, "/boot/snapshots/5-linux-cachyos.efi")).is_ok_and(|now| now != old["snapshots/5-linux-cachyos.efi"]);
+            let away =
+                ["3-linux-cachyos-lts", "3-linux-cachyos", "5-linux-cachyos-lts", "5-linux-cachyos"].into_iter().filter(|n| !there(n));
+            let away = away.collect::<Vec<_>>().join(" ");
+            if !made && log.borrow().last() != Some(&away) {
+                log.borrow_mut().push(away);
+            }
+        });
+        let mut k = Keeper { own: NEW_CHECK, disk: &disk, ..keeper(&root, Some(&sign), &free, &none) };
+        k.sync();
+        assert_eq!(of(&root), left, "{what}: {:#?}", k.said);
+        if goes == "new" {
+            continue;
+        }
+        // (each one that was away before the first new image of 5 was there, `room` aside)
+        let (seen, by_room) =
+            (seen.borrow().clone(), k.said.iter().any(|l| l.contains(" to make room for the next update or a rollback: ")));
+        let want: &[&str] = match goes {
+            "5" => &["", "5-linux-cachyos"],
+            "3 5" => &["", "3-linux-cachyos-lts", "3-linux-cachyos-lts 5-linux-cachyos"],
+            _ if by_room => &["", "3-linux-cachyos-lts"],
+            _ => &[""],
+        };
+        assert_eq!(seen, want, "{what}: {:#?}", k.said);
+        let current =
+            |f: &String| boot::pe::section(&at(&root, &format!("/boot/{f}")), ".initrd").unwrap().windows(7).any(|w| w == b"longer ");
+        assert!(entries(&root).iter().filter(|f| f.ends_with(".efi")).all(current), "{what}: each one has the new check");
+        let count = |words: &str| k.said.iter().filter(|l| l.contains(words)).count();
+        assert_eq!(count("written, signed"), left.split(' ').count(), "{what}: {:#?}", k.said);
+        // (of each one that is not there any more the journal says why)
+        for gone in all.split(' ').filter(|n| !left.split(' ').any(|l| l == *n)) {
+            let (n, base) = gone.split_once('-').unwrap();
+            let why = [
+                format!("removed the entry snapshot-{gone}.conf: there's no new image for it: "),
+                format!("restore point {n} ({base}) gets no entry in the boot menu: "),
+            ];
+            assert_eq!(why.iter().map(|why| count(why)).sum::<usize>(), 1, "{what} {gone}: {:#?}", k.said);
+        }
+        assert_eq!(
+            count(" for now, to make room for the new image of restore point 5 (linux-cachyos)"),
+            if goes == "3 5" { 1 } else { 0 },
+            "{what}"
+        );
+        // (the next run sees that there is no room for the one that is missing, and does no work for it)
+        if left != all {
+            let signed = std::cell::Cell::new(0);
+            let counts = |from: &str, to: &str| {
+                signed.set(signed.get() + 1);
+                sign(from, to)
+            };
+            let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&counts), &free, &none) };
+            k.sync();
+            assert_eq!((of(&root).as_str(), signed.get()), (left, 0), "{what}: {:#?}", k.said);
+        }
+    }
+}
+
+/// Where even the older one's images would not be room enough for a new one of the newest and the next update, they stay until their own turn,
+/// and the newest one's takes the place of its old one. The older one's new images have to leave the next update's room, and go here.
+#[test]
+fn none_goes_for_an_image_that_has_no_room_even_then() {
+    let t = TempDir::new();
+    let root = with_checks(&t);
+    put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi", &[0; 2 << 20]);
+    large(&root, 5);
+    let sign = sbctl(&root);
+    Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+    let size = |name: &str| fs::metadata(at(&root, &format!("/boot/snapshots/{name}.efi"))).unwrap().len();
+    // (what a new image of 5 still lacks once all of 3 and its own old one are gone)
+    let lacks = 64 << 10;
+    let of_3 = size("3-linux-cachyos") + size("3-linux-cachyos-lts");
+    let all = boot_used(&root) + boot::reserve(&root, "labyrinth", 0) + MORE - size("5-linux-cachyos") - of_3 - lacks;
+    let free = |_: &str| Some(all.saturating_sub(boot_used(&root)));
+    put(&root, package_hold::STATE, b"");
+    let (disk, folder, old, r) = (Fat::new(), at(&root, ENTRIES), all_of_boot(&root), root.clone());
+    *disk.each.borrow_mut() = Box::new(move || {
+        let waits = |name: &str| fs::read(at(&r, &format!("/boot/{name}"))).map_or(true, |now| now == old[name]);
+        if !["snapshots/5-linux-cachyos.efi", "snapshots/5-linux-cachyos-lts.efi"].into_iter().any(waits) {
+            return;
+        }
+        for name in ["3-linux-cachyos", "3-linux-cachyos-lts"] {
+            assert!(sh::non_empty(&format!("{folder}/snapshot-{name}.conf")), "{name} went for nothing");
+        }
+    });
+    let mut k = Keeper { own: NEW_CHECK, disk: &disk, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    let left = ["snapshot-5-linux-cachyos-lts.conf", "snapshot-5-linux-cachyos.conf"];
+    assert_eq!(tree(&at(&root, ENTRIES)), left, "{:#?}", k.said);
+    let count = |words: &str| k.said.iter().filter(|l| l.contains(words)).count();
+    assert_eq!((count("removed the entry snapshot-3-"), count("written, signed"), count("snapshot-5-")), (2, 2, 2), "{:#?}", k.said);
+}
+
+/// The check's program comes back just before there has to be room for a new restore point: the older one, which nobody could compare, goes for
+/// it, and the journal doesn't say that it stays. Where the newest stays with the earlier check because of that, the journal says why.
+#[test]
+fn an_entry_that_went_for_room_is_not_said_to_stay() {
+    thread_local!(static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    // (each of the two images of 5 is compared for both of its lines)
+    let back: own_disk::Find = |root, line| {
+        ASKED.set(ASKED.get() + 1);
+        match ASKED.get() {
+            1..5 => Err(Refused { why: "own-disk: gone".into(), for_now: true }),
+            _ => NEW_CHECK(root, line),
+        }
+    };
+    // (or only the second one can't be compared, and the first has the earlier check)
+    let half: own_disk::Find = |root, line| {
+        ASKED.set(ASKED.get() + 1);
+        match ASKED.get() {
+            3..5 => Err(Refused { why: "own-disk: gone".into(), for_now: true }),
+            _ => NEW_CHECK(root, line),
+        }
+    };
+    for own in [back, half] {
+        ASKED.set(0);
+        let t = TempDir::new();
+        let root = with_large_images(&t);
+        let sign = sbctl(&root);
+        let all = boot_used(&root) + boot::reserve(&root, "labyrinth", 0) - a_new_one_for_3(&root);
+        let free = |_: &str| Some(all.saturating_sub(boot_used(&root)));
+        let mut k = Keeper { own, ..keeper(&root, Some(&sign), &free, &none) };
+        k.sync();
+        assert_eq!(tree(&at(&root, ENTRIES)), ["snapshot-7-linux-cachyos.conf"], "{:#?}", k.said);
+        let count = |words: &str| k.said.iter().filter(|l| l.contains(words)).count();
+        assert_eq!(count(" to make room for the newest restore point and "), 2, "{:#?}", k.said);
+        assert_eq!(count("so their entries stay as they are"), 0, "{:#?}", k.said);
+    }
+    let t = TempDir::new();
+    let root = with_large_images(&t);
+    let (old, sign) = (all_of_boot(&root), sbctl(&root));
+    let of_3 = 2 * old["snapshots/3-linux-cachyos.efi"].len() as u64;
+    let all = boot_used(&root) + boot::reserve(&root, "labyrinth", 0) - of_3 + 4096;
+    let free = |_: &str| Some(all.saturating_sub(boot_used(&root)));
+    ASKED.set(0);
+    let mut k = Keeper { own: back, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    assert_eq!(tree(&at(&root, ENTRIES)), ["snapshot-5-linux-cachyos-lts.conf", "snapshot-5-linux-cachyos.conf"], "{:#?}", k.said);
+    let (new, both) = (all_of_boot(&root), ["snapshots/5-linux-cachyos.efi", "snapshots/5-linux-cachyos-lts.efi"]);
+    assert!(both.iter().all(|f| new[*f] == old[*f]));
+    assert!(k.said[2].ends_with("so their entries stay as they are: own-disk: gone"), "{:#?}", k.said);
+}
+
+/// The folder with the keys isn't mounted, or the keys are gone while Secure Boot is on: nobody can tell whether the check of the disk belongs
+/// into an image, and none could be made again. What is in the menu stays, whether the stub is another one or not, and the journal says why
+/// once; but only the snapshot's own image, and of one that is known to be right nothing is said.
+#[test]
+fn an_entry_stays_while_the_keys_cannot_be_used() {
+    let without = "can't check the restore points in the boot menu right now, so their entries stay as they are: ";
+    for (mounted, why) in [(false, "/var/lib/sbctl isn't mounted"), (true, "Secure Boot is on, but there are no keys to sign with")] {
+        for (own, stub, said) in [(CHECK, false, 1), (CHECK, true, 1), ((|_, _| Ok(None)) as own_disk::Find, false, 0)] {
+            let t = TempDir::new();
+            let root = with_checks(&t);
+            let sign = sbctl(&root);
+            Keeper { own, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+            if stub {
+                let mut other = fs::read(at(&root, boot::STUB)).unwrap();
+                other[0x30] ^= 0xff;
+                put(&root, boot::STUB, &other);
+            }
+            if mounted {
+                fs::remove_dir_all(at(&root, "/var/lib/sbctl")).unwrap();
+                put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+            } else {
+                put(&root, "/etc/fstab", format!("UUID=1 / btrfs subvol=@ 0 0\nUUID=2 {} ext4 defaults 0 2\n", keys::DIR).as_bytes());
+                put(&root, "/proc/self/mountinfo", b"");
+            }
+            let old = all_of_boot(&root);
+            let run = || {
+                let mut k = keeper(&root, None, &plenty, &none);
+                k.sync();
+                k.said
+            };
+            let words = run();
+            assert!(words.len() == said && words.iter().all(|l| l.starts_with(&format!("{without}{why}"))), "{mounted} {stub}: {words:#?}");
+            assert!(all_of_boot(&root) == old, "{mounted} {stub}");
+            let image = "/boot/snapshots/3-linux-cachyos.efi";
+            let mut b = fs::read(at(&root, image)).unwrap();
+            let line = b.windows(9).position(|w| w == b"noresume ").unwrap();
+            b[line] ^= 0xff;
+            put(&root, image, &b);
+            let words = run();
+            assert!(words.iter().any(|l| l == "removed the entry snapshot-3-linux-cachyos.conf"), "{mounted} {stub}: {words:#?}");
+            assert_eq!(entries(&root).len(), 6, "{mounted} {stub}: {words:#?}");
+        }
+    }
+}
+
+/// /boot has just room for a new image of the newest restore point in the place of its old one: that is enough, whatever the next update needs
+/// besides. Its entry was there before with as little room, and it is the way back from the update that brought the new check.
+#[test]
+fn the_newest_restore_point_gets_its_new_image_in_the_place_of_the_old_one() {
+    for (more, both) in [-4096, -1, 0, MORE as i64 - 1, MORE as i64].into_iter().flat_map(|more| [(more, false), (more, true)]) {
+        let t = TempDir::new();
+        let root = with_large_images(&t);
+        fs::remove_dir_all(at(&root, "/.snapshots/3")).unwrap();
+        if !both {
+            fs::remove_dir_all(at(&root, "/.snapshots/5/snapshot/usr/lib/modules/6.12.5-1-lts")).unwrap();
+        }
+        let sign = sbctl(&root);
+        Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+        let size = (boot_used(&root) + boot::reserve(&root, "labyrinth", 0)).strict_add_signed(more);
+        let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+        let (there, old) = (tree(&at(&root, ENTRIES)), boot_used(&root));
+        assert_eq!(there.len(), if both { 2 } else { 1 });
+        for (run, written) in [(1, there.len()), (2, 0)] {
+            let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+            k.sync();
+            assert_eq!(tree(&at(&root, ENTRIES)), there, "{more} {both} {run}: {:#?}", k.said);
+            let count = |words: &str| k.said.iter().filter(|l| l.contains(words)).count();
+            assert_eq!(count("written, signed"), written, "{more} {both} {run}: {:#?}", k.said);
+            assert_eq!(count("removed the entry") + count("gets no entry"), 0, "{more} {both} {run}: {:#?}", k.said);
+        }
+        assert!(boot_used(&root) < old + 4096, "no more room than before");
+    }
+}
+
+/// There is so little room that a new image of the newest restore point, its only one, takes more than the place of its old one: then its second
+/// kernel goes for the main one, and not the other way round.
+#[test]
+fn the_newest_restore_point_keeps_its_main_kernel_where_there_is_no_room_for_both() {
+    let t = TempDir::new();
+    let root = with_large_images(&t);
+    fs::remove_dir_all(at(&root, "/.snapshots/3")).unwrap();
+    let sign = sbctl(&root);
+    Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+    put(&root, package_hold::STATE, b"");
+    let size = boot_used(&root) + MORE / 2;
+    let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+    let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    assert_eq!(tree(&at(&root, ENTRIES)), ["snapshot-5-linux-cachyos.conf"], "{:#?}", k.said);
+    assert!(k.said.len() == 4 && k.said[2].ends_with("snapshot-5-linux-cachyos.conf written, signed"), "{:#?}", k.said);
+}
+
+/// With as little room, but another restore point before it: an image of that one goes, and the newest one has both of its kernels.
+#[test]
+fn the_older_restore_point_makes_room_for_the_newest_one_where_there_is_hardly_any() {
+    let t = TempDir::new();
+    let root = with_large_images(&t);
+    let sign = sbctl(&root);
+    put(&root, package_hold::STATE, b"");
+    let size = boot_used(&root) + MORE / 2;
+    let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+    let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    let there = tree(&at(&root, ENTRIES));
+    for entry in ["snapshot-5-linux-cachyos.conf", "snapshot-5-linux-cachyos-lts.conf"] {
+        assert!(there.iter().any(|e| e == entry), "{entry}: {there:?} {:#?}", k.said);
+        assert!(k.said.iter().any(|l| l.ends_with(&format!("{entry} written, signed"))), "{entry}: {:#?}", k.said);
+    }
+}
+
+/// A new restore point, for whose image there would be no room even without those of the one before it: that one stays in the menu, and gets
+/// its new images in the place of its old ones.
+#[test]
+fn nothing_goes_for_a_new_restore_point_that_has_no_room_even_then() {
+    let t = TempDir::new();
+    let root = with_large_images(&t);
+    let sign = sbctl(&root);
+    let of_3 = a_new_one_for_3(&root);
+    put(&root, package_hold::STATE, b"");
+    let size = boot_used(&root) - of_3 + MORE * 5 / 4;
+    let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+    let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    assert_eq!(tree(&at(&root, ENTRIES)), ["snapshot-5-linux-cachyos-lts.conf", "snapshot-5-linux-cachyos.conf"], "{:#?}", k.said);
+}
+
+/// The newest restore point can't start: nothing leaves the menu for it, and the one before it, the way back now, gets its new images.
+#[test]
+fn nothing_goes_for_a_restore_point_that_does_not_start() {
+    for update in [false, true] {
+        let t = TempDir::new();
+        let root = with_checks(&t);
+        fs::remove_dir_all(at(&root, "/.snapshots/3")).unwrap();
+        add_snapshot(&root, 7, "pre", "pacman -Syu", true);
+        large(&root, 7);
+        for base in ["linux-cachyos", "linux-cachyos-lts"] {
+            let path = at(&root, &format!("/.snapshots/7/snapshot{}", boot::image(base)));
+            let image = fs::read(&path).unwrap();
+            fs::write(&path, &image[..image.len() / 2]).unwrap();
+        }
+        if update {
+            put(&root, package_hold::STATE, b"");
+        }
+        let sign = sbctl(&root);
+        // (enough for a new image of 5 beside its old one, and not for one of 7)
+        let length = |file: String| fs::metadata(at(&root, &file)).unwrap().len();
+        let (of_3, kernel) = (
+            2 * length("/boot/snapshots/5-linux-cachyos.efi".into()),
+            length(format!("/.snapshots/7/snapshot{}", boot::kernel("6.18.7-1-cachyos"))),
+        );
+        let size = boot_used(&root) - of_3 + kernel + MORE + boot::reserve(&root, "labyrinth", kernel) - 1;
+        let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+        let (disk, folder) = (Fat::new(), at(&root, ENTRIES));
+        *disk.each.borrow_mut() = Box::new(move || {
+            for base in ["linux-cachyos", "linux-cachyos-lts"] {
+                assert!(sh::non_empty(&format!("{folder}/snapshot-5-{base}.conf")), "{base} went for nothing");
+            }
+        });
+        let mut k = Keeper { own: NEW_CHECK, disk: &disk, ..keeper(&root, Some(&sign), &free, &none) };
+        k.sync();
+        let count = |words: &str| k.said.iter().filter(|l| l.contains(words)).count();
+        assert_eq!((count("restore point 7 "), count("restore point 5 "), count("written, signed")), (2, 2, 2), "{update}: {:#?}", k.said);
+    }
+}
+
+/// An entry that had to go for another one's image is named at once, should the run not come to its turn; and where the entry, not the image,
+/// can't be written, the journal says so.
+#[test]
+fn what_went_for_another_one_is_said_at_once() {
+    for hibernates in [true, false] {
+        let t = TempDir::new();
+        let root = with_large_images(&t);
+        let sign = sbctl(&root);
+        // (so little that the newest one's image takes one of the older one's, which the keeper leaves alone while packages change)
+        put(&root, package_hold::STATE, b"");
+        let size = boot_used(&root) + MORE / 2;
+        let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+        let (disk, r): (&'static Fat, _) = (Box::leak(Box::new(Fat::new())), root.clone());
+        *disk.each.borrow_mut() = Box::new(move || {
+            let gone = |name: &str| !sh::exists(&at(&r, &format!("{ENTRIES}/snapshot-{name}.conf")));
+            if hibernates && gone("3-linux-cachyos-lts") {
+                put(&r, super::hidden::HIBERNATING, b"");
+            }
+            if !hibernates && gone("5-linux-cachyos") {
+                disk.fails.set("exchange snapshot-5-linux-cachyos.");
+            }
+        });
+        let mut k = Keeper { own: NEW_CHECK, disk, ..keeper(&root, Some(&sign), &free, &none) };
+        k.sync();
+        let went = "removed the entry snapshot-3-linux-cachyos-lts.conf for now, to make room for the new image of restore point 5 (linux-cachyos)";
+        assert_eq!(k.said[0], went, "{:#?}", k.said);
+        if hibernates {
+            assert!(k.said.len() == 2 && k.said[1].ends_with("written, signed"), "{:#?}", k.said);
+            assert!(k.waiting.unwrap().contains(&"snapshot-3-".to_string()), "{:#?}", k.said);
+        } else {
+            let words = "removed the entry snapshot-5-linux-cachyos.conf: there's no new image for it: couldn't write its entry (";
+            assert!(k.said[1].starts_with(words) && k.said[1].ends_with("so its image was removed"), "{:#?}", k.said);
+        }
+    }
+}
+
+/// One that only lacks the time starts as it is. While nothing here can sign so that the firmware takes it, it stays without a word at each run.
+#[test]
+fn nothing_is_said_of_an_image_without_the_time_while_nothing_can_be_signed() {
+    let t = TempDir::new();
+    let root = with_checks(&t);
+    without_the_time(&root, CHECK);
+    put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
+    put(&root, crate::sbctl::FIRMWARE_DB, &[&[7, 0, 0, 0][..], THEIRS].concat());
+    let (old, sign) = (all_of_boot(&root), sbctl(&root));
+    let mut k = Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) };
+    k.sync();
+    assert_eq!(k.said, Vec::<String>::new());
+    assert!(all_of_boot(&root) == old);
+}
+
+/// The check's program comes back, or goes, in the middle of a run: then no restore point gives way to another that can't be compared, or is to
+/// be made again later, and the next run makes all of them.
+#[test]
+fn a_check_that_changes_in_the_middle_of_a_run_takes_no_entry_away() {
+    thread_local!(static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    // (each entry's image is compared for both of its lines, those of 3 first, and then each new one asks once)
+    fn own(gone: std::ops::Range<usize>, line: &str) -> Result<Option<Own>, Refused> {
+        ASKED.set(ASKED.get() + 1);
+        match gone.contains(&ASKED.get()) {
+            true => Err(Refused { why: "own-disk: gone".into(), for_now: true }),
+            false => NEW_CHECK("", line),
+        }
+    }
+    let back: own_disk::Find = |_, line| own(1..5, line);
+    let goes: own_disk::Find = |_, line| own(9..10, line);
+    for (what, finds, words) in [("back", back, "so their entries stay as they are: "), ("gone for a moment", goes, " for now: ")] {
+        let t = TempDir::new();
+        let root = with_checks(&t);
+        let (old, sign) = (all_of_boot(&root), sbctl(&root));
+        // (too little for a new image beside the old one)
+        let little = |_: &str| Some(MORE / 2);
+        put(&root, package_hold::STATE, b"");
+        ASKED.set(0);
+        let mut k = Keeper { own: finds, ..keeper(&root, Some(&sign), &little, &none) };
+        k.sync();
+        assert!(k.said.iter().all(|l| l.ends_with(&format!("{words}own-disk: gone"))), "{what}: {:?}", k.said);
+        assert_eq!((k.said.len(), k.waiting.clone()), (if what == "back" { 1 } else { 4 }, Some(vec![])), "{what}: {:?}", k.said);
+        assert!(all_of_boot(&root) == old, "{what}: {:?}", k.said);
+        let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&sign), &plenty, &none) };
+        k.sync();
+        assert_eq!((k.said.len(), entries(&root).len()), (4, 8), "{what}: {:?}", k.said);
+    }
+}
+
+/// The check's program is missing just while the newest restore point's first image is to be made: no other one takes its room then, and the
+/// next run gives it the first place.
+#[test]
+fn none_takes_the_room_of_one_that_has_to_wait() {
+    thread_local!(static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    // (each of the two images of 5 is compared for both of its lines, and the two that are missing are measured twice)
+    let gone: own_disk::Find = |root, line| {
+        ASKED.set(ASKED.get() + 1);
+        match ASKED.get() {
+            9 => Err(Refused { why: "own-disk: gone".into(), for_now: true }),
+            _ => NEW_CHECK(root, line),
+        }
+    };
+    let t = TempDir::new();
+    let root = with_large_images(&t);
+    let (sign, old) = (sbctl(&root), ["snapshot-5-linux-cachyos-lts.conf", "snapshot-5-linux-cachyos.conf"]);
+    let size = boot_used(&root) + boot::reserve(&root, "labyrinth", 0) - 1 - a_new_one_for_3(&root);
+    let free = |_: &str| Some(size.saturating_sub(boot_used(&root)));
+    put(&root, package_hold::STATE, b"");
+    let entries = || tree(&at(&root, ENTRIES));
+    let mut k = Keeper { own: gone, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    assert_eq!(entries(), old, "{:#?}", k.said);
+    let waits: Vec<&String> = k.said.iter().filter(|l| l.ends_with(" for now: own-disk: gone")).collect();
+    assert_eq!(
+        waits.iter().filter(|l| l.contains("restore point 7 ") && l.contains("gets no entry in the boot menu")).count(),
+        2,
+        "{waits:#?}"
+    );
+    assert_eq!(waits.iter().filter(|l| l.contains("restore point 5 ") && l.contains("keeps its current image")).count(), 2, "{waits:#?}");
+    assert_eq!(k.waiting.unwrap(), ["snapshot-7-linux-cachyos.conf", "snapshot-7-linux-cachyos-lts.conf"]);
+    let mut k = Keeper { own: NEW_CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+    k.sync();
+    assert_eq!(entries(), ["snapshot-7-linux-cachyos.conf"], "{:#?}", k.said);
+}
+
+/// The restore points 3 and 5, made with CHECK. The system's own image is the largest, as it mostly is, and the kernels are larger than what
+/// a new image needs besides (MORE).
+fn with_large_images(t: &TempDir) -> String {
+    let root = system(t, &[(3, "pre", "pacman -Syu"), (5, "pre", "pacman -S x")]);
+    keys(&root, OURS);
+    put(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi", &[0; 2 << 20]);
+    large(&root, 3);
+    large(&root, 5);
+    let sign = sbctl(&root);
+    Keeper { own: CHECK, ..keeper(&root, Some(&sign), &plenty, &none) }.sync();
+    assert_eq!(entries(&root).len(), 8);
+    root
+}
+
+fn large(root: &str, n: u64) {
+    for kernel in [format!("6.18.{n}-1-cachyos"), format!("6.12.{n}-1-lts")] {
+        let path = at(root, &format!("/.snapshots/{n}/snapshot/usr/lib/modules/{kernel}/vmlinuz"));
+        fs::write(&path, [fs::read(&path).unwrap(), vec![1; 5 << 18]].concat()).unwrap();
+    }
+}
+
+fn boot_used(root: &str) -> u64 {
+    tree(&at(root, "/boot")).iter().map(|f| fs::metadata(at(root, &format!("/boot/{f}"))).unwrap().len()).sum()
+}
+
+/// Restore point 3 is gone, and there is a new one, 7. The answer is how much room the images of 3 give back.
+fn a_new_one_for_3(root: &str) -> u64 {
+    fs::remove_dir_all(at(root, "/.snapshots/3")).unwrap();
+    add_snapshot(root, 7, "pre", "pacman -Syu", true);
+    large(root, 7);
+    2 * fs::metadata(at(root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap().len()
+}
+
+/// /boot has room for the newest one only when the older one goes, and the root has too little for its image (the second time only for
+/// its image, which is a little larger than the older one's): the older one stays at every run, until the newest one can be made.
+#[test]
+fn nothing_goes_for_a_restore_point_that_has_no_room_on_the_root() {
+    for larger in [0, 4096] {
+        let t = TempDir::new();
+        let root = with_large_images(&t);
+        let of_3 = a_new_one_for_3(&root);
+        for kernel in ["6.18.7-1-cachyos", "6.12.7-1-lts"] {
+            let file = at(&root, &format!("/.snapshots/7/snapshot/usr/lib/modules/{kernel}/vmlinuz"));
+            fs::write(&file, [fs::read(&file).unwrap(), vec![1; larger]].concat()).unwrap();
+        }
+        let all = boot_used(&root) + boot::reserve(&root, "labyrinth", 0) - of_3 + 4096;
+        let free = |_: &str| Some(all.saturating_sub(boot_used(&root)));
+        let of_5 = fs::metadata(at(&root, "/boot/snapshots/5-linux-cachyos.efi")).unwrap().len();
+        let (sign, most) = (sbctl(&root), if larger > 0 { of_5 + 1000 } else { 1 << 20 });
+        let full = |from: &str, to: &str| -> Result<(), String> {
+            if fs::metadata(from).unwrap().len() > most {
+                Err("no space left on device".into())
+            } else {
+                sign(from, to)
+            }
+        };
+        put(&root, package_hold::STATE, b"");
+        for run in 1..=4 {
+            if run == 2 {
+                fs::remove_file(at(&root, package_hold::STATE)).unwrap();
+            }
+            let mut k = Keeper { own: CHECK, ..keeper(&root, Some(&full), &free, &none) };
+            k.sync();
+            let left = ["snapshot-5-linux-cachyos-lts.conf", "snapshot-5-linux-cachyos.conf"];
+            assert_eq!(tree(&at(&root, ENTRIES)), left, "{larger}, run {run}: {:#?}", k.said);
+            assert!(!k.said.iter().any(|l| l.contains("to make room")), "{larger}, run {run}: {:#?}", k.said);
+        }
+        let mut k = Keeper { own: CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+        k.sync();
+        assert!(tree(&at(&root, ENTRIES)).contains(&"snapshot-7-linux-cachyos.conf".to_string()), "{larger}: {:#?}", k.said);
+    }
+}
+
+/// Where no older one can give the newest its room, or not enough, no image is made and signed for nothing, run after run.
+#[test]
+fn nothing_is_signed_where_nothing_can_make_room() {
+    for older in [false, true] {
+        let t = TempDir::new();
+        let root = with_large_images(&t);
+        for n in if older { &[3][..] } else { &[3, 5] } {
+            fs::remove_dir_all(at(&root, &format!("/.snapshots/{n}"))).unwrap();
+        }
+        add_snapshot(&root, 7, "pre", "pacman -Syu", true);
+        large(&root, 7);
+        let (sign, asked) = (sbctl(&root), std::cell::Cell::new(0));
+        let sign = |from: &str, to: &str| {
+            asked.set(asked.get() + 1);
+            sign(from, to)
+        };
+        // (none at all, so that what the older one has is not enough)
+        let free = |_: &str| Some(if older { 0 } else { 1 << 20 });
+        let mut k = Keeper { own: CHECK, ..keeper(&root, Some(&sign), &free, &none) };
+        k.sync();
+        assert_eq!(asked.get(), 0, "{older}: {:#?}", k.said);
+        assert!(k.said.iter().any(|l| l.contains("restore point 7") && l.contains("is needed")), "{older}: {:#?}", k.said);
+    }
+}
+
+/// An image from before the keys were there, and no new one: the entry is there, so nobody is told that it has none.
+#[test]
+fn an_entry_that_stays_without_a_signature_is_not_said_to_be_missing() {
+    let t = TempDir::new();
+    let root = system(&t, &[(3, "pre", "pacman -Syu")]);
+    keeper(&root, None, &plenty, &none).sync();
+    keys(&root, OURS);
+    let (old, sign) = (all_of_boot(&root), sbctl(&root));
+    let fail = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1)".into()) };
+    let little = |_: &str| Some(boot::reserve(&root, "labyrinth", 0));
+    for (sign, free, why) in [
+        (&fail as boot::Signer, &plenty as &dyn Fn(&str) -> Option<u64>, "sbctl sign failed (exit code 1)"),
+        (&sign as boot::Signer, &little, "MB is needed"),
+    ] {
+        let mut k = keeper(&root, Some(sign), free, &none);
+        k.sync();
+        let about: Vec<&String> = k.said.iter().filter(|l| l.contains(" keeps its current image for now: ") && l.contains(why)).collect();
+        assert!(about.len() == 2 && !k.said.iter().any(|l| l.contains("gets no entry")), "{why}: {:?}", k.said);
+        assert!(all_of_boot(&root) == old, "{why}");
+    }
+}
+
+/// What can't be removed is named as it is: an entry that is gone isn't said to be there, and it waits for a later run.
+#[test]
+fn an_entry_that_is_gone_while_its_image_is_not_waits() {
+    let t = TempDir::new();
+    let root = with_checks(&t);
+    let fail = |_: &str, _: &str| -> Result<(), String> { Err("sbctl sign failed (exit code 1)".into()) };
+    let (disk, folder): (&'static Fat, _) = (Box::leak(Box::new(Fat::new())), at(&root, "/boot/loader/entries"));
+    *disk.each.borrow_mut() = Box::new(move || {
+        if !sh::exists(&format!("{folder}/snapshot-5-linux-cachyos.conf")) {
+            disk.fails.set("settle");
+        }
+    });
+    let mut k = Keeper { own: NEW_CHECK, disk, ..keeper(&root, Some(&fail), &plenty, &none) };
+    k.sync();
+    let image = at(&root, "/boot/snapshots/5-linux-cachyos.efi");
+    let went = "removed the entry snapshot-5-linux-cachyos.conf: there's no new image for it: sbctl sign failed (exit code 1)";
+    assert!(k.said[0].starts_with(&format!("couldn't remove {image}: ")) && k.said[1] == went, "{:?}", k.said);
+    assert!(sh::exists(&image) && k.waiting.unwrap().contains(&"snapshot-5-linux-cachyos.conf".to_string()), "{:?}", k.said);
+}
+
+/// An entry that can't be removed is named once, also where it had to go to make room.
+#[test]
+fn what_cannot_be_removed_is_said_once() {
+    let t = TempDir::new();
+    let root = with_checks(&t);
+    let (disk, entry) = (Fat::new(), at(&root, "/boot/loader/entries/snapshot-5-linux-cachyos.conf"));
+    let (asked, path) = (Cell::new(0), entry.clone());
+    // (all that waits goes to the disk, the file check, and what comes next is after the look at the entries)
+    *disk.each.borrow_mut() = Box::new(move || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        }
+    });
+    let sign = sbctl(&root);
+    let little = |_: &str| Some(boot::reserve(&root, "labyrinth", 0));
+    let mut k = Keeper { own: NEW_CHECK, disk: &disk, ..keeper(&root, Some(&sign), &little, &none) };
+    k.sync();
+    assert_eq!(k.said.iter().filter(|l| l.starts_with(&format!("couldn't remove {entry}: "))).count(), 1, "{:#?}", k.said);
+    assert!(k.waiting.unwrap().contains(&"snapshot-5-linux-cachyos.conf".to_string()), "{:#?}", k.said);
 }
 
 /// One from before Secure Boot was set up is made again with the keys. While nothing here can sign so that the firmware takes it, it stays,

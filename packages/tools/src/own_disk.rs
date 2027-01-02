@@ -149,22 +149,25 @@ impl Disk {
 
     /// What the images get whose command line is LINE, of a system with a file system of this KIND on the disk. DEVICE is the disk's
     /// path, and PROGRAM that of the check. MAKE: what to do when the disk has no secret.
-    fn own(&self, device: &str, kind: &str, line: &str, program: &str, make: Make) -> Result<Own, String> {
+    fn own(&self, device: &str, kind: &str, line: &str, program: &str, make: Make) -> Result<Own, Refused> {
         if !self.one_key() {
             return Err(Wrong::Parts.words().into());
         }
         if kind != "btrfs" {
-            return Err(format!("the encrypted disk has {kind} on it, which has no room for the data that identifies the disk. {ONLY}"));
+            return Err(
+                format!("the encrypted disk has {kind} on it, which has no room for the data that identifies the disk. {ONLY}").into()
+            );
         }
         let cannot = |e: io::Error| format!("{device}, which the system is on, can't be read: {e}");
         // (whoever changes one of the others needs no password: the kernel takes the file system from the one that says it is the newest)
         if devices(&self.block(SUPERBLOCK).map_err(cannot)?) != 1 {
-            return Err(format!("{MANY}. {ONLY}, and on no other disk"));
+            return Err(format!("{MANY}. {ONLY}, and on no other disk").into());
         }
         let name = fits(line)?;
-        let b = fs::read(program).map_err(|e| format!("{program}: {e}"))?;
+        let for_now = |why: String| Refused { why, for_now: true };
+        let b = fs::read(program).map_err(|e| for_now(format!("{program}: {e}")))?;
         if !whole_program(&b) {
-            return Err(format!("{program} isn't complete"));
+            return Err(for_now(format!("{program} isn't complete")));
         }
         Ok(Own { program: b, name, hash: self.secret(device, make)? })
     }
@@ -278,26 +281,53 @@ pub struct Own {
     pub hash: String,
 }
 
+/// Why no image can be made, or none may be signed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub why: String,
+    /// only a file of this system's own, the program of the check or the stub, is missing or incomplete, as it is for a moment while its
+    /// package is updated; nothing is wrong with the disk
+    pub for_now: bool,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused { why, for_now: false }
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Refused {
+        why.to_string().into()
+    }
+}
+
+impl From<Refused> for String {
+    fn from(refused: Refused) -> String {
+        refused.why
+    }
+}
+
 /// How a signer asks for it: with the root folder of the system that an image is made for, and that image's command line. None: that
 /// system is on no encrypted disk. Err: why no image may be signed for it.
-pub type Find = fn(&str, &str) -> Result<Option<Own>, String>;
+pub type Find = fn(&str, &str) -> Result<Option<Own>, Refused>;
 
 /// `Find` for the disk that ROOT is on. It gets its secret here when it has none.
-pub fn find(root: &str, line: &str) -> Result<Option<Own>, String> {
+pub fn find(root: &str, line: &str) -> Result<Option<Own>, Refused> {
     on_the_disk(root, line, Make::Now)
 }
 
 /// The same, where nothing may be written.
-pub fn look(root: &str, line: &str) -> Result<Option<Own>, String> {
+pub fn look(root: &str, line: &str) -> Result<Option<Own>, Refused> {
     on_the_disk(root, line, Make::No)
 }
 
 /// Whether `find` would do, with nothing written: where there is no secret yet, its SHA-256 here is none.
-pub fn would(root: &str, line: &str) -> Result<Option<Own>, String> {
+pub fn would(root: &str, line: &str) -> Result<Option<Own>, Refused> {
     on_the_disk(root, line, Make::Later)
 }
 
-fn on_the_disk(root: &str, line: &str, make: Make) -> Result<Option<Own>, String> {
+fn on_the_disk(root: &str, line: &str, make: Make) -> Result<Option<Own>, Refused> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("/proc/self/mountinfo: {e}"))?;
     let root = fs::canonicalize(if root.is_empty() { "/" } else { root }).map_err(|e| format!("{root}: {e}"))?;
     let (kind, device) = mounted(&mounts, &root.to_string_lossy()).ok_or("can't tell which disk the system is on")?;
@@ -310,12 +340,12 @@ fn on_the_disk(root: &str, line: &str, make: Make) -> Result<Option<Own>, String
     // (an array of encrypted disks is none of the device mapper's)
     let Some(disk) = disk.filter(|disk| disk.table.iter().any(|part| part.kind == "crypt")) else {
         if above_a_key(&sys(rdev), 0) {
-            return Err(format!("{device} isn't directly what the password opens. {ONLY}"));
+            return Err(format!("{device} isn't directly what the password opens. {ONLY}").into());
         }
         // (of a btrfs on several disks the kernel names one, which may be the one that is not encrypted)
         let beside =
             kind == "btrfs" && beside_a_key(&superblock(&fs::File::open(&device).map_err(cannot)?).map_err(cannot)?, "/sys/fs/btrfs");
-        return if beside { Err(format!("{MANY}. {ONLY}, and on no other disk")) } else { Ok(None) };
+        return if beside { Err(format!("{MANY}. {ONLY}, and on no other disk").into()) } else { Ok(None) };
     };
     disk.own(&device, &kind, line, PROGRAM, make).map(Some)
 }
@@ -787,21 +817,29 @@ pub mod tests {
         let line = "root=/dev/mapper/labyrinth-root noresume";
         let (program, before) = ("/proc/self/exe", fs::read(&path).unwrap());
         let refused = |d: &Disk, kind, line, program| d.own(&path, kind, line, program, Make::Now).unwrap_err();
-        assert!(refused(&d, "ext4", line, program).contains("has ext4 on it"));
-        assert!(refused(&d, "btrfs", "root=/dev/sda2 noresume", program).contains("root=/dev/sda2"));
+        assert!(refused(&d, "ext4", line, program).why.contains("has ext4 on it"));
+        assert!(refused(&d, "btrfs", "root=/dev/sda2 noresume", program).why.contains("root=/dev/sda2"));
         let cut = t.p("cut");
         fs::write(&cut, b"\x7fELF\x02\x01").unwrap();
-        assert!(refused(&d, "btrfs", line, &cut).ends_with("isn't complete"));
-        assert!(refused(&d, "btrfs", line, "/none").starts_with("/none: "));
+        for (program, why) in [(&cut[..], "isn't complete"), ("/none", "/none: ")] {
+            let refused = refused(&d, "btrfs", line, program);
+            assert!(refused.why.contains(why) && refused.for_now, "{refused:?}");
+        }
+        for (kind, line, why) in [("ext4", line, "has ext4 on it"), ("btrfs", "root=/dev/sda2 noresume", "root=/dev/sda2")] {
+            let refused = refused(&d, kind, line, "/none");
+            assert!(refused.why.contains(why) && !refused.for_now, "{refused:?}");
+        }
         let two = Disk { table: vec![crypt(0, 1024), crypt(1024, 1024)], sectors: 2048, file: d.file.try_clone().unwrap() };
-        assert_eq!(refused(&two, "btrfs", line, program), Wrong::Parts.words());
-        assert!(d.own(&path, "btrfs", line, program, Make::No).unwrap_err().contains("no secret yet"));
+        assert_eq!(refused(&two, "btrfs", line, "/none"), Wrong::Parts.words().into(), "the disk is the reason, whatever else is missing");
+        assert!(d.own(&path, "btrfs", line, program, Make::No).unwrap_err().why.contains("no secret yet"));
         assert_eq!(fs::read(&path).unwrap(), before, "nothing was written");
         let own = d.own(&path, "btrfs", line, program, Make::Now).unwrap();
         assert_eq!((own.name.as_str(), d.is_own(&own.hash)), ("labyrinth-root", Ok(())));
         assert_eq!(d.own(&path, "btrfs", line, program, Make::No), Ok(own));
         let (_, d) = on_many(&t, 2);
-        assert!(refused(&d, "btrfs", line, program).starts_with(MANY));
+        assert!(refused(&d, "btrfs", line, program).why.starts_with(MANY));
+        let many = refused(&d, "btrfs", line, "/none");
+        assert!(many.why.starts_with(MANY) && !many.for_now, "{many:?}");
     }
 
     #[test]

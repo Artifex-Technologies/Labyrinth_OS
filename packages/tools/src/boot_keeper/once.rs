@@ -179,8 +179,8 @@ impl Once<'_> {
     /// The same on systemd-boot, where a choice starts nothing once its entry is gone: the firmware names one that is not there, and the
     /// next start is the system itself. So this is for who asks what is chosen, and for an entry that gets the same name later. And for a
     /// deleted restore point whose entry is still there, as on a /boot that cannot be changed: that start would fail.
-    /// (Those WAITING: a keeper that runs while this package is updated finds its own files missing for a moment and takes every entry out.
-    /// The run after it brings them back.)
+    /// (Those WAITING: an entry can be away because its image couldn't be made in this run, and a later one may make it. That an update of
+    /// these programs has one of their files missing for a moment takes no entry out of the menu, but a new one can't be made then.)
     fn entry_gone(&self, waiting: &[String]) -> Option<String> {
         let waits = |entry: &str| waiting.iter().any(|w| entry.to_ascii_lowercase().starts_with(&w.to_ascii_lowercase()));
         let gone = || self.made().filter(|_| !self.in_menu() && !chosen(&self.root, ONE_SHOT).is_some_and(|entry| waits(&entry)));

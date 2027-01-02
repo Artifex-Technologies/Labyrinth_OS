@@ -21,7 +21,7 @@ pub mod pe;
 pub mod placed;
 pub mod second;
 
-use crate::own_disk::Own;
+use crate::own_disk::{self, Own};
 use crate::sh;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -881,6 +881,22 @@ impl Uki {
     /// Kernel BASE of the system at ROOT with the file STUB before it: ROOT's os-release, the kernel in its /usr/lib/modules and
     /// its start-up image in /var/lib/labyrinth/boot; LINE is the command line. With OWN the start-up image knows its disk.
     pub fn with_stub(stub: &str, root: &str, base: &str, line: &str, own: Option<&Own>) -> Result<Uki, String> {
+        let stub = || fs::read(stub).map_err(|e| format!("{stub}: {e}"));
+        Ok(Uki { sections: Uki::sections(root, base, line, own)?, stub: stub()? })
+    }
+
+    /// The same with the STUB itself.
+    pub fn with(stub: Vec<u8>, root: &str, base: &str, line: &str, own: Option<&Own>) -> Result<Uki, String> {
+        Ok(Uki { stub, sections: Uki::sections(root, base, line, own)? })
+    }
+
+    /// Whether the file at PATH is an image of that kernel with that command line, as far as the files at ROOT tell: nothing is asked about
+    /// its stub, nor about the check of the disk that is in it.
+    pub fn is_of(root: &str, base: &str, line: &str, path: &str) -> bool {
+        Uki::sections(root, base, line, None).is_ok_and(|all| pe::holds(&all, path, |there| own_disk::split(there).len() as u64))
+    }
+
+    fn sections(root: &str, base: &str, line: &str, own: Option<&Own>) -> Result<Vec<(&'static str, pe::Source)>, String> {
         let mut found = kernels(root).into_iter().filter(|(b, _)| b == base).map(|(_, v)| v);
         let version = match (found.next(), found.next()) {
             (Some(v), None) => v,
@@ -895,16 +911,14 @@ impl Uki {
             Some(own) => pe::Source::Joined(image, own.joined(size)),
             None => pe::Source::File(image),
         };
-        let stub = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
         let release = os_release(root).map_err(|e| format!("{}: {e}", at(root, "/etc/os-release")))?;
-        let sections = vec![
+        Ok(vec![
             (".osrel", pe::Source::Bytes(osrel(&release, base, &version))),
             (".cmdline", pe::Source::Bytes(format!("{line}\n\0").into_bytes())),
             (".uname", pe::Source::Bytes(version.clone().into_bytes())),
             (".initrd", image),
             (".linux", pe::Source::File(at(root, &kernel(&version)))),
-        ];
-        Ok(Uki { stub, sections })
+        ])
     }
 
     /// The same with ROOT's own stub.
