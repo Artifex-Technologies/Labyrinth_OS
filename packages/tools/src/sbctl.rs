@@ -59,7 +59,7 @@ fn firmware_has(root: &str, certificate: &[u8]) -> Option<bool> {
 }
 
 /// Why nothing is signed again with keys that the firmware does not take: what it does take would go.
-pub const NOT_ENROLLED: &str = "Secure Boot is on, and the firmware does not have the present Secure Boot keys";
+pub const NOT_ENROLLED: &str = "Secure Boot is on, but the firmware doesn't have the current Secure Boot keys";
 
 /// Whether sbctl's list (the text of files.json) names FILE: as an entry's key, or as the `file` of one. A list that cannot be
 /// read names nothing.
@@ -101,7 +101,7 @@ pub fn copies(json: &str) -> Vec<(String, String)> {
 /// milliseconds, and the new copy takes the old one's place whole, on the disk.
 pub fn copy_anew(root: &str, file: &str, copy: &str, work: &str, sign: Signer) -> Result<(), String> {
     let program = place(root, file).and_then(std::fs::read).map_err(|e| format!("{file}: {e}"))?;
-    let (folder, name) = copy.rsplit_once('/').ok_or("its path is not a whole one")?;
+    let (folder, name) = copy.rsplit_once('/').ok_or("its path isn't complete")?;
     // (as sbctl does it, a copy that is a link stays one: what it leads to is written)
     let to = place(root, copy).or_else(|_| Ok(format!("{}/{name}", place(root, &format!("{folder}/"))?)));
     let to = to.map_err(|e: std::io::Error| format!("{copy}: {e}"))?;

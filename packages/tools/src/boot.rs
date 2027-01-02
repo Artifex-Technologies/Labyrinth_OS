@@ -241,7 +241,7 @@ pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
         }
     }
     text.dedup_by(|a, b| *a == b' ' && *b == b' ');
-    String::from_utf8(text).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the command line is not UTF-8"))
+    String::from_utf8(text).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the command line isn't UTF-8"))
 }
 
 /// Writes /etc/cmdline.d/NAME of the system at ROOT whole (0644; the folder made when it is missing): an owner's words for
@@ -249,7 +249,7 @@ pub fn cmdline_without(root: &str, name: &str) -> io::Result<String> {
 /// with "#" is a comment.
 pub fn cmdline_drop_in(root: &str, name: &str, text: &str) -> io::Result<()> {
     if name.is_empty() || name.contains('/') || !name.ends_with(".conf") {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("odd drop-in name '{name}'")));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid drop-in name '{name}'")));
     }
     let dir = at(root, CMDLINE_D);
     sh::mkdir_p(&dir)?;
@@ -554,7 +554,7 @@ fn copy_fits(root: &str, base: &str, version: &str) -> bool {
 /// else's, it is `preset_alone`. False: the preset was there already.
 pub fn uki_preset(root: &str, base: &str, version: &str) -> io::Result<bool> {
     if !crate::install_cleanup::pkgbase_ok(base) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("odd kernel package base '{base}'")));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid kernel package base '{base}'")));
     }
     let id = os_id(root)?;
     copy_kernel(root, base, version)?;
@@ -689,13 +689,13 @@ impl Preset {
 /// The presets of the system at ROOT (/etc/mkinitcpio.d/*.preset), each kernel's base with its unified image in the menu
 /// (`Preset::uki`). Err: one that has none.
 pub fn main_images(root: &str) -> Result<Vec<(String, String)>, String> {
-    let id = os_id(root).map_err(|e| format!("the system's ID cannot be read ({e})"))?;
+    let id = os_id(root).map_err(|e| format!("the system's ID can't be read ({e})"))?;
     let names = fs::read_dir(at(root, PRESETS)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
     let mut bases: Vec<String> = names.filter_map(|n| n.strip_suffix(".preset").map(String::from)).collect();
     bases.sort();
     let uki = |base: String| match Preset::of(root, &id, &base).uki {
         Some(uki) => Ok((base, uki)),
-        None => Err(format!("{base}.preset makes no unified kernel image")),
+        None => Err(format!("{base}.preset doesn't make a unified kernel image")),
     };
     bases.into_iter().map(uki).collect()
 }
@@ -889,7 +889,7 @@ impl Uki {
         };
         let image = at(root, &image(base));
         let Some(size) = fs::metadata(&image).ok().filter(|m| m.is_file()).map(|m| m.len()) else {
-            return Err(format!("{base}: no start-up image at {image}"));
+            return Err(format!("{base}: no startup image at {image}"));
         };
         let image = match own {
             Some(own) => pe::Source::Joined(image, own.joined(size)),
@@ -963,22 +963,22 @@ impl Uki {
     pub fn starts(&self, root: &str) -> Result<(), String> {
         let source = |name| self.sections.iter().find(|s| s.0 == name).map(|s| &s.1);
         match source(".linux") {
-            Some(pe::Source::File(kernel)) if !pe::whole(kernel) => return Err(format!("{kernel} is not whole")),
+            Some(pe::Source::File(kernel)) if !pe::whole(kernel) => return Err(format!("{kernel} isn't complete")),
             _ => {}
         }
         let part = |name| source(name).map_or(Ok(vec![]), pe::Source::read);
         let text = |name| part(name).map(|b| String::from_utf8_lossy(&b).trim_end_matches(['\0', '\n']).to_string());
-        let wrong = |e| format!("its start-up image cannot be read: {e}");
+        let wrong = |e| format!("its startup image can't be read: {e}");
         let (version, line, image) = (text(".uname").map_err(wrong)?, text(".cmdline").map_err(wrong)?, part(".initrd").map_err(wrong)?);
         if !line.split_whitespace().any(|w| w.starts_with("root=")) {
-            return Err("its command line names no root".into());
+            return Err("its command line doesn't name a root".into());
         }
         // (what is joined to it for the system's own disk is a unit)
         let units = match source(".initrd") {
             Some(pe::Source::Joined(..)) => initramfs::runs_units(&image),
             _ => Ok(()),
         };
-        units.and_then(|()| initramfs::starts(root, &version, &line, &image)).map_err(|e| format!("its start-up image {e}"))
+        units.and_then(|()| initramfs::starts(root, &version, &line, &image)).map_err(|e| format!("its startup image {e}"))
     }
 }
 
@@ -1011,12 +1011,12 @@ pub fn uki_cmdline(path: &str) -> Result<String, String> {
 /// After `mkinitcpio -P` on the system at ROOT: every preset has its UKI (`main_images`), and each carries the command line
 /// mkinitcpio merges now (`cmdline`: /etc/kernel/cmdline and the drop-ins). The number of UKIs.
 pub fn ukis_carry_cmdline(root: &str) -> Result<usize, String> {
-    let line = cmdline(root).map_err(|e| format!("the system's command line cannot be read ({e})"))?;
+    let line = cmdline(root).map_err(|e| format!("the system's command line can't be read ({e})"))?;
     let images = main_images(root)?;
     for (_, uki) in &images {
         let carried = uki_cmdline(&at(root, uki))?;
         if carried != line {
-            return Err(format!("{uki} was not built with the system's command line: it carries '{}'", carried.trim_end()));
+            return Err(format!("{uki} wasn't built with the system's command line: it has '{}'", carried.trim_end()));
         }
     }
     Ok(images.len())
@@ -1032,7 +1032,7 @@ fn signed_in(work: &str, sign: Signer, write: &dyn Fn(&str) -> Result<(), String
     write(&unsigned).map_err(|e| format!("{unsigned}: {e}"))?;
     sign(&unsigned, &signed)?;
     if !(is_it(&signed) && pe::signed_file(&signed)) {
-        return Err(format!("{signed} is not the signed image that was to be made"));
+        return Err(format!("{signed} isn't the signed image that was expected"));
     }
     Ok(signed)
 }
@@ -1060,14 +1060,14 @@ pub fn sign(input: &str, out: &str) -> Result<(), String> {
 /// Whether OUT is signed with the keys of the system at ROOT. sbctl's configuration can name others, and what is signed with those is
 /// taken for something that is not signed at each look.
 fn with_the_keys(root: &str, out: &str) -> Result<(), String> {
-    let why = format!("sbctl signs with other keys than those in {}", crate::sbctl::KEYS);
+    let why = format!("sbctl signs with different keys than the ones in {}", crate::sbctl::KEYS);
     crate::sbctl::signed(root, out).then_some(()).ok_or(why)
 }
 
 /// `sign_argv` run inside the system at ROOT (arch-chroot, which shows this system's /run there): INPUT and OUT are in /run.
 pub fn sign_inside_argv<'a>(root: &'a str, input: &'a str, out: &'a str) -> Result<Vec<&'a str>, String> {
     if let Some(p) = [input, out].into_iter().find(|p| !p.starts_with("/run/")) {
-        return Err(format!("{p} is not in /run"));
+        return Err(format!("{p} isn't in /run"));
     }
     Ok([&["arch-chroot", root][..], &sign_argv(input, out)].concat())
 }
@@ -1084,12 +1084,14 @@ fn signed_by<S: AsRef<std::ffi::OsStr>>(argv: &[S], out: &str) -> Result<(), Str
     // (where arch-chroot is there it gives this for an sbctl that is not)
     let program = argv[0].as_ref().to_string_lossy();
     if code == 127 && sh::base(&program) == "arch-chroot" && !sh::have(&program) {
-        return Err("arch-chroot is not there, and only with it sbctl signs inside another system. Install arch-install-scripts".into());
+        return Err(
+            "arch-chroot isn't installed, and sbctl can't sign inside another system without it. Install arch-install-scripts".into()
+        );
     }
     if code == 127 {
         return Err(format!(
-            "there are keys in {}, and sbctl is not there to sign with them. Install it again, or put the keys away when Secure Boot is \
-             not to be used",
+            "there are keys in {}, but sbctl isn't installed to sign with them. Install it again, or move the keys away if you don't want \
+             to use Secure Boot",
             crate::sbctl::KEYS
         ));
     }
@@ -1161,20 +1163,20 @@ pub fn tree_bytes(dir: &str) -> u64 {
 /// file check has saved (`fat::pieces`).
 pub fn no_room(root: &str, free: Option<u64>, need: u64) -> String {
     let mb = |bytes: u64| bytes.div_ceil(1_000_000);
-    let free = free.map_or("unknown".to_string(), |f| format!("{} MB", f / 1_000_000));
-    let mut why = format!("/boot has {free} free, {} MB are needed", mb(need));
+    let has = free.map_or("can't tell how much space is free on /boot".to_string(), |f| format!("/boot has {} MB free", f / 1_000_000));
+    let mut why = format!("{has}, but {} MB is needed", mb(need));
     let kept = tree_bytes(&at(root, ROLLBACK));
     if kept > 0 {
         why += &format!(
-            "; {} MB of it are in {ROLLBACK}, the boot files of earlier systems a rollback kept, which go once those systems are deleted",
+            "; {} MB is used by {ROLLBACK}, the boot files of earlier systems that a rollback kept, which are removed once those systems \
+             are deleted",
             mb(kept)
         );
     }
     let (names, sizes): (Vec<_>, Vec<_>) = fat::pieces(root).into_iter().unzip();
     if !names.is_empty() {
         let all = names.join(" and ");
-        why +=
-            &format!("; {} MB of it are in {all}, pieces of files that the file check has saved after a power cut", mb(sizes.iter().sum()));
+        why += &format!("; {} MB is used by {all}, pieces of files that the file check saved after a power cut", mb(sizes.iter().sum()));
     }
     why
 }
@@ -1247,7 +1249,7 @@ pub fn lock(root: &str, wait: &mut dyn FnMut(), stop: &dyn Fn() -> bool) -> Resu
     while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
         let e = io::Error::last_os_error();
         if e.kind() != io::ErrorKind::Interrupted {
-            return Err(format!("{dir} could not be locked: {e}"));
+            return Err(format!("couldn't lock {dir}: {e}"));
         }
         if stop() {
             return Ok(None);
@@ -1462,7 +1464,7 @@ pub(crate) mod tests {
             c
         };
         if !bwrap().arg("true").output().is_ok_and(|o| o.status.success()) {
-            println!("skipped: bubblewrap cannot make a sandbox here");
+            println!("skipped: bubblewrap couldn't make a sandbox here");
             return;
         }
         let out = bwrap()
@@ -1781,7 +1783,7 @@ pub(crate) mod tests {
     fn the_main_images_by_the_presets() {
         let t = TempDir::new();
         let root = t.p("");
-        assert!(main_images(&root).unwrap_err().starts_with("the system's ID cannot be read"));
+        assert!(main_images(&root).unwrap_err().starts_with("the system's ID can't be read"));
         put(&t, "etc/os-release", "ID=labyrinth\n");
         assert_eq!(main_images(&root), Ok(vec![]));
         put(&t, "etc/mkinitcpio.d/linux-cachyos-lts.preset", &test_earlier_preset("labyrinth", "linux-cachyos-lts"));
@@ -1790,7 +1792,7 @@ pub(crate) mod tests {
         let pair = |base: &str| (base.to_string(), main_uki("labyrinth", base));
         assert_eq!(main_images(&root), Ok(vec![pair("linux-cachyos"), pair("linux-cachyos-lts")]));
         put(&t, "etc/mkinitcpio.d/linux-zen.preset", "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
-        assert_eq!(main_images(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
+        assert_eq!(main_images(&root).unwrap_err(), "linux-zen.preset doesn't make a unified kernel image");
     }
 
     #[test]
@@ -1934,7 +1936,7 @@ pub(crate) mod tests {
         assert!(!Uki::of(&root, "linux-cachyos", line).unwrap().matches(&out), "another stub");
         assert!(Uki::of(&root, "linux-zen", line).unwrap_err().contains("no kernel"));
         fs::remove_file(at(&root, "/var/lib/labyrinth/boot/initramfs-linux-cachyos-lts.img")).unwrap();
-        assert!(Uki::of(&root, "linux-cachyos-lts", line).unwrap_err().contains("no start-up image"));
+        assert!(Uki::of(&root, "linux-cachyos-lts", line).unwrap_err().contains("no startup image"));
     }
 
     #[test]
@@ -1970,7 +1972,7 @@ pub(crate) mod tests {
         let t = TempDir::new();
         let root = t.p("root");
         test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
-        assert!(ukis_carry_cmdline(&root).unwrap_err().contains("command line cannot be read"));
+        assert!(ukis_carry_cmdline(&root).unwrap_err().contains("command line can't be read"));
         put(&t, "root/etc/kernel/cmdline", "quiet rw\n");
         uki_preset(&root, BASE, VERSION).unwrap();
         test_build(&root);
@@ -1979,12 +1981,12 @@ pub(crate) mod tests {
         cmdline_drop_in(&root, "labyrinth-x.conf", "x\n").unwrap();
         assert_eq!(
             ukis_carry_cmdline(&root).unwrap_err(),
-            "/boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it carries 'quiet rw'"
+            "/boot/EFI/Linux/labyrinth-linux-cachyos.efi wasn't built with the system's command line: it has 'quiet rw'"
         );
         test_build(&root);
         assert_eq!(ukis_carry_cmdline(&root), Ok(1));
         put(&t, "root/etc/mkinitcpio.d/linux-zen.preset", "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
-        assert_eq!(ukis_carry_cmdline(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
+        assert_eq!(ukis_carry_cmdline(&root).unwrap_err(), "linux-zen.preset doesn't make a unified kernel image");
     }
 
     #[test]
@@ -2020,9 +2022,9 @@ pub(crate) mod tests {
         let t = TempDir::new();
         let out = t.p("signed.efi");
         let no_sbctl = signed_by(&["/nowhere/sbctl", "sign"], &out).unwrap_err();
-        assert!(no_sbctl.starts_with("there are keys in /var/lib/sbctl/keys, and sbctl is not there to sign with them."), "{no_sbctl}");
+        assert!(no_sbctl.starts_with("there are keys in /var/lib/sbctl/keys, but sbctl isn't installed to sign with them."), "{no_sbctl}");
         let no_chroot = signed_by(&["/nowhere/arch-chroot", "/mnt", "sbctl"], &out).unwrap_err();
-        assert!(no_chroot.starts_with("arch-chroot is not there, ") && no_chroot.ends_with(" arch-install-scripts"), "{no_chroot}");
+        assert!(no_chroot.starts_with("arch-chroot isn't installed, ") && no_chroot.ends_with(" arch-install-scripts"), "{no_chroot}");
         // (arch-chroot is there, and in the other system there is no sbctl)
         crate::testutil::script(&t.p("arch-chroot"), "exit 127");
         assert_eq!(signed_by(&[&t.p("arch-chroot")], &out).unwrap_err(), no_sbctl);
@@ -2037,19 +2039,19 @@ pub(crate) mod tests {
         let t = TempDir::new();
         assert_eq!(tree_bytes(&t.p("none")), 0);
         let root = t.p("");
-        assert_eq!(no_room(&root, Some(5_900_000), 7_000_001), "/boot has 5 MB free, 8 MB are needed");
+        assert_eq!(no_room(&root, Some(5_900_000), 7_000_001), "/boot has 5 MB free, but 8 MB is needed");
         put(&t, "boot/rollback/@broken-1/labyrinth-linux-cachyos.efi", &"x".repeat(1_500_000));
         put(&t, "boot/rollback/@broken-1/vmlinuz-linux-cachyos", &"x".repeat(600_000));
         put(&t, "boot/rollback/@rolled-back-2/x", "yz");
         assert_eq!(tree_bytes(&t.p("boot/rollback")), 2_100_002);
-        let kept = "/boot has unknown free, 1 MB are needed; 3 MB of it are in /boot/rollback, the boot files of earlier systems a \
-                    rollback kept, which go once those systems are deleted";
+        let kept = "can't tell how much space is free on /boot, but 1 MB is needed; 3 MB is used by /boot/rollback, the boot files of earlier systems that a \
+                    rollback kept, which are removed once those systems are deleted";
         assert_eq!(no_room(&root, None, 1), kept);
         // and what the file check has saved
         for (name, bytes) in [("FSCK0000.REC", 700_000), ("FSCK0001.REC", 700_000), ("other", 9_000_000)] {
             put(&t, &format!("boot/{name}"), &"x".repeat(bytes));
         }
-        let pieces = "2 MB of it are in FSCK0000.REC and FSCK0001.REC, pieces of files that the file check has saved after a power cut";
+        let pieces = "2 MB is used by FSCK0000.REC and FSCK0001.REC, pieces of files that the file check saved after a power cut";
         assert_eq!(no_room(&root, None, 1), format!("{kept}; {pieces}"));
     }
 
@@ -2082,7 +2084,7 @@ pub(crate) mod tests {
             fs::write(o, b).map_err(|e| e.to_string())
         };
         for sign in [&copies as Signer, &other, &|_, _| Ok(())] {
-            assert!(err(sign).ends_with("/signed.efi is not the signed image that was to be made"));
+            assert!(err(sign).ends_with("/signed.efi isn't the signed image that was expected"));
         }
     }
 
@@ -2093,24 +2095,24 @@ pub(crate) mod tests {
         test_system(&root, "labyrinth", &[("linux-one", "7.3-1")]);
         put(&t, "usr/lib/modules/7.3-1/modules.dep", "kernel/xfs.ko:\nkernel/dm-crypt.ko:\n");
         let starts = |line| Uki::of(&root, "linux-one", line).unwrap().starts(&root);
-        assert_eq!(starts("root=UUID=1").unwrap_err(), "its start-up image lacks the modules of 7.3-1");
+        assert_eq!(starts("root=UUID=1").unwrap_err(), "its startup image lacks the modules of 7.3-1");
         let list = ["dep.bin", "alias.bin", "softdep"].map(|l| format!("usr/lib/modules/7.3-1/modules.{l}"));
         let image = initramfs::tests::cpio(&[("init", b""), (&list[0], b""), (&list[1], b""), (&list[2], b"")]);
         fs::write(at(&root, &format!("{IMAGES}/initramfs-linux-one.img")), image).unwrap();
         assert_eq!(starts("root=UUID=1"), Ok(()));
         // it goes by the line of the image, and by the system that it is for
         put(&t, "etc/fstab", "UUID=1 / xfs rw 0 1\n");
-        assert_eq!(starts("root=UUID=1").unwrap_err(), "its start-up image lacks the module xfs");
+        assert_eq!(starts("root=UUID=1").unwrap_err(), "its startup image lacks the module xfs");
         let line = "rd.luks.name=3=x root=/dev/mapper/x";
-        assert_eq!(starts(line).unwrap_err(), "its start-up image lacks the module xfs, systemd-cryptsetup, the module dm_crypt");
+        assert_eq!(starts(line).unwrap_err(), "its startup image lacks the module xfs, systemd-cryptsetup, the module dm_crypt");
         fs::remove_file(t.p("etc/fstab")).unwrap();
         for line in ["quiet rw", "rootflags=subvol=@ xroot=UUID=1"] {
-            assert_eq!(starts(line).unwrap_err(), "its command line names no root");
+            assert_eq!(starts(line).unwrap_err(), "its command line doesn't name a root");
         }
         let program = at(&root, &kernel("7.3-1"));
         let whole = fs::read(&program).unwrap();
         fs::write(&program, &whole[..100]).unwrap();
-        assert_eq!(starts("root=UUID=1").unwrap_err(), format!("{program} is not whole"));
+        assert_eq!(starts("root=UUID=1").unwrap_err(), format!("{program} isn't complete"));
         fs::write(&program, whole).unwrap();
         assert_eq!(starts("root=UUID=1"), Ok(()));
         fs::remove_file(at(&root, &format!("{IMAGES}/initramfs-linux-one.img"))).unwrap();

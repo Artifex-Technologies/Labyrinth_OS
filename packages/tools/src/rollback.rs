@@ -396,7 +396,7 @@ fn which_device(
     let mut found = scan();
     if found.len() != 1 {
         let list = if found.is_empty() { "none".to_string() } else { found.join(" ") };
-        return Err(format!("found {} btrfs partitions with restore points ({list}); choose one with --device", found.len()));
+        return Err(format!("found {} btrfs partitions with restore points ({list}); name the right one with --device", found.len()));
     }
     Ok(found.remove(0))
 }
@@ -2353,9 +2353,12 @@ mod tests {
         // the stick, whose command line names no root, and a name that no btrfs has: the only one there is, or it refuses
         for line in ["archisobasedir=arch archisosearchuuid=2026-12-25", &format!("root=UUID=9 {older}")] {
             assert_eq!(of(line, || vec!["/dev/sda2".into()]).as_deref(), Ok("/dev/sda2"));
-            let said = "found 2 btrfs partitions with restore points (/dev/sda2 /dev/sdb2); choose one with --device";
+            let said = "found 2 btrfs partitions with restore points (/dev/sda2 /dev/sdb2); name the right one with --device";
             assert_eq!(of(line, both), Err(said.into()));
-            assert_eq!(of(line, Vec::new), Err("found 0 btrfs partitions with restore points (none); choose one with --device".into()));
+            assert_eq!(
+                of(line, Vec::new),
+                Err("found 0 btrfs partitions with restore points (none); name the right one with --device".into())
+            );
         }
     }
 
@@ -2603,7 +2606,7 @@ mod tests {
         st.ops = at_work(&t, Fake::default());
         assert_eq!(way_back(None), "To undo this afterwards: labyrinth-rollback undo");
         put(&at(&now, "/var/lib/labyrinth/boot/initramfs-linux-cachyos.img"), "half");
-        let why = "the current system can't start: linux-cachyos: its start-up image is not whole, or cannot be unpacked here";
+        let why = "the current system can't start: linux-cachyos: its startup image isn't complete, or can't be unpacked here";
         assert_eq!(one_way(&st).as_deref(), Some(why));
         assert_eq!(way_back(Some(why)), format!("You can't undo this afterwards: {why}."));
         let end = "When everything works, you can delete @broken-X to free up space (see the recovery guide).";
@@ -3291,7 +3294,7 @@ mod tests {
         assert_eq!(names(&top), ["@"]);
         previous_is_back(&top);
         assert_eq!(contents(&t.p("boot")), boot);
-        let why = "couldn't make its boot files: linux-cachyos: its start-up image is not whole, or cannot be unpacked here";
+        let why = "couldn't make its boot files: linux-cachyos: its startup image isn't complete, or can't be unpacked here";
         assert_eq!(seen.log.borrow().last().unwrap(), &format!("note {why}; nothing was changed"));
         assert_eq!(seen.count("sign"), 0);
     }
@@ -3310,7 +3313,7 @@ mod tests {
         assert_eq!((names(&top), contents(&t.p("boot"))), (vec!["@".to_string()], boot));
         previous_is_back(&top);
         let log = again.log.borrow();
-        assert!(log.last().unwrap().contains("the file check of /boot finds a fault (/EFI/Linux: a fault)"), "{log:?}");
+        assert!(log.last().unwrap().contains("the file check of /boot found a problem (/EFI/Linux: a fault)"), "{log:?}");
         assert!(seen.log.borrow().is_empty());
     }
 
@@ -3784,7 +3787,7 @@ mod tests {
                 put(&t.p(&format!("boot/rollback/{KEPT}/labyrinth-linux-cachyos.efi")), "an image");
             }
             assert_eq!(put_last(&mut st, KEPT, ASIDE, true), Err(1));
-            let why = "its start-up image is not whole, or cannot be unpacked here; nothing was changed";
+            let why = "its startup image isn't complete, or can't be unpacked here; nothing was changed";
             let files = format!(". Its old boot files are still in /boot/rollback/{KEPT} (see the recovery guide)");
             let files = if kept { files.as_str() } else { "" };
             assert_eq!(seen.log.borrow().last().unwrap(), &format!("note couldn't make its boot files: linux-cachyos: {why}{files}"));
@@ -3928,7 +3931,7 @@ mod tests {
         folders.fails.set(Some(0));
         st.ops = at_work(&t, Fake { keys: folders.clone(), seen: seen.clone(), ..Fake::default() });
         assert_eq!(roll(&mut st, "1", FROM, KEPT, true), Err(1));
-        let why = "the keys in @/var/lib/sbctl could not be copied; nothing was changed";
+        let why = "couldn't copy the keys in @/var/lib/sbctl; nothing was changed";
         assert_eq!(seen.log.borrow().last().unwrap(), &format!("note couldn't make its boot files: {why}"));
         assert_eq!((names(&top), contents(&t.p("boot"))), (vec!["@".to_string()], boot));
         assert!(unlocked(&t.p("boot")));
@@ -4606,7 +4609,7 @@ mod tests {
         );
         boot::test_system(&root, "labyrinth", &[]);
         put(&format!("{root}{}", boot::CMDLINE), line);
-        assert_eq!(refused(line, false), "restore point 7 can't start: it holds no kernel; nothing was changed. Others");
+        assert_eq!(refused(line, false), "restore point 7 can't start: it has no kernel; nothing was changed. Others");
         boot::test_system(&root, "labyrinth", &[("linux-cachyos", "6.18.1-2-cachyos")]);
         let why = "restore point 7 can't start: Secure Boot is on, and there are no keys to sign its images with; nothing was changed";
         assert_eq!(refused(line, true), format!("{why}. Others"));

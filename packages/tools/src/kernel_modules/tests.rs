@@ -224,7 +224,7 @@ impl System {
         said.extend(self.run("index", versions));
         assert_eq!(self.sign(), sign, "the new kernel's start-up images are built after this");
         images();
-        said.extend(self.run("sign", versions).into_iter().filter(|l| !l.ends_with(" is not installed any more")));
+        said.extend(self.run("sign", versions).into_iter().filter(|l| !l.ends_with(" isn't installed anymore")));
         said
     }
 
@@ -260,7 +260,7 @@ fn all_kept() -> Vec<String> {
     in_kept(&[NVIDIA, LOOP, EXT4, DKMS])
 }
 
-const SAID: &str = "the modules of the running kernel (7.3.8-1-cachyos) stay until the restart";
+const SAID: &str = "the modules of the running kernel (7.3.8-1-cachyos) stay until you restart";
 const NOTHING: [&str; 0] = [];
 
 #[test]
@@ -287,7 +287,7 @@ fn an_update_leaves_the_running_kernel_s_modules_until_the_restart() {
     // it does not count as installed, and the desktop knows that a restart is wanted
     assert_eq!(boot::kernels(&s.root), [(MAIN.to_string(), B.to_string())]);
     assert_eq!(s.sign().as_deref(), Some("7.3.8-1-cachyos\n"));
-    assert_eq!(s.run("sign", &[A]), ["the running kernel (7.3.8-1-cachyos) is not installed any more"]);
+    assert_eq!(s.run("sign", &[A]), ["the running kernel (7.3.8-1-cachyos) isn't installed anymore"]);
 }
 
 #[test]
@@ -427,7 +427,7 @@ fn files_other_packages_have_in_the_version_s_folder_stay_theirs() {
     s.transaction(&[A, B], update);
     assert_eq!(indexed(&s.dir(A)), all_kept());
     s.running = B.into();
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
     assert_eq!(tree(&s.dir(A)), [NVIDIA, DKMS], "what was ours is gone, what was not is there");
 }
 
@@ -444,7 +444,7 @@ fn a_start_with_another_kernel_removes_what_was_kept() {
     put(&others, "someone's");
     s.running = B.into();
     let own = tree(&s.dir(B));
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
     assert!(!s.dir(A).exists(), "the folder went with them");
     assert_eq!(tree(&s.dir(B)), own);
     assert!(others.exists());
@@ -511,7 +511,7 @@ fn a_kernel_in_an_image_on_boot_keeps_its_modules() {
     }
     put(Path::new(&format!("{folder}/other-linux.efi")), "somebody's");
     put(Path::new(&format!("{folder}/labyrinth-linux-new.efi")), "");
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
     assert!(!s.dir(A).exists());
 }
 
@@ -525,7 +525,7 @@ fn without_a_folder_for_images_only_the_running_kernel_keeps_its_modules() {
     assert_eq!(s.clean(), NOTHING);
     assert!(s.kept(A).exists());
     (s.boot, s.running) = ("the next start".into(), B.into());
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
 }
 
 /// Two updates without a restart: the computer starts with the kernel in between, which never ran. It has its modules until the image of the
@@ -591,7 +591,7 @@ fn a_kernel_that_does_not_run_but_starts_the_computer_keeps_its_modules_too() {
         update();
         assert!(!are_there(&s.root, A));
         (s.boot, s.running) = ("the next start".into(), A.into());
-        assert_eq!(s.run("start", &[]), ["put back the modules of the kernel 7.3.8-1-cachyos after an update that was cut short"]);
+        assert_eq!(s.run("start", &[]), ["put back the modules of the kernel 7.3.8-1-cachyos after an interrupted update"]);
         assert_eq!((indexed(&s.dir(A)), s.nothing_aside()), (all_kept(), !both));
         assert_eq!(s.clean().len(), usize::from(both), "the second kernel's come back later in the same start");
         assert!(are_there(&s.root, A) && are_there(&s.root, LTS) && s.nothing_aside());
@@ -628,7 +628,7 @@ fn a_kernel_that_lacks_a_module_after_a_cut_gets_what_was_put_aside() {
             // the next transaction puts nothing aside over the whole set
             assert_eq!(s.run("save", &[A, B]), NOTHING);
             s.boot = "the next start".into();
-            assert_eq!(s.run(command, &[]), ["put back the modules of the kernel 7.3.8-1-cachyos after an update that was cut short"]);
+            assert_eq!(s.run(command, &[]), ["put back the modules of the kernel 7.3.8-1-cachyos after an interrupted update"]);
             assert_eq!((indexed(&s.dir(A)), are_there(&s.root, A), s.nothing_aside()), (all_kept(), true, true));
             // as long as they are not there again, also over the next transaction with this kernel
             assert_eq!((s.run("start", &[]), s.clean()), (vec![], vec![]));
@@ -641,7 +641,7 @@ fn a_kernel_that_lacks_a_module_after_a_cut_gets_what_was_put_aside() {
             let next = tree(&s.dir(A));
             assert!(next.iter().any(|f| f.starts_with(KEPT)));
             if command == "clean" {
-                assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+                assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
             } else {
                 assert_eq!((s.run("restore", &[]), s.run("sign", &[A])), (vec![], vec![]));
             }
@@ -814,13 +814,13 @@ fn a_removal_that_was_cut_short_is_finished_at_the_next_start() {
         mode(0o555);
         let said = s.clean();
         assert!(
-            said.len() == 1 && said[0].starts_with("warning: the modules kept of the kernel 7.3.8-1-cachyos could not be removed: "),
+            said.len() == 1 && said[0].starts_with("warning: couldn't remove the kept modules of the kernel 7.3.8-1-cachyos: "),
             "{said:?}"
         );
         assert!(mark(&s.kept(A)).is_some() && !s.kept(A).join("kernel").exists());
         mode(0o755);
     }
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
     assert!(!s.dir(A).exists());
 }
 
@@ -874,7 +874,7 @@ fn nothing_goes_through_a_link_or_out_of_a_copy() {
     assert_eq!(indexed(&s.dir(A)), all_kept());
     // with the new one only what was kept goes
     s.running = B.into();
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
     assert_eq!(theirs(), before);
     assert!(empty.join(KEPT).exists());
     // and an update of a kernel whose folder is a link, or has such a one in it, leaves those too
@@ -930,15 +930,15 @@ fn a_start_clears_what_an_update_that_was_cut_short_left() {
     assert!(!half.exists() && aside.exists());
     s.boot = "the next start".into();
     let said = s.clean();
-    assert_eq!(said, ["removed the modules of the kernel 7.3.8-1-cachyos that an update that was cut short had put aside"]);
+    assert_eq!(said, ["removed the modules of the kernel 7.3.8-1-cachyos that an interrupted update had set aside"]);
     assert!(s.nothing_aside());
     assert_eq!(tree(&s.dir(A)), before, "the kernel that runs is installed: its folder is its own");
     // one killed right after its folder was made has no mark yet
     fs::create_dir_all(&half).unwrap();
-    assert_eq!(s.clean(), [format!("removed {}, left by an update that was cut short", half.display())]);
+    assert_eq!(s.clean(), [format!("removed {}, left by an interrupted update", half.display())]);
     // one that was cut short while it was moved, or cleared away
     fs::create_dir_all(aside.join("lib/modules")).unwrap();
-    assert_eq!(s.clean(), [format!("removed {}, left by an update that was cut short", aside.display())]);
+    assert_eq!(s.clean(), [format!("removed {}, left by an interrupted update", aside.display())]);
     fs::create_dir_all(aside.join("lib/modules").join(A)).unwrap();
     assert_eq!(s.clean().len(), 1);
     assert!(s.nothing_aside());
@@ -949,7 +949,7 @@ fn the_old_kernel_started_again_after_a_power_cut_gets_its_modules_back() {
     let mut s = System::new(A);
     cut_short(&s);
     s.boot = "the next start".into();
-    assert_eq!(s.clean(), ["put back the modules of the kernel 7.3.8-1-cachyos after an update that was cut short"]);
+    assert_eq!(s.clean(), ["put back the modules of the kernel 7.3.8-1-cachyos after an interrupted update"]);
     assert_eq!(indexed(&s.dir(A)), all_kept());
     assert!(s.nothing_aside());
     // or the power went after kmod's hook had cleared their index, before it was linked again
@@ -1060,7 +1060,7 @@ fn beside_arch_s_hook_the_modules_of_a_kernel_that_an_image_has_are_kept() {
     assert_eq!((s.run("index", &[]), finds_all()), (vec![], true));
     // with the image it goes, and the folder has an index of its own again: that service can have it
     images_with(&s, &[C]);
-    assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+    assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
     assert_eq!((tree(&s.dir(A)), indexed(&s.dir(A)).iter().any(|m| m.starts_with(KEPT))), (before.clone(), false));
     // the image of the same update has taken its place at the end of it, as nearly always
     let s = System::new(A);
@@ -1188,28 +1188,28 @@ fn what_cannot_be_done_is_said_in_one_line_and_nothing_half_stays() {
     fs::remove_file(s.dir(A).join("modules.dep")).unwrap();
     let e = one(s.run("save", &[A]));
     assert!(
-        e.starts_with("warning: the modules of the kernel 7.3.8-1-cachyos could not be put aside (") && e.contains("/modules.dep: "),
+        e.starts_with("warning: couldn't set aside the modules of the kernel 7.3.8-1-cachyos (") && e.contains("/modules.dep: "),
         "{e}"
     );
-    assert!(e.ends_with("): if this replaces it, a driver that is not loaded yet loads only after the restart"), "{e}");
+    assert!(e.ends_with("): if this replaces it, drivers that aren't loaded yet won't load until you restart"), "{e}");
     assert!(s.nothing_aside());
     // the disk is nearly full: the update gets the room of the old modules, also of those an earlier one left aside
     let mut s = System::new(A);
     assert_eq!(s.run("save", &[A]), NOTHING);
     s.free = ROOM - 1;
     let e = one(s.run("save", &[A]));
-    assert!(e.contains(" could not be put aside (less than 1 GiB is free, "), "{e}");
-    assert!(e.ends_with("loads only after the restart"), "{e}");
+    assert!(e.contains("couldn't set aside the modules of the kernel 7.3.8-1-cachyos (less than 1 GiB is free, "), "{e}");
+    assert!(e.ends_with("won't load until you restart"), "{e}");
     assert!(s.nothing_aside());
     // the same where an image on /boot starts this kernel once more
     images_with(&s, &[A]);
     let e = one(s.run("save", &[A]));
-    assert!(e.ends_with("loads only after the restart, and a start with this kernel finds none"), "{e}");
+    assert!(e.ends_with("won't load until you restart, and your computer won't find any when it starts with this kernel"), "{e}");
     // depmod fails: nothing is put aside, and the desktop knows of the restart all the same
     let s = System::new(A);
     s.broken.set(true);
     let e = one(s.transaction(&[A, B], || s.update(A, B)));
-    assert!(e.contains(" could not be put aside (depmod, exit code 1: no room): "), "{e}");
+    assert!(e.contains("couldn't set aside the modules of the kernel 7.3.8-1-cachyos (depmod, exit code 1: no room): "), "{e}");
     assert!(s.nothing_aside() && !s.kept(A).exists());
     assert_eq!(s.sign().as_deref(), Some("7.3.8-1-cachyos\n"));
     if sh::euid() == 0 {
@@ -1223,8 +1223,8 @@ fn what_cannot_be_done_is_said_in_one_line_and_nothing_half_stays() {
     mode(0o555);
     let e = one(s.run("restore", &[]));
     mode(0o755);
-    assert!(e.starts_with("warning: the modules of the kernel 7.3.8-1-cachyos could not be put back ("), "{e}");
-    assert!(e.ends_with("only after the restart; `run0 labyrinth-kernel-modules restore` tries again"), "{e}");
+    assert!(e.starts_with("warning: couldn't put back the modules of the kernel 7.3.8-1-cachyos ("), "{e}");
+    assert!(e.ends_with("until you restart. To try again: run0 labyrinth-kernel-modules restore"), "{e}");
     assert_eq!(s.run("restore", &[]), [SAID]);
     assert_eq!(indexed(&s.dir(A)), all_kept());
     // the index is not whole and cannot be linked: at a start that is said too
@@ -1232,7 +1232,7 @@ fn what_cannot_be_done_is_said_in_one_line_and_nothing_half_stays() {
     mode(0o555);
     let said = ["index", "clean", "start"].map(|command| one(s.run(command, &[])));
     mode(0o755);
-    assert!(said[0].starts_with("warning: the index of the kept modules could not be linked: "), "{said:?}");
+    assert!(said[0].starts_with("warning: couldn't link the index of the kept modules: "), "{said:?}");
     assert_eq!(said[1], said[0]);
     assert!(said[2].ends_with(said[0].strip_prefix("warning: ").unwrap()), "{said:?}");
 }
@@ -1257,7 +1257,7 @@ fn each_command_does_its_part() {
     kmod_hook(&s.dir(A));
     assert_eq!(s.run("index", &[]), NOTHING);
     assert_eq!(indexed(&s.dir(A)), all_kept());
-    let asks = "the running kernel (7.3.8-1-cachyos) is not installed any more";
+    let asks = "the running kernel (7.3.8-1-cachyos) isn't installed anymore";
     assert_eq!(s.run("sign", &[A, B]), [asks]);
     assert_eq!((s.run("start", &[]), s.run("clean", &[])), (vec![], vec![]), "the kernel still runs");
     assert_eq!(s.run("remove", &[A]), NOTHING);
@@ -1367,7 +1367,7 @@ fn a_version_that_is_installed_again_with_its_own_index_needs_no_depmod() {
         }
         let runs = s.depmods.borrow().len();
         s.boot = "the next start".into();
-        assert_eq!(s.clean(), ["removed the modules kept of the kernel 7.3.8-1-cachyos"]);
+        assert_eq!(s.clean(), ["removed the kept modules of the kernel 7.3.8-1-cachyos"]);
         assert_eq!(s.depmods.borrow().len() - runs, usize::from(!own));
     }
 }

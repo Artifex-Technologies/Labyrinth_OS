@@ -278,7 +278,7 @@ fn a_choice_that_cannot_start_any_more_is_taken_back_with_the_new_menu() {
         switched(true);
         choose(&root, 5).unwrap();
         change();
-        assert!(tidy().is_some_and(|m| m.starts_with("Snapshot 5 was chosen")));
+        assert!(tidy().is_some_and(|m| m.starts_with("Restore point 5 was chosen")));
         assert_eq!((&list(&root)["chosen"], read(&root, NOTE), sh::exists(&at(&root, ENTRY))), (&Value::Null, note(""), false));
     }
     // what is no file of GRUB's is one again; an empty one and no file stay so

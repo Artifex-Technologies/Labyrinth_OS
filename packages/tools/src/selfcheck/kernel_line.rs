@@ -89,7 +89,7 @@ impl Want {
             all.push(self.added().join(" "));
         }
         if let Some((old, new)) = &self.resume {
-            all.push(format!("{new} in the place of {}", old.join(" and ")));
+            all.push(format!("{new} instead of {}", old.join(" and ")));
         }
         all.join(", and ")
     }
@@ -215,9 +215,9 @@ fn set_aside(root: &str, line: &str) -> bool {
 pub(super) fn not_now(root: &str) -> Option<String> {
     let started = fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default();
     if older(root, &started) {
-        return Some("this is an older version started from the boot menu. Start the system itself first".into());
+        return Some("you're using a restore point. Start your computer normally first".into());
     }
-    let aside = "restart first: a rollback has put another system in the place of this one, and that one starts next";
+    let aside = "restart first: a rollback has replaced this system, and the other one starts next";
     rollback::restart_first(&at(root, rollback::PENDING)).or_else(|| set_aside(root, &started).then(|| aside.into()))
 }
 
@@ -237,21 +237,24 @@ pub fn kernel_line(root: &str) -> Option<(Status, String)> {
     if !want.nothing() {
         return Some((
             Status::Warn,
-            format!("lacks words that keep the start from taking things from outside: {FIX} puts {} on it", want.said()),
+            format!("is missing words that keep your computer from taking things from outside when it starts: {FIX} adds {}", want.said()),
         ));
     }
     if !wanted(root, &started).nothing() {
         return Some((
             Status::Warn,
-            format!("this start was without what the kernel's command line has now: restart; if this line is still here then, {FIX}"),
+            format!(
+                "your computer started without what the kernel's command line has now, so restart it. If you still see this \
+                     afterwards: {FIX}"
+            ),
         ));
     }
     let own: Vec<String> = WORDS.iter().filter_map(|w| set(&line, w)).filter(|w| !says_no(w)).collect();
-    let mut but = if own.is_empty() { String::new() } else { format!(", but for {}, which somebody has set", own.join(" and ")) };
+    let mut but = if own.is_empty() { String::new() } else { format!(", except for {}, which someone has set", own.join(" and ")) };
     if !bare(&line).iter().any(|w| w == "noresume" || w.starts_with("resume=")) {
-        but.push_str(", but for the place of a hibernated system's memory, which the firmware says: resume= or noresume would settle it");
+        but.push_str(", except for where a hibernated system's memory is, which the firmware says: resume= or noresume would settle that");
     }
-    Some((Status::Ok, format!("the start takes nothing from outside{but}")))
+    Some((Status::Ok, format!("your computer takes nothing from outside when it starts{but}")))
 }
 
 /// What the system at ROOT uses only because of a partition's type, by the units that systemd-gpt-auto-generator made at this start: a
@@ -283,7 +286,7 @@ fn by_type(root: &str) -> Result<Vec<String>, String> {
         } else if name.ends_with(".mount") || name.ends_with(".automount") {
             let Some(place) = field("Where=") else { continue };
             if mounted.contains(&place) && !boot::fstab_fields(&fstab).any(|f| f[1].trim_end_matches('/') == place) {
-                found.push(format!("what is mounted on {place}"));
+                found.push(format!("what's mounted on {place}"));
             }
         }
     }
@@ -314,30 +317,30 @@ fn would_lose(root: &str, line: &str, want: &Want, ask: Ask) -> Result<(), Strin
     if want.words.contains(&BY_TYPE) {
         if root_by_type(line) {
             return Err(format!(
-                "this system finds its own partitions by their type, which {BY_TYPE} would end. To keep that, put systemd.gpt_auto=yes on \
-                 the kernel's command line yourself, then run this again for the other words"
+                "this system finds its own partitions by their type, which {BY_TYPE} would stop. To keep that, add systemd.gpt_auto=yes \
+                 to the kernel's command line yourself, then run this again for the other words"
             ));
         }
         let found = by_type(root)?;
         if !found.is_empty() {
             return Err(format!(
-                "{} is there only because of the partition's type, and would be gone with {BY_TYPE}. What you want to keep needs a line in \
-                 /etc/fstab; let go of the rest with umount or swapoff. Then run this again",
-                found.join(" and ")
+                "{BY_TYPE} would remove what's there only because of its partition's type: {}. Add a line to /etc/fstab for \
+                 anything you want to keep, and release the rest with umount or swapoff. Then run this again",
+                found.join(", ")
             ));
         }
     }
     let taken = if want.words.contains(&CREDENTIALS) { credentials(root) } else { vec![] };
     let question = format!(
-        "This start took credentials from the firmware, the boot partition or a virtual machine's host:\n{}\
-         With {CREDENTIALS} none of them is taken any more. Go on? [y/N] ",
+        "When your computer started, it took credentials from the firmware, the boot partition, or a virtual machine's host:\n{}With \
+         {CREDENTIALS}, it won't take any of them anymore. Continue? [y/N] ",
         taken.iter().map(|c| format!("  {c}\n")).collect::<String>()
     );
     if taken.is_empty() || ask(&question) {
         return Ok(());
     }
     Err(format!(
-        "{} would stop working, and that takes a yes in a terminal. To keep them, put systemd.import_credentials=yes on the kernel's \
+        "{} would stop working, and that needs a yes in a terminal. To keep them, add systemd.import_credentials=yes to the kernel's \
          command line yourself, then run this again for the other words",
         taken.join(", ")
     ))
@@ -350,7 +353,7 @@ fn room(root: &str, loader: Loader, free: Free) -> Result<(), String> {
     let need = match loader {
         Loader::SystemdBoot => boot::main_images(root)?.iter().filter_map(|(_, uki)| size(uki).ok()).max().unwrap_or_default(),
         Loader::Grub => {
-            size(GRUB_CFG).map_err(|_| format!("there is no {GRUB_CFG}: this system's boot menu is not GRUB's at the usual place"))?
+            size(GRUB_CFG).map_err(|_| format!("there's no {GRUB_CFG}: this system doesn't have GRUB's boot menu in the usual place"))?
         }
     } + boot::MORE;
     match free(&at(root, boot::BOOT)) {
@@ -372,11 +375,11 @@ pub fn fix(root: &str, run: Run, ask: Ask, free: Free) -> Result<String, String>
     let loader = Loader::of(root);
     let (line, starts) = match loader {
         Loader::SystemdBoot => {
-            let line = boot::cmdline(root).map_err(|e| nothing(format!("the kernel's command line cannot be read ({e})")))?;
+            let line = boot::cmdline(root).map_err(|e| nothing(format!("couldn't read the kernel's command line ({e})")))?;
             (line.clone(), line)
         }
         Loader::Grub => {
-            let text = fs::read(&grub).map_err(|e| nothing(format!("cannot read {grub} ({e})")))?;
+            let text = fs::read(&grub).map_err(|e| nothing(format!("couldn't read {grub} ({e})")))?;
             // (grub-mkconfig writes the root= itself)
             (grub_line(&text).map_err(|why| nothing(format!("{grub}: {why}")))?, started.clone())
         }
@@ -392,20 +395,20 @@ pub fn fix(root: &str, run: Run, ask: Ask, free: Free) -> Result<String, String>
             Loader::Grub => want.nothing() || menu_has_it(root, &at(root, GRUB_CFG)),
         };
         if built {
-            let restart = if want.nothing() { "" } else { " Restart, so that it counts." };
-            return Ok(format!("the kernel's command line has the words already; nothing changed.{restart}"));
+            let restart = if want.nothing() { "" } else { " Restart for it to take effect." };
+            return Ok(format!("the kernel's command line already has the words; nothing changed.{restart}"));
         }
     }
     let away = boot::away(root).map_err(|e| nothing(format!("{e}. {}", boot::FSTAB_AGAIN)))?;
     if !away.is_empty() {
-        return Err(nothing(format!("{} is not mounted: mount it first", away.join(" and "))));
+        return Err(nothing(format!("{} must be mounted first", away.join(" and "))));
     }
     room(root, loader, free).map_err(nothing)?;
     would_lose(root, &starts, &want, ask).map_err(nothing)?;
     let done = match (loader, only_build) {
         (Loader::SystemdBoot, false) => fix_drop_ins(root, &want, run)?,
         (Loader::SystemdBoot, true) => match (run(&["mkinitcpio", "-P"]), boot::ukis_carry_cmdline(root)) {
-            (0, Ok(_)) => "the kernel's command line has the words already; built the start-up images again (mkinitcpio -P)".into(),
+            (0, Ok(_)) => "the kernel's command line already has the words; rebuilt the startup images (mkinitcpio -P)".into(),
             (0, Err(e)) => return Err(format!("after mkinitcpio -P, {e}")),
             (code, Ok(_)) => return Err(ended_badly(code)),
             (code, Err(e)) => return Err(format!("mkinitcpio -P failed (exit code {code}), and {e}: {AGAIN}")),
@@ -413,21 +416,21 @@ pub fn fix(root: &str, run: Run, ask: Ask, free: Free) -> Result<String, String>
         (Loader::Grub, false) => fix_grub(root, &want, run)?,
         (Loader::Grub, true) => {
             write_menu(root, run, &|new| has_all(root, new))
-                .map_err(|e| format!("{} was not written ({e}); it is as it was", at(root, GRUB_CFG)))?;
-            format!("{grub} has the words already; wrote {} again", at(root, GRUB_CFG))
+                .map_err(|e| format!("couldn't write {} ({e}); it's as it was", at(root, GRUB_CFG)))?;
+            format!("{grub} already has the words; wrote {} again", at(root, GRUB_CFG))
         }
     };
-    Ok(format!("{done}. Restart, so that it counts."))
+    Ok(format!("{done}. Restart for it to take effect."))
 }
 
-const AGAIN: &str = "put right what mkinitcpio said, then run sudo mkinitcpio -P before you restart";
+const AGAIN: &str = "fix what mkinitcpio reported, then run sudo mkinitcpio -P before you restart";
 
 /// What there is to say when mkinitcpio ended with CODE and each image has the whole line all the same. (An image of somebody's own
 /// preset that nothing signs is such an error at every build; after any other one an image may lack something else.)
 fn ended_badly(code: i32) -> String {
     format!(
-        "the words are on the kernel's command line and in each start-up image, but mkinitcpio -P ended with an error (exit code {code}): \
-         {AGAIN}. An image that it only calls not signed is to be signed as it says instead"
+        "the words are on the kernel's command line and in every startup image, but mkinitcpio -P ended with an error (exit code {code}): \
+         {AGAIN}. If it only says that an image isn't signed, sign the image as it says instead"
     )
 }
 
@@ -475,18 +478,18 @@ fn fix_drop_ins(root: &str, want: &Want, run: Run) -> Result<String, String> {
     let back = |why: String| match put_back(&was)[..] {
         [] => Ok(why),
         ref lost => {
-            Err(format!("{why}, and {} could not be put back: see to the kernel's command line before you restart", lost.join(" and ")))
+            Err(format!("{why}, and {} couldn't be put back: check the kernel's command line before you restart", lost.join(" and ")))
         }
     };
     if let Err(e) = written {
-        let why = back(format!("the kernel's command line cannot be written ({e})"))?;
-        return Err(format!("{why}; it is as it was"));
+        let why = back(format!("couldn't write the kernel's command line ({e})"))?;
+        return Err(format!("{why}; it's as it was"));
     }
     let code = run(&["mkinitcpio", "-P"]);
     let why = match boot::ukis_carry_cmdline(root) {
         Ok(_) if code == 0 => {
             return Ok(format!(
-                "put {} on the kernel's command line in {} and built the start-up images again (mkinitcpio -P)",
+                "added {} to the kernel's command line in {} and rebuilt the startup images (mkinitcpio -P)",
                 want.said(),
                 boot::CMDLINE_D
             ))
@@ -500,9 +503,9 @@ fn fix_drop_ins(root: &str, want: &Want, run: Run) -> Result<String, String> {
     // (an image that was made before it failed has the new line)
     let code = if boot::ukis_carry_cmdline(root).is_ok() { 0 } else { run(&["mkinitcpio", "-P"]) };
     Err(match boot::ukis_carry_cmdline(root) {
-        Ok(_) if code == 0 => format!("{why}. The kernel's command line is as it was, in each start-up image too"),
+        Ok(_) if code == 0 => format!("{why}. The kernel's command line is as it was, also in every startup image"),
         Ok(_) => {
-            format!("{why}. The kernel's command line is as it was, in each start-up image too, but the images were made again: {AGAIN}")
+            format!("{why}. The kernel's command line is as it was, also in every startup image, but the images were made again: {AGAIN}")
         }
         Err(e) => format!("{why}. The kernel's command line is as it was, but {e}: {AGAIN}"),
     })
@@ -510,7 +513,7 @@ fn fix_drop_ins(root: &str, want: &Want, run: Run) -> Result<String, String> {
 
 /// Err unless an entry of the menu CFG needs nothing more.
 fn has_all(root: &str, cfg: &str) -> Result<(), String> {
-    let why = "no entry of the new menu has all of it: see what the files in /etc/default/grub.d set";
+    let why = "no entry in the new menu has all of it: check what the files in /etc/default/grub.d set";
     menu_has_it(root, cfg).then_some(()).ok_or_else(|| why.into())
 }
 
@@ -545,14 +548,14 @@ pub(super) fn write_menu(root: &str, run: Run, good: &dyn Fn(&str) -> Result<(),
 fn fix_grub(root: &str, want: &Want, run: Run) -> Result<String, String> {
     let nothing = |why: String| format!("{why}; nothing changed");
     let (grub, cfg) = (at(root, "/etc/default/grub"), at(root, GRUB_CFG));
-    let old = fs::read(&grub).map_err(|e| nothing(format!("cannot read {grub} ({e})")))?;
+    let old = fs::read(&grub).map_err(|e| nothing(format!("couldn't read {grub} ({e})")))?;
     let text = edit_grub(&old, want).map_err(|why| nothing(format!("{grub}: {why}")))?;
-    replace(&grub, &text).map_err(|e| nothing(format!("cannot write {grub} ({e})")))?;
+    replace(&grub, &text).map_err(|e| nothing(format!("couldn't write {grub} ({e})")))?;
     if let Err(e) = write_menu(root, run, &|new| has_all(root, new)) {
-        let back = if replace(&grub, &old).is_err() { "is changed, and could not be put back" } else { "is as it was" };
-        return Err(format!("{cfg} was not written ({e}); {grub} {back}"));
+        let back = if replace(&grub, &old).is_err() { "was changed and couldn't be put back" } else { "is as it was" };
+        return Err(format!("couldn't write {cfg} ({e}); {grub} {back}"));
     }
-    Ok(format!("put {} on the kernel's command line in {grub} and wrote {cfg}", want.said()))
+    Ok(format!("added {} to the kernel's command line in {grub} and wrote {cfg}", want.said()))
 }
 
 /// Whether somebody at a terminal answers QUESTION with yes. (For a program that has called `sh::catch_signals`: a Ctrl+C is a no.)
@@ -566,7 +569,7 @@ pub(super) fn yes(question: &str) -> bool {
 /// `labyrinth-selfcheck --fix-kernel-line`: the fix on this system, as root only.
 pub fn fix_main() -> i32 {
     if crate::py::geteuid() != 0 {
-        eprintln!("labyrinth-selfcheck: --fix-kernel-line changes the kernel's command line and the boot files: {FIX}");
+        eprintln!("labyrinth-selfcheck: --fix-kernel-line changes the kernel's command line and the boot files, so run it as root: {FIX}");
         return 1;
     }
     // (a Ctrl+C or a closed terminal ends mkinitcpio or grub-mkconfig, and then the old line is put back)

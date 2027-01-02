@@ -64,8 +64,8 @@ pub fn command(names: &[String]) -> String {
 fn wanted() -> R<Option<bool>> {
     let (title, body) = (
         "Use the stable graphics driver for games?",
-        "Steam came with a development version of its 32-bit driver. Your games run with either. Changing it also gets the system's updates \
-         and asks for your password.",
+        "Steam was installed with a development version of its 32-bit driver. Your games run with either one. Changing it also installs \
+         updates and asks for your password.",
     );
     println!("{title} {body}");
     // -t 0: the desktop keeps it with its buttons until it has an answer
@@ -84,7 +84,7 @@ fn not_now() -> R<Option<&'static str>> {
     } else if !first::whole() {
         Some("An earlier update has to be repaired first.")
     } else if !first::online(0.0)? {
-        Some("There is no internet connection.")
+        Some("There's no internet connection.")
     } else {
         None
     })
@@ -125,10 +125,11 @@ fn session() -> R<i32> {
         return Ok(0);
     }
     if let Some(why) = not_now()? {
-        first::notify("The graphics driver was not changed yet", &format!("{why} You are asked again later."))?;
+        first::notify("The graphics driver hasn't been changed yet", &format!("{why} You'll be asked again later."))?;
         return Ok(0);
     }
-    let not_done = |why: &str| first::notify("The graphics driver was not changed", &format!("{why} In a terminal: {}", command(&names)));
+    let not_done =
+        |why: &str| first::notify("Couldn't change the graphics driver", &format!("{why} Run this in a terminal: {}", command(&names)));
     let started = first::ask(ME)?;
     if started != Some(0) {
         // (the box goes with the session, and that is no answer)
@@ -137,10 +138,10 @@ fn session() -> R<i32> {
         }
         asked();
         let refused = matches!(started, Some(126 | 127));
-        not_done(if refused { "No password was given." } else { "It could not be started." })?;
+        not_done(if refused { "No password was entered." } else { "The change couldn't be started." })?;
         return Ok(i32::from(!refused));
     }
-    first::notify("Changing the graphics driver", "Leave the computer on, please. The system is updated first.")?;
+    first::notify("Changing the graphics driver", "Leave your computer on. Updates are installed first.")?;
     while first::at_work(UNIT) {
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
@@ -151,7 +152,7 @@ fn session() -> R<i32> {
     asked();
     let done = !came_by_itself();
     if done {
-        first::notify("The stable graphics driver is in place", "Steam and running games use it once they are started again.")?;
+        first::notify("The stable graphics driver is installed", "Restart Steam and any running games to use it.")?;
     } else {
         not_done("Details: journalctl -u labyrinth-stable-driver.")?;
     }
@@ -162,7 +163,7 @@ fn session() -> R<i32> {
 /// The service's part, as root. RUN runs pacman and gives its exit code.
 fn swap(stable: &dyn Fn() -> Vec<String>, whole: &dyn Fn() -> bool, run: &mut dyn FnMut(&[String]) -> R<i32>) -> R<i32> {
     if !whole() {
-        eprintln!("{PROG}: an earlier update was cut short; that has to be repaired first: {}", update_end::command());
+        eprintln!("{PROG}: an earlier update didn't finish, and has to be repaired first: {}", update_end::command());
         return Ok(1);
     }
     if stable().is_empty() {

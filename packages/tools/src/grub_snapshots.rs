@@ -230,7 +230,7 @@ impl System<'_> {
             return Ok(None);
         }
         if !plain(words, &line) {
-            return Err((n.to_string(), "its line has signs that GRUB reads in its own way".into()));
+            return Err((n.to_string(), "the menu line has characters that GRUB reads in its own way".into()));
         }
         let had = |note: &str| self.had.contains(&(narrow(name), new.clone(), initrd.to_string(), note.to_string()));
         let (known, images, version) = self.starts(&snapshot, &subvolume, kernel[0], initrd).map_err(|why| (n.to_string(), why))?;
@@ -249,20 +249,20 @@ impl System<'_> {
     fn starts(&self, snapshot: &str, subvolume: &str, kernel: &str, initrd: &str) -> Result<(String, Vec<String>, String), String> {
         let unit = fs::read_to_string(format!("{snapshot}{GUARD}")).unwrap_or_default();
         if unit.is_empty() || unit.lines().any(|l| l.trim() == ONLY_SYSTEMD_BOOT) {
-            return Err("it was made before an older version could look for a hibernated system on GRUB".into());
+            return Err("made before restore points could check for a hibernated system on GRUB".into());
         }
         let there = |f: &str| fs::symlink_metadata(format!("{snapshot}{f}")).is_ok();
         if OVER_IT.iter().any(|f| there(f)) || !there(KEEPER) {
-            return Err("its look for a hibernated system (labyrinth-boot-guard.service) was changed or switched off".into());
+            return Err("the check for a hibernated system (labyrinth-boot-guard.service) was changed or turned off".into());
         }
         let file = self.file(kernel, subvolume, snapshot);
         let mut head = vec![];
         fs::File::open(&file).and_then(|f| f.take(0x1_0400).read_to_end(&mut head)).map_err(|e| format!("{file}: {e}"))?;
-        let version = release(&head).ok_or("the version of the kernel cannot be read")?;
+        let version = release(&head).ok_or("can't read the kernel's version")?;
         if !kernel_modules::are_there(snapshot, &version) {
-            return Err(format!("the modules of the kernel {version} are not there"));
+            return Err(format!("the modules of the kernel {version} are missing"));
         }
-        let (images, _) = named(initrd, "initrd").ok_or("it has no start-up image")?;
+        let (images, _) = named(initrd, "initrd").ok_or("no startup image")?;
         let images: Vec<String> = images.iter().map(|i| self.file(i, subvolume, snapshot)).collect();
         let stamps = images.iter().map(|i| stamp(i)).collect::<Result<Vec<_>, _>>()?;
         Ok((format!("{version} {}", stamps.join(" ")), images, version))
@@ -277,7 +277,7 @@ impl System<'_> {
         for path in images {
             data.extend(fs::read(path).map_err(|e| format!("{path}: {e}"))?);
         }
-        let can = initramfs::starts_older(snapshot, version, line, &data).map_err(|why| format!("the start-up image {why}"));
+        let can = initramfs::starts_older(snapshot, version, line, &data).map_err(|why| format!("the startup image {why}"));
         self.seen.insert(known.to_string(), can.clone());
         can
     }
@@ -324,8 +324,8 @@ fn keep_old(file: &str) {
 fn run(root: &str, file: &str, writable: &dyn Fn(&str) -> bool, takes: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let of = |e: io::Error| format!("{file}: {e}");
     // (a name in it can be in any encoding, and the file is written as it was read)
-    let text = String::from_utf8(fs::read(file).map_err(of)?).map_err(|_| format!("{file} is no text in UTF-8"))?;
-    let (folder, _) = boot::running_root(root).filter(|(_, kind)| kind == "btrfs").ok_or("the system's root is no btrfs subvolume")?;
+    let text = String::from_utf8(fs::read(file).map_err(of)?).map_err(|_| format!("{file} isn't UTF-8 text"))?;
+    let (folder, _) = boot::running_root(root).filter(|(_, kind)| kind == "btrfs").ok_or("the system's root isn't a btrfs subvolume")?;
     let had = places(file).map(|(_, old)| have_it(&old)).unwrap_or_default();
     let subvolume = folder.trim_matches('/').into();
     let mut system = System { root: root.trim_end_matches('/'), writable, had, subvolume, seen: Seen::new() };
@@ -337,11 +337,11 @@ fn run(root: &str, file: &str, writable: &dyn Fn(&str) -> bool, takes: &dyn Fn(&
         let put = || {
             sh::replace_file(&beside, new.as_bytes(), m.mode() & 0o7777, Some((m.uid(), m.gid()))).map_err(|e| format!("{beside}: {e}"))?;
             if !takes(&beside) {
-                return Err(format!("{CHECK} does not take what was made of {file}"));
+                return Err(format!("{CHECK} doesn't accept what was made from {file}"));
             }
             // (grub-btrfs takes no lock: its service can have written a newer one while this read the images. Whoever did that goes over it)
             if fs::read(file).map_err(of)? != text.as_bytes() {
-                return Err(format!("{file} was written once more meanwhile"));
+                return Err(format!("{file} was written again in the meantime"));
             }
             fs::rename(&beside, file).and_then(|()| boot::sync_renamed(file)).map_err(of)
         };
@@ -351,7 +351,7 @@ fn run(root: &str, file: &str, writable: &dyn Fn(&str) -> bool, takes: &dyn Fn(&
         }
     }
     let line = |(why, n): (String, Vec<String>)| {
-        let which = if n.len() == 1 { "snapshot" } else { "snapshots" };
+        let which = if n.len() == 1 { "restore point" } else { "restore points" };
         format!("{which} {}: read-only and without a desktop when started from the boot menu: {why}", n.join(", "))
     };
     Ok(stay.into_iter().map(line).collect())
@@ -382,7 +382,7 @@ fn through(file: &str) {
         Ok(said) => {
             said.into_iter().chain(crate::boot_keeper::once::menu_changed(&[])).for_each(|m| say(&m));
         }
-        Err(why) => say(&format!("the older versions in the boot menu stay as grub-btrfs wrote them: {why}")),
+        Err(why) => say(&format!("the restore points in the boot menu stay as grub-btrfs wrote them: {why}")),
     }
 }
 
@@ -581,7 +581,7 @@ mod tests {
         let image_at = "/.snapshots/7/snapshot/boot/initramfs-linux-cachyos.img";
         // what is done to the snapshot, and what is said of it
         type Case<'a> = (&'a dyn Fn(&Made), &'a str);
-        let changed = "its look for a hibernated system (labyrinth-boot-guard.service) was changed or switched off";
+        let changed = "the check for a hibernated system (labyrinth-boot-guard.service) was changed or turned off";
         let of_it = |path: &str| format!("/.snapshots/7/snapshot{path}");
         let lists = |m: &Made| {
             m.put(&of_it(&format!("/usr/lib/modules/{V}/modules.dep")), b"kernel/btrfs.ko.zst:\nkernel/dm-crypt.ko.zst:\n");
@@ -599,28 +599,28 @@ mod tests {
             (&|m| m.put(&of_it(OVER_IT[0]), b"[Unit]\n"), changed),
             (&|m| m.put(&of_it(&format!("{}/x.conf", OVER_IT[1])), b"[Unit]\n"), changed),
             (&|m| fs::remove_file(at(&m.root(), &of_it(KEEPER))).unwrap(), changed),
-            (&lists, "the start-up image is for a kernel without overlayfs"),
-            (&|m| m.put(image_at, &image(V, &["systemd-volatile-root"])), "the start-up image lacks systemd-volatile-root"),
-            (&|m| m.put(image_at, &image(V, &["overlay.ko.zst"])), "the start-up image lacks the module overlay"),
+            (&lists, "the startup image is for a kernel without overlayfs"),
+            (&|m| m.put(image_at, &image(V, &["systemd-volatile-root"])), "the startup image lacks systemd-volatile-root"),
+            (&|m| m.put(image_at, &image(V, &["overlay.ko.zst"])), "the startup image lacks the module overlay"),
             // busybox' own /init: it knows nothing of the word, also where systemd is beside it
             (
                 &|m| m.put(image_at, &[image(V, &[]), cpio(&[("init", b"#!/usr/bin/ash")])].concat()),
-                "the start-up image is not started by systemd",
+                "the startup image isn't started by systemd",
             ),
-            (&|m| m.put(image_at, &image(V, &[])[..900]), "the start-up image is not whole"),
+            (&|m| m.put(image_at, &image(V, &[])[..900]), "the startup image isn't complete"),
             (&|m| fs::remove_file(at(&m.root(), image_at)).unwrap(), "initramfs-linux-cachyos.img: No such file"),
-            (&|m| m.put("/.snapshots/7/snapshot/boot/vmlinuz-linux-cachyos", b"short"), "the version of the kernel cannot be read"),
+            (&|m| m.put("/.snapshots/7/snapshot/boot/vmlinuz-linux-cachyos", b"short"), "can't read the kernel's version"),
             (
                 &|m| m.put("/.snapshots/7/snapshot/boot/vmlinuz-linux-cachyos", &kernel("9.9-1")),
-                "the modules of the kernel 9.9-1 are not there",
+                "the modules of the kernel 9.9-1 are missing",
             ),
             (
                 &|m| m.put(&format!("/.snapshots/7/snapshot{GUARD}"), format!("[Unit]\n{ONLY_SYSTEMD_BOOT}\n").as_bytes()),
-                "it was made before an older version could look for a hibernated system on GRUB",
+                "made before restore points could check for a hibernated system on GRUB",
             ),
             (
                 &|m| fs::remove_file(at(&m.root(), &format!("/.snapshots/7/snapshot{GUARD}"))).unwrap(),
-                "it was made before an older version could look for a hibernated system on GRUB",
+                "made before restore points could check for a hibernated system on GRUB",
             ),
         ];
         for (change, why) in cases {
@@ -633,7 +633,7 @@ mod tests {
             assert!(new.starts_with(&odd), "{why}: {new}");
             assert_eq!(linux_lines(&new)[1], older(8, k, WORDS), "the next one has what it needs");
             assert_eq!(said.len(), 1, "{said:?}");
-            assert!(said[0].starts_with("snapshot 7: read-only and without a desktop") && said[0].contains(why), "{why}: {said:?}");
+            assert!(said[0].starts_with("restore point 7: read-only and without a desktop") && said[0].contains(why), "{why}: {said:?}");
         }
     }
 
@@ -678,7 +678,7 @@ mod tests {
         let (new, said) = made.run(&(of(7) + &of(8)));
         assert!(linux_lines(&new)[0].ends_with(" ro systemd.volatile=overlay noresume systemd.swap=no"), "{new}");
         assert!(new.ends_with(&of(8)));
-        let words = "snapshot 8: read-only and without a desktop when started from the boot menu: the modules of the kernel";
+        let words = "restore point 8: read-only and without a desktop when started from the boot menu: the modules of the kernel";
         assert!(said.len() == 1 && said[0].starts_with(words), "{said:?}");
     }
 
@@ -795,7 +795,7 @@ mod tests {
             let menu = both(odd);
             let (new, said) = made.run(&menu);
             assert_eq!(new, menu, "{odd}");
-            assert!(said.len() == 1 && said[0].ends_with("its line has signs that GRUB reads in its own way"), "{said:?}");
+            assert!(said.len() == 1 && said[0].ends_with("the menu line has characters that GRUB reads in its own way"), "{said:?}");
         }
         // a quote that nothing closes swallows the root's words too: no entry of a snapshot is seen there
         let open = both("foo=\"a");
@@ -821,7 +821,7 @@ mod tests {
             assert_ne!(f, file);
             fs::write(&file, "newer").is_ok()
         };
-        assert!(run(&made.root(), &file, &|_| false, &newer).unwrap_err().ends_with("was written once more meanwhile"));
+        assert!(run(&made.root(), &file, &|_| false, &newer).unwrap_err().ends_with("was written again in the meantime"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
         assert_eq!(fs::read_dir(made.t.p("boot/grub")).unwrap().count(), 1);
     }
@@ -858,7 +858,7 @@ mod tests {
         }
         let (new, said) = made.run(&menu);
         assert_eq!(new, menu);
-        assert!(said.len() == 1 && said[0].starts_with("snapshots 9, 8, 7: read-only"), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with("restore points 9, 8, 7: read-only"), "{said:?}");
     }
 
     #[test]
@@ -882,17 +882,17 @@ mod tests {
             assert_eq!(fs::read_to_string(file).unwrap(), text);
             false
         }
-        assert!(run(&made.root(), &file, &|_| false, &no).unwrap_err().starts_with("grub-script-check does not take what was made of"));
+        assert!(run(&made.root(), &file, &|_| false, &no).unwrap_err().starts_with("grub-script-check doesn't accept what was made from"));
         assert_eq!(*asked.borrow(), [(format!("{file}.labyrinth"), true)]);
         as_it_was();
         // an older version, whose root is an overlay, and no root at all
         for mounts in ["29 1 0:30 / / rw - overlay overlay rw\n", ""] {
             made.put("/proc/self/mountinfo", mounts.as_bytes());
-            assert_eq!(run(&made.root(), &file, &|_| false, &|_| true), Err("the system's root is no btrfs subvolume".into()));
+            assert_eq!(run(&made.root(), &file, &|_| false, &|_| true), Err("the system's root isn't a btrfs subvolume".into()));
             as_it_was();
         }
         fs::write(&file, b"menuentry '\xff' { echo }\n").unwrap();
-        assert!(run(&made.root(), &file, &|_| false, &|_| true).unwrap_err().ends_with("is no text in UTF-8"));
+        assert!(run(&made.root(), &file, &|_| false, &|_| true).unwrap_err().ends_with("isn't UTF-8 text"));
         assert!(run(&made.root(), &made.t.p("none"), &|_| false, &|_| true).unwrap_err().contains("No such file"));
     }
 

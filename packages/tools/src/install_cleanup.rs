@@ -117,14 +117,14 @@ pub fn main() -> i32 {
 }
 
 fn rm(p: &str) -> Res {
-    sh::rm_f(p).map_err(|e| fail(&format!("cannot remove {p}"), e))
+    sh::rm_f(p).map_err(|e| fail(&format!("couldn't remove {p}"), e))
 }
 
 fn run(r: &str) -> Res {
     // 1. new accounts start from the live user's desktop settings (useradd copies /etc/skel)
     if sh::is_dir(&format!("{r}/home/live/.config")) {
         let skel = format!("{r}/etc/skel");
-        sh::install_dir(&skel, 0o755, None).map_err(|e| fail(&format!("cannot make {skel}"), e))?;
+        sh::install_dir(&skel, 0o755, None).map_err(|e| fail(&format!("couldn't make {skel}"), e))?;
         let code = sh::status(&["cp", "-a", &format!("{r}/home/live/.config"), &format!("{skel}/")]);
         if code != 0 {
             return Err(code);
@@ -134,7 +134,7 @@ fn run(r: &str) -> Res {
         // writable by that one person. It is root's and readable by all (only root can; the tests run as a normal user).
         if sh::euid() == 0 {
             walk(Path::new(&conf), &mut |p, _| std::os::unix::fs::lchown(p, Some(0), Some(0)))
-                .map_err(|e| fail(&format!("cannot change the owner of {conf}"), e))?;
+                .map_err(|e| fail(&format!("couldn't change the owner of {conf}"), e))?;
         }
         walk(Path::new(&conf), &mut |p, m| {
             if m.file_type().is_symlink() {
@@ -147,7 +147,7 @@ fn run(r: &str) -> Res {
             }
             Ok(())
         })
-        .map_err(|e| fail(&format!("cannot change the modes in {conf}"), e))?;
+        .map_err(|e| fail(&format!("couldn't change the modes in {conf}"), e))?;
         say("seeded /etc/skel from the live user's .config");
     }
 
@@ -160,10 +160,10 @@ fn run(r: &str) -> Res {
     let _ = fs::remove_dir(format!("{r}/etc/systemd/user/xdg-desktop-autostart.target.wants"));
     let _ = fs::remove_dir(format!("{r}/usr/local/share/livecd-sound"));
     let home = format!("{r}/home/live");
-    sh::rm_rf(&home).map_err(|e| fail(&format!("cannot remove {home}"), e))?;
+    sh::rm_rf(&home).map_err(|e| fail(&format!("couldn't remove {home}"), e))?;
     // the package lists the live medium's pacman started with (scripts/build.sh): the installed system fetches its own
     let lists = format!("{r}/usr/share/labyrinth/sync");
-    sh::rm_rf(&lists).map_err(|e| fail(&format!("cannot remove {lists}"), e))?;
+    sh::rm_rf(&lists).map_err(|e| fail(&format!("couldn't remove {lists}"), e))?;
     say("removed live-only configuration");
 
     // the live medium's own packages; never against a mock root
@@ -177,10 +177,10 @@ fn run(r: &str) -> Res {
     match sh::install_dir(&sys, 0o755, None) {
         Ok(()) => {
             if let Err(e) = ln_sf("/dev/null", &format!("{sys}/serial-getty@ttyS0.service")) {
-                eprintln!("labyrinth-install-cleanup: cannot mask serial-getty@ttyS0.service: {e}");
+                eprintln!("labyrinth-install-cleanup: couldn't mask serial-getty@ttyS0.service: {e}");
             }
         }
-        Err(e) => eprintln!("labyrinth-install-cleanup: cannot make {sys}: {e}"),
+        Err(e) => eprintln!("labyrinth-install-cleanup: couldn't make {sys}: {e}"),
     }
 
     // the live account must not exist on the installed system (a package hook may have made it), so the installer's user gets
@@ -189,7 +189,7 @@ fn run(r: &str) -> Res {
         if sh::quiet(&["userdel", "-f", "live"]) {
             say("removed the live account");
         } else {
-            say("WARNING: could not remove the live account");
+            say("WARNING: couldn't remove the live account");
         }
     }
 
@@ -221,7 +221,7 @@ fn run(r: &str) -> Res {
         // 4. with it the kernel's copy, which mkinitcpio reads the version from (mkarchiso emptied /boot, where the live system
         // had one), and mkinitcpio's hook that makes the unified image
         let version = sh::base(dir.trim_end_matches('/'));
-        boot::uki_preset(r, &base, version).map_err(|e| fail(&format!("cannot write {presets}/{base}.preset"), e))?;
+        boot::uki_preset(r, &base, version).map_err(|e| fail(&format!("couldn't write {presets}/{base}.preset"), e))?;
         installed.push(base);
     }
     if installed.is_empty() {
@@ -231,7 +231,7 @@ fn run(r: &str) -> Res {
     say(&format!("restored kernels and presets: {}", installed.join(" ")));
     // the LTS kernel is the way back when a new kernel or NVIDIA module breaks the boot
     if !installed.iter().any(|k| k == "linux-cachyos-lts") {
-        say("WARNING: linux-cachyos-lts is not installed; there is no fallback kernel");
+        say("WARNING: linux-cachyos-lts isn't installed; there is no fallback kernel");
     }
 
     // the installer makes the Secure Boot keys after this. Never against a mock root
@@ -246,7 +246,10 @@ fn run(r: &str) -> Res {
     // this runs, and labyrinth-hardware-setup gives it to pacman, so the images are built once, for the drivers that stay
     // (NVIDIA's power setting is in modprobe.d by then too). Never against a mock root.
     if r.is_empty() && sh::have("labyrinth-hardware-setup") && sh::status(&["labyrinth-hardware-setup"]) != 0 {
-        say("WARNING: The graphics driver could not be installed. The next start with an internet connection tries again (/var/log/labyrinth-hardware.log says why).");
+        say(
+            "WARNING: Couldn't install the graphics driver. Your computer tries again the next time it starts with an internet connection \
+             (/var/log/labyrinth-hardware.log says why).",
+        );
     }
     Ok(())
 }

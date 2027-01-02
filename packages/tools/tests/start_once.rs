@@ -116,7 +116,7 @@ fn without_mounts_of_its_own_it_does_not_look_and_grub_cfg_is_written_all_the_sa
     for words in ["list", "set 7"] {
         let o = s.run(false, &format!("\"$0\" {words}"));
         assert_eq!((code(&o), out(&o).as_str()), (1, ""), "{words}");
-        assert!(err(&o).starts_with("labyrinth-start-once: no mounts of its own to look at the disk: "), "{words}: {}", err(&o));
+        assert!(err(&o).starts_with("labyrinth-start-once: couldn't set up its own mounts to look at the disk: "), "{words}: {}", err(&o));
     }
     assert!(!common::exists(&s.0.p("said/mount")) && !common::exists(&s.0.p("said/bootctl")));
     assert_eq!(code(&s.run(false, "\"$0\" cancel")), 0);

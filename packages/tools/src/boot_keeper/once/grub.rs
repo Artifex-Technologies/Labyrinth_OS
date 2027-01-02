@@ -260,7 +260,7 @@ impl Once<'_> {
             return None;
         }
         self.grub_cancel().ok()?;
-        Some(format!("Snapshot {n} was chosen for the next restart, but it can't start anymore. Your normal system starts instead."))
+        Some(format!("Restore point {n} was chosen for the next restart, but it can't start anymore. Your normal system starts instead."))
     }
 
     /// VALUE in the file on the EFI partition.

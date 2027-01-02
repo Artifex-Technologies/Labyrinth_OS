@@ -87,7 +87,7 @@ const BUILTIN: [&str; 2] = ["modules.builtin", "modules.builtin.modinfo"];
 /// The sign that a restart is wanted because the running kernel was replaced: its version, readable by everyone.
 pub const REPLACED: &str = "/run/labyrinth-kernel-replaced";
 /// Why something is there that is not looked for otherwise.
-const CUT: &str = "an update that was cut short";
+const CUT: &str = "an interrupted update";
 /// The room that must be free for keeping them. The links take none, but the old version's files give theirs (about 150 MB) back
 /// only at the next start, and pacman counts on it.
 const ROOM: u64 = 1 << 30;
@@ -323,9 +323,12 @@ impl Modules<'_> {
     /// What it means that VERSION has no modules.
     fn without(&self, version: &OsStr) -> &str {
         match (*version == self.running, self.in_an_image(version)) {
-            (false, _) => "a start with it finds no drivers",
-            (true, false) => "a driver that is not loaded yet loads only after the restart",
-            (true, true) => "a driver that is not loaded yet loads only after the restart, and a start with this kernel finds none",
+            (false, _) => "your computer won't find any drivers when it starts with that kernel",
+            (true, false) => "drivers that aren't loaded yet won't load until you restart",
+            (true, true) => {
+                "drivers that aren't loaded yet won't load until you restart, and your computer won't find any when it starts \
+                             with this kernel"
+            }
         }
     }
 
@@ -358,12 +361,12 @@ impl Modules<'_> {
                 continue;
             }
             let done = self.forget(version).and_then(|()| match self.free < ROOM {
-                true => Err("less than 1 GiB is free, and the transaction may need the room of the old ones".into()),
+                true => Err("less than 1 GiB is free, and the transaction might need the space of the old ones".into()),
                 false => self.put_aside(version),
             });
             if let Err(e) = done {
                 let (name, without) = (version.to_string_lossy(), self.without(version));
-                said.push(Err(format!("the modules of the kernel {name} could not be put aside ({e}): if this replaces it, {without}")));
+                said.push(Err(format!("couldn't set aside the modules of the kernel {name} ({e}): if this replaces it, {without}")));
             }
         }
         said
@@ -457,11 +460,11 @@ impl Modules<'_> {
             let name = version.to_string_lossy();
             match self.place(&version) {
                 Ok(()) if first && gone && version == self.running => {
-                    said.push(Ok(format!("the modules of the running kernel ({name}) stay until the restart")));
+                    said.push(Ok(format!("the modules of the running kernel ({name}) stay until you restart")));
                 }
                 Ok(()) => {}
                 Err(e) => said.push(Err(format!(
-                    "the modules of the kernel {name} could not be put back ({e}): {}; `{} {PROG} restore` tries again",
+                    "couldn't put back the modules of the kernel {name} ({e}): {}. To try again: {} {PROG} restore",
                     self.without(&version),
                     sh::AS_ROOT
                 ))),
@@ -481,7 +484,7 @@ impl Modules<'_> {
         match self.place(&self.running) {
             Ok(()) if first => vec![Ok(format!("put back the modules of the kernel {name} after {CUT}"))],
             Ok(()) => vec![],
-            Err(e) => vec![Err(format!("the modules of the kernel {name} could not be put back: {e}"))],
+            Err(e) => vec![Err(format!("couldn't put back the modules of the kernel {name}: {e}"))],
         }
     }
 
@@ -502,7 +505,7 @@ impl Modules<'_> {
         }
         let version = self.running.to_string_lossy();
         said.push(match fs::write(&sign, format!("{version}\n")) {
-            Ok(()) => Ok(format!("the running kernel ({version}) is not installed any more")),
+            Ok(()) => Ok(format!("the running kernel ({version}) isn't installed anymore")),
             Err(e) => Err(failed(e)),
         });
         said
@@ -555,7 +558,7 @@ impl Modules<'_> {
             let to = dir.join(name);
             remove(&to)
                 .and_then(|()| link(&kept.join(name), &to).map_err(on(&to)))
-                .map_err(|e| format!("the index of the kept modules could not be linked: {e}"))?;
+                .map_err(|e| format!("couldn't link the index of the kept modules: {e}"))?;
         }
         Ok(())
     }
@@ -600,8 +603,8 @@ impl Modules<'_> {
             let done = if back { self.place(&version) } else { self.drop_aside(&version) };
             said.push(match done {
                 Ok(()) if back => Ok(format!("put back the modules of the kernel {name} after {CUT}")),
-                Ok(()) => Ok(format!("removed the modules of the kernel {name} that {CUT} had put aside")),
-                Err(e) => Err(format!("the modules of the kernel {name} that {CUT} had put aside could not be cleared: {e}")),
+                Ok(()) => Ok(format!("removed the modules of the kernel {name} that {CUT} had set aside")),
+                Err(e) => Err(format!("couldn't clear the modules of the kernel {name} that {CUT} had set aside: {e}")),
             });
         }
         for folder in [UNFINISHED, ASIDE] {
@@ -625,8 +628,8 @@ impl Modules<'_> {
             }
             let name = version.to_string_lossy();
             said.push(match self.drop_kept(&version) {
-                Ok(()) => Ok(format!("removed the modules kept of the kernel {name}")),
-                Err(e) => Err(format!("the modules kept of the kernel {name} could not be removed: {e}")),
+                Ok(()) => Ok(format!("removed the kept modules of the kernel {name}")),
+                Err(e) => Err(format!("couldn't remove the kept modules of the kernel {name}: {e}")),
             });
         }
         said
@@ -706,7 +709,7 @@ fn run(command: &str, paths: &[u8]) -> Said {
     }
     let boot = match fs::read_to_string("/proc/sys/kernel/random/boot_id") {
         Ok(id) => id.trim().to_string(),
-        Err(e) => return vec![Err(format!("this start's boot ID: {e}"))],
+        Err(e) => return vec![Err(format!("couldn't read this start's boot ID: {e}"))],
     };
     let (on_boot, free) = (placed::versions(""), boot::free_bytes(MODULES).unwrap_or_default());
     let dir = MODULES.into();

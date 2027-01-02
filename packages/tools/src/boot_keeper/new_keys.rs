@@ -55,7 +55,7 @@ pub(super) fn still(written: i64, started: i64, comes: &dyn Fn() -> bool) -> boo
 pub fn open(root: &str) -> String {
     let keys = keys::there(&at(root, keys::DIR)) || keys::missing(root);
     let open = keys && boot::setup_mode(root) && !waits(root);
-    if open { ". The firmware has no keys now: this computer starts anything until it has some again" } else { "" }.into()
+    if open { ". The firmware has no keys now, so your computer starts anything until it has some again" } else { "" }.into()
 }
 
 /// The command that gives the firmware the keys that are there. (sbctl takes the kernel's guard off the variables itself, and without the
@@ -65,16 +65,16 @@ pub fn enroll_these() -> String {
 }
 
 /// What is said when a change that has begun could not be ended: without the marker no start gives the firmware the keys.
-const AGAIN: &str = ". Put that right and run this again: only then does the next start give the firmware the new keys";
+const AGAIN: &str = ". Fix that and run this again. Only then does the firmware get the new keys at the next start";
 
 /// How FILE leaves sbctl's list.
 fn not_needed(file: &str) -> String {
-    format!("When that file is not needed any more: {} sbctl remove-file {file}", sh::AS_ROOT)
+    format!("If you don't need that file anymore: {} sbctl remove-file {file}", sh::AS_ROOT)
 }
 
 const CLEAR: &str =
-    "Clear the Secure Boot keys in the firmware's settings (\"clear the Secure Boot keys\" or \"reset to setup mode\"), start \
-                     this system and run this again";
+    "Clear the Secure Boot keys in the firmware's settings (\"clear the Secure Boot keys\" or \"reset to setup mode\"), start this \
+     system, and run this again";
 
 /// The marker for a system whose EFI partition is mounted at ESP (`secure_boot::marker_text` of Yggdrasil's installer).
 pub fn marker_text(esp: &str) -> String {
@@ -129,46 +129,46 @@ fn by_the_tpm(run: Run) -> Vec<(String, ByTpm)> {
 /// here signs. FIRST: the system has no keys yet, and these other boot loaders are on the EFI partition.
 fn question(disks: &[(String, ByTpm)], setup: bool, others: &[String], first: Option<&[String]>) -> String {
     let open = match setup {
-        true => "The firmware has no keys now, so this computer starts anything",
-        false => "The firmware gives up its keys first. From then on this computer starts anything",
+        true => "The firmware has no keys now, so your computer starts anything",
+        false => "The firmware gives up its keys first. From then on, your computer starts anything",
     };
     let place = if first.is_some() { ", which has none" } else { " in place of the old ones" };
     let mut said = format!(
-        "This makes new Secure Boot keys for this computer, signs everything that it starts with them, and gives them to \
-         the firmware{place}.\n\n\
-         - {open}, also what somebody else has changed or brought along. That ends with two restarts: the first start gives the firmware \
-         the new keys, and from the second one on it checks again, when Secure Boot is on in its settings. Make both right after this, and do not leave the computer alone before \
-         that.\n\
-         - Windows with BitLocker asks for its recovery key afterwards. Have it at hand before you go on.\n"
+        "This makes new Secure Boot keys for your computer, uses them to sign everything that it starts, and gives them to the \
+         firmware{place}.\n\n- {open}, even something that somebody else changed or brought along. That ends with two restarts: at the \
+         first start the firmware gets the new keys, and from the second one on it checks again, if Secure Boot is on in its settings. \
+         Restart twice right after this, and don't leave your computer alone before that.\n- Windows with BitLocker asks for its recovery \
+         key afterwards. Have it ready before you continue.\n"
     );
     let those = |unknown: bool| {
         let of = disks.iter().filter(|(_, how)| (*how == ByTpm::Unknown) == unknown).map(|(disk, _)| disk.as_str());
         Some(of.collect::<Vec<_>>().join(" and ")).filter(|all| !all.is_empty())
     };
-    let know = "the password or the recovery key: go on only when you know one of them.\n";
+    let know = "the password or the recovery key: continue only if you know one of them.\n";
     if let Some(all) = those(false) {
         said.push_str(&format!(
-            "- The TPM may not open {all} by itself any more, since that can go by the firmware's keys. The next start may ask for {know}"
+            "- The TPM might not unlock {all} by itself anymore, because that can depend on the firmware's keys. The next start might ask \
+             for {know}"
         ));
     }
     if let Some(all) = those(true) {
-        said.push_str(&format!("- Whether the TPM opens {all} is not known. If it does, the next start asks for {know}"));
+        said.push_str(&format!("- Can't tell whether the TPM unlocks {all}. If it does, the next start asks for {know}"));
     }
     if let Some(all) = first.filter(|all| !all.is_empty()) {
         said.push_str(&format!(
-            "- Other boot loaders are on the EFI partition ({}). With Secure Boot on they start only when Microsoft has signed them.\n",
+            "- There are other boot loaders on the EFI partition ({}). With Secure Boot on, they start only if Microsoft has signed them.\n",
             all.join(", ")
         ));
     }
     if !others.is_empty() {
         said.push_str(&format!(
-            "- Nothing here signs {}, which is in the boot menu. This stops in the middle and names it: sign it then ({} sbctl sign FILE), \
-             and run this again. Or take it away before, but only when you know that this computer starts without it.\n",
+            "- Some of what's in the boot menu isn't signed by anything here: {}. This will stop partway and name it: sign it then ({} sbctl sign FILE), \
+             and run this again. Or remove it first, but only if you know that your computer starts without it.\n",
             others.join(" and "),
             sh::AS_ROOT
         ));
     }
-    said + "\nGo on? [y/N] "
+    said + "\nContinue? [y/N] "
 }
 
 /// Every EFI program in the folder DIR of the system at ROOT, and in those below it, as paths in that system.
@@ -192,14 +192,14 @@ impl Keeper<'_> {
     pub fn new_keys(&mut self, run: Run, ask: &dyn Fn(&str) -> String) -> i32 {
         let done = match session(&self.root, &proc_cmdline(&self.root)) {
             Session::Main => self.asked(run, ask),
-            Session::Older => Err("this is an older version started from the boot menu: start the system itself first".into()),
+            Session::Older => Err("you're using a restore point. Start your computer normally first".into()),
             Session::Grub => {
-                Err("this system starts through GRUB, where nothing here signs what is started: its keys are not changed".into())
+                Err("this system starts through GRUB, and nothing here signs what GRUB starts, so the keys weren't changed".into())
             }
         };
         match done {
             Ok(()) => {
-                self.say("everything is signed with the new keys. Restart the computer now, and once more after that start".into());
+                self.say("everything is signed with the new keys. Restart your computer now, and once more after it has started".into());
                 0
             }
             Err(why) => {
@@ -228,7 +228,9 @@ impl Keeper<'_> {
             self.may_change(run).map_err(stay)?;
             self.change(run).map_err(|why| if boot::setup_mode(&root) { why + AGAIN } else { why })
         })
-        .unwrap_or_else(|| Err("nothing was changed: another program installs or updates packages now. Run this again after it".into()))
+        .unwrap_or_else(|| {
+            Err("nothing was changed: apps are being installed or updated right now. Run this again when that's finished".into())
+        })
     }
 
     /// Whether the keys can be changed, looked at before anything is. Ok: the disks that the TPM opens by the firmware's keys, and
@@ -237,7 +239,7 @@ impl Keeper<'_> {
         let root = &self.root;
         {
             // (a rollback has /boot until its mark is there)
-            let _locked = boot::lock(root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+            let _locked = boot::lock(root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
             if let (Some(why), _) = held(&self.p(PENDING)) {
                 return Err(why);
             }
@@ -247,25 +249,30 @@ impl Keeper<'_> {
             return Err(why);
         }
         if sh::exists(&self.p(SETTINGS)) {
-            return Err(format!("sbctl has settings of its own here ({SETTINGS}), and this knows only the keys that the installer makes"));
+            return Err(format!(
+                "sbctl has its own settings here ({SETTINGS}), but this works only with the keys that the installer makes"
+            ));
         }
         let gone = keys::gone_for_good(root);
         if !gone && !keys::whole(&self.p(keys::DIR)) {
             let elsewhere = || {
                 format!(
-                    "the signing key is in the TPM or on a security key, and this changes only keys that are files. Where the firmware has \
-                     none, this gives it those that are there: {}",
+                    "the signing key is in the TPM or on a security key, but this changes only keys that are files. If the firmware has \
+                     no keys, this command gives it the existing ones: {}",
                     enroll_these()
                 )
             };
             return Err(keys::trouble(root).unwrap_or_else(elsewhere));
         }
         if gone && !sh::exists(&self.p(boot::SECURE_BOOT)) {
-            return Err("this computer's firmware has no Secure Boot".into());
+            return Err("your computer's firmware has no Secure Boot".into());
         }
         // (with keys the trial in `can_sign` finds it out)
         if gone && !sh::exists(&self.p("/usr/bin/sbctl")) {
-            return Err(format!("sbctl, which makes the keys and signs with them, is not installed: {} pacman -S sbctl", sh::AS_ROOT));
+            return Err(format!(
+                "sbctl, which makes the keys and signs with them, isn't installed. To install it: {} pacman -S sbctl",
+                sh::AS_ROOT
+            ));
         }
         self.all_there()?;
         self.can_sign()?;
@@ -279,44 +286,47 @@ impl Keeper<'_> {
                 Some(slot) => (
                     "clevis",
                     format!(
-                        "{root} {enroll} --recovery-key {disk}, which asks for what `{root} clevis luks pass -d {disk} -s {slot}` tells"
+                        "{root} {enroll} --recovery-key {disk}, which asks for what `{root} clevis luks pass -d {disk} -s {slot}` prints"
                     ),
                 ),
             };
             return Err(format!(
-                "only {what} opens the encrypted disk {disk}, and that may go by the keys that the firmware has now. With others it may \
-                 never be opened again. Give it a recovery key first: {key}"
+                "only {what} unlocks the encrypted disk {disk}, and that might depend on the keys that the firmware has now. With other \
+                 keys, you might never be able to unlock it again. Add a recovery key first: {key}"
             ));
         }
         let (code, target) = run(&["systemctl", "get-default"]);
         if code == 0 && target.trim() != GRAPHICAL {
             let set = format!("{} systemctl set-default {GRAPHICAL}", sh::AS_ROOT);
             return Err(format!(
-                "only a start into {GRAPHICAL} gives the firmware the keys, and this system starts into {}: {set}",
+                "the firmware gets the keys only at a start into {GRAPHICAL}, but this system starts into {}. To change that: {set}",
                 target.trim()
             ));
         }
         // (the image of each kernel is made anew: one that cannot be would leave a computer that does not start)
-        let id = boot::os_id(root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
-        let line = boot::cmdline(root).map_err(|e| format!("the system's command line cannot be read: {e}"))?;
+        let id = boot::os_id(root).map_err(|e| format!("the system's ID can't be read: {e}"))?;
+        let line = boot::cmdline(root).map_err(|e| format!("the system's command line can't be read: {e}"))?;
         // (a line from before the images knew their disk)
         let older = |why: String| match why.starts_with("the command line") {
-            true => format!("{why}. `labyrinth-selfcheck` says how to put it right"),
+            true => format!("{why}. To see how to fix it, run `labyrinth-selfcheck`"),
             false => why,
         };
         let own = (self.would_own)(root, &line).map_err(older)?;
         for (base, _) in boot::kernels(root).iter().filter(|(base, _)| Preset::of(root, &id, base).keeper) {
             self.ready(&id, base, &line, own.as_ref())
-                .map_err(|e| format!("{} could not be made anew: {}", boot::main_uki(&id, base), e.why))?;
+                .map_err(|e| format!("couldn't make {} again: {}", boot::main_uki(&id, base), e.why))?;
         }
         // (last: nobody is to clear them for a change that cannot be made)
         if !boot::setup_mode(root) && (gone || sbctl::enrolled(root) == Some(false)) {
             let asks = match disks.iter().map(|(disk, _)| disk.as_str()).collect::<Vec<_>>().join(" and ") {
                 all if all.is_empty() => all,
-                all => format!(". The start after that may ask for the password or the recovery key of {all}: know one of them before"),
+                all => format!(
+                    ". The start after that might ask for the password or the recovery key of {all}, so make sure you know one \
+                                of them first"
+                ),
             };
-            let has = if gone { "keys, and this system has none" } else { "other keys than this system" };
-            return Err(format!("the firmware has {has}, so this system cannot take them out. {CLEAR}{asks}"));
+            let has = if gone { "keys, but this system has none" } else { "different keys than this system" };
+            return Err(format!("the firmware has {has}, so this system can't remove them. {CLEAR}{asks}"));
         }
         Ok(disks)
     }
@@ -332,7 +342,7 @@ impl Keeper<'_> {
     fn can_sign(&self) -> Result<(), String> {
         // (sbctl signs a damaged program too, and the good one on the EFI partition would go for it)
         if !is_whole(&self.p(PROGRAM)) {
-            return Err(format!("{PROGRAM} is damaged: {} pacman -S systemd brings it again", sh::AS_ROOT));
+            return Err(format!("{PROGRAM} is damaged. To restore it: {} pacman -S systemd", sh::AS_ROOT));
         }
         // (with a list that it cannot read sbctl signs nothing. An empty one it takes, and nobody would hear of what is not signed any more)
         let list = self.signs_list();
@@ -345,13 +355,13 @@ impl Keeper<'_> {
                 again.push_str(&format!(", then `{root} labyrinth-fwupd-secure-boot`"));
             }
             return Err(format!(
-                "{}, sbctl's list of what it signs, is empty or damaged. To make it again: {again}. Programs of your own that were in it \
-                 go into it once more after this, as the recovery guide says",
+                "{}, sbctl's list of what it signs, is empty or damaged. To make it again: {again}. If it had programs of your own, add \
+                 them again after this has made the new keys, but before you restart (see the recovery guide)",
                 sbctl::FILES_JSON
             ));
         }
         // (WORK is one for all)
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         let sign = self.sign.ok_or("nothing can be signed: there are no keys")?;
         let there_are_keys = keys::there(&self.p(keys::DIR));
         let tried = |file: &str| {
@@ -361,20 +371,19 @@ impl Keeper<'_> {
             let program = fs::read(file).map_err(|e| e.to_string())?;
             boot::signed_program(&program, &self.p(WORK), sign).map(|_| ())
         };
-        tried(&self.p(PROGRAM))
-            .map_err(|why| format!("nothing can be signed with the present keys, which was tried on {PROGRAM}: {why}"))?;
+        tried(&self.p(PROGRAM)).map_err(|why| format!("can't sign anything with the current keys (tried with {PROGRAM}): {why}"))?;
         let copies = sbctl::copies(&list);
         for file in sbctl::files(&list) {
-            let listed = |why: &str| format!("{file}, which sbctl has in its list: {why}. ");
+            let listed = |why: &str| format!("{file}, which is in sbctl's list: {why}. ");
             let there = place(&self.root, &file).map_err(|e| listed(&e.to_string()) + &not_needed(&file))?;
             if !pe::whole(&there) {
                 let again = match file.as_str() {
-                    fwupd_secure_boot::EFI => format!("{} pacman -S fwupd-efi brings it again", sh::AS_ROOT),
-                    _ => format!("Bring it again, by its package when it is of one. {}", not_needed(&file)),
+                    fwupd_secure_boot::EFI => format!("To restore it: {} pacman -S fwupd-efi", sh::AS_ROOT),
+                    _ => format!("Restore it. If it belongs to a package, install that package again. {}", not_needed(&file)),
                 };
-                return Err(listed("it is damaged") + &again);
+                return Err(listed("it's damaged") + &again);
             }
-            tried(&there).map_err(|why| listed(&format!("it cannot be signed ({why})")) + &not_needed(&file))?;
+            tried(&there).map_err(|why| listed(&format!("it can't be signed ({why})")) + &not_needed(&file))?;
             // (`list` writes the signed one beside the one that is there, when that has to be made)
             let copy = copies.iter().find(|(f, _)| *f == file).map(|(_, copy)| copy);
             if copy.is_none() && self.goes_on() && sbctl::signed(&self.root, &there) {
@@ -386,13 +395,10 @@ impl Keeper<'_> {
             if let Some(free) = (self.free)(&self.p(dir)).filter(|free| *free < need) {
                 let (root, mb) = (sh::AS_ROOT, |bytes: u64| bytes.div_ceil(1_000_000));
                 let out = copy.map_or(String::new(), |copy| format!("-o {copy} "));
-                return Err(listed(&format!(
-                    "to sign it takes {} MB beside it on {dir}, which has {} MB free",
-                    mb(need),
-                    free / 1_000_000
-                )) + &format!(
-                    "Make room there. Or take it out of the list ({root} sbctl remove-file {file}), and sign it yourself once this has \
-                     made the new keys, before the next restart: {root} sbctl sign -s {out}{file}"
+                return Err(listed(&format!("signing it takes another {} MB on {dir}, which has {} MB free", mb(need), free / 1_000_000))
+                    + &format!(
+                    "Free up space there. Or take it off the list ({root} sbctl remove-file {file}), and sign it yourself after this has \
+                     made the new keys, but before you restart: {root} sbctl sign -s {out}{file}"
                 ));
             }
         }
@@ -411,7 +417,7 @@ impl Keeper<'_> {
 
     /// Whether each kernel that the computer may start with is whole, and there is an image that what gives the firmware the keys takes.
     fn all_there(&self) -> Result<(), String> {
-        let (root, id) = (&self.root, boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?);
+        let (root, id) = (&self.root, boot::os_id(&self.root).map_err(|e| format!("the system's ID can't be read: {e}"))?);
         let images = programs_in(root, IN_MENU);
         // (the image of a kernel whose update was cut short is what the computer starts with, and it cannot be made again)
         let (whole, known) = (boot::kernels(root), update_end::known_kernels(root));
@@ -420,14 +426,15 @@ impl Keeper<'_> {
         };
         if Unfinished::read(root).open.is_some() || images.iter().any(|path| half(&path)) {
             return Err(format!(
-                "an update is not finished. Let it come to its end, or, when it was cut short: {} labyrinth-package-hold repair",
+                "an update isn't finished. Let it finish, or, if it was interrupted: {} labyrinth-package-hold repair",
                 sh::AS_ROOT
             ));
         }
         let gone = self.gone(&id);
         if made_here(&self.root, &id).is_empty() && images.iter().all(|image| gone.contains(image)) {
             return Err(format!(
-                "the program that gives the firmware the keys wants the image of a kernel in {IN_MENU}, and the presets in {} make none there",
+                "the program that gives the keys to the firmware needs the image of a kernel in {IN_MENU}, but the presets in {} don't \
+                 make one there",
                 boot::PRESETS
             ));
         }
@@ -456,7 +463,7 @@ impl Keeper<'_> {
             boot::BOOT => Ok(()),
             // (the next start needs it)
             esp if boot::by_hand(&self.root, esp) => {
-                Err(format!("/etc/fstab has noauto for {esp}, and it has to be mounted at each start: take that out there"))
+                Err(format!("/etc/fstab has noauto for {esp}, but it has to be mounted at every start. Remove noauto there"))
             }
             esp => fat::sound(self.disk, &self.root, esp).map(|_| ()),
         }
@@ -465,13 +472,13 @@ impl Keeper<'_> {
     fn change(&mut self, run: Run) -> Result<(), String> {
         let root = self.root.clone();
         // (a disk that no signed image was made for gets its secret here)
-        let line = boot::cmdline(&root).map_err(|e| format!("nothing was changed: the system's command line cannot be read: {e}"))?;
+        let line = boot::cmdline(&root).map_err(|e| format!("nothing was changed: the system's command line can't be read: {e}"))?;
         self.own_disk(&line).map_err(|why| format!("nothing was changed: {why}"))?;
         // (without the marker it does nothing. One that is not there is found out before anything is changed)
         let (code, said) = run(&["systemctl", "enable", ENROLL]);
         if code != 0 {
             return Err(format!(
-                "nothing was changed: {ENROLL}, which gives the firmware the keys, could not be enabled ({}). It is in the package \
+                "nothing was changed: couldn't enable {ENROLL}, which gives the keys to the firmware ({}). It's in the package \
                  yggdrasil-installer",
                 said.trim()
             ));
@@ -487,14 +494,14 @@ impl Keeper<'_> {
             let (code, said) = run(&["sbctl", "reset"]);
             if !boot::setup_mode(&root) && code == 0 {
                 return Err(
-                    "sbctl says that it took the keys out of the firmware, and the firmware does not show that yet. Restart, and run this \
-                     again at once: from that restart on this computer may start anything"
+                    "sbctl says that it removed the keys from the firmware, but the firmware doesn't show that yet. Restart, and run this \
+                     again right away: after that restart, your computer might start anything"
                         .into(),
                 );
             }
             if !boot::setup_mode(&root) {
                 return Err(format!(
-                    "the firmware did not give up its keys (sbctl: exit code {code}, {}). Nothing was changed. {CLEAR}",
+                    "the firmware didn't give up its keys (sbctl: exit code {code}, {}). Nothing was changed. {CLEAR}",
                     said.trim()
                 ));
             }
@@ -541,14 +548,14 @@ impl Keeper<'_> {
             }
             let (code, said) = run(&["sbctl", "sign", "-s", "-o", PROGRAM_SIGNED, PROGRAM]);
             if code != 0 {
-                return Err(format!("sbctl could not sign {PROGRAM} (exit code {code}, {})", said.trim()));
+                return Err(format!("sbctl couldn't sign {PROGRAM} (exit code {code}, {})", said.trim()));
             }
         }
         // (also where it was installed while there were no keys, or a run was cut short before this)
         if sh::exists(&self.p(fwupd_secure_boot::EFI)) {
             let (code, said) = run(&["labyrinth-fwupd-secure-boot"]);
             if code != 0 {
-                self.say(format!("fwupd, which updates firmware, cannot do that with Secure Boot on: {}", said.trim()));
+                self.say(format!("fwupd, which updates firmware, can't do that with Secure Boot on: {}", said.trim()));
             }
         }
         Ok(())
@@ -557,7 +564,7 @@ impl Keeper<'_> {
     /// systemd-boot on the EFI partition, and the copy of it that the firmware takes when it knows no other: where the version is the same
     /// `bootctl` leaves them as they are, whoever has signed them. Only what starts the computer takes their place.
     fn loader_copies(&mut self) -> Result<(), String> {
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         // (where nothing is mounted, they would be written beside the partition)
         self.partitions()?;
         let read = |path: &str| fs::read(self.p(path)).map_err(|e| format!("{path}: {e}"));
@@ -565,7 +572,7 @@ impl Keeper<'_> {
         let good = |path: &str| is_whole(&self.p(path)) && sbctl::signed(&self.root, &self.p(path));
         if !good(PROGRAM_SIGNED) {
             return Err(format!(
-                "{PROGRAM_SIGNED} is damaged, or not signed with the new keys: systemd-boot on the EFI partition stays as it is"
+                "{PROGRAM_SIGNED} is damaged or isn't signed with the new keys, so systemd-boot on the EFI partition stays as it is"
             ));
         }
         let [first, fallback] = loaders(&self.root);
@@ -582,7 +589,7 @@ impl Keeper<'_> {
         let listed = || sbctl::files(&self.signs_list()).contains(&fallback);
         if !ours && (systemds || had_ours) && !sbctl::signed(&self.root, &second) && !listed() {
             self.say(format!(
-                "{fallback} is not of this system and stays. To sign it with the new keys: {} sbctl sign {fallback}",
+                "{fallback} isn't from this system, so it stays as it is. To sign it with the new keys: {} sbctl sign {fallback}",
                 sh::AS_ROOT
             ));
         }
@@ -592,7 +599,7 @@ impl Keeper<'_> {
     /// What sbctl has in its list. (sbctl writes over a program that has no signed copy of its own: the power may not go then.)
     fn list(&self) -> Result<(), String> {
         // (WORK is one for all)
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         let list = self.signs_list();
         let sign = self.sign.ok_or("there are no keys")?;
         let mut copies = sbctl::copies(&list);
@@ -601,7 +608,7 @@ impl Keeper<'_> {
         copies.extend(alone.into_iter().map(|file| (file.clone(), file)));
         for (file, copy) in &copies {
             sbctl::copy_anew(&self.root, file, copy, &self.p(WORK), sign)
-                .map_err(|e| format!("{copy} could not be signed: {e}. {}", not_needed(file)))?;
+                .map_err(|e| format!("couldn't sign {copy}: {e}. {}", not_needed(file)))?;
         }
         Ok(())
     }
@@ -609,8 +616,8 @@ impl Keeper<'_> {
     /// An older version whose image was not made anew leaves the menu: the firmware would refuse it. (`sync` brings it back when it can be
     /// made.) None does while the system's own images are not signed: what keeps those from it may keep all from it. Ok: whether one has.
     fn only_signed_versions(&mut self) -> Result<bool, String> {
-        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
+        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID can't be read: {e}"))?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
         let (sound, mut some) = (self.sound()?, false);
         if !main_images(&self.root, &id).iter().all(|image| self.signed(&self.p(image))) {
             return Ok(false);
@@ -622,9 +629,9 @@ impl Keeper<'_> {
             if images.iter().all(|image| self.signed(image)) {
                 continue;
             }
-            let wrong = |e| format!("{path} could not be removed: {e}");
+            let wrong = |e| format!("couldn't remove {path}: {e}");
             gone(sound.remove(&path, &[])).and_then(|()| sound.settle()).and_then(|()| sound.retire(&images)).map_err(wrong)?;
-            self.say(format!("removed the entry {name}: its image is not signed with the new keys"));
+            self.say(format!("removed the entry {name}: its image isn't signed with the new keys"));
             some = true;
         }
         Ok(some)
@@ -633,8 +640,8 @@ impl Keeper<'_> {
     /// Whether everything that the firmware or the boot menu starts has the signature of the present keys: the same files that Yggdrasil's
     /// program looks at before it gives the firmware the keys.
     fn all_signed(&self) -> Result<(), String> {
-        let _locked = boot::lock(&self.root, &mut || say("waiting for another program that changes /boot"), &|| false)?;
-        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID cannot be read: {e}"))?;
+        let _locked = boot::lock(&self.root, &mut || say("waiting for another program to finish changing /boot"), &|| false)?;
+        let id = boot::os_id(&self.root).map_err(|e| format!("the system's ID can't be read: {e}"))?;
         let all = [main_images(&self.root, &id), programs_beside(&self.root), programs_in(&self.root, FILES)].concat();
         let mut not: Vec<String> = all.into_iter().filter(|path| !sbctl::signed(&self.root, &self.p(path))).collect();
         if not.iter().any(|path| !path.starts_with(FILES)) {
@@ -645,8 +652,8 @@ impl Keeper<'_> {
             true => Ok(()),
             // (the computer may start with one of them, and nobody is to delete that)
             false => Err(format!(
-                "not signed with the new keys: {}. Why something is not signed that is made here stands above. What you have put there \
-                 yourself: sign it ({} sbctl sign FILE), or take it away when you know that this computer starts without it",
+                "not signed with the new keys: {}. For anything that is made here, the reason is shown above. If you put a file there \
+                 yourself, sign it ({} sbctl sign FILE), or remove it if you know that your computer starts without it",
                 not.join(", "),
                 sh::AS_ROOT
             )),
@@ -724,17 +731,17 @@ fn programs_beside(root: &str) -> Vec<String> {
 /// variables are (the running system, when ROOT is one that it has mounted). Ok: the folders of other boot loaders on its EFI partition and
 /// the images of other systems, which nobody has looked at. Err: what is not so, or cannot be told.
 pub fn starts_with_secure_boot(root: &str, firmware: &str, own: own_disk::Find) -> Result<Vec<String>, String> {
-    let (dir, id) = (at(root, keys::DIR), boot::os_id(root).map_err(|e| format!("the system's ID cannot be read: {e}"))?);
+    let (dir, id) = (at(root, keys::DIR), boot::os_id(root).map_err(|e| format!("the system's ID can't be read: {e}"))?);
     // (one in the TPM cannot be told to be whole)
     if !keys::whole(&dir) && !keys::elsewhere(&dir) {
-        return Err(format!("the keys in {} are not whole", keys::DIR));
+        return Err(format!("the keys in {} aren't complete", keys::DIR));
     }
     if boot::setup_mode(firmware) || sbctl::takes(firmware, &dir) != Some(true) {
-        return Err("the firmware is not known to have the system's keys".into());
+        return Err("the firmware might not have the system's keys".into());
     }
     let unknown = |(base, _): &(String, String)| Preset::of(root, &id, base).unread || boot::names_an_unknown_image(root, base);
     if let Some((base, _)) = boot::kernels(root).into_iter().find(unknown) {
-        return Err(format!("what {base} starts with cannot be told from {}/{base}.preset", boot::PRESETS));
+        return Err(format!("can't tell what {base} starts with from {}/{base}.preset", boot::PRESETS));
     }
     let of_kernels = of_its_kernels(root, &id);
     let another = |path: &String| !of_kernels.contains(path) && of_another(&at(root, path), &id);
@@ -744,7 +751,7 @@ pub fn starts_with_secure_boot(root: &str, firmware: &str, own: own_disk::Find) 
     all.dedup();
     let (mut theirs, main): (Vec<_>, Vec<_>) = all.iter().cloned().partition(another);
     if main.is_empty() {
-        return Err("there is no start-up image".into());
+        return Err("there's no startup image".into());
     }
     let mut images = [main, programs_in(root, FILES)].concat();
     let signed = |path: &str| {
@@ -752,7 +759,7 @@ pub fn starts_with_secure_boot(root: &str, firmware: &str, own: own_disk::Find) 
         pe::whole(&file) && sbctl::signed(root, &file) && pe::as_signed(&file)
     };
     if let Some(path) = images.iter().chain(&programs_beside(root)).find(|path| !signed(path)) {
-        return Err(format!("{path} is not there, damaged, or not signed with the system's keys"));
+        return Err(format!("{path} is missing, damaged, or not signed with the system's keys"));
     }
     for (path, word) in in_entries(root) {
         // (the entries of the older versions name what is known already)
@@ -765,8 +772,8 @@ pub fn starts_with_secure_boot(root: &str, firmware: &str, own: own_disk::Find) 
             theirs.push(path);
         } else {
             return Err(format!(
-                "{path}, which an entry of the boot menu starts, is damaged or not signed with the system's keys. (When it is another \
-                 system's, this one starts all the same: then switch it on if you can do without that one)"
+                "{path}, which a boot menu entry starts, is damaged or not signed with the system's keys. (If it belongs to another \
+                 system, this one still starts: you can turn on Secure Boot if you can do without that one)"
             ));
         }
     }
@@ -781,7 +788,7 @@ pub fn starts_with_secure_boot(root: &str, firmware: &str, own: own_disk::Find) 
         let line = pe::section(&at(root, path), ".cmdline")?;
         let line = String::from_utf8_lossy(&line).trim_matches(['\0', '\n']).to_string();
         if !own(root, &line)?.is_some_and(|own| own_disk::knows(&image, &own)) {
-            return Err(format!("{path} was made for another disk than the one that the system is on"));
+            return Err(format!("{path} was made for a different disk than the one that the system is on"));
         }
     }
     Ok([other_loaders(root, &all), theirs].concat())

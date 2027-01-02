@@ -635,16 +635,16 @@ fn what_stops_it_before_anything_is_changed() {
         why
     };
     let w = Sim { free: 5 << 20, ..Sim::new() };
-    assert_eq!(no(&w, &which()), "the copy needs 257 MiB on the system's disk, and 5 MiB are free there");
+    assert_eq!(no(&w, &which()), "the copy needs 257 MiB on the system's disk, but only 5 MiB is free there");
     let w = Sim::new();
     w.stop.set(true);
     assert_eq!(no(&w, &which()), "stopped (Ctrl+C)");
     let w = Sim::new();
-    assert_eq!(no(&w, &Which { label: "Größe", ..which() }), "its name has letters that mkfs.fat does not take");
+    assert_eq!(no(&w, &Which { label: "Größe", ..which() }), "its name has characters that mkfs.fat doesn't accept");
     w.first.borrow_mut()[22] = 9;
-    assert!(no(&w, &which()).starts_with("it is FAT12 or FAT16"));
+    assert!(no(&w, &which()).starts_with("it's FAT12 or FAT16"));
     w.first.borrow_mut()[510] = 0;
-    assert_eq!(no(&w, &which()), "its first sector does not say how it is laid out");
+    assert_eq!(no(&w, &which()), "its first sector doesn't say how it's laid out");
 }
 
 #[test]
@@ -666,7 +666,7 @@ fn a_file_of_the_copy_that_is_damaged() {
     let Copied { mut kept, .. } = copy_off(&w, "/top", "/boot", &which()).unwrap();
     commit(&w, "/top", &kept).unwrap();
     w.spoil("vmlinuz");
-    assert_eq!(renew(&w, "/top", "/boot", &kept, true), Err("vmlinuz in the copy is not what was copied".into()));
+    assert_eq!(renew(&w, "/top", "/boot", &kept, true), Err("vmlinuz in the copy isn't what was copied".into()));
     assert!(w.tree(BOOT).keys().all(|k| k != "EFI"), "{:?}", w.tree(BOOT));
     assert_eq!(check_copy(&w, "/top", &mut kept), ["vmlinuz"]);
     assert_eq!(kept.unread, ["vmlinuz"]);
@@ -689,7 +689,7 @@ fn a_state_that_cannot_be_understood_is_left_alone() {
     let good = copy_off(&w, "/top", "/boot", &which()).ok().unwrap().kept.json();
     assert!(state(&good).unwrap().is_some());
     for bad in ["", "{}", &good.replace("\"version\":1", "\"version\":2"), &good.replace("\"vmlinuz\"", "\"../vmlinuz\"")] {
-        assert_eq!(state(bad), Err("labyrinth-boot-copy/state cannot be understood".into()), "{bad}");
+        assert_eq!(state(bad), Err("labyrinth-boot-copy/state can't be understood".into()), "{bad}");
     }
 }
 
@@ -726,7 +726,7 @@ fn a_first_sector_that_makes_no_sense() {
     let table = 100u32.to_le_bytes();
     let all = 1232u32.to_le_bytes();
     for (at, bytes) in [(13, &[24][..]), (14, &[0, 0]), (16, &[3]), (36, &table), (32, &all)] {
-        assert_eq!(of(at, bytes), Err("its first sector does not say how it is laid out".into()), "{at}");
+        assert_eq!(of(at, bytes), Err("its first sector doesn't say how it's laid out".into()), "{at}");
     }
     // a small one has its length elsewhere
     assert_eq!(of(19, &60_000u16.to_le_bytes()).unwrap().clusters, 7346);
@@ -743,7 +743,7 @@ fn a_tree_that_makes_no_sense_is_not_copied() {
         why
     };
     // all of it takes 12 clusters, and 64 stay free
-    for (clusters, why) in [(76, None), (75, Some("what its folders name is more than it can hold".to_string()))] {
+    for (clusters, why) in [(76, None), (75, Some("its folders list more than it can hold".to_string()))] {
         let w = Sim::new();
         w.first.borrow_mut()[32..36].copy_from_slice(&(1232 + 8 * clusters as u32).to_le_bytes());
         assert_eq!(no(&w), why, "{clusters}");
@@ -760,7 +760,7 @@ fn a_tree_that_makes_no_sense_is_not_copied() {
     let kept = copy_off(&w, "/top", "/boot", &which()).unwrap().kept;
     // (damage hides whether they are: that is said, for what is there may be newer)
     assert_eq!(
-        (is_back(&w, "/boot", &kept), w.said.borrow().join(" ").contains("nobody can say whether all files are back")),
+        (is_back(&w, "/boot", &kept), w.said.borrow().join(" ").contains("there's no way to tell whether all files are back")),
         (Ok(false), true)
     );
     for w in [&w, &deep] {
@@ -813,14 +813,14 @@ fn a_folder_that_names_what_cannot_be_is_one_that_cannot_be_read() {
     // without its top folder there is nothing to copy
     let w = Sim::new();
     ["x~", "y~"].iter().for_each(|n| w.put(&format!("/boot/{n}"), Some("x")));
-    assert_eq!(copy_off(&w, "/top", "/boot", &which()).err().unwrap(), "what its folders name is more than it can hold");
+    assert_eq!(copy_off(&w, "/top", "/boot", &which()).err().unwrap(), "its folders list more than it can hold");
 }
 
 #[test]
 fn what_fails_while_it_copies_is_no_file_that_cannot_be_read() {
     let why = |w: &Sim| copy_off(w, "/top", "/boot", &which()).err().unwrap();
     let w = Sim { full: "files/vmlinuz", ..Sim::new() };
-    assert!(why(&w).starts_with("the copy could not be written: "));
+    assert!(why(&w).starts_with("couldn't write the copy: "));
     assert_eq!(w.tree(TOP).len(), 0);
     assert_eq!(why(&Sim { stuck: true, ..Sim::new() }), "umount failed");
     // a folder of the copy that gives an error may have a `state`
@@ -852,6 +852,6 @@ fn an_efi_folder_in_small_letters_and_none() {
 #[test]
 fn a_new_file_system_with_a_fault_keeps_the_copy() {
     let w = Sim { failing: true, ..Sim::new() };
-    assert_eq!(whole(&w), Err("the file check finds a fault in the new file system (a fault)".into()));
+    assert_eq!(whole(&w), Err("the file check found a problem in the new file system (a fault)".into()));
     assert!(unfinished(&w, "/top").unwrap().is_some());
 }

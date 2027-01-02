@@ -1,17 +1,18 @@
-labyrinth-first-components: after installing, installs the optional parts chosen in the installer that the installer medium
-did not carry (Sarina, Heimdall...). The installer leaves their component ids in
+labyrinth-first-components: after installing Labyrinth, installs the optional apps you chose in the installer that
+weren't on the installer medium (Sarina, Heimdall...). The installer leaves their component ids in
 /var/lib/labyrinth/first-login-components.json, owned by the new user.
 
   labyrinth-first-components            in the user's session, at sign-in and whenever the computer comes online
-                                        (labyrinth-first-components.service): has the password asked, says what is
+                                        (labyrinth-first-components.service): asks for the password, shows what's
                                         happening in notifications, and installs what has to be built
   labyrinth-first-components start      as root (the password box runs it): starts labyrinth-first-install.service
-  labyrinth-first-components install    as root, in that service: updates the system, and installs everything that needs no
-                                        build
+  labyrinth-first-components install    as root, in that service: updates the system, and installs everything that
+                                        doesn't have to be built
 
-The service goes on when the user signs out. When everything is in, the list goes. When something fails, or no password
-is given, it is tried again at the next sign-in; after three sign-ins the list goes too, and the notifications say what
-is missing and how to get it: Agora can install the parts at any time, and `run0 labyrinth-apps setup ID` finishes the
-set-up of one that is installed. A session in which nothing can ask for a password is none of the three: the
-notification names the command for a terminal. The service's log: journalctl -u labyrinth-first-install. What is built
-in the session has its log in ~/.local/state/labyrinth/first-components.log.
+The service continues if the user logs out. When everything is installed, the list is removed. If something fails, or no
+password is entered, it tries again at the next sign-in. After three sign-ins the list is removed too, and the
+notifications say what's missing and how to get it: you can install the apps in Agora at any time, and
+`run0 labyrinth-apps setup ID` finishes setting up one that's installed. A session in which nothing can ask for a
+password doesn't count as one of the three: the notification gives the command for a terminal. The service's log:
+journalctl -u labyrinth-first-install. The log of what is built in the session is
+~/.local/state/labyrinth/first-components.log.

@@ -74,7 +74,7 @@ for kind in btrfs ext4 xfs; do
   before=$(bytes)
   attach
   answer=$("$TOOL" "$LOOP")
-  [[ $answer == "image"$'\n'"the system on it is hibernated: the swap file /swap/swapfile holds what was open" ]] || fail "$kind: $answer"
+  [[ $answer == "image"$'\n'"the system on it is hibernated: the swap file /swap/swapfile has an image of everything that was open" ]] || fail "$kind: $answer"
   # whoever starts a look can halt it, also when it has just locked a free loop device, which is the free one for every other look then
   losetup -f >/dev/null
   locks=()

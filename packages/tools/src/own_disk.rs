@@ -72,9 +72,9 @@ enum Wrong {
 impl Wrong {
     fn words(self) -> &'static str {
         match self {
-            Wrong::Unread => "the disk cannot be read",
-            Wrong::Parts => "the disk is not encrypted with one key from its beginning to its end (is it being encrypted anew?)",
-            Wrong::Other => "the disk is not the one that this computer was set up with",
+            Wrong::Unread => "the disk can't be read",
+            Wrong::Parts => "the disk isn't encrypted with one key from beginning to end (is it being re-encrypted?)",
+            Wrong::Other => "the disk isn't the one that your computer was set up with",
         }
     }
 }
@@ -110,7 +110,7 @@ impl Disk {
         let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
         let meta = file.metadata()?;
         if !meta.file_type().is_block_device() {
-            return Err(io::Error::other("it is no disk"));
+            return Err(io::Error::other("it isn't a disk"));
         }
         if !sh::is_dir(&format!("{}/dm", sys(meta.rdev()))) {
             return Ok(None);
@@ -154,33 +154,33 @@ impl Disk {
             return Err(Wrong::Parts.words().into());
         }
         if kind != "btrfs" {
-            return Err(format!("the encrypted disk has {kind} on it, which has no room for what tells it from others. {ONLY}"));
+            return Err(format!("the encrypted disk has {kind} on it, which has no room for the data that identifies the disk. {ONLY}"));
         }
-        let cannot = |e: io::Error| format!("{device}, which the system is on, cannot be read: {e}");
+        let cannot = |e: io::Error| format!("{device}, which the system is on, can't be read: {e}");
         // (whoever changes one of the others needs no password: the kernel takes the file system from the one that says it is the newest)
         if devices(&self.block(SUPERBLOCK).map_err(cannot)?) != 1 {
-            return Err(format!("{MANY}. {ONLY}, and on no other"));
+            return Err(format!("{MANY}. {ONLY}, and on no other disk"));
         }
         let name = fits(line)?;
         let b = fs::read(program).map_err(|e| format!("{program}: {e}"))?;
         if !whole_program(&b) {
-            return Err(format!("{program} is not whole"));
+            return Err(format!("{program} isn't complete"));
         }
         Ok(Own { program: b, name, hash: self.secret(device, make)? })
     }
 
     /// The secret of the disk DEVICE, as the SHA-256; where it has none that is whole, MAKE. It has a btrfs, which leaves the place free.
     fn secret(&self, device: &str, make: Make) -> Result<String, String> {
-        let there = || self.block(AT).map(|b| secret(&b)).map_err(|e| format!("the disk's secret cannot be read: {e}"));
+        let there = || self.block(AT).map(|b| secret(&b)).map_err(|e| format!("the disk's secret can't be read: {e}"));
         if let Found::Secret(hash) = there()? {
             return Ok(hash);
         }
         match make {
             Make::Now => {}
             Make::Later => return Ok("0".repeat(64)),
-            Make::No => return Err("the disk has no secret yet that tells it from others: the running system makes one".into()),
+            Make::No => return Err("the disk has no secret yet that identifies it: the running system makes one".into()),
         }
-        let cannot = |e: io::Error| format!("the disk gets no secret that tells it from others: {e}");
+        let cannot = |e: io::Error| format!("couldn't give the disk a secret that identifies it: {e}");
         // (two programs may be here at once)
         if unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(cannot(io::Error::last_os_error()));
@@ -190,7 +190,7 @@ impl Disk {
                 return Ok(hash);
             }
             if self.block(SUPERBLOCK).map_err(cannot)?[64..72] != *b"_BHRfS_M" {
-                return Err(cannot(io::Error::other("there is no btrfs on it")));
+                return Err(cannot(io::Error::other("there's no btrfs on it")));
             }
             let mut random = [0; 32];
             fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(cannot)?;
@@ -198,12 +198,12 @@ impl Disk {
             let disk = fs::OpenOptions::new().write(true).custom_flags(libc::O_SYNC).open(device).map_err(cannot)?;
             let same = |a: fs::Metadata, b: fs::Metadata| (a.rdev(), a.dev(), a.ino()) == (b.rdev(), b.dev(), b.ino());
             if !same(disk.metadata().map_err(cannot)?, self.file.metadata().map_err(cannot)?) {
-                return Err(cannot(io::Error::other("another disk came in its place")));
+                return Err(cannot(io::Error::other("another disk took its place")));
             }
             disk.write_all_at(&block, AT).and_then(|()| disk.sync_all()).map_err(cannot)?;
             match (there()?, secret(&block)) {
                 (Found::Secret(now), Found::Secret(hash)) if now == hash => Ok(hash),
-                _ => Err(cannot(io::Error::other("it was written, and is not there"))),
+                _ => Err(cannot(io::Error::other("it was written, but it isn't there"))),
             }
         })();
         unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
@@ -240,7 +240,7 @@ fn table(rdev: u64) -> io::Result<Vec<Part>> {
     if unsafe { libc::ioctl(control.as_raw_fd(), ask as _, b.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let parts = parts(&b).ok_or_else(|| io::Error::other("the kernel's table of it cannot be read"));
+    let parts = parts(&b).ok_or_else(|| io::Error::other("the kernel's table for it can't be read"));
     b.fill(0);
     std::hint::black_box(&b);
     parts
@@ -300,8 +300,8 @@ pub fn would(root: &str, line: &str) -> Result<Option<Own>, String> {
 fn on_the_disk(root: &str, line: &str, make: Make) -> Result<Option<Own>, String> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("/proc/self/mountinfo: {e}"))?;
     let root = fs::canonicalize(if root.is_empty() { "/" } else { root }).map_err(|e| format!("{root}: {e}"))?;
-    let (kind, device) = mounted(&mounts, &root.to_string_lossy()).ok_or("it cannot be told which disk the system is on")?;
-    let cannot = |e: io::Error| format!("{device}, which the system is on, cannot be looked at: {e}");
+    let (kind, device) = mounted(&mounts, &root.to_string_lossy()).ok_or("can't tell which disk the system is on")?;
+    let cannot = |e: io::Error| format!("{device}, which the system is on, can't be checked: {e}");
     if !device.starts_with('/') {
         return Ok(None);
     }
@@ -310,17 +310,17 @@ fn on_the_disk(root: &str, line: &str, make: Make) -> Result<Option<Own>, String
     // (an array of encrypted disks is none of the device mapper's)
     let Some(disk) = disk.filter(|disk| disk.table.iter().any(|part| part.kind == "crypt")) else {
         if above_a_key(&sys(rdev), 0) {
-            return Err(format!("{device} is not itself what the password opens. {ONLY}"));
+            return Err(format!("{device} isn't directly what the password opens. {ONLY}"));
         }
         // (of a btrfs on several disks the kernel names one, which may be the one that is not encrypted)
         let beside =
             kind == "btrfs" && beside_a_key(&superblock(&fs::File::open(&device).map_err(cannot)?).map_err(cannot)?, "/sys/fs/btrfs");
-        return if beside { Err(format!("{MANY}. {ONLY}, and on no other")) } else { Ok(None) };
+        return if beside { Err(format!("{MANY}. {ONLY}, and on no other disk")) } else { Ok(None) };
     };
     disk.own(&device, &kind, line, PROGRAM, make).map(Some)
 }
 
-const ONLY: &str = "Secure Boot needs a btrfs right on the encrypted disk";
+const ONLY: &str = "Secure Boot needs btrfs directly on the encrypted disk";
 const MANY: &str = "the file system is on more than one disk";
 
 /// Whether the program B is there up to its end: the table of its sections is the last thing in it (ELF, 64 bits). In an image one that
@@ -381,17 +381,17 @@ fn fits(line: &str) -> Result<String, String> {
     let line = line.replace(['"', '\''], "");
     let words = || line.split_whitespace();
     if let Some(word) = words().find(|w| w.starts_with("rdinit=")) {
-        return Err(format!("the command line has {word}: the start-up image would start without what looks at the disk"));
+        return Err(format!("the command line has {word}: the startup image would start without checking the disk"));
     }
     let root = words().rfind(|w| w.starts_with("root=")).unwrap_or("root=");
     let name = root.strip_prefix("root=/dev/mapper/").filter(|n| name_ok(n));
     let Some(name) = name else {
-        return Err(format!("the command line has {root}, which another disk can have as well, and not the encrypted disk's name"));
+        return Err(format!("the command line has {root}, which another disk can have as well, instead of the encrypted disk's name"));
     };
     let resume: Vec<&str> = words().filter(|w| w.starts_with("resume=")).collect();
     let here = !resume.is_empty() && resume.iter().all(|w| w.strip_prefix("resume=") == root.strip_prefix("root="));
     if !words().any(|w| w == "noresume") && !here {
-        let what = resume.first().map_or("does not say where a hibernated system is".to_string(), |w| format!("has {w}"));
+        let what = resume.first().map_or("doesn't say where a hibernated system is".to_string(), |w| format!("has {w}"));
         return Err(format!("the command line {what}: it needs noresume, or resume= with the same disk as {root}"));
     }
     Ok(name.into())
@@ -510,11 +510,11 @@ fn end(looked: Result<(), Wrong>, unsigned: bool, note: &str, refuse: &dyn Fn(Wr
             0
         }
         Err(why) if unsigned => {
-            println!("{}. Secure Boot is off, so the start goes on.", why.words());
+            println!("{}. Secure Boot is off, so your computer starts anyway.", why.words());
             0
         }
         Err(why) => {
-            eprintln!("{}: the start ends here", why.words());
+            eprintln!("{}: startup stops here", why.words());
             let _ = leave(note, why);
             refuse(why);
             1
@@ -525,14 +525,14 @@ fn end(looked: Result<(), Wrong>, unsigned: bool, note: &str, refuse: &dyn Fn(Wr
 /// What a person reads who sits before it. The unit switches the computer off when this has returned.
 fn refuse(why: Wrong) {
     let reason = match why {
-        Wrong::Other => "This disk is not the one that this computer was set up with.".to_string(),
-        why => format!("This computer does not start: {}.", why.words()),
+        Wrong::Other => "This isn't the disk that your computer was set up with.".to_string(),
+        why => format!("Couldn't start your computer: {}.", why.words()),
     };
     // (the boot screen would lie over it)
     let _ = sh::run(&["/usr/bin/plymouth", "quit"], sh::Io::Null, sh::Io::Null);
     let text = format!(
-        "\n\n  {reason}\n  Nothing on it was started.\n\n  If you have changed the disk yourself, switch Secure Boot off in the firmware's \
-         settings.\n  The computer switches off in a minute.\n\n"
+        "\n\n  {reason}\n  Nothing on the disk was started.\n\n  If you changed the disk yourself, turn off Secure Boot in the firmware's \
+         settings.\n  Your computer shuts down in a minute.\n\n"
     );
     for screen in screens(&fs::read_to_string("/sys/class/tty/console/active").unwrap_or_default()) {
         let _ = fs::OpenOptions::new().write(true).custom_flags(libc::O_NOCTTY).open(screen).and_then(|mut f| f.write_all(text.as_bytes()));
@@ -568,7 +568,7 @@ fn take(file: &str) -> Option<String> {
     let (time, why) = text.split_once(' ')?;
     let why = [Wrong::Unread, Wrong::Parts, Wrong::Other].into_iter().find(|w| (*w as u8).to_string() == why)?;
     let time = time.parse::<u32>().ok()?;
-    Some(format!("a start was refused at {} (UTC): {}", utc(time.into()), why.words()))
+    Some(format!("startup was stopped at {} (UTC): {}", utc(time.into()), why.words()))
 }
 
 fn utc(secs: u64) -> String {
@@ -732,18 +732,18 @@ pub mod tests {
         let mut b = fs::read(&path).unwrap();
         b[65536 + 64] = b'x';
         fs::write(&path, &b).unwrap();
-        assert!(d.secret(&path, Make::Now).unwrap_err().ends_with("there is no btrfs on it"));
+        assert!(d.secret(&path, Make::Now).unwrap_err().ends_with("there's no btrfs on it"));
         assert_eq!(fs::read(&path).unwrap(), b);
         // a disk that cannot be read is not one without a secret
         let (path, d) = disk(&t, &[]);
         fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(AT + 100).unwrap();
-        assert!(d.secret(&path, Make::Now).unwrap_err().starts_with("the disk's secret cannot be read: "));
+        assert!(d.secret(&path, Make::Now).unwrap_err().starts_with("the disk's secret can't be read: "));
         assert_eq!(fs::metadata(&path).unwrap().len(), AT + 100);
         // another disk under the same name
         let (path, d) = disk(&t, &[]);
         fs::rename(&path, t.p("away")).unwrap();
         fs::write(&path, vec![0; 1 << 20]).unwrap();
-        assert!(d.secret(&path, Make::Now).unwrap_err().ends_with("another disk came in its place"));
+        assert!(d.secret(&path, Make::Now).unwrap_err().ends_with("another disk took its place"));
         assert!(fs::read(&path).unwrap().iter().all(|b| *b == 0));
     }
 
@@ -791,7 +791,7 @@ pub mod tests {
         assert!(refused(&d, "btrfs", "root=/dev/sda2 noresume", program).contains("root=/dev/sda2"));
         let cut = t.p("cut");
         fs::write(&cut, b"\x7fELF\x02\x01").unwrap();
-        assert!(refused(&d, "btrfs", line, &cut).ends_with("is not whole"));
+        assert!(refused(&d, "btrfs", line, &cut).ends_with("isn't complete"));
         assert!(refused(&d, "btrfs", line, "/none").starts_with("/none: "));
         let two = Disk { table: vec![crypt(0, 1024), crypt(1024, 1024)], sectors: 2048, file: d.file.try_clone().unwrap() };
         assert_eq!(refused(&two, "btrfs", line, program), Wrong::Parts.words());
@@ -882,7 +882,7 @@ pub mod tests {
             assert_eq!(fits(&format!("quiet {disk} rw {more}")), Ok("labyrinth-root".into()), "{more}");
         }
         for (more, why) in [
-            ("", "the command line does not say where a hibernated system is: it needs noresume"),
+            ("", "the command line doesn't say where a hibernated system is: it needs noresume"),
             ("resume=UUID=1", "the command line has resume=UUID=1: it needs noresume"),
             ("resume=/dev/mapper/labyrinth-root resume=UUID=1", "the command line has resume=/dev/mapper/labyrinth-root: "),
         ] {
@@ -1032,7 +1032,7 @@ pub mod tests {
         for why in [Wrong::Unread, Wrong::Parts, Wrong::Other] {
             leave(&note, why).unwrap();
             let told = take(&note).unwrap();
-            assert!(told.starts_with("a start was refused at 20") && told.ends_with(why.words()), "{told}");
+            assert!(told.starts_with("startup was stopped at 20") && told.ends_with(why.words()), "{told}");
             assert_eq!(take(&note), None, "told once");
         }
         for odd in

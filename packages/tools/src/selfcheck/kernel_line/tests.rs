@@ -164,13 +164,10 @@ fn the_fix_on_systemd_boot() {
     let (_d, r) = sd(OLD, &[("labyrinth-resume.conf", &resume)]);
     let (status, said) = kernel_line(&r).unwrap();
     assert_eq!(status, Status::Warn);
-    assert!(
-        said.contains(&format!("{FIX} puts {ALL}, and resume=/dev/mapper/labyrinth-root in the place of resume=UUID={UUID} on it")),
-        "{said}"
-    );
+    assert!(said.contains(&format!("{FIX} adds {ALL}, and resume=/dev/mapper/labyrinth-root instead of resume=UUID={UUID}")), "{said}");
     let ran = RefCell::new(0);
     let done = fix(&r, &mut mkinitcpio(&r, &[0], &ran), &mut unasked, &plenty).unwrap();
-    assert!(done.contains(ALL) && done.ends_with("Restart, so that it counts."), "{done}");
+    assert!(done.contains(ALL) && done.ends_with("Restart for it to take effect."), "{done}");
     assert_eq!(read(&r, boot::CMDLINE).unwrap(), OLD, "the installer's file has nothing to change");
     assert_eq!(read(&r, "/etc/cmdline.d/labyrinth-start.conf").unwrap().lines().last(), Some(ALL));
     assert_eq!(
@@ -185,10 +182,10 @@ fn the_fix_on_systemd_boot() {
         );
     }
     // before the restart, and after it
-    assert!(kernel_line(&r).unwrap().1.ends_with(&format!("restart; if this line is still here then, {FIX}")));
-    assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().ends_with("nothing changed. Restart, so that it counts."));
+    assert!(kernel_line(&r).unwrap().1.ends_with(&format!("so restart it. If you still see this afterwards: {FIX}")));
+    assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().ends_with("nothing changed. Restart for it to take effect."));
     put(&r, "/proc/cmdline", &boot::cmdline(&r).unwrap());
-    assert_eq!(kernel_line(&r).unwrap(), (Status::Ok, "the start takes nothing from outside".into()));
+    assert_eq!(kernel_line(&r).unwrap(), (Status::Ok, "your computer takes nothing from outside when it starts".into()));
     assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().ends_with("nothing changed."));
 }
 
@@ -210,7 +207,10 @@ fn a_word_of_somebodys_own_stays() {
     let (_d, r) = sd(line, &[]);
     assert_eq!(
         kernel_line(&r).unwrap(),
-        (Status::Ok, "the start takes nothing from outside, but for systemd.gpt_auto=yes, which somebody has set".into())
+        (
+            Status::Ok,
+            "your computer takes nothing from outside when it starts, except for systemd.gpt_auto=yes, which someone has set".into()
+        )
     );
     fix(&r, &mut never, &mut unasked, &plenty).unwrap();
 }
@@ -250,7 +250,7 @@ fn an_error_with_every_image_built_keeps_the_words() {
         1
     };
     let why = fix(&r, &mut unsigned, &mut unasked, &plenty).unwrap_err();
-    assert!(why.contains("in each start-up image, but mkinitcpio -P ended with an error (exit code 1)") && why.contains(AGAIN), "{why}");
+    assert!(why.contains("in every startup image, but mkinitcpio -P ended with an error (exit code 1)") && why.contains(AGAIN), "{why}");
     assert!(boot::cmdline(&r).unwrap().contains(ALL) && boot::ukis_carry_cmdline(&r).is_ok() && *ran.borrow() == 1);
 }
 
@@ -262,13 +262,13 @@ fn a_build_that_fails_puts_the_old_line_back() {
     // nothing was built: the images have the old line still, and no second build is needed
     let ran = RefCell::new(0);
     let why = fix(&r, &mut mkinitcpio(&r, &[1], &ran), &mut unasked, &plenty).unwrap_err();
-    assert_eq!(why, "mkinitcpio -P failed (exit code 1). The kernel's command line is as it was, in each start-up image too");
+    assert_eq!(why, "mkinitcpio -P failed (exit code 1). The kernel's command line is as it was, also in every startup image");
     assert!(state(&r) == was && *ran.borrow() == 1);
     // a file in which both the resume word and the others are changed
     let (_e, twice) = sd(OLD, &[("labyrinth-start.conf", &resume)]);
     let before = state(&twice);
     let why = fix(&twice, &mut |_: &[&str]| 1, &mut unasked, &plenty).unwrap_err();
-    assert!(why.ends_with("in each start-up image too") && state(&twice) == before, "{why}");
+    assert!(why.ends_with("also in every startup image") && state(&twice) == before, "{why}");
     // one image was built with the new line before it failed: they are built again with the old one
     let one = |run: i32| {
         boot::test_build(&r);
@@ -277,8 +277,8 @@ fn a_build_that_fails_puts_the_old_line_back() {
         }
     };
     for (second, end) in [
-        (0, "is as it was, in each start-up image too".to_string()),
-        (1, format!("in each start-up image too, but the images were made again: {AGAIN}")),
+        (0, "is as it was, also in every startup image".to_string()),
+        (1, format!("in every startup image, but the images were made again: {AGAIN}")),
     ] {
         let mut runs = 0;
         let mut half = |_: &[&str]| {
@@ -316,7 +316,7 @@ fn files_that_cannot_be_written_are_as_they_were() {
     // (a folder in the place of the drop-in: root could write anywhere else)
     fs::create_dir(at(&r, "/etc/cmdline.d/labyrinth-start.conf")).unwrap();
     let why = fix(&r, &mut never, &mut unasked, &plenty).unwrap_err();
-    assert!(why.starts_with("the kernel's command line cannot be written") && why.ends_with("; it is as it was"), "{why}");
+    assert!(why.starts_with("couldn't write the kernel's command line") && why.ends_with("; it's as it was"), "{why}");
     assert_eq!(read(&r, "/etc/cmdline.d/labyrinth-resume.conf").unwrap(), resume);
 }
 
@@ -331,7 +331,7 @@ fn nothing_is_changed_without_room_or_a_mounted_boot_or_while_something_waits() 
     };
     let largest = KERNELS.iter().map(|(b, _)| fs::metadata(at(&r, &boot::main_uki("labyrinth", b))).unwrap().len()).max().unwrap();
     assert!(refused(&|_| Some(largest + boot::MORE - 1)).starts_with("/boot has 1 MB free"));
-    assert!(refused(&|_| None).starts_with("/boot has unknown free"));
+    assert!(refused(&|_| None).starts_with("can't tell how much space is free on /boot"));
     put(&r, "/run/labyrinth-rollback-pending", "the rollback to snapshot 7\n");
     assert!(refused(&plenty).starts_with("restart first: the rollback to snapshot 7 is waiting"));
     fs::remove_file(at(&r, "/run/labyrinth-rollback-pending")).unwrap();
@@ -349,17 +349,17 @@ fn nothing_is_changed_without_room_or_a_mounted_boot_or_while_something_waits() 
         put(&r, "/proc/cmdline", line);
         let over = mounts.replace("/@ / rw shared:1 - btrfs", "/ / rw - overlay");
         put(&r, "/proc/self/mountinfo", &if root == "overlay" { over } else { mounts.replace("/@", root) });
-        assert!(refused(&plenty).starts_with("this is an older version"), "{line}");
+        assert!(refused(&plenty).starts_with("you're using a restore point"), "{line}");
         assert_eq!(kernel_line(&r), None);
     }
     put(&r, "/proc/cmdline", OLD);
     // a rollback on GRUB leaves no note, but this system's subvolume has another name then
     put(&r, "/proc/self/mountinfo", &mounts.replace("/@", "/@broken-20261231-1200"));
-    assert!(refused(&plenty).starts_with("restart first: a rollback has put another system in the place of this one"));
+    assert!(refused(&plenty).starts_with("restart first: a rollback has replaced this system"));
     put(&r, "/proc/self/mountinfo", &mounts);
     put(&r, "/etc/fstab", "UUID=1 /boot vfat defaults 0 2\n");
     let why = fix(&r, &mut never, &mut unasked, &plenty).unwrap_err();
-    assert_eq!(why, "/boot is not mounted: mount it first; nothing changed");
+    assert_eq!(why, "/boot must be mounted first; nothing changed");
     put(&r, "/etc/fstab", FSTAB);
     // exactly enough
     fix(&r, &mut mkinitcpio(&r, &[0], &RefCell::new(0)), &mut unasked, &|_| Some(largest + boot::MORE)).unwrap();
@@ -388,11 +388,11 @@ fn nothing_is_changed_where_a_partition_is_in_use_only_by_its_type() {
     let mounts = read(&r, "/proc/self/mountinfo").unwrap();
     put(&r, "/proc/self/mountinfo", &format!("{mounts}31 29 8:3 / /srv rw - ext4 /dev/sda3 rw\n32 29 0:9 / /efi rw - autofs systemd-1 rw\n33 29 8:4 / /home rw - ext4 /dev/sda4 rw\n"));
     put(&r, "/proc/swaps", "Filename\n/dev/sda5 partition 1 0 -2\n");
-    assert_eq!(found(), ["the swap on /dev/sda5", "what is mounted on /efi", "what is mounted on /srv"]);
+    assert_eq!(found(), ["the swap on /dev/sda5", "what's mounted on /efi", "what's mounted on /srv"]);
     let was = state(&r);
     let why = fix(&r, &mut never, &mut unasked, &plenty).unwrap_err();
     assert!(
-        why.starts_with("the swap on /dev/sda5 and what is mounted on /efi and what is mounted on /srv is there only because"),
+        why.contains(" because of its partition's type: the swap on /dev/sda5, what's mounted on /efi, what's mounted on /srv. Add a line"),
         "{why}"
     );
     assert!(why.ends_with("nothing changed") && state(&r) == was);
@@ -400,7 +400,7 @@ fn nothing_is_changed_where_a_partition_is_in_use_only_by_its_type() {
     fs::create_dir_all(at(&r, "/dev/disk/by-uuid")).unwrap();
     symlink("../../sda5", at(&r, "/dev/disk/by-uuid/55")).unwrap();
     put(&r, "/etc/fstab", &format!("{FSTAB}UUID=55 none swap defaults 0 0\n/dev/sda3 /srv/ ext4 defaults 0 2\n"));
-    assert_eq!(found(), ["what is mounted on /efi"]);
+    assert_eq!(found(), ["what's mounted on /efi"]);
     put(&r, "/proc/self/mountinfo", &mounts);
     fix(&r, &mut mkinitcpio(&r, &[0], &RefCell::new(0)), &mut unasked, &plenty).unwrap();
 }
@@ -424,7 +424,7 @@ fn credentials_that_would_go_take_a_yes() {
     let mut asked = String::new();
     let why = fix(&r, &mut never, &mut |q: &str| (asked = q.into(), false).1, &plenty).unwrap_err();
     assert!(asked.contains("\n  login.issue\n  ssh.key\n"), "{asked}");
-    assert!(why.starts_with("login.issue, ssh.key would stop working, and that takes a yes in a terminal. To keep them, put"), "{why}");
+    assert!(why.starts_with("login.issue, ssh.key would stop working, and that needs a yes in a terminal. To keep them, add"), "{why}");
     assert!(state(&r) == was);
     fix(&r, &mut mkinitcpio(&r, &[0], &RefCell::new(0)), &mut |_: &str| true, &plenty).unwrap();
     // nobody is asked when the word is there already
@@ -450,7 +450,7 @@ fn what_was_cut_short_is_finished() {
     let ran = RefCell::new(0);
     let done = fix(&r, &mut mkinitcpio(&r, &[0], &ran), &mut |_: &str| true, &plenty).unwrap();
     assert!(
-        done.contains("has the words already; built the start-up images again") && done.ends_with("Restart, so that it counts."),
+        done.contains("already has the words; rebuilt the startup images") && done.ends_with("Restart for it to take effect."),
         "{done}"
     );
     assert!(boot::ukis_carry_cmdline(&r).is_ok());
@@ -465,11 +465,11 @@ fn what_was_cut_short_is_finished() {
     let (_d, r) = grub(&text);
     let was = state(&r);
     let why = fix(&r, &mut |_: &[&str]| 1, &mut unasked, &plenty).unwrap_err();
-    assert!(why.ends_with("/boot/grub/grub.cfg was not written (grub-mkconfig failed); it is as it was") && state(&r) == was, "{why}");
+    assert!(why.ends_with("/boot/grub/grub.cfg (grub-mkconfig failed); it's as it was") && state(&r) == was, "{why}");
     let done = fix(&r, &mut mkconfig(&r, ""), &mut unasked, &plenty).unwrap();
-    assert!(done.contains("has the words already; wrote ") && read(&r, "/etc/default/grub").unwrap() == text, "{done}");
+    assert!(done.contains("has the words; wrote ") && read(&r, "/etc/default/grub").unwrap() == text, "{done}");
     assert!(read(&r, "/boot/grub/grub.cfg").unwrap().contains(ALL));
-    assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().ends_with("nothing changed. Restart, so that it counts."));
+    assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().ends_with("nothing changed. Restart for it to take effect."));
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn a_swap_on_a_disk_without_a_resume_word_is_said() {
     let (_d, r) = sd(&format!("quiet root=UUID=1 {ALL}\n"), &[]);
     put(&r, "/proc/swaps", "Filename\n/dev/sda5 partition 1 0 -2\n");
     let (status, said) = kernel_line(&r).unwrap();
-    assert!(status == Status::Ok && said.contains("but for the place of a hibernated system's memory, which the firmware says"), "{said}");
+    assert!(status == Status::Ok && said.contains("except for where a hibernated system's memory is, which the firmware says"), "{said}");
 }
 
 #[test]
@@ -489,12 +489,12 @@ fn the_fix_on_grub() {
     let (_d, r) = grub(&text);
     assert_eq!(kernel_line(&r).unwrap().0, Status::Warn);
     let done = fix(&r, &mut mkconfig(&r, ""), &mut unasked, &plenty).unwrap();
-    assert!(done.contains(&format!("put {ALL}, and resume=/dev/mapper/labyrinth-root in the place of")), "{done}");
+    assert!(done.contains(&format!("added {ALL}, and resume=/dev/mapper/labyrinth-root instead of")), "{done}");
     let want =
         text.replace(&format!("resume=UUID={UUID}"), "resume=/dev/mapper/labyrinth-root").replace("splash'", &format!("splash {ALL}'"));
     assert_eq!(read(&r, "/etc/default/grub").unwrap(), want);
     assert!(read(&r, "/boot/grub/grub.cfg").unwrap().starts_with("menuentry") && read(&r, "/boot/grub/grub.cfg.new").is_none());
-    assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().contains("already; nothing changed"));
+    assert!(fix(&r, &mut never, &mut unasked, &plenty).unwrap().contains("already has the words; nothing changed"));
     // as Labyrinth OS 1.0 wrote it on an encrypted disk
     let line = |resume: &str, more: &str| {
         format!(
@@ -529,14 +529,14 @@ fn grubs_file_is_as_it_was_when_the_menu_is_not_right() {
     refused(&mut |argv: &[&str]| fs::write(argv[2], "x").map_or(1, |()| 0), &plenty, "wrote no menu entries");
     refused(&mut |argv: &[&str]| fs::write(format!("{}.new", argv[2]), "half").map_or(0, |()| 1), &plenty, "grub-mkconfig failed");
     // a file in /etc/default/grub.d puts the old word there again
-    refused(&mut mkconfig(&r, &format!(" resume=UUID={UUID}")), &plenty, "see what the files in /etc/default/grub.d set");
+    refused(&mut mkconfig(&r, &format!(" resume=UUID={UUID}")), &plenty, "check what the files in /etc/default/grub.d set");
     refused(&mut never, &|_| Some(boot::MORE), "/boot has 1 MB free");
     unit(&r, "srv.mount", "[Mount]\nWhere=/srv");
     put(&r, "/proc/self/mountinfo", &format!("{}31 29 8:3 / /srv rw - ext4 x rw\n", read(&r, "/proc/self/mountinfo").unwrap()));
-    refused(&mut never, &plenty, "what is mounted on /srv is there only because");
+    refused(&mut never, &plenty, "only because of its partition's type: what's mounted on /srv. ");
     // lines that cannot be read for certain
     for (text, why) in [
-        ("GRUB_CMDLINE_LINUX_DEFAULT=quiet\n", "GRUB_CMDLINE_LINUX_DEFAULT's value is not in quotes"),
+        ("GRUB_CMDLINE_LINUX_DEFAULT=quiet\n", "GRUB_CMDLINE_LINUX_DEFAULT's value isn't in quotes"),
         ("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"$X\"\n", "GRUB_CMDLINE_LINUX's value uses the shell's"),
     ] {
         let (_d, r) = grub(text);

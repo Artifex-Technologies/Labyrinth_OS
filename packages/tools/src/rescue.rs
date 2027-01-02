@@ -86,10 +86,10 @@ const BOOT_TYPE: &str = "bc13c2ff-59e6-4262-a352-b275fd6f7172";
 /// also names this EFI partition counts
 const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// When sbctl itself ends with an error: it exits 1 when a file in its list is gone (a removed kernel or memtest) after signing the others.
-const GONE: &str = ": a file it names may be gone, and `sbctl remove-file FILE` in the shell step takes it out of the list";
+const GONE: &str = ": a file in the list might be gone; to take it off the list, run `sbctl remove-file FILE` in the shell step";
 /// The same when a signed copy beside its program could not be made anew: that is more likely why.
 const OLD_COPY: &str =
-    ": a signed copy could not be made anew, as said above. Once that is mended, `sbctl sign-all` in the shell step signs the rest";
+    ": a signed copy couldn't be made again, as said above; once that's fixed, run `sbctl sign-all` in the shell step to sign the rest";
 pub const LSBLK: [&str; 5] = ["lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,PARTTYPE,UUID,PARTUUID,LABEL,PARTLABEL,SIZE"];
 
 fn strs(a: &[String]) -> Vec<&str> {
@@ -225,13 +225,13 @@ fn beside(label: &str) -> bool {
 
 /// The partition given with --device: a btrfs or encrypted partition, or an opened encrypted one with btrfs inside.
 pub fn given(devs: &[Dev], name: &str) -> Result<Target, String> {
-    let d = devs.iter().find(|d| d.name == name).ok_or(format!("{name} is not a device lsblk -p lists"))?;
+    let d = devs.iter().find(|d| d.name == name).ok_or(format!("{name} isn't a device that lsblk -p lists"))?;
     if medium(devs).contains(&d.disk.as_str()) {
-        return Err(format!("{name} is on the medium this runs from"));
+        return Err(format!("{name} is on the USB stick or DVD that this runs from"));
     }
     if d.kind == "crypt" {
         if d.fstype != "btrfs" {
-            return Err(format!("{name} does not hold btrfs"));
+            return Err(format!("{name} doesn't contain btrfs"));
         }
         return Ok(Target { part: d.parent.clone(), luks: true, open: Some(d.name.clone()), disk: d.disk.clone(), size: d.size.clone() });
     }
@@ -353,14 +353,14 @@ fn counted(spec: &str) -> bool {
 /// snapshot without one, so only those from before that was so are left.
 fn cut_short(apart: Result<Option<String>, String>) -> String {
     let what = match apart {
-        Ok(None) => "The rollback step can take the system back to a snapshot from before it.".to_string(),
+        Ok(None) => "The rollback step can take the system back to a restore point from before it.".to_string(),
         Ok(Some(dir)) => format!(
-            "The shell step can finish it. The rollback step is a help only with a snapshot from before {dir} was moved out of the system: \
-             those made since have no package database, and it refuses them."
+            "You can finish it in the shell step. The rollback step only helps if you have a restore point from before {dir} was moved \
+             out of the system: newer ones have no package database, so it refuses them."
         ),
-        Err(why) => format!("The shell step can look into it: {why}."),
+        Err(why) => format!("You can look into it in the shell step: {why}."),
     };
-    format!("An update may have been cut short. {what}")
+    format!("An update might not have finished. {what}")
 }
 
 fn rollback_args(dev: &str, rest: &[&str]) -> Vec<String> {
@@ -378,7 +378,7 @@ fn inside(a: &[&str]) -> Vec<String> {
 
 /// How it is with the boot loader at the end of a repair.
 const WRITTEN: &str = "The boot loader is written again";
-const ONE_FROM_BEFORE: &str = "systemd-boot on the EFI partition is the one that was there";
+const ONE_FROM_BEFORE: &str = "systemd-boot on the EFI partition wasn't changed";
 
 /// GRUB written again inside the system mounted at ROOT, as the installer wrote it: its own copy, the firmware's fallback copy
 /// (`fallback`), then the menu.
@@ -452,7 +452,8 @@ impl Step {
     pub fn shown(&self) -> String {
         match self {
             Step::Program => {
-                "look whether systemd-boot's program is whole, and signed when there are Secure Boot keys (else sign it)".into()
+                "check that systemd-boot's program is complete, and signed if there are Secure Boot keys (if it isn't signed, sign it)"
+                    .into()
             }
             Step::Run(c) => shown(c),
             Step::Copy(from, to) => format!("copy {from} to {to}"),
@@ -460,11 +461,13 @@ impl Step {
             Step::Same(p, of) => format!("check that {p} is a copy of {of}"),
             Step::LoaderConf(p) => {
                 format!(
-                    "write {p} as the install leaves it: the menu hidden, editor no, the {} kernel's image by default",
+                    "write {p} the way the installer does: the menu hidden, editor no, and the {} kernel's image as the default",
                     boot::MAIN_KERNEL
                 )
             }
-            Step::Kernels => "copy each kernel to where its preset names it, when that copy is missing or is another kernel's".into(),
+            Step::Kernels => {
+                "copy each kernel to the place that its preset names, if that copy is missing or belongs to another kernel".into()
+            }
         }
     }
 
@@ -719,7 +722,7 @@ impl Session<'_> {
             match self.answer(&format!("{q} Type yes or no: "))?.to_ascii_lowercase().as_str() {
                 "yes" => return Ok(true),
                 "no" | "n" | "" => return Ok(false),
-                _ => self.say("Please type yes or no."),
+                _ => self.say("Type yes or no."),
             }
         }
     }
@@ -756,7 +759,7 @@ impl Session<'_> {
     fn dir(&mut self, p: &str) -> Res<()> {
         if !self.sys.is_dir(p) {
             if !self.sys.mkdir(p) {
-                return self.die(&format!("could not make the folder {p}"));
+                return self.die(&format!("couldn't make the folder {p}"));
             }
             self.undo.push(Undo::Rmdir(p.to_string()));
         }
@@ -835,10 +838,10 @@ impl Session<'_> {
         if !self.dry && !self.sys.is_root() {
             return self.die(&format!("{} (--dry-run shows what it would do)", sh::needs_root()));
         }
-        self.say("Labyrinth rescue: puts an installed Labyrinth OS right when it no longer starts.");
+        self.say("Labyrinth rescue: repairs an installed Labyrinth OS that no longer starts.");
         if !self.dry {
-            self.say("Each step is shown before it runs and asked with yes or no; nothing is changed without a yes.");
-            self.say("Ctrl+C stops at any time; what the rescue mounted and opened is then unmounted and closed.");
+            self.say("You see each step before it runs and answer yes or no. Nothing is changed unless you say yes.");
+            self.say("Press Ctrl+C to stop at any time. Everything that the rescue mounted and opened is then unmounted and closed.");
         }
         self.devs = self.lsblk();
         let t = self.choose()?;
@@ -849,12 +852,12 @@ impl Session<'_> {
         let dev = self.unlock(&t)?;
         self.awake(&dev)?;
         self.unfinished(&t, &dev)?;
-        self.say(&format!("Looking at {dev} (read-only): Labyrinth's layout and its snapshots."));
+        self.say(&format!("Looking at {dev} (read-only): Labyrinth's layout and its restore points."));
         let snapshots = self.rollback(&dev, &["list"])? == 0;
         if !snapshots {
-            self.say("labyrinth-rollback could not read the snapshots there (see above), so this session offers no rollback.");
+            self.say("labyrinth-rollback couldn't read the restore points there (see above), so this session doesn't offer a rollback.");
         }
-        if self.yes("Repair the boot loader and its menu? They are written again as the installer wrote them, on this disk only.")? {
+        if self.yes("Repair the boot loader and its menu? They're written again the way the installer wrote them, on this disk only.")? {
             let mark = self.undo.len();
             let r = self.repair(&t, &dev);
             self.unwind(mark);
@@ -862,7 +865,7 @@ impl Session<'_> {
         }
         // (it needs no snapshot, so it is there when the list could not be read, too)
         self.take_back(&dev)?;
-        if snapshots && self.yes("Roll the system back to one of the snapshots?")? {
+        if snapshots && self.yes("Roll the system back to one of the restore points?")? {
             self.roll_back(&dev)?;
         }
         if self.yes("Open a shell inside the installed system?")? {
@@ -873,11 +876,12 @@ impl Session<'_> {
         }
         if self.worked && self.sys.secure_boot_is_off() && self.look_again(&t, &dev)? {
             self.say(
-                "What this system starts with is signed, and the firmware has its keys: Secure Boot can be on again. Once the stick is",
+                "What this system starts with is signed, and the firmware has its keys: you can turn Secure Boot on again. After you take \
+                 the",
             );
-            self.say("out, switch it on in the firmware's settings (the stick itself starts only while it is off).");
+            self.say("stick out, turn on Secure Boot in the firmware's settings (the stick itself only starts while it's off).");
         }
-        self.reboot = self.yes("Restart the computer now? Take the USB stick out when the screen goes dark.")?;
+        self.reboot = self.yes("Restart your computer now? Take the USB stick out when the screen goes dark.")?;
         Ok(())
     }
 
@@ -901,7 +905,7 @@ impl Session<'_> {
             return Ok(false);
         }
         // (the images are large, and each is read)
-        self.sys.say("Looking whether all that the system starts with is signed for Secure Boot (read-only).");
+        self.sys.say("Checking whether everything the system starts with is signed for Secure Boot (read-only).");
         let mut boot: Vec<Entry> = fstab(&text).into_iter().filter(|e| [boot::BOOT, "/efi"].contains(&e.dir.as_str())).collect();
         boot.sort_by_key(|e| depth(&e.dir));
         let mut there = boot.iter().any(|e| e.dir == boot::BOOT);
@@ -931,26 +935,26 @@ impl Session<'_> {
         if c.is_empty() || self.dry {
             let list = if c.is_empty() { "none".to_string() } else { c.iter().map(|t| t.part.as_str()).collect::<Vec<_>>().join(" ") };
             return self.die(&format!(
-                "found {} partitions that may hold the installed system, btrfs or encrypted ({list}); say which with --device",
+                "found {} partitions that might have the installed system, btrfs or encrypted ({list}); name the right one with --device",
                 c.len()
             ));
         }
-        self.say("Found more than one partition that may hold the installed system:");
+        self.say("Found more than one partition that might have the installed system:");
         for (k, t) in c.iter().enumerate() {
             self.sys.say(&format!("  {}. {}", k + 1, t.shown()));
         }
         // (its label may be its owner's, and LUKS1 has none: `beside` does not know it then)
         if c.iter().any(|t| t.luks) {
-            self.say("An encrypted one may also be a /home, /var, /srv or /opt that was kept when the system was installed.");
+            self.say("An encrypted one might also be a /home, /var, /srv, or /opt that was kept when the system was installed.");
         }
         loop {
-            let a = self.answer("Which one? Type its number (Enter alone stops): ")?;
+            let a = self.answer("Which one? Type its number (or just press Enter to stop): ")?;
             if a.is_empty() {
                 return self.die("stopped; nothing was changed");
             }
             match a.parse::<usize>() {
                 Ok(n) if (1..=c.len()).contains(&n) => return Ok(c.remove(n - 1)),
-                _ => self.say(&format!("A number from 1 to {}.", c.len())),
+                _ => self.say(&format!("Type a number from 1 to {}.", c.len())),
             }
         }
     }
@@ -961,17 +965,17 @@ impl Session<'_> {
             return Ok(t.part.clone());
         }
         if let Some(o) = &t.open {
-            self.say(&format!("{} is open already as {o}: the rescue uses it and leaves it open.", t.part));
+            self.say(&format!("{} is already open as {o}: the rescue uses it and leaves it open.", t.part));
             return Ok(o.clone());
         }
         let cmd = open_cmd(&t.part);
-        self.say(&format!("{} is encrypted. Opening it asks for the disk password, the one typed at each start:", t.part));
+        self.say(&format!("{} is encrypted. Opening it asks for the disk password, the one you type at each start:", t.part));
         self.show(&cmd);
         if !self.yes("Open it?")? {
-            return self.die("the rescue needs it open; stopped, nothing was changed");
+            return self.die("the rescue can't continue without opening it; stopped, nothing was changed");
         }
         while self.exec_undone(&cmd, Some(Undo::Close(MAPPER.to_string())))? != 0 {
-            if !self.yes("It did not open. Try again?")? {
+            if !self.yes("Couldn't open it. Try again?")? {
                 return self.die("stopped; nothing was changed");
             }
         }
@@ -984,7 +988,7 @@ impl Session<'_> {
     /// Before any step: the session goes on only when the system on DEV is not hibernated, once its image is discarded on
     /// purpose, or, when that cannot be checked, once the person says that it was shut down.
     fn awake(&mut self, dev: &str) -> Res<()> {
-        self.say(&format!("Looking for a hibernated system's image in its swap on {dev} (read-only)."));
+        self.say(&format!("Checking the swap on {dev} for the image of a hibernated system (read-only)."));
         let mut stopped = "stopped; nothing was changed";
         loop {
             let Looked { found, in_use } = self.sys.hibernated(dev);
@@ -993,18 +997,18 @@ impl Session<'_> {
                 Found::Nothing => return Ok(()),
                 Found::Image(area, _) => {
                     self.say(&format!("Stopped: {}.", hibernation::refusal(dev, &area, in_use)));
-                    if !self.yes("Discard the image now? What was open and not saved is lost, and this cannot be undone.")? {
+                    if !self.yes("Discard the image now? Everything that wasn't saved is lost, and you can't undo this.")? {
                         return self.die(stopped);
                     }
                     match self.sys.discard(dev) {
-                        Ok(area) => self.say(&format!("The image in {area} is discarded: the next start is a normal one.")),
-                        Err(e) => return self.die(&format!("the image could not be discarded: {e}")),
+                        Ok(area) => self.say(&format!("The image in {area} was discarded. At the next start, your computer won't try to resume the hibernated system.")),
+                        Err(e) => return self.die(&format!("couldn't discard the image: {e}")),
                     }
-                    stopped = "stopped; the image is discarded, and nothing else was changed";
+                    stopped = "stopped; the image was discarded, and nothing else was changed";
                 }
                 Found::Unknown(why) => {
                     self.say(&format!("{}.", hibernation::unknown(dev, &why)));
-                    if !self.yes("Do you know that it was shut down, not hibernated, and want to go on?")? {
+                    if !self.yes("Do you know that it was shut down and not hibernated, and want to continue?")? {
                         return self.die(stopped);
                     }
                     self.unchecked = true;
@@ -1020,7 +1024,7 @@ impl Session<'_> {
         self.dir(ROOT)?;
         let ok = self.mount(root_mount(dev))?;
         if !ok {
-            self.say("The system (the @ subvolume) could not be mounted: not Labyrinth's layout, or a damaged file system.");
+            self.say("Couldn't mount the system (the @ subvolume): it doesn't have Labyrinth's layout, or its file system is damaged.");
         }
         Ok(ok)
     }
@@ -1061,7 +1065,9 @@ impl Session<'_> {
     /// certain, a second disk has it, or the system has a copy: nobody knows then whose it is, and the other one may be hibernated.
     fn pick(&mut self, t: &Target, dir: &str, spec: &str) -> Option<Dev> {
         if its_own(dir) && counted(spec) {
-            self.say(&format!("The system calls {dir} {spec}, a name that another partition may have now: the rescue leaves it alone"));
+            self.say(&format!(
+                "For {dir} the system uses {spec}, a name that another partition might have now: the rescue leaves it alone"
+            ));
             return None;
         }
         let all = self.named(spec);
@@ -1071,8 +1077,8 @@ impl Session<'_> {
         }
         let Some(first) = own(&all, t) else {
             let closed = |d: &Dev| d.fstype == "crypto_LUKS" && !self.devs.iter().any(|on| on.parent == d.name);
-            let or = if self.devs.iter().any(closed) { ", or in an encrypted partition that is not open" } else { "" };
-            self.say(&format!("{dir} ({spec}) is not on this computer{or}: not mounted"));
+            let or = if self.devs.iter().any(closed) { ", or it's in an encrypted partition that isn't open" } else { "" };
+            self.say(&format!("{dir} ({spec}) isn't on your computer{or}: not mounted"));
             return None;
         };
         let elsewhere = first.disk != t.disk;
@@ -1080,10 +1086,11 @@ impl Session<'_> {
             format!("{dir} ({}) is on another disk, {}", first.name, first.disk)
         } else if its_own(dir) && all.len() > 1 && !self.one_btrfs(&all) {
             let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
-            format!("{dir} may be on any of {}, which have the same name", in_words(&names))
+            format!("{dir} might be on any of {}, which have the same name", in_words(&names))
         } else if let Some(copy) = elsewhere.then(|| self.copies(t)).and_then(|copies| copies.into_iter().next()) {
             format!(
-                "{dir} ({}) is on another disk, {}, and may belong to {} instead, which is a copy of this system or the one it was copied from",
+                "{dir} ({}) is on another disk, {}, and might belong to {} instead, which is a copy of this system or the one it was \
+                 copied from",
                 first.name, first.disk, copy.name
             )
         } else {
@@ -1114,7 +1121,7 @@ impl Session<'_> {
         }
         let (part, opened) = (part.name, format!("/dev/mapper/{}", line.name));
         if resolve(&self.devs, &opened).is_some() {
-            self.say(&format!("{dir} ({part}) cannot be opened as {}: another disk is open under this name", line.name));
+            self.say(&format!("{dir} ({part}) can't be opened as {}: another disk is already open under this name", line.name));
             return Ok(None);
         }
         let close = || Some(Undo::Close(line.name.clone()));
@@ -1127,7 +1134,7 @@ impl Session<'_> {
             open.extend(v(&[&part, &line.name]));
             done = self.exec_undone(&open, close())? == 0;
             if !done {
-                self.say(&format!("  that key did not open {part}"));
+                self.say(&format!("  that key didn't open {part}"));
             }
         } else {
             self.say(&format!("{dir} ({part}) is encrypted, and the system has no key file for it."));
@@ -1135,7 +1142,7 @@ impl Session<'_> {
         if !done {
             let password = v(&["cryptsetup", "open", &part, &line.name]);
             if !self.yes("Open it with its password?")? || self.exec_undone(&password, close())? != 0 {
-                self.say(&format!("{dir} ({part}) is not open: not mounted"));
+                self.say(&format!("{dir} ({part}) isn't open: not mounted"));
                 return Ok(None);
             }
         }
@@ -1206,10 +1213,10 @@ impl Session<'_> {
         if boot && d.fstype == "vfat" && self.sys.in_use(&d.name) {
             if repair && self.damage(&d.name).is_some() {
                 self.say(&format!(
-                    "{} ({}) is damaged and in use by the system that runs. Start the computer from the Labyrinth USB",
+                    "{} ({}) is damaged and in use by the system that's running. For this repair, start your computer from the",
                     e.dir, d.name
                 ));
-                self.say("stick for this repair.");
+                self.say("Labyrinth USB stick.");
                 return Ok(false);
             }
         } else if boot && d.fstype == "vfat" && self.quiet {
@@ -1242,7 +1249,7 @@ impl Session<'_> {
                     }
                 } else {
                     self.say(&format!(
-                        "  {} has damage that the file check cannot repair ({}): the boot loader's repair can",
+                        "  {} has damage that the file check can't repair ({}), but the boot loader's repair can",
                         e.dir, damage.why
                     ));
                 }
@@ -1255,8 +1262,14 @@ impl Session<'_> {
     /// (`boot_partitions`), then systemd-boot or GRUB, as the system starts (`Sys::loader`).
     fn repair(&mut self, t: &Target, dev: &str) -> Res<()> {
         if !self.sys.efi() {
-            self.say("This computer did not start the USB stick through UEFI. Labyrinth's boot loader starts through UEFI only, so");
-            self.say("the rescue cannot repair it from here: start the stick through UEFI (the firmware's boot menu names it with UEFI).");
+            self.say(
+                "Your computer didn't start the USB stick through UEFI. Labyrinth's boot loader only starts through UEFI, so the \
+                      rescue",
+            );
+            self.say(
+                "can't repair it from here. Start the stick through UEFI (in the firmware's boot menu, choose its entry with UEFI in \
+                      the name).",
+            );
             return Ok(());
         }
         if !self.mount_root(dev)? {
@@ -1266,8 +1279,11 @@ impl Session<'_> {
         let fstab = match self.sys.fstab() {
             Ok(fstab) => fstab,
             Err(why) => {
-                self.say(&format!("The boot loader is not repaired: the system's {why}, and only that says which partitions are its own."));
-                self.say("The system does not start without it either. The shell step can repair that file; then start the rescue again.");
+                self.say(&format!(
+                    "The boot loader wasn't repaired: the system's {why}, and only that file says which partitions are its \
+                                   own."
+                ));
+                self.say("The system doesn't start without it either. Repair that file in the shell step, then start the rescue again.");
                 return Ok(());
             }
         };
@@ -1275,7 +1291,7 @@ impl Session<'_> {
         // (GRUB's start-up images are in /boot: it can be written without them)
         if !missing.is_empty() && loader == Loader::SystemdBoot {
             self.say(&format!(
-                "The boot loader is not repaired: the system keeps its start-up images and its Secure Boot keys in {}, which is not mounted.",
+                "The boot loader wasn't repaired, because part of the system isn't mounted ({}).",
                 in_words(&strs(&missing))
             ));
             return Ok(());
@@ -1303,25 +1319,25 @@ impl Session<'_> {
         if !boot.iter().any(|e| e.dir == esp) {
             match esp_on(&self.devs, &t.disk) {
                 Some(p) => {
-                    self.say(&format!("The system's /etc/fstab names no EFI partition; this disk's is {p}."));
+                    self.say(&format!("The system's /etc/fstab doesn't name an EFI partition; this disk's is {p}."));
                     boot.push(Entry { spec: p, dir: esp.into(), fstype: "vfat".into(), opts: "umask=0077".into() });
                 }
                 None => {
-                    self.say(&format!("Neither the system's /etc/fstab nor this disk has an EFI partition, so {name} is not repaired:"));
-                    self.say("Labyrinth starts through UEFI only.");
+                    self.say(&format!("Neither the system's /etc/fstab nor this disk has an EFI partition, so {name} wasn't repaired:"));
+                    self.say("Labyrinth only starts through UEFI.");
                     return Ok(None);
                 }
             }
         }
         if !boot.iter().any(|e| e.dir == boot::BOOT) && loader == Loader::SystemdBoot {
             self.say("The system's /etc/fstab names its EFI partition at /efi but no boot partition at /boot, which holds the");
-            self.say("start-up images, so systemd-boot is not repaired.");
+            self.say("startup images, so systemd-boot wasn't repaired.");
             return Ok(None);
         }
         boot.sort_by_key(|e| depth(&e.dir));
         for e in &boot {
             if !self.place(t, e, true)? {
-                self.say(&format!("{name} is not repaired."));
+                self.say(&format!("{name} wasn't repaired."));
                 return Ok(None);
             }
         }
@@ -1342,24 +1358,30 @@ impl Session<'_> {
         let others = self.others("/boot/efi", &["BOOT", LOADER_ID]);
         let cmds = grub_commands(others.is_empty());
         self.say(
-            "The system starts through GRUB. These write GRUB onto the EFI partition and its menu into the system's /boot/grub/grub.cfg:",
+            "The system starts through GRUB. These commands write GRUB to the EFI partition and its menu to the system's \
+             /boot/grub/grub.cfg:",
         );
         // (sbctl's older folder is on /)
         if [sbctl::KEYS, "/usr/share/secureboot/keys"].iter().any(|k| !hidden(k) && self.sys.is_dir(&format!("{ROOT}{k}"))) {
-            self.say("The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step (`sbctl sign-all`, after any grub-install options that set-up used) before switching it on. When sbctl crashes, a signed copy beside a program is damaged: delete it, for fwupd /usr/lib/fwupd/efi/fwupdx64.efi.signed, and run that again.");
+            self.say(
+                "The system has sbctl's Secure Boot keys, but this repair signs nothing: GRUB is written for a start with Secure \
+                      Boot off. Leave Secure Boot off, or sign GRUB's files in the shell step before you turn it on (`sbctl sign-all`, \
+                      after any grub-install options that your setup used). If sbctl crashes, a signed copy beside a program is damaged: \
+                      delete it (for fwupd, /usr/lib/fwupd/efi/fwupdx64.efi.signed) and run that again.",
+            );
         } else if hidden(sbctl::KEYS) {
             self.say(&format!(
-                "Whether the system has Secure Boot keys cannot be seen, since {} is not mounted.",
+                "Can't tell whether the system has Secure Boot keys, because part of it isn't mounted ({}).",
                 in_words(&strs(missing))
             ));
-            self.say("GRUB is written unsigned: when the computer does not start then, turn Secure Boot off in the firmware.");
+            self.say("GRUB is written unsigned. If your computer doesn't start afterwards, turn off Secure Boot in the firmware.");
         }
         for c in &cmds {
             self.show(c);
         }
         if !others.is_empty() {
             self.say(&format!(
-                "The firmware's fallback copy (EFI/BOOT) is left alone: the EFI partition also holds {}.",
+                "The firmware's fallback copy (EFI/BOOT) stays as it is, because the EFI partition also contains {}.",
                 others.join(", ")
             ));
         }
@@ -1372,10 +1394,12 @@ impl Session<'_> {
                 continue;
             }
             if c.iter().any(|a| a == "--removable") {
-                self.say(&format!("  the fallback copy failed (exit code {code}); GRUB's own is in place, going on"));
+                self.say(&format!("  the fallback copy failed (exit code {code}), but GRUB's own is in place; continuing"));
                 continue;
             }
-            self.say(&format!("  that failed (exit code {code}), so what follows it was not run; the shell step can look into it"));
+            self.say(&format!(
+                "  that failed (exit code {code}), so the steps after it weren't run; you can look into it in the shell step"
+            ));
             return Ok(());
         }
         // (which kernels are installed is in pacman's database)
@@ -1384,7 +1408,7 @@ impl Session<'_> {
         self.ended(&misses, "GRUB is repaired: its boot loader is on the EFI partition and its menu is written again.", WRITTEN);
         if hidden {
             self.say(&format!(
-                "Whether each kernel has all it starts with cannot be checked, since {} is not mounted.",
+                "Can't check whether each kernel has everything it needs to start, because part of the system isn't mounted ({}).",
                 in_words(&strs(missing))
             ));
         }
@@ -1397,7 +1421,7 @@ impl Session<'_> {
         if misses.is_empty() {
             return self.say(done);
         }
-        self.say(&format!("{loader}, but the system still misses something that it starts with:"));
+        self.say(&format!("{loader}, but the system is still missing something that it needs to start:"));
         for miss in misses {
             self.say(&format!("    {miss}"));
         }
@@ -1409,13 +1433,13 @@ impl Session<'_> {
     /// (efibootmgr's list, `entry_listed`), or the partition's number is not in its device's name.
     fn firmware_entry(&mut self, t: &Target, esp: &Entry) -> Result<(String, String), String> {
         let d = own(&self.named(&esp.spec), t)
-            .ok_or(format!("The firmware's boot entry is not written: {} is not a device lsblk lists", esp.spec))?;
+            .ok_or(format!("The firmware's boot entry won't be written: {} isn't a device that lsblk lists", esp.spec))?;
         let (_, listed) = self.sys.read(&v(&["efibootmgr"]));
         if entry_listed(&listed, &d.partuuid) {
-            return Err(format!("The firmware already has a boot entry that starts systemd-boot from {}: it is left as it is", d.name));
+            return Err(format!("The firmware already has a boot entry that starts systemd-boot from {}, so it stays as it is", d.name));
         }
         let n = part_number(&d.name)
-            .ok_or(format!("The firmware's boot entry is not written: {} has no partition number in its name", d.name))?;
+            .ok_or(format!("The firmware's boot entry won't be written: {} has no partition number in its name", d.name))?;
         Ok((d.disk, n))
     }
 
@@ -1443,20 +1467,23 @@ impl Session<'_> {
         };
         let steps = r.steps();
         self.say(&format!(
-            "The system starts through systemd-boot. These put systemd-boot onto its EFI partition ({e}), build its start-up images again and list them in the boot menu, inside the system:"
+            "The system starts through systemd-boot. These steps put systemd-boot on its EFI partition ({e}), build its startup images \
+             again, and list them in the boot menu, inside the system:"
         ));
         for s in &steps {
             self.say(&format!("    {}", s.shown()));
         }
         if !r.others.is_empty() {
             self.say(&format!(
-                "systemd-boot's program is copied, not installed with bootctl: the EFI partition also holds {}, and bootctl would also replace the firmware's fallback copy (EFI/BOOT), which may be theirs.",
+                "systemd-boot's program is copied, not installed with bootctl, because the EFI partition also contains {}. bootctl would \
+                 also replace the firmware's fallback copy (EFI/BOOT), which might belong to another system.",
                 r.others.join(", ")
             ));
         }
         if r.keys {
             self.say(
-                "The system has Secure Boot keys (/var/lib/sbctl/keys): what the computer starts is signed with them, inside the system.",
+                "The system has Secure Boot keys (/var/lib/sbctl/keys), so what your computer starts is signed with them, inside the \
+                 system.",
             );
         }
         if let Err(why) = entry {
@@ -1476,32 +1503,35 @@ impl Session<'_> {
             let Err(why) = self.step(s)? else { continue };
             match s.program() {
                 _ if *s == Step::Program => {
-                    self.say(&format!("  systemd-boot on the EFI partition stays as it is ({why}); going on"));
+                    self.say(&format!("  systemd-boot on the EFI partition stays as it is ({why}); continuing"));
                     left = Some(why);
                 }
                 Some("sbctl") => {
-                    self.say(&format!("  sbctl could not sign every file in its list ({why}); going on"));
+                    self.say(&format!("  sbctl couldn't sign every file in its list ({why}); continuing"));
                     unsigned = true;
                 }
                 // (what a kernel misses without one is said at the end)
                 Some(_) if *s == keeper("preset") => {
-                    self.say(&format!("  not every kernel's preset could be looked after ({why}); going on with those that are there"));
+                    self.say(&format!(
+                        "  couldn't make sure that every kernel has its preset ({why}); continuing with the ones that are \
+                                       there"
+                    ));
                 }
                 Some("mkinitcpio") => {
-                    let since = if r.keys { ", since what the system starts with has to be signed" } else { "" };
-                    self.say(&format!("  mkinitcpio ended with an error ({why}); going on{since}"));
+                    let since = if r.keys { ", because what the system starts with has to be signed" } else { "" };
+                    self.say(&format!("  mkinitcpio ended with an error ({why}); continuing{since}"));
                     failed = Some(why);
                 }
                 Some(_) if *s == keeper("sync") => {
-                    self.say(&format!("  the older versions' entries could not all be made ({why}); going on"));
+                    self.say(&format!("  couldn't make all of the boot menu's entries for restore points ({why}); continuing"));
                     older = true;
                 }
                 Some("efibootmgr") => {
-                    self.say(&format!("  the firmware's boot entry could not be written ({why}); going on"));
+                    self.say(&format!("  couldn't write the firmware's boot entry ({why}); continuing"));
                     no_entry = true;
                 }
                 _ => {
-                    self.say(&format!("  that failed ({why}), so what follows it was not run; the shell step can look into it"));
+                    self.say(&format!("  that failed ({why}), so the steps after it weren't run; you can look into it in the shell step"));
                     return Ok(());
                 }
             }
@@ -1510,42 +1540,56 @@ impl Session<'_> {
         menu.retain(|k| k.uki.as_ref().is_some_and(|uki| self.sys.exists(&at(uki))));
         let mut misses = self.sys.misses(ROOT);
         if menu.is_empty() && misses.is_empty() {
-            misses.push("the boot menu has no start-up image of an installed kernel".into());
+            misses.push("the boot menu has no startup image of an installed kernel".into());
         }
-        let images = format!("the start-up images of {}", in_words(&menu.iter().map(|k| k.base.as_str()).collect::<Vec<_>>()));
+        let images = format!("the startup images of {}", in_words(&menu.iter().map(|k| k.base.as_str()).collect::<Vec<_>>()));
         let done = if left.is_some() || failed.is_some() {
             let program = if left.is_some() { ONE_FROM_BEFORE } else { "systemd-boot is on the EFI partition" };
             let mut done = format!("{program}, and {images} are {}in its menu.", if failed.is_none() { "built again and " } else { "" });
             if let Some(why) = &failed {
                 done += &format!(
-                    " But mkinitcpio ended with an error ({why}): what it said stands above, and an image may be the one from before."
+                    " But mkinitcpio ended with an error ({why}): see its messages above. An image might still be the one from before."
                 );
             }
             if left.as_ref().is_some_and(|why: &String| why.contains(" is damaged")) {
-                done += " When the computer does not start with it, install its package again in the shell step (`pacman -S systemd`), and repair the boot loader once more.";
+                done += " If your computer doesn't start with this systemd-boot, install it again in the shell step (`pacman -S systemd`), and \
+                         repair the boot loader once more.";
             }
             done
         } else if unsigned {
-            format!("systemd-boot is on the EFI partition and {images} are built again, but sbctl did not sign every file in its list: with Secure Boot on, what is not signed does not start. The shell step can run `sbctl verify`.")
+            format!(
+                "systemd-boot is on the EFI partition, and {images} are built again, but sbctl didn't sign every file in its list. \
+                     With Secure Boot on, files that aren't signed don't start. You can run `sbctl verify` in the shell step."
+            )
         } else if menu.iter().any(|k| k.cut) {
-            format!("systemd-boot is on the EFI partition and {images} are in its menu, but not each of them starts:")
+            format!("systemd-boot is on the EFI partition, and {images} are in its menu, but not all of them start:")
         } else {
             format!("systemd-boot is repaired: its program is on the EFI partition, and {images} are built again and in its menu.")
         };
         self.ended(&misses, &done, if left.is_some() { ONE_FROM_BEFORE } else { WRITTEN });
         for file in menu.iter().filter(|k| k.cut).filter_map(|k| k.uki.as_ref()) {
-            self.say(&format!("{file} is cut short: it does not start, and it must not be signed. The shell step can run `mkinitcpio -P`, which makes it again."));
+            self.say(&format!(
+                "{file} is incomplete: it doesn't start, and it must not be signed. To make it again, run `mkinitcpio -P` \
+                               in the shell step."
+            ));
         }
         for file in menu.iter().filter(|k| r.keys && k.unsigned && !k.cut).filter_map(|k| k.uki.as_ref()) {
-            self.say(&format!("{file} is not signed, and nothing here signs it. With Secure Boot on it does not start. The shell step can run `sbctl sign {file}`."));
+            self.say(&format!(
+                "{file} isn't signed, and nothing here signs it. With Secure Boot on, it doesn't start. To sign it, run \
+                               `sbctl sign {file}` in the shell step."
+            ));
         }
         if older {
             self.say(
-                "The boot menu's older versions are made again at the next snapshot, or by `labyrinth-boot-keeper sync` in the shell step.",
+                "The restore points in the boot menu are updated when the next restore point is made, or when you run \
+                 `labyrinth-boot-keeper sync` in the shell step.",
             );
         }
         if no_entry {
-            self.say("The firmware has no boot entry for systemd-boot on this EFI partition: the shell step can run the efibootmgr line shown above again.");
+            self.say(
+                "The firmware has no boot entry for systemd-boot on this EFI partition. You can run the efibootmgr line shown above \
+                      again in the shell step.",
+            );
         }
         Ok(())
     }
@@ -1566,7 +1610,7 @@ impl Session<'_> {
             Step::Copy(from, to) => self.sys.copy(&at(from), &at(to)),
             Step::Write(p, text) => self.sys.write(&at(p), text.as_bytes()),
             Step::Same(p, of) if self.sys.same(&at(p), &at(of)) => Ok(()),
-            Step::Same(p, of) => Err(format!("{p} is missing, or is not a copy of {of}")),
+            Step::Same(p, of) => Err(format!("{p} is missing, or isn't a copy of {of}")),
             Step::LoaderConf(_) => self.sys.loader_conf(ROOT),
             Step::Kernels => self.kernels(),
         };
@@ -1589,7 +1633,7 @@ impl Session<'_> {
                 code = code.max(self.exec(&inside(&["sbctl", "sign", file]))?);
             }
         }
-        let cut = cut.iter().map(|(file, _)| format!("{file} is cut short and stays as it is"));
+        let cut = cut.iter().map(|(file, _)| format!("{file} is incomplete and stays as it is"));
         let help = if old.is_empty() { GONE } else { OLD_COPY };
         let why: Vec<String> = cut.chain((code != 0).then(|| format!("exit code {code}{help}"))).collect();
         Ok(if why.is_empty() { Ok(()) } else { Err(why.join(", ")) })
@@ -1602,7 +1646,7 @@ impl Session<'_> {
         // image without modules in the place of one that may still start.
         if let Some(k) = kernels.iter().find(|k| !k.listed) {
             let folder = format!("/usr/lib/modules/{}", k.version);
-            return Err(format!("the modules of {} are still not listed in {folder}: can that folder be written to?", k.base));
+            return Err(format!("the modules of {} still aren't listed in {folder}: can that folder be written to?", k.base));
         }
         for k in kernels {
             let (kernel, Some(copy)) = (boot::kernel(&k.version), k.copy) else { continue };
@@ -1626,7 +1670,7 @@ impl Session<'_> {
         }
         // labyrinth-rollback's own plan for it (read-only)
         if self.rollback(dev, &["--dry-run", "undo"])? != 0 {
-            self.say("The rollback cannot be undone (see above).");
+            self.say("Can't undo the rollback (see above).");
             return Ok(());
         }
         let mut go = vec!["--yes", "undo"];
@@ -1634,7 +1678,7 @@ impl Session<'_> {
             go.push("--swap-unchecked");
         }
         if self.yes("Undo the last rollback as shown?")? && self.rollback(dev, &go)? != 0 {
-            self.say("The undo did not finish (see above).");
+            self.say("The undo didn't finish (see above).");
         }
         Ok(())
     }
@@ -1642,12 +1686,12 @@ impl Session<'_> {
     fn roll_back(&mut self, dev: &str) -> Res<()> {
         self.rollback(dev, &["list"])?;
         loop {
-            let n = self.answer("Which snapshot? Type its number from the list (Enter alone: none): ")?;
+            let n = self.answer("Which restore point? Type its number from the list (or just press Enter for none): ")?;
             if n.is_empty() {
                 return Ok(());
             }
             if !sh::digits(&n) {
-                self.say("A number from the list's first column.");
+                self.say("Type a number from the list's first column.");
                 continue;
             }
             // labyrinth-rollback's own plan for it (read-only); a snapshot that is not there is asked again
@@ -1658,12 +1702,12 @@ impl Session<'_> {
             if self.unchecked {
                 go.push("--swap-unchecked");
             }
-            if self.yes(&format!("Roll back to snapshot {n} as shown?"))? {
+            if self.yes(&format!("Roll back to restore point {n} as shown?"))? {
                 if self.rollback(dev, &go)? != 0 {
-                    self.say("The rollback did not finish (see above).");
+                    self.say("The rollback didn't finish (see above).");
                 }
                 if self.sys.set_aside(dev).is_some() {
-                    self.say("To undo it from this stick: no to the restart, and start the rescue again. It then offers that.");
+                    self.say("To undo it from this stick, answer no to the restart and start the rescue again. It then offers to undo it.");
                 }
             }
             return Ok(());
@@ -1687,17 +1731,17 @@ impl Session<'_> {
         }
         if !missing.is_empty() {
             self.say(&format!(
-                "Take care: pacman's database and what is made at an update are in {}, not mounted.",
+                "Be careful: pacman's database and what is made during an update are in {}, not mounted.",
                 in_words(&strs(&missing))
             ));
-            self.say("Run neither pacman nor mkinitcpio nor sbctl in this shell: they would work as if nothing were installed.");
+            self.say("Don't run pacman, mkinitcpio, or sbctl in this shell: they would work as if nothing were installed.");
         }
         if let Err(why) = fstab {
-            self.say(&format!("Take care: the system's {why}, so nothing but its / is mounted here, and no /boot."));
-            self.say("Run neither pacman nor mkinitcpio nor sbctl in this shell: what they write could go to the wrong place.");
+            self.say(&format!("Be careful: the system's {why}, so only its / is mounted here, and no /boot."));
+            self.say("Don't run pacman, mkinitcpio, or sbctl in this shell: what they write could go to the wrong place.");
             self.say(&format!("{}.", boot::FSTAB_AGAIN));
         }
-        self.say("A shell inside the installed system, as its root. Type exit to come back to the rescue.");
+        self.say("This is a shell inside the installed system, as its root. Type exit to go back to the rescue.");
         let a = v(&["arch-chroot", ROOT]);
         self.say(&format!("  running: {}", shown(&a)));
         self.worked = true;
@@ -1711,37 +1755,48 @@ impl Session<'_> {
     fn plan(&mut self, t: &Target) {
         let dev = t.dev();
         let opened = t.luks && t.open.is_none();
-        self.say("Dry run: the commands the rescue would run, each step after a yes. None of them runs now; nothing is changed.");
+        self.say(
+            "Dry run: these are the commands that the rescue would run, each step only after a yes. None of them runs now; nothing \
+                  is changed.",
+        );
         if opened {
             self.say("Open the encrypted partition (cryptsetup asks for the disk password):");
             self.show(&open_cmd(&t.part));
         }
-        self.say("Look for a hibernated system's image in its swap (read-only); while there is one, no step below runs until it is");
-        self.say("discarded, after a yes of its own.");
+        self.say("Look for a hibernated system's image in its swap (read-only). If there is one, no step below runs until it's");
+        self.say("discarded, which needs its own yes.");
         self.say(
-            "Look for the copy of a boot partition whose repair was cut short (read-only); while there is one, no step below runs until",
+            "Look for the copy of a boot partition whose repair was interrupted (read-only). If there is one, no step below runs until",
         );
-        self.say("its files are back, after a yes of its own.");
-        self.say("Look at it (read-only): Labyrinth's layout and its snapshots:");
+        self.say("its files are back, which needs its own yes.");
+        self.say("Look at it (read-only): Labyrinth's layout and its restore points:");
         self.show(&rollback_args(&dev, &["list"]));
         self.say("Repair the boot loader:");
         if !self.sys.efi() {
-            self.say("    (not from here: this computer did not start the stick through UEFI, and Labyrinth's boot loader starts through UEFI only)");
+            self.say(
+                "    (not from here: your computer didn't start the stick through UEFI, and Labyrinth's boot loader only starts \
+                      through UEFI)",
+            );
         } else {
             self.show(&root_mount(&dev));
-            self.say("    (a /var of its own too, also from another disk: without it systemd-boot is not repaired)");
-            self.say("    (then the system's own files decide: systemd-boot when it has /etc/kernel/cmdline, else GRUB)");
+            self.say("    (a separate /var too, even from another disk: without it, systemd-boot isn't repaired)");
+            self.say("    (then the system's own files decide: systemd-boot if it has /etc/kernel/cmdline, otherwise GRUB)");
             match esp_on(&self.devs, &t.disk).and_then(|e| self.devs.iter().find(|d| d.name == e).cloned()) {
-                None => self.say("    (no EFI partition on this disk: the boot loader would not be repaired)"),
+                None => self.say("    (no EFI partition on this disk, so the boot loader wouldn't be repaired)"),
                 Some(e) => {
                     self.show(&v(&["fsck.fat", "-n", &e.name]));
-                    self.say("    (it changes nothing, and is ended after a minute; the next one is run only when it came to its end)");
+                    self.say("    (it changes nothing and is stopped after a minute; the next one runs only if it finished)");
                     self.show(&v(&["fsck.fat", "-a", &e.name]));
-                    self.say("    (both three times at most, while they find something; and a boot partition beside it)");
-                    self.say("    (when its first sector is damaged, so that it cannot be mounted at all, before that and after a yes of its own:");
-                    self.say("    the second copy of that sector, which the file system has, put in its place)");
-                    self.say("    (when damage is left that it cannot repair, after a yes of its own: the files copied to the system's own disk,");
-                    self.say("    the file system made new with mkfs.fat, and the files put back)");
+                    self.say("    (both up to three times, as long as they find something; and a separate boot partition too)");
+                    self.say(
+                        "    (if its first sector is damaged, so that it can't be mounted at all: before that, and after its own yes,",
+                    );
+                    self.say("    the second copy of that sector, which the file system has, is put in its place)");
+                    self.say(
+                        "    (if damage is left that it can't repair: after its own yes, the files are copied to the system's own \
+                              disk,",
+                    );
+                    self.say("    mkfs.fat creates a new file system, and the files are put back)");
                     self.say("  On systemd-boot:");
                     self.show(&v(&["mount", &e.name, &format!("{ROOT}/boot")]));
                     self.say("    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)");
@@ -1756,12 +1811,22 @@ impl Session<'_> {
                     for s in r.steps() {
                         self.say(&format!("    {}", s.shown()));
                         let note = match (&s, s.program()) {
-                            (_, Some("bootctl")) => "only when the EFI partition holds no other system; else systemd-boot's program is copied there as bootctl copies it, with loader/entries.srel when it is missing",
-                            (Step::Same(..), _) => "or of its signed copy, systemd-bootx64.efi.signed, when the system has one",
-                            (Step::LoaderConf(_), _) => "only when it is missing or empty",
-                            (_, Some("depmod")) => "only for a kernel whose modules are not listed: an update was cut short before that",
-                            (_, Some("sbctl")) => "only when the system has sbctl's Secure Boot keys",
-                            (_, Some("efibootmgr")) => "only when the firmware has no boot entry that starts systemd-boot from this EFI partition",
+                            (_, Some("bootctl")) => {
+                                "only if the EFI partition has no other system on it; otherwise systemd-boot's \
+                                                     program is copied there the way bootctl does it, with loader/entries.srel if it's \
+                                                     missing"
+                            }
+                            (Step::Same(..), _) => "or of its signed copy, systemd-bootx64.efi.signed, if the system has one",
+                            (Step::LoaderConf(_), _) => "only if it's missing or empty",
+                            (_, Some("depmod")) => {
+                                "only for a kernel whose modules aren't listed, because an update was interrupted \
+                                                    before that"
+                            }
+                            (_, Some("sbctl")) => "only if the system has sbctl's Secure Boot keys",
+                            (_, Some("efibootmgr")) => {
+                                "only if the firmware has no boot entry that starts systemd-boot from this EFI \
+                                                        partition"
+                            }
                             _ => "",
                         };
                         if !note.is_empty() {
@@ -1775,7 +1840,7 @@ impl Session<'_> {
                     for c in grub_commands(true) {
                         self.show(&c);
                         if c.iter().any(|a| a == "--removable") {
-                            self.say("    (only when the EFI partition holds no other system)");
+                            self.say("    (only if the EFI partition has no other system on it)");
                         }
                     }
                     self.show(&v(&["umount", "-R", &format!("{ROOT}/boot/efi")]));
@@ -1783,13 +1848,13 @@ impl Session<'_> {
             }
             self.show(&v(&["umount", "-R", ROOT]));
         }
-        self.say("Undo the last rollback, when a system from before one is kept:");
+        self.say("Undo the last rollback, if the system from before it is still kept:");
         self.show(&rollback_args(&dev, &["--dry-run", "undo"]));
         self.show(&rollback_args(&dev, &["--yes", "undo"]));
-        self.say("Roll back to a snapshot (N: the number typed):");
+        self.say("Roll back to a restore point (N: the number you type):");
         self.show(&rollback_args(&dev, &["--dry-run", "N"]));
         self.show(&rollback_args(&dev, &["--yes", "N"]));
-        self.say("A shell inside the installed system:");
+        self.say("Open a shell inside the installed system:");
         self.show(&root_mount(&dev));
         self.say(
             "    (and the system's other file systems on this disk, as its /etc/fstab names them; a boot partition gets fsck.fat -a first)",
@@ -1798,7 +1863,10 @@ impl Session<'_> {
         self.show(&v(&["arch-chroot", ROOT]));
         self.show(&v(&["umount", "-R", ROOT]));
         self.say("At the end:");
-        self.say("    (when something was done and Secure Boot is off: the system mounted once more, read-only, to say so when it can be on again)");
+        self.say(
+            "    (if something was done and Secure Boot is off: the system is mounted once more, read-only, to check whether Secure Boot \
+                  can be turned on again)",
+        );
         if opened {
             self.show(&v(&["cryptsetup", "close", MAPPER]));
         }
@@ -1826,7 +1894,7 @@ pub fn session(sys: &mut dyn Sys, args: &[String]) -> i32 {
         Err(c) => c,
     };
     if !s.undo.is_empty() {
-        s.say("Putting back what the rescue opened:");
+        s.say("Closing what the rescue opened:");
     }
     s.unwind(0);
     if code == 0 && s.reboot {
@@ -1836,12 +1904,12 @@ pub fn session(sys: &mut dyn Sys, args: &[String]) -> i32 {
         return code;
     }
     if code == 0 && !s.dry {
-        s.say("Done; what the rescue opened is closed again.");
+        s.say("Done. Everything the rescue opened is closed again.");
     }
     if s.console {
         // a Ctrl+C that stopped the session is not an answer to this
         s.sys.forget_interrupt();
-        s.sys.line("Press Enter to start the rescue again (Ctrl+Alt+Delete restarts the computer): ");
+        s.sys.line("Press Enter to start the rescue again (Ctrl+Alt+Delete restarts your computer): ");
     }
     code
 }
@@ -1852,7 +1920,7 @@ struct Real;
 
 /// loader.conf of the system at ROOT: where it is, and what `boot::loader_conf` has in it.
 fn loader_conf(root: &str) -> Result<(String, String), String> {
-    let id = boot::os_id(root).map_err(|e| format!("loader.conf: the system's ID cannot be read: {e}"))?;
+    let id = boot::os_id(root).map_err(|e| format!("loader.conf: the system's ID can't be read: {e}"))?;
     Ok((format!("{root}{}/loader/loader.conf", boot::esp(root)), boot::loader_conf(&id)))
 }
 
@@ -1986,7 +2054,7 @@ impl Sys for Real {
         let there = |(file, copy): &(String, String)| whole(file) && place(root, copy).is_ok();
         let anew = |(file, copy): (String, String)| {
             let why = sbctl::copy_anew(root, &file, &copy, &work, &sign).err()?;
-            Some(format!("{copy}, the signed copy of {file}, could not be made anew: {why}"))
+            Some(format!("{copy}, the signed copy of {file}, couldn't be made again: {why}"))
         };
         list.into_iter().filter(there).filter_map(anew).collect()
     }
@@ -2312,7 +2380,7 @@ mod tests {
 
         fn fstab(&self) -> Result<String, String> {
             match self.no_fstab {
-                true => Err("/etc/fstab cannot be read (Input/output error (os error 5))".into()),
+                true => Err("/etc/fstab can't be read (Input/output error (os error 5))".into()),
                 false => Ok(self.read_file(&format!("{ROOT}/etc/fstab"))),
             }
         }
@@ -2454,11 +2522,14 @@ mod tests {
 
     #[test]
     fn a_rollback_is_promised_only_where_it_can_be_done() {
-        assert!(cut_short(Ok(None)).ends_with("The rollback step can take the system back to a snapshot from before it."));
+        assert!(cut_short(Ok(None)).ends_with("The rollback step can take the system back to a restore point from before it."));
         let apart = cut_short(Ok(Some("/var".to_string())));
-        assert!(apart.contains("The shell step can") && apart.contains("only with a snapshot from before /var was moved"), "{apart}");
-        let unknown = cut_short(Err("/etc/fstab cannot be read".to_string()));
-        assert!(unknown.contains("The shell step can") && !unknown.contains("rollback"), "{unknown}");
+        assert!(
+            apart.contains("in the shell step") && apart.contains("only helps if you have a restore point from before /var was moved"),
+            "{apart}"
+        );
+        let unknown = cut_short(Err("/etc/fstab can't be read".to_string()));
+        assert!(unknown.contains("in the shell step") && !unknown.contains("rollback"), "{unknown}");
     }
 
     const MNT: &str = "run: mount -o subvol=@ /dev/mapper/labyrinth-root /run/labyrinth-rescue/root";
@@ -2510,7 +2581,7 @@ mod tests {
             {"name":"/dev/sdb2","type":"part","fstype":"vfat","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","size":"300M"},
             {"name":"/dev/sdb3","type":"part","fstype":"btrfs","size":"27G"}]}]}"#;
         assert!(candidates(&devices(stick)).is_empty());
-        assert_eq!(given(&devices(stick), "/dev/sdb3").unwrap_err(), "/dev/sdb3 is on the medium this runs from");
+        assert_eq!(given(&devices(stick), "/dev/sdb3").unwrap_err(), "/dev/sdb3 is on the USB stick or DVD that this runs from");
         assert!(devices("not json").is_empty());
     }
 
@@ -2521,7 +2592,7 @@ mod tests {
         assert_eq!((t.part.as_str(), t.luks, t.dev()), ("/dev/vda2", true, "/dev/mapper/labyrinth-root".to_string()));
         assert_eq!(given(&devs, "/dev/vda2").unwrap().open.as_deref(), Some("/dev/mapper/labyrinth-root"));
         assert!(given(&devs, "/dev/vda1").unwrap_err().contains("neither btrfs nor an encrypted"));
-        assert!(given(&devs, "/dev/nope").unwrap_err().contains("not a device"));
+        assert!(given(&devs, "/dev/nope").unwrap_err().contains("isn't a device"));
         assert!(!given(&devices(&plain()), "/dev/vda2").unwrap().luks);
     }
 
@@ -2613,7 +2684,7 @@ mod tests {
         let mnt = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
         let list = LIST.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
         assert_eq!(f.acts(), seq(&[&[&list], &DIRS, &[&mnt, CHECK, ESP_MNT, INSTALL, MENU, UMNT_ESP, UMNT], &RMDIRS]));
-        assert!(f.said("the EFI partition also holds Microsoft"));
+        assert!(f.said("the EFI partition also contains Microsoft"));
         assert!(!f.said("Secure Boot keys"), "no keys, nothing to say");
     }
 
@@ -2624,7 +2695,7 @@ mod tests {
         f.bios = true;
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(f.acts(), ["rollback: labyrinth-rollback --device /dev/vda2 list"]);
-        assert!(f.said("UEFI only"));
+        assert!(f.said("only starts through UEFI"));
 
         // no EFI partition in the fstab or on the disk (a BIOS install's disk)
         let bios_disk = plain()
@@ -2635,7 +2706,7 @@ mod tests {
         assert_eq!(go(&mut f, &[]), 0);
         let mnt = MNT.replace("/dev/mapper/labyrinth-root", "/dev/vda2");
         assert_eq!(f.acts(), seq(&[&["rollback: labyrinth-rollback --device /dev/vda2 list"], &DIRS, &[&mnt, UMNT], &RMDIRS]));
-        assert!(f.said("GRUB is not repaired"));
+        assert!(f.said("GRUB wasn't repaired"));
         assert!(!f.log.iter().any(|l| l.contains("grub-install")));
     }
 
@@ -2647,7 +2718,7 @@ mod tests {
         let mut f = Fake::new(&[lsblk], &["yes", "no", "no", "no"]);
         f.files[0].1 = FSTAB.replace("UUID=ABCD-1234", "UUID=EEEE-0000");
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(f.said("is on another disk, /dev/vdb: the rescue leaves it alone") && f.said("GRUB is not repaired"));
+        assert!(f.said("is on another disk, /dev/vdb: the rescue leaves it alone") && f.said("GRUB wasn't repaired"));
         assert!(!f.log.iter().any(|l| l.contains("vdb") || l.contains("grub-install")), "{:?}", f.log);
     }
 
@@ -2692,7 +2763,7 @@ mod tests {
                 CLOSE,
             ]
         );
-        assert!(f.said("A number from the list's first column."));
+        assert!(f.said("Type a number from the list's first column."));
 
         // a no after its plan: nothing is rolled back
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "no", "yes", "3", "no", "no", "no"]);
@@ -2715,7 +2786,7 @@ mod tests {
             let kept = Some("@broken-2026-12-30-120000".to_string());
             Fake { kept, ..Fake::new(&[plain()], answers) }
         };
-        let offers = |f: &Fake| f.said("Roll the system back to one of the snapshots?");
+        let offers = |f: &Fake| f.said("Roll the system back to one of the restore points?");
         // done (the system that is back may miss something, so a snapshot is offered all the same); a no at the first question, a no to
         // the plan, an undo that is refused, and one that does not finish
         for (answers, fails, acts) in [
@@ -2731,7 +2802,7 @@ mod tests {
             assert_eq!(f.acts(), [&[list.as_str()], acts].concat());
             assert!(offers(&f) && f.answers.is_empty(), "{:#?}", f.out);
             assert!(f.said("@broken-2026-12-30-120000, the system from before it"));
-            assert_eq!(f.said("The undo did not finish"), fails == Some(UNDO));
+            assert_eq!(f.said("The undo didn't finish"), fails == Some(UNDO));
         }
         // the snapshots could not be read: this one needs none
         let mut f = asks(&["no", "yes", "yes", "no", "no"]);
@@ -2745,7 +2816,7 @@ mod tests {
         // a rollback made in this session is offered by the next one
         let mut f = asks(&["no", "no", "yes", "3", "yes", "no", "no"]);
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(f.said("start the rescue again. It then offers that.") && f.answers.is_empty(), "{:#?}", f.out);
+        assert!(f.said("start the rescue again. It then offers to undo it.") && f.answers.is_empty(), "{:#?}", f.out);
     }
 
     #[test]
@@ -2859,7 +2930,7 @@ mod tests {
                 &[CLOSE],
             ])
         );
-        assert!(f.said("/home (/dev/vdb1) is on another disk, /dev/vdb: the rescue leaves it alone") && !f.said("Take care"));
+        assert!(f.said("/home (/dev/vdb1) is on another disk, /dev/vdb: the rescue leaves it alone") && !f.said("Be careful"));
     }
 
     /// With an fstab that cannot be read nobody knows which partitions are the system's: the boot loader is not written onto one that is only
@@ -2869,9 +2940,9 @@ mod tests {
         let mut f = sd(&[plain()], &["yes", "no", "yes", "no"], FSTAB_SD);
         f.no_fstab = true;
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
-        assert!(f.said("The boot loader is not repaired: the system's /etc/fstab cannot be read ("), "{:#?}", f.out);
+        assert!(f.said("The boot loader wasn't repaired: the system's /etc/fstab can't be read ("), "{:#?}", f.out);
         assert!(
-            f.said("Take care: the system's /etc/fstab cannot be read (") && f.said("Run neither pacman nor mkinitcpio nor sbctl"),
+            f.said("Be careful: the system's /etc/fstab can't be read (") && f.said("Don't run pacman, mkinitcpio, or sbctl"),
             "{:#?}",
             f.out
         );
@@ -2883,15 +2954,14 @@ mod tests {
     /// Without /var nothing is repaired: the start-up images would be made without the system's keys, in the wrong place.
     #[test]
     fn without_its_var_the_system_is_not_repaired() {
-        let refused =
-            "The boot loader is not repaired: the system keeps its start-up images and its Secure Boot keys in /var, which is not mounted.";
+        let refused = "The boot loader wasn't repaired, because part of the system isn't mounted (/var).";
         let states = || [&[][..], &["root"]].map(apart);
         // (the key is wrong, and nobody knows the password)
         let mut f = with_apart(&states(), &["yes", "yes", "no", "no", "yes", "no", "no", "no"]);
         f.fail.push(("cryptsetup open --key-file".into(), 2));
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
         assert!(f.said(refused) && !f.acts().contains(&MKINITCPIO) && !f.acts().contains(&PROGRAM), "{:#?}", f.out);
-        assert!(f.said("Take care: pacman's database") && f.said("Run neither pacman nor mkinitcpio nor sbctl in this shell"));
+        assert!(f.said("Be careful: pacman's database") && f.said("Don't run pacman, mkinitcpio, or sbctl in this shell"));
         assert!(f.acts().contains(&format!("run: arch-chroot {ROOT}").as_str()), "the shell opens all the same");
         // the password opens it instead
         let states = [&[][..], &["root"], &["root", "var"]].map(apart);
@@ -2906,9 +2976,9 @@ mod tests {
         for (now, why) in [
             (
                 there.replace("v-luks", "gone"),
-                "/var (UUID=v-luks) is not on this computer, or in an encrypted partition that is not open: not mounted",
+                "/var (UUID=v-luks) isn't on your computer, or it's in an encrypted partition that isn't open: not mounted",
             ),
-            (copy, "/var may be on any of /dev/vda3 and /dev/vdc1, which have the same name: the rescue leaves it alone"),
+            (copy, "/var might be on any of /dev/vda3 and /dev/vdc1, which have the same name: the rescue leaves it alone"),
         ] {
             let mut f = with_apart(&[now], &["yes", "no", "no", "no"]);
             assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
@@ -2969,11 +3039,11 @@ mod tests {
             let mut f = with_apart(&states, &answers[usize::from(copy.is_some())..]);
             assert_eq!(go(&mut f, &["--device", "/dev/vda2"]), 0, "{:#?}", f.out);
             let opened = f.acts().iter().any(|a| a.contains("--key-file"));
-            assert_eq!((opened, f.said("The boot loader is not repaired")), (copy.is_none(), copy.is_some()), "{:#?}", f.out);
+            assert_eq!((opened, f.said("The boot loader wasn't repaired")), (copy.is_none(), copy.is_some()), "{:#?}", f.out);
             if let Some(copy) = copy {
                 let why = "which is a copy of this system or the one it was copied from: the rescue leaves it alone";
                 assert!(
-                    f.said(&format!("/var (/dev/vdb3) is on another disk, /dev/vdb, and may belong to {copy} instead, {why}")),
+                    f.said(&format!("/var (/dev/vdb3) is on another disk, /dev/vdb, and might belong to {copy} instead, {why}")),
                     "{:#?}",
                     f.out
                 );
@@ -3063,7 +3133,7 @@ mod tests {
         f.links.extend([("/srv", "/data/srv"), ("/var", "")].map(|(from, to)| (from.to_string(), to.to_string())));
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
         assert!(f.acts().contains(&mounted("/dev/mapper/labyrinth-srv", "data/srv").as_str()), "{:#?}", f.log);
-        assert!(f.said("The system has no folder /var: not mounted") && f.said("Take care: pacman's database"), "{:#?}", f.out);
+        assert!(f.said("The system has no folder /var: not mounted") && f.said("Be careful: pacman's database"), "{:#?}", f.out);
     }
 
     /// A line marked noauto is none that the repair may pass over in silence: the folder on / is not what the system has there.
@@ -3078,7 +3148,7 @@ mod tests {
             f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", &format!("UUID={device}"));
             assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
             assert_eq!(
-                (f.said("systemd-boot is repaired"), f.said("The boot loader is not repaired")),
+                (f.said("systemd-boot is repaired"), f.said("The boot loader wasn't repaired")),
                 (repaired, !repaired),
                 "{:#?}",
                 f.out
@@ -3089,7 +3159,7 @@ mod tests {
             f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", &format!("UUID={device}"));
             assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
             let there = f.acts().iter().any(|a| a.starts_with("run: mount") && a.ends_with(&format!("{ROOT}/var")));
-            assert_eq!((there, f.said("Take care")), (repaired, !repaired), "{opts} {device}: {:#?}", f.out);
+            assert_eq!((there, f.said("Be careful")), (repaired, !repaired), "{opts} {device}: {:#?}", f.out);
         }
     }
 
@@ -3101,7 +3171,7 @@ mod tests {
         let mut f = with_apart(&[apart(&["root", "var"])], &["yes", "yes", "no", "yes", "no"]);
         f.files[0].1 += lines;
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
-        assert!(f.said("systemd-boot is repaired") && !f.said("Take care"), "{:#?}", f.out);
+        assert!(f.said("systemd-boot is repaired") && !f.said("Be careful"), "{:#?}", f.out);
         assert!(!f.acts().iter().any(|a| a.contains("/dev/vdb1")), "{:#?}", f.log);
         for own in ["/var", "/var/lib", "/var/lib/pacman", "/var/lib/pacman/local", "/var/lib/sbctl", "/var/lib/labyrinth/boot"] {
             assert!(its_own(own), "{own}");
@@ -3112,7 +3182,7 @@ mod tests {
     /// A name that another disk may have today is no reason to write to that disk.
     #[test]
     fn a_var_whose_name_is_not_certain_is_left_alone_on_another_disk() {
-        let refused = "The boot loader is not repaired";
+        let refused = "The boot loader wasn't repaired";
         let second = |fstab: &str, crypttab: &str, open: &[&str]| {
             let mut f = with_apart(&[apart(open)], &["yes", "no", "no", "no"]);
             f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", fstab);
@@ -3125,7 +3195,10 @@ mod tests {
         assert!(second("LABEL=Labyrinth-home-crypt", "UUID=v-luks", &["root"]).said(alone));
         // a counted name, which is not even certain on the system's own disk
         for counted in ["/dev/vdb1", "/dev/vda4"] {
-            let said = format!("The system calls /var {counted}, a name that another partition may have now: the rescue leaves it alone");
+            let said = format!(
+                "For /var the system uses {counted}, a name that another partition might have now: the rescue leaves it \
+                                alone"
+            );
             assert!(second(counted, "UUID=v-luks", &["root"]).said(&said));
             assert!(second("/dev/mapper/labyrinth-var", counted, &["root"]).said(&said));
         }
@@ -3144,7 +3217,7 @@ mod tests {
         f.files[0].1 = APART.replace("/dev/mapper/labyrinth-var", "/dev/mapper/labyrinth-home");
         f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=h-luks /etc/cryptsetup-keys.d/labyrinth-home.key", "UUID=gone none");
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
-        assert!(f.said(refused) && f.said("/var (UUID=gone) is not on this computer"), "{:#?}", f.out);
+        assert!(f.said(refused) && f.said("/var (UUID=gone) isn't on your computer"), "{:#?}", f.out);
         assert!(!f.acts().iter().any(|a| a.contains("mount -t btrfs")), "{:#?}", f.log);
     }
 
@@ -3176,7 +3249,7 @@ mod tests {
             .acts()
             .contains(&mounted("/dev/vda3", "var").as_str()));
         assert!(two("\tTotal devices 1 FS bytes used 1.00GiB\n", &["1", "yes", "no", "no", "no"])
-            .said("/var may be on any of /dev/vda3 and /dev/vdb1, which have the same name"));
+            .said("/var might be on any of /dev/vda3 and /dev/vdb1, which have the same name"));
 
         // a subvolume of the system's own btrfs, and a copy of the whole disk beside it
         let copy = apart(&["root", "var"]).replace(r#""name":"/dev/vdb1""#, r#""name":"/dev/vdb2""#).replace("h-luks", "b7f3-btrfs-luks");
@@ -3203,17 +3276,25 @@ mod tests {
         f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", "UUID=gone");
         f.misses = v(&["what the empty folder on / makes of it"]);
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
-        assert!(f.acts().iter().any(|a| a.contains("grub-install")) && !f.said("is not repaired"), "{:#?}", f.out);
-        assert!(f.said("Whether the system has Secure Boot keys cannot be seen, since /var is not mounted."), "{:#?}", f.out);
-        assert!(f.said("GRUB is repaired") && !f.said("still misses something"), "{:#?}", f.out);
+        assert!(f.acts().iter().any(|a| a.contains("grub-install")) && !f.said("wasn't repaired"), "{:#?}", f.out);
+        assert!(f.said("Can't tell whether the system has Secure Boot keys, because part of it isn't mounted (/var)."), "{:#?}", f.out);
+        assert!(f.said("GRUB is repaired") && !f.said("still missing something"), "{:#?}", f.out);
         // (sbctl's older folder is on /, where it can be seen)
         let mut f = with_apart(&[apart(&["root"])], &["yes", "yes", "no", "no", "no"]);
         f.files.retain(|(name, _)| !name.ends_with(boot::CMDLINE));
         f.files.last_mut().unwrap().1 = CRYPTTAB.replace("UUID=v-luks", "UUID=gone");
         f.dirs.push(format!("{ROOT}/usr/share/secureboot/keys"));
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
-        assert!(f.said("The system has sbctl's Secure Boot keys") && !f.said("cannot be seen"), "{:#?}", f.out);
-        assert!(f.said("Whether each kernel has all it starts with cannot be checked, since /var is not mounted."), "{:#?}", f.out);
+        assert!(
+            f.said("The system has sbctl's Secure Boot keys") && !f.said("Can't tell whether the system has Secure Boot keys"),
+            "{:#?}",
+            f.out
+        );
+        assert!(
+            f.said("Can't check whether each kernel has everything it needs to start, because part of the system isn't mounted (/var)."),
+            "{:#?}",
+            f.out
+        );
     }
 
     /// Ctrl+C while cryptsetup runs, which opens the disk all the same.
@@ -3282,7 +3363,7 @@ mod tests {
         assert!(!f.out.iter().any(|l| l.contains("Type yes or no")), "asks nothing");
         // the repair for each boot loader, exactly: each note once
         let at = |l: &str| f.out.iter().position(|o| o == l).unwrap();
-        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (both three times at most, while they find something; "));
+        assert!(f.out[at("    fsck.fat -a /dev/vda1") + 1].starts_with("    (both up to three times, as long as they find something; "));
         let inside = |c: &str| format!("    arch-chroot /run/labyrinth-rescue/root {c}");
         assert_eq!(
             f.out[at("  On systemd-boot:")..at("  On GRUB:")],
@@ -3290,22 +3371,24 @@ mod tests {
                 "  On systemd-boot:".to_string(),
                 "    mount /dev/vda1 /run/labyrinth-rescue/root/boot".into(),
                 "    (the partitions and options the system's /etc/fstab names: the EFI partition at /boot, or a boot partition at /boot and the EFI partition at /efi; on this disk only)".into(),
-                "    look whether systemd-boot's program is whole, and signed when there are Secure Boot keys (else sign it)".into(),
+                "    check that systemd-boot's program is complete, and signed if there are Secure Boot keys (if it isn't signed, sign it)".into(),
                 inside("bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no"),
-                "    (only when the EFI partition holds no other system; else systemd-boot's program is copied there as bootctl copies it, with loader/entries.srel when it is missing)".into(),
+                "    (only if the EFI partition has no other system on it; otherwise systemd-boot's program is copied there the way \
+                 bootctl does it, with loader/entries.srel if it's missing)".into(),
                 "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi".into(),
-                "    (or of its signed copy, systemd-bootx64.efi.signed, when the system has one)".into(),
+                "    (or of its signed copy, systemd-bootx64.efi.signed, if the system has one)".into(),
                 inside(r"efibootmgr -q -c -d /dev/vda -p 1 -w -L Labyrinth -l '\EFI\systemd\systemd-bootx64.efi'"),
-                "    (only when the firmware has no boot entry that starts systemd-boot from this EFI partition)".into(),
-                "    write /boot/loader/loader.conf as the install leaves it: the menu hidden, editor no, the linux-cachyos kernel's image by default".into(),
-                "    (only when it is missing or empty)".into(),
+                "    (only if the firmware has no boot entry that starts systemd-boot from this EFI partition)".into(),
+                "    write /boot/loader/loader.conf the way the installer does: the menu hidden, editor no, and the linux-cachyos \
+                 kernel's image as the default".into(),
+                "    (only if it's missing or empty)".into(),
                 inside("labyrinth-boot-keeper preset"),
                 inside("depmod VERSION"),
-                "    (only for a kernel whose modules are not listed: an update was cut short before that)".into(),
-                "    copy each kernel to where its preset names it, when that copy is missing or is another kernel's".into(),
+                "    (only for a kernel whose modules aren't listed, because an update was interrupted before that)".into(),
+                "    copy each kernel to the place that its preset names, if that copy is missing or belongs to another kernel".into(),
                 inside("mkinitcpio -P"),
                 inside("sbctl sign-all"),
-                "    (only when the system has sbctl's Secure Boot keys)".into(),
+                "    (only if the system has sbctl's Secure Boot keys)".into(),
                 inside("labyrinth-boot-keeper sync"),
                 "    umount -R /run/labyrinth-rescue/root/boot".into(),
             ]
@@ -3318,7 +3401,7 @@ mod tests {
                 "    (the EFI partition and options the system's /etc/fstab names; it must be on this disk)".into(),
                 format!("    {}", &INSTALL[5..]),
                 format!("    {}", &FALLBACK[5..]),
-                "    (only when the EFI partition holds no other system)".into(),
+                "    (only if the EFI partition has no other system on it)".into(),
                 format!("    {}", &MENU[5..]),
                 "    umount -R /run/labyrinth-rescue/root/boot/efi".into(),
                 "    umount -R /run/labyrinth-rescue/root".into(),
@@ -3413,13 +3496,14 @@ mod tests {
         for l in [
             "The system starts through systemd-boot.",
             "    check that /boot/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
-            "  doing: write /boot/loader/loader.conf as the install leaves it",
+            "  doing: write /boot/loader/loader.conf the way the installer does",
             "  doing: copy /usr/lib/modules/6.12.9-1-cachyos-lts/vmlinuz to /boot/vmlinuz-linux-cachyos-lts",
-            "The system has Secure Boot keys (/var/lib/sbctl/keys): what the computer starts is signed with them, inside the system.",
-            "    look whether systemd-boot's program is whole, and signed",
-            "  doing: look whether systemd-boot's program is whole, and signed",
+            "The system has Secure Boot keys (/var/lib/sbctl/keys), so what your computer starts is signed with them, inside the system.",
+            "    check that systemd-boot's program is complete, and signed",
+            "  doing: check that systemd-boot's program is complete, and signed",
             "    signed systemd-boot",
-            "systemd-boot is repaired: its program is on the EFI partition, and the start-up images of linux-cachyos and linux-cachyos-lts are built again and in its menu.",
+            "systemd-boot is repaired: its program is on the EFI partition, and the startup images of linux-cachyos and linux-cachyos-lts \
+             are built again and in its menu.",
         ] {
             assert!(f.said(l), "{l} in {:#?}", f.out);
         }
@@ -3427,7 +3511,7 @@ mod tests {
         assert!(!f.said("GRUB") && !f.log.iter().any(|l| l.contains("grub")));
     }
 
-    const AGAIN: &str = "Secure Boot can be on again";
+    const AGAIN: &str = "Secure Boot on again";
 
     /// LAB-141: a system that is signed, on a computer with its keys and Secure Boot off.
     fn off(lsblk: &str, answers: &[&str], fstab: &str) -> Fake {
@@ -3453,14 +3537,14 @@ mod tests {
             assert_eq!(go(&mut f, &[]), 0);
             assert!(f.answers.is_empty() && ends(&f, &look), "{:#?}", f.log);
             let at = |what: &str| f.out.iter().position(|l| l.contains(what)).unwrap();
-            let looks = at("Looking whether all that the system starts with is signed");
+            let looks = at("Checking whether everything the system starts with is signed");
             // (two lines, and the question: not a word about the mounts)
-            assert!(at(AGAIN) == looks + 1 && at("Restart the computer now?") == looks + 3, "{:#?}", f.out);
-            assert!(!f.said("Putting back what the rescue opened"), "before the question: {:#?}", f.out);
+            assert!(at(AGAIN) == looks + 1 && at("Restart your computer now?") == looks + 3, "{:#?}", f.out);
+            assert!(!f.said("Closing what the rescue opened"), "before the question: {:#?}", f.out);
             // the same when that is not so: nothing comes after the look
             let mut f = Fake { signed: false, ..off(&plain(), answers, FSTAB_SD) };
             assert_eq!(go(&mut f, &[]), 0);
-            assert!(!f.said(AGAIN) && f.said("Looking whether") && ends(&f, &look), "{:#?}", f.out);
+            assert!(!f.said(AGAIN) && f.said("Checking whether") && ends(&f, &look), "{:#?}", f.out);
         }
         // the undo of a rollback
         let kept = Some("@broken-2026-12-30-120000".to_string());
@@ -3471,7 +3555,7 @@ mod tests {
         for answers in [&["no", "no", "no", "no"][..], &["no", "yes", "3", "no", "no", "no"], &["yes", "no", "no", "no", "no"]] {
             let mut f = off(&plain(), answers, FSTAB_SD);
             assert_eq!(go(&mut f, &[]), 0);
-            assert!(!f.said(AGAIN) && !f.said("Looking whether") && f.answers.is_empty(), "{:#?}", f.out);
+            assert!(!f.said(AGAIN) && !f.said("Checking whether") && f.answers.is_empty(), "{:#?}", f.out);
             assert!(f.log.iter().filter(|l| **l == mount).count() == usize::from(answers[0] == "yes"), "{:#?}", f.log);
         }
     }
@@ -3503,7 +3587,7 @@ mod tests {
         let mut f = Fake { fault: Some("EFI"), ..off(&plain(), &shell, FSTAB_SD) };
         f.world.fault.set(true);
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(!f.said(AGAIN) && f.said("Looking whether"), "{:#?}", f.out);
+        assert!(!f.said(AGAIN) && f.said("Checking whether"), "{:#?}", f.out);
         assert!(f.log.iter().rposition(|l| l.contains("fsck")) < f.log.iter().rposition(|l| l.contains("arch-chroot")), "{:#?}", f.log);
         // it has a /var that only a password opens: nobody is asked for it once more
         let var = apart(&["root"]);
@@ -3522,7 +3606,7 @@ mod tests {
         let mut f = off(&plain(), &["no", "yes", "3", "yes", "no", "no"], FSTAB_SD);
         f.ctrl_c_at = Some(BOOT_MNT["run: ".len()..].replace("umask=0077", "umask=0077,ro"));
         assert_eq!(go(&mut f, &[]), 130);
-        assert!(ends(&f, &seq(&[&[UMNT_BOOT, UMNT], &RMDIRS])) && !f.said("Restart the computer now?"), "{:#?}", f.log);
+        assert!(ends(&f, &seq(&[&[UMNT_BOOT, UMNT], &RMDIRS])) && !f.said("Restart your computer now?"), "{:#?}", f.log);
     }
 
     /// The menu's settings as the install leaves them, where the system that is repaired has its EFI partition.
@@ -3530,7 +3614,7 @@ mod tests {
     fn the_menu_s_settings_go_to_the_efi_partition() {
         let t = crate::testutil::TempDir::new();
         let root = t.p("root");
-        assert!(loader_conf(&root).unwrap_err().starts_with("loader.conf: the system's ID cannot be read: "));
+        assert!(loader_conf(&root).unwrap_err().starts_with("loader.conf: the system's ID can't be read: "));
         boot::test_system(&root, "labyrinth", &[]);
         for (fstab, dir) in [(FSTAB_SD, "/boot"), (FSTAB_BESIDE, "/efi")] {
             std::fs::write(format!("{root}/etc/fstab"), fstab).unwrap();
@@ -3587,8 +3671,8 @@ mod tests {
                 &RMDIRS,
             ])
         );
-        assert!(f.said("the EFI partition also holds Microsoft, and bootctl would also replace the firmware's fallback copy"));
-        assert!(f.said("The firmware already has a boot entry that starts systemd-boot from /dev/vda1: it is left as it is."));
+        assert!(f.said("the EFI partition also contains Microsoft. bootctl would also replace the firmware's fallback copy"));
+        assert!(f.said("The firmware already has a boot entry that starts systemd-boot from /dev/vda1, so it stays as it is."));
         assert!(f.said("systemd-boot is repaired") && !f.said("The system has Secure Boot keys"));
         assert_eq!(f.read_file(&format!("{r}/efi/loader/entries.srel")), "type1\n");
     }
@@ -3685,7 +3769,7 @@ mod tests {
         assert_eq!(Real.signs(&root), [(mine.into(), true), ("/gone.efi".into(), false)]);
         // A signed copy stays where its program is cut short, and one that is not there is not made. The one of a whole program is made
         // anew, which only goes in /run: here it is said why not, and nothing is left behind.
-        let why = format!("{mine}.signed, the signed copy of {mine}, could not be made anew: {root}.signed/unsigned.efi is not in /run");
+        let why = format!("{mine}.signed, the signed copy of {mine}, couldn't be made again: {root}.signed/unsigned.efi isn't in /run");
         for (program, there, said) in
             [(&image[..image.len() / 2], true, vec![]), (&image[..], true, vec![why]), (&image[..], false, vec![])]
         {
@@ -3730,9 +3814,9 @@ mod tests {
     #[test]
     fn modules_that_cannot_be_listed_stop_the_repair() {
         for (kernel, code, why) in [
-            (0, 1, "that failed (exit code 1), so what follows it was not run"),
-            (0, 0, "that failed (the modules of linux-cachyos are still not listed in /usr/lib/modules/6.18.1-2-cachyos: "),
-            (1, 0, "that failed (the modules of linux-cachyos-lts are still not listed in /usr/lib/modules/6.12.9-1-cachyos-lts: "),
+            (0, 1, "that failed (exit code 1), so the steps after it weren't run"),
+            (0, 0, "that failed (the modules of linux-cachyos still aren't listed in /usr/lib/modules/6.18.1-2-cachyos: "),
+            (1, 0, "that failed (the modules of linux-cachyos-lts still aren't listed in /usr/lib/modules/6.12.9-1-cachyos-lts: "),
         ] {
             let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
             f.kernels[kernel].listed = false;
@@ -3775,7 +3859,7 @@ mod tests {
         let mut f = cut();
         f.fail.push((DEPMOD[5..].into(), 1));
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(!f.acts().contains(&MKINITCPIO) && f.said("that failed (exit code 1), so what follows it was not run"));
+        assert!(!f.acts().contains(&MKINITCPIO) && f.said("that failed (exit code 1), so the steps after it weren't run"));
         let mut f = cut();
         f.ctrl_c_at = Some("copy ".into());
         assert_eq!((go(&mut f, &[]), f.acts().contains(&MKINITCPIO)), (130, false));
@@ -3802,11 +3886,11 @@ mod tests {
         f.files.retain(|(p, _)| !p.ends_with("/labyrinth-linux-cachyos.efi"));
         f.kernels.push(Kernel { base: "linux-zen".into(), uki: None, ..f.kernels[0].clone() });
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(f.said("and the start-up images of linux-cachyos-lts are built again and in its menu."), "{:#?}", f.out);
+        assert!(f.said("and the startup images of linux-cachyos-lts are built again and in its menu."), "{:#?}", f.out);
         let mut f = sd(&[plain()], &["yes", "yes", "no", "no", "no"], FSTAB_SD);
         f.files.retain(|(p, _)| !p.contains("/EFI/Linux/"));
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(!f.said("systemd-boot is repaired") && f.said("    the boot menu has no start-up image of an installed kernel"));
+        assert!(!f.said("systemd-boot is repaired") && f.said("    the boot menu has no startup image of an installed kernel"));
     }
 
     #[test]
@@ -3858,11 +3942,11 @@ mod tests {
         assert_eq!(
             steps(&r),
             [
-                "look whether systemd-boot's program is whole, and signed when there are Secure Boot keys (else sign it)",
+                "check that systemd-boot's program is complete, and signed if there are Secure Boot keys (if it isn't signed, sign it)",
                 "arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no",
                 "check that /efi/EFI/systemd/systemd-bootx64.efi is a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi",
                 "arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper preset",
-                "copy each kernel to where its preset names it, when that copy is missing or is another kernel's",
+                "copy each kernel to the place that its preset names, if that copy is missing or belongs to another kernel",
                 "arch-chroot /run/labyrinth-rescue/root mkinitcpio -P",
                 "arch-chroot /run/labyrinth-rescue/root labyrinth-boot-keeper sync",
             ]
@@ -3935,24 +4019,24 @@ mod tests {
         let after = |f: &Fake, l: &str| f.acts().into_iter().skip_while(|a| *a != l).skip(1).map(str::to_string).collect::<Vec<_>>();
         let f = go_sd(Some((&SIGN[5..], 1)), &|_| {});
         assert_eq!(after(&f, SIGN), [KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-        assert!(f.said(&format!("sbctl could not sign every file in its list (exit code 1{GONE}); going on")));
-        assert!(f.said("did not sign every file") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
+        assert!(f.said(&format!("sbctl couldn't sign every file in its list (exit code 1{GONE}); continuing")));
+        assert!(f.said("didn't sign every file") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
 
         let f = go_sd(Some((&KEEPER[5..], 1)), &|_| {});
         assert_eq!(after(&f, KEEPER), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-        assert!(f.said("older versions' entries could not all be made") && f.said("systemd-boot is repaired"));
+        assert!(f.said("couldn't make all of the boot menu's entries for restore points") && f.said("systemd-boot is repaired"));
 
         // the firmware's entry that cannot be written is said; the images are built and the summary comes all the same
         let f = go_sd(Some((&ENTRY[5..], 1)), &|_| {});
         assert_eq!(after(&f, ENTRY), [PRESET, MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-        assert!(f.said("  the firmware's boot entry could not be written (exit code 1); going on"));
+        assert!(f.said("  couldn't write the firmware's boot entry (exit code 1); continuing"));
         assert!(f.said("systemd-boot is repaired") && f.said("The firmware has no boot entry for systemd-boot on this EFI partition"));
 
         // in a chroot bootctl may exit 0 having done nothing
         let f = go_sd(None, &|f| f.differ.push(format!("{ROOT}/boot/EFI/systemd/systemd-bootx64.efi")));
         assert_eq!(after(&f, BOOTCTL), [UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
         assert!(f.said(
-            "that failed (/boot/EFI/systemd/systemd-bootx64.efi is missing, or is not a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed)"
+            "that failed (/boot/EFI/systemd/systemd-bootx64.efi is missing, or isn't a copy of /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed)"
         ));
         assert!(!f.said("systemd-boot is repaired"));
 
@@ -3964,28 +4048,28 @@ mod tests {
                 f.names.push((format!("{ROOT}/boot/EFI"), v(others)));
             });
             assert_eq!(after(&f, PROGRAM), [ENTRY, PRESET, MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-            assert!(f.said("  systemd-boot on the EFI partition stays as it is (systemd-boot is damaged); going on"));
-            let end = "systemd-boot on the EFI partition is the one that was there, and the start-up images of linux-cachyos and \
-                       linux-cachyos-lts are built again and in its menu. When the computer does not start with it, install its package";
+            assert!(f.said("  systemd-boot on the EFI partition stays as it is (systemd-boot is damaged); continuing"));
+            let end = "systemd-boot on the EFI partition wasn't changed, and the startup images of linux-cachyos and linux-cachyos-lts \
+                       are built again and in its menu. If your computer doesn't start with this systemd-boot, install it again";
             assert!(f.said(end) && f.said("(`pacman -S systemd`)") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
         }
         // the package helps only where the program is damaged; and mkinitcpio can fail as well
-        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| f.program = Some("systemd-boot is not signed with the Secure Boot keys"));
+        let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| f.program = Some("systemd-boot isn't signed with the Secure Boot keys"));
         assert_eq!(after(&f, MKINITCPIO)[..2], [SIGN, KEEPER]);
-        let end = "systemd-boot on the EFI partition is the one that was there, and the start-up images of linux-cachyos and \
-                   linux-cachyos-lts are in its menu. But mkinitcpio ended with an error (exit code 1): what it said stands above";
+        let end = "systemd-boot on the EFI partition wasn't changed, and the startup images of linux-cachyos and linux-cachyos-lts are in \
+                   its menu. But mkinitcpio ended with an error (exit code 1): see its messages above";
         assert!(f.said(end) && !f.said("pacman -S systemd") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
         let f = go_sd(None, &|f| (f.program, f.misses) = (Some("systemd-boot is damaged"), v(&["no modules"])));
-        assert!(f.said("systemd-boot on the EFI partition is the one that was there, but the system still misses something"));
+        assert!(f.said("systemd-boot on the EFI partition wasn't changed, but the system is still missing something"));
         assert!(!f.said("The boot loader is written again"), "{:#?}", f.out);
 
         // systemd-boot's program is new: it is signed all the same
-        let (mine, by_hand) = ("/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi", "is not signed, and nothing here signs it");
+        let (mine, by_hand) = ("/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi", "isn't signed, and nothing here signs it");
         for (code, theirs) in [(1, false), (1, true), (0, true)] {
             let f = go_sd(Some((&MKINITCPIO[5..], code)), &|f| f.kernels[1].unsigned = theirs);
             assert_eq!(after(&f, MKINITCPIO), [SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-            assert_eq!(f.said("  mkinitcpio ended with an error (exit code 1); going on"), code == 1);
-            assert_eq!(f.said("in its menu. But mkinitcpio ended with an error (exit code 1): what it said stands above"), code == 1);
+            assert_eq!(f.said("  mkinitcpio ended with an error (exit code 1); continuing"), code == 1);
+            assert_eq!(f.said("in its menu. But mkinitcpio ended with an error (exit code 1): see its messages above"), code == 1);
             assert_eq!(f.said("systemd-boot is repaired"), code == 0, "{:#?}", f.out);
             // (with Secure Boot off an image of somebody's own preset starts as it is)
             assert_eq!(f.said(&format!("{mine} {by_hand}")) && f.said(&format!("`sbctl sign {mine}`")), theirs);
@@ -3994,7 +4078,7 @@ mod tests {
 
         // mkinitcpio left half an image of somebody's own preset, which sbctl's list names: the others are signed, and that one is named
         let one = |file: &str| format!("run: arch-chroot /run/labyrinth-rescue/root sbctl sign {file}");
-        let (loader, cut) = ("/boot/EFI/systemd/systemd-bootx64.efi", " is cut short: it does not start, and it must not be signed");
+        let (loader, cut) = ("/boot/EFI/systemd/systemd-bootx64.efi", " is incomplete: it doesn't start, and it must not be signed");
         for code in [0, 1] {
             let f = go_sd(Some((&MKINITCPIO[5..], code)), &|f| {
                 f.half = true;
@@ -4005,7 +4089,7 @@ mod tests {
             assert_eq!(after(&f, MKINITCPIO)[..3], [&signed[..], &[KEEPER.into()]].concat());
             assert!(!f.acts().iter().any(|a| *a == SIGN || *a == one(mine)), "{:#?}", f.log);
             assert!(
-                f.said(&format!("could not sign every file in its list ({mine} is cut short and stays as it is); going on")),
+                f.said(&format!("couldn't sign every file in its list ({mine} is incomplete and stays as it is); continuing")),
                 "{:#?}",
                 f.out
             );
@@ -4016,14 +4100,14 @@ mod tests {
         }
         // (and when it is in nobody's list)
         let f = go_sd(None, &|f| f.kernels[1].cut = true);
-        assert!(f.said("but not each of them starts:") && f.said(&format!("{mine}{cut}")) && !f.said("systemd-boot is repaired"));
+        assert!(f.said("but not all of them start:") && f.said(&format!("{mine}{cut}")) && !f.said("systemd-boot is repaired"));
         // One of the list is gone: that is not to be cut short, and the ones after it are signed all the same.
         let f = go_sd(Some((&one("/boot/gone.efi")[5..], 1)), &|f| {
             f.signs = [(mine, true), ("/boot/gone.efi", false), (loader, false)].map(|(f, cut)| (f.into(), cut)).into();
         });
         assert_eq!(after(&f, MKINITCPIO)[..3], [one("/boot/gone.efi"), one(loader), KEEPER.into()]);
-        assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
-        assert!(!f.said("/boot/gone.efi is cut short"), "{:#?}", f.out);
+        assert!(f.said(&format!("({mine} is incomplete and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
+        assert!(!f.said("/boot/gone.efi is incomplete"), "{:#?}", f.out);
         // A signed copy that could not be made anew: sbctl may crash on it, and takes nothing with it.
         let program = "/usr/lib/fwupd/efi/fwupdx64.efi";
         let f = go_sd(Some((&one(program)[5..], 2)), &|f| {
@@ -4036,7 +4120,7 @@ mod tests {
         assert!(!f.said("sbctl remove-file"), "none of them is gone: {:#?}", f.out);
         // one of the others is not signed either; and one that is in nobody's list is named too
         let f = go_sd(Some((&one(loader)[5..], 1)), &|f| f.signs = vec![(mine.into(), true), (loader.into(), false)]);
-        assert!(f.said(&format!("({mine} is cut short and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
+        assert!(f.said(&format!("({mine} is incomplete and stays as it is, exit code 1{GONE})")), "{:#?}", f.out);
         let f = go_sd(Some((&MKINITCPIO[5..], 1)), &|f| (f.kernels[1].unsigned, f.kernels[1].cut) = (true, true));
         assert_eq!(after(&f, MKINITCPIO)[..2], [SIGN, KEEPER]);
         assert!(f.said(&format!("{mine}{cut}")) && !f.said(by_hand), "{:#?}", f.out);
@@ -4044,7 +4128,7 @@ mod tests {
         // a keeper that is not there (127) keeps nobody from the presets that are; what a kernel misses without one is said at the end
         let f = go_sd(Some((&PRESET[5..], 127)), &|_| {});
         assert_eq!(after(&f, PRESET), [MKINITCPIO, SIGN, KEEPER, UMNT_BOOT, UMNT, RMDIRS[0], RMDIRS[1]]);
-        assert!(f.said("  not every kernel's preset could be looked after (exit code 127); going on"));
+        assert!(f.said("  couldn't make sure that every kernel has its preset (exit code 127); continuing"));
         assert!(f.said("systemd-boot is repaired"));
 
         let f = go_sd(Some(("copy /run/labyrinth-rescue/root/usr/lib/modules/", 1)), &|f| {
@@ -4067,8 +4151,8 @@ mod tests {
             f.files.retain(|(p, _)| !p.ends_with(KEY));
             f.kernels[1].unsigned = true;
         });
-        assert!(f.said("  mkinitcpio ended with an error (exit code 1); going on"), "{:#?}", f.out);
-        assert!(!f.said(by_hand) && !f.said("did not sign"), "{:#?}", f.out);
+        assert!(f.said("  mkinitcpio ended with an error (exit code 1); continuing"), "{:#?}", f.out);
+        assert!(!f.said(by_hand) && !f.said("didn't sign"), "{:#?}", f.out);
     }
 
     /// The look at what the system has of systemd-boot is made with its keys, and what it says can be typed inside the system.
@@ -4077,7 +4161,7 @@ mod tests {
         let t = crate::testutil::TempDir::new();
         let root = t.p("root");
         fs::create_dir_all(&root).unwrap();
-        assert!(Real.program(&root).unwrap_err().contains(" is damaged: `pacman -S systemd` brings it again"));
+        assert!(Real.program(&root).unwrap_err().contains(" is damaged: `pacman -S systemd` restores it"));
         // with Secure Boot on, and keys that the firmware does not have, nothing is signed again
         for (path, data) in [(boot::SECURE_BOOT, &[6, 0, 0, 0, 1][..]), (sbctl::FIRMWARE_DB, b"another one")] {
             Real.write(&boot::at(&root, path), data).unwrap();
@@ -4102,7 +4186,7 @@ mod tests {
 
         let mut f = sd(&[plain()], &["yes", "no", "no", "no", "no"], "UUID=b7f3-btrfs / btrfs subvol=/@ 0 0\n");
         assert_eq!(go(&mut f, &[]), 0);
-        assert!(f.said("The system's /etc/fstab names no EFI partition; this disk's is /dev/vda1."));
+        assert!(f.said("The system's /etc/fstab doesn't name an EFI partition; this disk's is /dev/vda1."));
         assert!(f.acts().contains(&"run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/boot"));
         assert!(f.said("    arch-chroot /run/labyrinth-rescue/root bootctl install --esp-path=/boot --variables=no"));
 
@@ -4117,7 +4201,7 @@ mod tests {
                 "run: mount -t vfat -o umask=0077 /dev/vda1 /run/labyrinth-rescue/root/efi"
             ]
         );
-        assert!(f.said("onto its EFI partition (/efi)") && f.said("--esp-path=/efi --boot-path=/boot"));
+        assert!(f.said("on its EFI partition (/efi)") && f.said("--esp-path=/efi --boot-path=/boot"));
     }
 
     #[test]
@@ -4187,7 +4271,7 @@ mod tests {
     /// LAB-278: one that an install kept has its owner's label or none, and is in the list beside the system itself.
     #[test]
     fn the_list_says_what_an_encrypted_partition_may_be() {
-        let line = "An encrypted one may also be a /home, /var, /srv or /opt that was kept when the system was installed.";
+        let line = "An encrypted one might also be a /home, /var, /srv, or /opt that was kept when the system was installed.";
         let other = |fstype: &str, label: &str| {
             PLAIN
                 .replace("vda2", "vda3")
@@ -4216,11 +4300,11 @@ mod tests {
         let mut f = Fake::new(std::slice::from_ref(&two), &["7", "2", "no", "no", "no", "no"]);
         assert_eq!(go(&mut f, &[]), 0);
         assert_eq!(f.acts(), ["rollback: labyrinth-rollback --device /dev/vda2 list"]);
-        assert!(f.said("  1. /dev/nvme0n1p2 (900G, btrfs, on the disk /dev/nvme0n1)") && f.said("A number from 1 to 2."));
+        assert!(f.said("  1. /dev/nvme0n1p2 (900G, btrfs, on the disk /dev/nvme0n1)") && f.said("Type a number from 1 to 2."));
         // a dry run does not ask: it says to name one
         let mut f = Fake::new(&[two], &[]);
         assert_eq!(go(&mut f, &["--dry-run"]), 1);
-        assert!(f.said("say which with --device"));
+        assert!(f.said("name the right one with --device"));
 
         // not root: nothing runs
         let mut f = Fake::new(&[plain()], &[]);
@@ -4259,7 +4343,7 @@ mod tests {
         f.hibernated = [image()].into();
         assert_eq!(go(&mut f, &[]), 1);
         assert_eq!(f.acts(), [OPEN, CLOSE]);
-        assert!(f.said("Start the computer normally once and shut it down") && f.said("nothing was changed"), "{:#?}", f.out);
+        assert!(f.said("Start your computer normally once and shut it down") && f.said("nothing was changed"), "{:#?}", f.out);
         // yes: discarded, looked at again, and then the session goes on
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no", "no", "no", "no"]);
         f.hibernated = [image()].into();
@@ -4286,7 +4370,7 @@ mod tests {
             f.hibernated = [image(), second].into();
             assert_eq!(go(&mut f, &[]), 1);
             assert_eq!(f.acts(), [OPEN, "discard /dev/mapper/labyrinth-root", CLOSE]);
-            assert!(f.said("the image is discarded, and nothing else was changed") && !f.said("nothing was changed"), "{:#?}", f.out);
+            assert!(f.said("the image was discarded, and nothing else was changed") && !f.said("nothing was changed"), "{:#?}", f.out);
         }
     }
 
@@ -4296,7 +4380,11 @@ mod tests {
         f.hibernated = [unknown()].into();
         assert_eq!(go(&mut f, &[]), 1);
         assert_eq!(f.acts(), [OPEN, CLOSE]);
-        assert!(f.said("cannot be checked: the swap partition UUID=5a is encrypted"), "{:#?}", f.out);
+        assert!(
+            f.said("can't check whether the system on /dev/mapper/labyrinth-root is hibernated: the swap partition UUID=5a is encrypted"),
+            "{:#?}",
+            f.out
+        );
         // it was shut down: the session goes on, and the rollback is told
         let mut f = Fake::new(&[luks(false), luks(true)], &["yes", "yes", "no", "yes", "7", "yes", "no", "no"]);
         f.hibernated = [unknown()].into();

@@ -43,7 +43,7 @@ impl Session<'_> {
             return Some(Damage::no_end(device));
         }
         if code > 1 {
-            self.say(&format!("  the file check could not be made ({why}): files on {device} may still be damaged"));
+            self.say(&format!("  couldn't run the file check ({why}): files on {device} might still be damaged"));
             return None;
         }
         let (code, said) = self.sys.check(device, "-nl");
@@ -72,27 +72,32 @@ impl Session<'_> {
         self.devs = self.lsblk();
         match own(&self.named(&e.spec), t) {
             Some(new) if new.disk == t.disk => Ok(Some(new)),
-            _ => self.die(&format!("the file system of {} is new, but {} is not found any more", e.dir, e.spec)),
+            _ => self.die(&format!("{} has a new file system, but {} can't be found anymore", e.dir, e.spec)),
         }
     }
 
     fn try_anew(&mut self, t: &Target, e: &Entry, d: &Dev, damage: &Damage) -> Res<bool> {
         let (dir, dev, world) = (&e.dir, t.dev(), self.sys.world());
         let w = &*world;
-        self.say(&format!("{dir} ({}) has damage that the file check cannot repair: {}", d.name, damage.why));
+        self.say(&format!("{dir} ({}) has damage that the file check can't repair: {}", d.name, damage.why));
         if damage.why.contains(" bytes at ") {
-            self.say("The disk did not give back what was asked of it. It may be failing: save your own files from it first.");
+            self.say("Some of the disk can't be read. It might be failing: save your own files from it first.");
         }
         if d.partuuid.is_empty() {
-            self.say("The rescue cannot make its file system new: the partition has no PARTUUID by which a later start would find it.");
+            self.say(
+                "The rescue can't create a new file system there: the partition has no PARTUUID, so it couldn't be found again later.",
+            );
             return Ok(false);
         }
         self.dir(BASE)?;
         self.dir(TOP)?;
         self.dir(PART)?;
         if let Err(why) = w.mount(&d.name, PART, false) {
-            self.say(&format!("It cannot be mounted ({why}), so its files cannot be kept, and the rescue does not make it new."));
-            self.say("docs/RESCUE.md in the Labyrinth OS repository says what can be done by hand.");
+            self.say(&format!(
+                "It can't be mounted ({why}), so its files can't be kept, and the rescue doesn't create a new file system \
+                               there."
+            ));
+            self.say("To see what you can do by hand, read docs/RESCUE.md in the Labyrinth OS repository.");
             return Ok(false);
         }
         let there = w.list(&format!("{PART}/EFI")).unwrap_or_default();
@@ -100,17 +105,17 @@ impl Session<'_> {
         if let Err(why) = w.umount(PART) {
             return self.die(&why);
         }
-        self.say("The rescue can make its file system new and keep the files:");
+        self.say("The rescue can create a new file system there and keep the files:");
         self.say(&format!("    copy all files from it to the system's own disk, {dev}, and read the copy again"));
-        self.say(&format!("    mkfs.fat on {}, with the same ID, name and layout", d.name));
+        self.say(&format!("    mkfs.fat on {}, with the same ID, name, and layout", d.name));
         self.say("    write all files back, read each one again, and check the new file system");
         if !others.is_empty() {
-            self.say(&format!("Files of other systems on it are kept in the same way: {}.", others.join(", ")));
+            self.say(&format!("Files of other systems on it are kept the same way: {}.", others.join(", ")));
         }
-        self.say("This can take some minutes. Please leave the computer on and the stick in. If the power goes all the same, start this");
-        self.say("stick again: the rescue goes on from the copy.");
+        self.say("This can take a few minutes. Leave your computer on and the stick in. If the power goes out anyway, start this");
+        self.say("stick again: the rescue continues from the copy.");
         let nothing = format!("Nothing on {dir} was changed.");
-        if !self.yes(&format!("Make the file system of {dir} new?"))? {
+        if !self.yes(&format!("Create a new file system on {dir}?"))? {
             self.say(&nothing);
             return Ok(false);
         }
@@ -141,7 +146,7 @@ impl Session<'_> {
             Ok(copied) => copied,
             Err(why) => {
                 self.check()?;
-                self.say(&format!("The file system of {} cannot be made new: {why}.", e.dir));
+                self.say(&format!("Couldn't create a new file system on {}: {why}.", e.dir));
                 return Ok(None);
             }
         };
@@ -152,7 +157,7 @@ impl Session<'_> {
         }
         if !matches!(go, Ok(true)) {
             if let Err(why) = anew::drop_copy(w, TOP) {
-                self.say(&why);
+                self.say(&format!("  {why}"));
             }
         }
         go.map(|go| go.then_some(copied))
@@ -170,49 +175,53 @@ impl Session<'_> {
             return Ok(true);
         }
         if !kept.unread.is_empty() {
-            self.say("These are damaged and are not in the copy (a name with a / at its end is a whole folder):");
+            self.say("These are damaged and aren't in the copy (a name with a / at the end is an entire folder):");
             self.names(&kept.unread);
         }
         if let Some(at) = folder {
             let at = if at.is_empty() { "at the top" } else { at };
-            self.say(&format!("The folder {at} is damaged. Files in it may be missing here, and nobody can say which."));
+            self.say(&format!("The folder {at} is damaged. Files in it might be missing here, and there's no way to tell which."));
         }
         if damage.no_end {
             self.say(
-                "The file check did not get past the damage. When a folder is damaged, files in it may be missing here, and nobody can",
+                "The file check didn't get past the damage. If a folder is damaged, files in it might be missing here, and there's no way \
+                 to",
             );
-            self.say("say which.");
+            self.say("tell which.");
         }
         if let Some(bytes) = hidden {
             let much = if bytes < 1 << 20 { format!("{} KiB", bytes >> 10) } else { format!("{} MiB", bytes >> 20) };
             self.say(&format!(
-                "{much} on the partition belong to no file that can be found: a rest of a write that was cut short, or files"
+                "{much} on the partition doesn't belong to any file that can be found: leftovers of an interrupted write, or files"
             ));
-            self.say("that a damaged folder no longer names.");
+            self.say("that a damaged folder no longer lists.");
         }
-        self.say("The repair makes what Labyrinth OS itself starts with again right after this. Files of another system, or your own, it");
-        self.say("cannot make.");
+        self.say(
+            "Right after this, the repair recreates the files that Labyrinth OS itself needs to start. It can't do that for the files \
+                  of",
+        );
+        self.say("another system, or for your own.");
         if others.iter().any(|o| o.eq_ignore_ascii_case("Microsoft")) {
             self.say(
-                "Windows' own programs may be able to save more. docs/RESCUE.md in the Labyrinth OS repository says how to try that first.",
+                "Windows' own tools might be able to save more. To try that first, see docs/RESCUE.md in the Labyrinth OS repository.",
             );
         }
-        self.say("Nothing on the partition is changed yet. What is not in the copy is gone after the next step.");
-        self.yes("Go on without it?")
+        self.say("Nothing on the partition has been changed yet. What isn't in the copy is gone after the next step.");
+        self.yes("Continue without it?")
     }
 
     /// mkfs.fat and the files back. What fails here stops the session: the copy still counts, and no other step may run before it is back.
     fn put_back(&mut self, w: &dyn World, kept: &Kept, dev: &str, fresh: bool) -> Res<()> {
-        self.say("From here on Ctrl+C waits until the files are back.");
+        self.say("From here on, Ctrl+C waits until the files are back.");
         if let Err(why) = anew::renew(w, TOP, PART, kept, fresh) {
             self.sys.warn(&format!("labyrinth-rescue: {why}"));
-            self.say(&format!("The files of {} are safe in the folder {COPY} at the top of the btrfs on {dev}. Please do not", kept.dir));
-            self.say("delete it. Start the rescue again to go on. When it fails again, the disk may be failing.");
+            self.say(&format!("The files of {} are safe in the folder {COPY} at the top of the btrfs on {dev}. Don't delete", kept.dir));
+            self.say("it. Start the rescue again to continue. If it fails again, the disk might be failing.");
             return Err(1);
         }
-        self.say(&format!("The file system of {} is new, and {} files are back.", kept.dir, kept.files.len()));
+        self.say(&format!("{} has a new file system, and {} files are back.", kept.dir, kept.files.len()));
         if !kept.unread.is_empty() {
-            self.say("Not back, since they were damaged:");
+            self.say("These aren't back, because they were damaged:");
             self.names(&kept.unread);
         }
         self.check()
@@ -241,22 +250,22 @@ impl Session<'_> {
             Ok(Some(kept)) => kept,
             Err(why) => {
                 self.say(&format!(
-                    "The folder {COPY} at the top of the btrfs on {dev} has files of a boot partition: a repair was cut short."
+                    "The folder {COPY} at the top of the btrfs on {dev} has files of a boot partition: a repair was interrupted."
                 ));
-                return self.die(&format!("{why}. Please do not delete the folder; stopped, nothing was changed"));
+                return self.die(&format!("{why}. Don't delete the folder; stopped, nothing was changed"));
             }
         };
         let stopped = format!("stopped; the files of {} stay in the folder {COPY} at the top of the btrfs on {dev}", kept.dir);
-        self.say(&format!("A repair of {} was cut short on {}, after its files were copied.", kept.dir, kept.when));
+        self.say(&format!("A repair of {} was interrupted on {}, after its files were copied.", kept.dir, kept.when));
         let device = match w.partition(&kept.partuuid) {
             Ok(p) => p.device,
             Err(why) => return self.die(&format!("{why}; {stopped}")),
         };
         if !self.devs.iter().any(|d| d.name == device && d.disk == t.disk) {
-            return self.die(&format!("{device} is not on the disk of the system; {stopped}"));
+            return self.die(&format!("{device} isn't on the system's disk; {stopped}"));
         }
         if self.sys.in_use(&device) {
-            return self.die(&format!("{device} is in use. Start the computer from the Labyrinth USB stick for this repair; {stopped}"));
+            return self.die(&format!("{device} is in use. For this repair, start your computer from the Labyrinth USB stick; {stopped}"));
         }
         self.unwind(mark);
         self.dir(PART)?;
@@ -278,19 +287,19 @@ impl Session<'_> {
         let (unread, damaged) = (kept.unread.clone(), anew::check_copy(w, TOP, &mut kept));
         self.check()?;
         self.say(&format!(
-            "The rescue goes on from it: it makes the file system of {device} new and writes {} files back. What is on",
+            "The rescue continues from it: it creates a new file system on {device} and writes {} files back. What is on",
             kept.files.len()
         ));
         self.say("it now is replaced.");
         if !unread.is_empty() {
-            self.say("These were damaged when the copy was made, and are not in it:");
+            self.say("These were damaged when the copy was made, so they aren't in it:");
             self.names(&unread);
         }
         if !damaged.is_empty() {
-            self.say("These files of the copy are damaged now, so they do not come back:");
+            self.say("These files in the copy are damaged now, so they won't come back:");
             self.names(&damaged);
         }
-        if !self.yes("Go on with it?")? {
+        if !self.yes("Continue with the repair?")? {
             return self.die(&stopped);
         }
         self.put_back(w, &kept, dev, false)?;

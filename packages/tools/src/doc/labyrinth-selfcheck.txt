@@ -1,60 +1,60 @@
-labyrinth-selfcheck: is the desktop in a sane state? Run it after an upgrade (or when something looks off).
+labyrinth-selfcheck: is your desktop in good shape? Run it after an update, or when something looks off.
 
-  labyrinth-selfcheck            print a list of checks: ok, warn or FAIL, with what to do
+  labyrinth-selfcheck            print a list of checks: ok, warn, or FAIL, with what to do
   labyrinth-selfcheck --quiet    print only warnings and failures; exit status 1 on any FAIL, 2 on a warning
   run0 labyrinth-selfcheck --secure-boot
-                                 look only at Secure Boot, as root: then it can tell whether all that this system starts
-                                 with is signed. Changes nothing
-Two options change something, each only when asked for, as root:
+                                 check only Secure Boot. As root, it can tell whether everything this system starts with is
+                                 signed. Changes nothing
+Two options change something, only when you ask for them, as root:
 
   run0 labyrinth-selfcheck --fix-apparmor
-                                 AppArmor off on an install made before the
-                                 installer put its kernel word on the kernel's command line. Adds lsm=landlock,lockdown,
-                                 yama,integrity,apparmor,bpf (one word) and says to restart. On systemd-boot the word goes
-                                 into its own file, /etc/cmdline.d/labyrinth-apparmor.conf, and mkinitcpio -P builds the
-                                 start-up images again with it. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in
-                                 /etc/default/grub, leaving every other word and line as it is, and grub-mkconfig writes
-                                 /boot/grub/grub.cfg. When the command line has apparmor=0 or another lsm= list, it names
-                                 each such word and its place, and asks before it takes them out. Changes nothing (exit
-                                 status 1, and says why) while a rollback waits for the restart, in an older version from
-                                 the menu, without a yes, when that list has a module that the new one leaves out, or when
-                                 GRUB's line is not one it can read for certain; on GRUB it puts the file back when
-                                 grub-mkconfig fails. When mkinitcpio fails, it says so (exit status 1) and keeps the
-                                 files, so its next build puts the word in.
+                                 turns on AppArmor if the system was installed before the installer added AppArmor's word to
+                                 the kernel's command line. Adds lsm=landlock,lockdown,yama,integrity,apparmor,bpf (one
+                                 word) and tells you to restart. On systemd-boot the word goes into its own file,
+                                 /etc/cmdline.d/labyrinth-apparmor.conf, and mkinitcpio -P rebuilds the startup images with
+                                 it. On GRUB it goes at the end of GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub, leaving
+                                 every other word and line as it is, and grub-mkconfig writes /boot/grub/grub.cfg. If the
+                                 command line has apparmor=0 or another lsm= list, it shows each of these words and where it
+                                 is, and asks before it removes them. Changes nothing (exit status 1, and says why) while a
+                                 rollback is waiting for a restart, in a restore point started from the boot menu, without a
+                                 yes, if that list has a module that the new one leaves out, or if it can't read GRUB's line
+                                 for certain. On GRUB it puts the file back if grub-mkconfig fails. If mkinitcpio fails, it
+                                 says so (exit status 1) and keeps the files, so the next build adds the word.
   run0 labyrinth-selfcheck --fix-kernel-line
-                                 an install made before the installer closed the start to what comes from outside. Adds
-                                 those of systemd.import_credentials=no, systemd.imds=no and systemd.gpt_auto=no that are
-                                 missing; names the opened disk (resume=/dev/mapper/NAME) where resume= has the UUID of
-                                 the encrypted system's own file system; adds noresume where there is no swap on a disk and
-                                 neither word. On systemd-boot the words go into /etc/cmdline.d/labyrinth-start.conf,
-                                 noresume into labyrinth-resume.conf beside it, and mkinitcpio -P builds the start-up images
-                                 once. On GRUB they go into GRUB_CMDLINE_LINUX_DEFAULT, and grub-mkconfig writes the menu.
-                                 A word that says otherwise (systemd.gpt_auto=yes) is somebody's choice and stays. Changes
-                                 nothing (exit status 1, and says why) while a rollback waits for the restart, in an older
-                                 version from the menu, without room on /boot, where a file system or swap is in use only
-                                 because of its partition's type, and, when this start took credentials, without a yes to
-                                 the list of them. When the build fails, the old line is put back; when every image has the
-                                 words and mkinitcpio still ends with an error, they stay, and it says what to put right. A
-                                 run that was cut short is finished by the next. Older versions in the menu keep the line
-                                 they have on systemd-boot; on GRUB their entries get the words too.
+                                 for a system installed before the installer kept the start from taking things from outside.
+                                 Adds whichever of systemd.import_credentials=no, systemd.imds=no, and systemd.gpt_auto=no
+                                 are missing; names the opened disk (resume=/dev/mapper/NAME) where resume= has the UUID of
+                                 the encrypted system's own file system; adds noresume if there's no swap on a disk and
+                                 neither word is there. On systemd-boot the words go into
+                                 /etc/cmdline.d/labyrinth-start.conf, noresume into labyrinth-resume.conf beside it, and
+                                 mkinitcpio -P rebuilds the startup images once. On GRUB they go into
+                                 GRUB_CMDLINE_LINUX_DEFAULT, and grub-mkconfig writes the menu. A word that says otherwise
+                                 (systemd.gpt_auto=yes) is someone's choice and stays. Changes nothing (exit status 1, and
+                                 says why) while a rollback is waiting for a restart, in a restore point started from the
+                                 boot menu, without enough space on /boot, if a file system or swap is in use only because
+                                 of its partition's type, and, if this start took credentials, without a yes to the list of
+                                 them. If the build fails, the old line is put back. If every image has the words and
+                                 mkinitcpio still ends with an error, they stay, and it says what to fix. If a run is
+                                 interrupted, the next one finishes it. On systemd-boot, restore points in the boot menu
+                                 keep the line they have; on GRUB their entries get the words too.
 
-What it looks at (read-only, nothing is changed):
-  * the session needs a log out: the compositor started before it or Yggdrasil's session, lock screen or panel were last
-    upgraded (a lock screen newer than its session can fail to start: this really happened under Plasma on 2026-10-16)
-  * the running kernel is not the newest installed one (reboot)
+What it checks (read-only, nothing is changed):
+  * whether you need to log out: the compositor started before it or Yggdrasil's session, lock screen, or panel was last
+    updated (a lock screen newer than its session can fail to start: this really happened under Plasma on 2026-10-16)
+  * the running kernel is the newest installed one (if not, restart)
   * AppArmor is on (the kernel word lsm=...,apparmor,...), and how many profiles are loaded in enforce and in complain mode;
-    a profile in enforce mode that is not on Labyrinth's list of enforcing profiles (empty) is a warning
-  * the start takes nothing from outside: the kernel's command line has systemd.import_credentials=no, systemd.imds=no and
-    systemd.gpt_auto=no, and its resume= names the opened disk on an encrypted system
-  * where Secure Boot is set up: its keys are there, and sbctl's list names no file on /boot or /efi, where any other system
-    on the computer could put a program of its own to be signed. On systemd-boot, a warning when Secure Boot is off and the
-    firmware has the keys (it may be your choice; the USB stick needs it off). With --secure-boot, as root, it says whether all
-    that this system starts with is signed, so that it can be on again
-  * the snapshot collection and the swap file are in this system, and not in one that a rollback set aside
-  * the clock is set over the network (a warning when it is not: it may be your choice)
+    a profile in enforce mode that isn't on Labyrinth's list of enforcing profiles (empty) is a warning
+  * your computer takes nothing from outside when it starts: the kernel's command line has systemd.import_credentials=no,
+    systemd.imds=no, and systemd.gpt_auto=no, and its resume= names the opened disk on an encrypted system
+  * if Secure Boot is set up: its keys are there, and sbctl's list has no file on /boot or /efi, where any other system on
+    your computer could put its own program to be signed. On systemd-boot, a warning if Secure Boot is off and the firmware
+    has the keys (this might be your choice; the USB stick needs it off). With --secure-boot, as root, it says whether
+    everything this system starts with is signed, so that you can turn it on again
+  * the collection of restore points and the swap file are in this system, and not in one that a rollback set aside
+  * the clock is set over the network (a warning if it isn't: this might be your choice)
   * the compositor reports the screen(s), and the panel is running
   * greetd is the login screen and its greeter is installed, and /usr/lib/yggdrasil/greeter-cage too when greetd's config
     starts the greeter with it
-  * who owns the notification service (should be the Labyrinth panel)
+  * what shows notifications (should be the Labyrinth panel)
   * Labyrinth's services (Ollama, Limbo, Heimdall, Sarina, per-app network and power limits) and failed units
-  * Heimdall answers, and its file-integrity watch covers the binaries installed from the AUR
+  * there's an answer from Heimdall, and its file-integrity list has the programs installed from the AUR

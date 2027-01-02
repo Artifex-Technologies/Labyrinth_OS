@@ -1,10 +1,10 @@
-labyrinth-stable-driver: puts the stable 32-bit graphics driver in the place of the development version (lib32-mesa-git) that
-came with Steam on systems set up before the end of December 2026.
+labyrinth-stable-driver: replaces the development version of the 32-bit graphics driver (lib32-mesa-git) with the stable
+one, on systems where it came with Steam and that were set up before the end of December 2026.
 
   labyrinth-stable-driver         in the user's session, at sign-in and whenever the computer comes online
                                   (labyrinth-stable-driver.service): asks once, in a notification
   labyrinth-stable-driver start   as root (the password box runs it): starts the system's labyrinth-stable-driver.service
   labyrinth-stable-driver swap    as root, in that service: updates the system, then changes the driver
 
-It does nothing where lib32-mesa-git was installed by its name or mesa-git is the 64-bit driver. The service goes on when
-the user signs out. Its log: journalctl -u labyrinth-stable-driver.
+It does nothing if lib32-mesa-git was installed by its name or mesa-git is the 64-bit driver. The service continues if
+the user logs out. Its log: journalctl -u labyrinth-stable-driver.

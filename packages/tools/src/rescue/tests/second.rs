@@ -33,7 +33,7 @@ fn it_is_put_back_after_a_yes_and_the_repair_goes_on() {
         f.lsblk[1] = f.lsblk[1].replacen(none, name, 1);
         Rc::get_mut(&mut f.world).unwrap().second.get_mut()[71..82].copy_from_slice(b"BOOT       ");
         assert_eq!(go(&mut f, &[]), 0, "{:#?}", f.out);
-        assert!(f.said("    it is empty") && f.said("its ID is ABCD-1234"), "{:#?}", f.out);
+        assert!(f.said("    the first sector is empty") && f.said("its ID is ABCD-1234"), "{:#?}", f.out);
         assert!(put_back(&f) && f.said("The first sector of /boot is back.") && f.said("systemd-boot is repaired"), "{:#?}", f.out);
         // the old one is kept before, and the file check and the mount come after
         let acts = f.acts();
@@ -57,13 +57,13 @@ fn without_a_yes_nothing_is_written() {
 fn another_file_system_than_the_one_in_fstab_is_left_alone() {
     let mut f = damaged(&["yes", "no", "no", "no"], &FSTAB_SD.replace("ABCD-1234", "ABCD-9999"));
     assert_eq!(go(&mut f, &[]), 0);
-    assert!(f.said("/boot (UUID=ABCD-9999) is not on this computer") && f.said("has the ID ABCD-1234, which is not that"), "{:#?}", f.out);
-    assert!(!put_back(&f) && f.said("systemd-boot is not repaired."));
+    assert!(f.said("/boot (UUID=ABCD-9999) isn't on your computer") && f.said("has the ID ABCD-1234, which doesn't match"), "{:#?}", f.out);
+    assert!(!put_back(&f) && f.said("systemd-boot wasn't repaired."));
     // the copy is gone too
     let mut f = damaged(&["yes", "no", "no", "no"], FSTAB_SD);
     Rc::get_mut(&mut f.world).unwrap().second.get_mut().fill(0);
     assert_eq!(go(&mut f, &[]), 0);
-    assert!(f.said("there is no second copy of its first sector") && f.said("systemd-boot is not repaired."), "{:#?}", f.out);
+    assert!(f.said("there's no second copy of its first sector") && f.said("systemd-boot wasn't repaired."), "{:#?}", f.out);
 }
 
 #[test]
@@ -72,7 +72,11 @@ fn what_cannot_be_written_is_said() {
     let mut f = damaged(&["yes", "yes", "no", "no", "no"], FSTAB_SD);
     f.world.steps.set(0);
     assert_eq!(go(&mut f, &[]), 0);
-    assert!(f.said("could not be put back: /dev/vda1 cannot be written to") && !f.said("systemd-boot is repaired"), "{:#?}", f.out);
+    assert!(
+        f.said("Couldn't put the first sector of /boot back: can't write to /dev/vda1") && !f.said("systemd-boot is repaired"),
+        "{:#?}",
+        f.out
+    );
     // something has the partition
     let mut f = damaged(&["yes", "no", "no", "no"], FSTAB_SD);
     f.mounted = vec!["/dev/vda1".into()];

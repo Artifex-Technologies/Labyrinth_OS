@@ -102,8 +102,8 @@ fn options_for_a_unified_image_that_change_nothing_are_named() {
     let root = computer(&t);
     let warning = |what: &str| {
         format!(
-            "WARNING: {what} in linux-cachyos.preset changes nothing: the image has the system's command line (/etc/kernel/cmdline and \
-             /etc/cmdline.d), its os-release and no picture"
+            "WARNING: {what} in linux-cachyos.preset has no effect: the image has the system's command line (/etc/kernel/cmdline and \
+             /etc/cmdline.d), its os-release, and no picture"
         )
     };
     let both = warning("--cmdline --splash");
@@ -228,7 +228,7 @@ fn whatever_fails_on_the_partition_leaves_an_image_that_the_list_has() {
             assert_eq!(placed::is_there(&root, MAIN), !version.is_empty(), "{n}: {:?}", k.said);
             if code != 0 {
                 assert_eq!(k.said[1], "Unified kernel image generation FAILED");
-                let begins = if first { "is not there: " } else { "stays as it was: " };
+                let begins = if first { "isn't there: " } else { "stays as it was: " };
                 assert!(k.said[2].starts_with(&format!("ERROR: {MAIN} {begins}")), "{n}: {:?}", k.said);
             }
             // the next start makes it right, and takes away what is left over
@@ -251,25 +251,20 @@ fn an_image_that_must_not_be_made_leaves_the_old_one() {
             "another kernel's modules are in it",
             "7.4.0-1-cachyos",
             nothing,
-            "mkinitcpio made the start-up image for the kernel 7.4.0-1-cachyos, and the installed one is 7.3.9-1-cachyos",
+            "mkinitcpio made the startup image for the kernel 7.4.0-1-cachyos, but the installed one is 7.3.9-1-cachyos",
         ),
-        ("a rollback waits", NEW, &|r| put(r, PENDING, b"a rollback"), "restart first: a rollback waits for the restart."),
-        (
-            "an older version runs",
-            NEW,
-            &|r| put(r, "/proc/cmdline", OLDER.as_bytes()),
-            "this is an older version started from the boot menu",
-        ),
+        ("a rollback waits", NEW, &|r| put(r, PENDING, b"a rollback"), "restart first: a rollback is waiting for a restart."),
+        ("an older version runs", NEW, &|r| put(r, "/proc/cmdline", OLDER.as_bytes()), "you're using a restore point"),
         (
             "signed programs only",
             NEW,
             &|r| put(r, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]),
-            "Secure Boot is on, and there are no keys to sign it with",
+            "Secure Boot is on, but there are no keys to sign with",
         ),
-        ("it would not start", NEW, &|r| put(r, &boot::image("linux-cachyos"), b"half"), "its start-up image is not whole"),
+        ("it would not start", NEW, &|r| put(r, &boot::image("linux-cachyos"), b"half"), "its startup image isn't complete"),
         ("no stub", NEW, &|r| fs::remove_file(at(r, boot::STUB)).unwrap(), boot::STUB),
-        ("the partition is damaged", NEW, nothing, "the file check of /boot finds a fault"),
-        ("no room", NEW, nothing, "/boot has 0 MB free, 2 MB are needed"),
+        ("the partition is damaged", NEW, nothing, "the file check of /boot found a problem"),
+        ("no room", NEW, nothing, "/boot has 0 MB free, but 2 MB is needed"),
     ];
     for (what, version, change, why) in changes {
         for first in [false, true] {
@@ -289,7 +284,7 @@ fn an_image_that_must_not_be_made_leaves_the_old_one() {
             let mut k = Keeper { disk: &disk, ..keeper(&root, None, free, &none) };
             assert_eq!(k.image(&made("linux-cachyos", version)), 1, "{what}: {:?}", k.said);
             let [_, failed, error] = &k.said[..] else { panic!("{what}: {:?}", k.said) };
-            let begins = if first { "is not there: " } else { "stays as it was: " };
+            let begins = if first { "isn't there: " } else { "stays as it was: " };
             assert_eq!(failed, "Unified kernel image generation FAILED");
             assert!(error.replace(&root, "").starts_with(&format!("ERROR: {MAIN} {begins}{why}")), "{what}: {error}");
             assert_eq!((tree(&at(&root, "/boot")), placed::read(&root)), (before, list), "{what}");
@@ -311,7 +306,7 @@ fn a_start_up_image_that_changes_meanwhile_is_not_put_there() {
     };
     let mut k = keeper(&root, None, &free, &none);
     assert_eq!(k.image(&made("linux-cachyos", NEW)), 1);
-    assert_eq!(k.said[2], format!("ERROR: {MAIN} stays as it was: mkinitcpio made another start-up image meanwhile"));
+    assert_eq!(k.said[2], format!("ERROR: {MAIN} stays as it was: mkinitcpio made another startup image in the meantime"));
     assert_eq!((of(&root, MAIN).as_str(), placed::read(&root), tree(&at(&root, "/boot")).len()), (OLD, list, 2));
 }
 
@@ -369,7 +364,7 @@ fn a_start_signs_the_main_images_with_the_present_keys() {
         assert!(!signed());
         let mut k = keeper(&root, Some(&sign), &plenty, &none);
         assert_eq!(k.check(), 0);
-        let said = |path| format!("made {path} again: it was not signed with the present Secure Boot keys");
+        let said = |path| format!("made {path} again: it wasn't signed with the current Secure Boot keys");
         assert_eq!(k.said, [MAIN, LTS].map(said));
         assert!(signed() && is_whole(&root));
         let mut k = keeper(&root, Some(&sign), &plenty, &none);
@@ -464,7 +459,7 @@ fn an_image_that_nothing_can_sign_any_more_comes_with_a_warning() {
     put(&root, "/var/lib/yggdrasil-install/secure-boot.pem", b"");
     let mut k = keeper(&root, None, &plenty, &none);
     assert_eq!(k.image(&made("linux-cachyos", NEW)), 0);
-    assert_eq!(k.said[2..], [format!("WARNING: {MAIN} is not signed: {}", keys::trouble(&root).unwrap())]);
+    assert_eq!(k.said[2..], [format!("WARNING: {MAIN} isn't signed: {}", keys::trouble(&root).unwrap())]);
     assert!(is_whole(&root) && of(&root, MAIN) == NEW);
     // sbctl signs with keys that are of a kind that nobody knows here
     keys(&root, OURS);
@@ -526,7 +521,7 @@ fn a_start_looks_at_the_keys_first_and_never_beside_a_rollback() {
         std::thread::sleep(Duration::from_millis(300));
         went.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(held);
-        let said = vec!["the Secure Boot keys are in no snapshot from now on".to_string()];
+        let said = vec!["from now on, restore points don't include the Secure Boot keys".to_string()];
         assert_eq!(one.join().unwrap(), ((said, 5), true), "one is at work");
     });
     fs::remove_file(at(&root, "/etc/kernel/cmdline")).unwrap();
@@ -536,8 +531,8 @@ fn a_start_looks_at_the_keys_first_and_never_beside_a_rollback() {
 /// The words for a FILE that nothing signs.
 fn unsigned(file: &str) -> (i32, Vec<String>) {
     let words = format!(
-        "ERROR: {file} is not signed, and nothing signs it by itself: labyrinth-boot-keeper makes and signs the images of the presets that \
-         it wrote. To sign this one by hand, as root: sbctl sign {file}"
+        "ERROR: {file} isn't signed, and nothing signs it automatically: labyrinth-boot-keeper makes and signs the images of the presets \
+         that it wrote. To sign this one by hand, as root: sbctl sign {file}"
     );
     (1, vec![words])
 }
@@ -561,7 +556,7 @@ fn an_image_of_somebody_else_s_preset_is_not_made_or_signed() {
     let (theirs, by_hand) = (foreign(Some("/boot/EFI/Linux/x.efi"), true), foreign(Some("/tmp/x.efi"), false));
     // Secure Boot is off, and the firmware does not know the keys: it starts as it is
     assert_eq!((ask(&theirs), ask(&by_hand), ask(&foreign(None, false))), (quiet(), quiet(), quiet()));
-    let in_no_entry = "/boot/initramfs-x.img is in no entry on /boot: only the image that Labyrinth's own preset names is";
+    let in_no_entry = "/boot/initramfs-x.img isn't in any entry on /boot: only the image that Labyrinth's own preset names is";
     assert_eq!(ask(&foreign(None, true)), (0, vec![in_no_entry.to_string()]));
     put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
     assert_eq!((ask(&theirs), ask(&by_hand)), (unsigned("/boot/EFI/Linux/x.efi"), quiet()));
@@ -580,8 +575,8 @@ fn an_image_of_somebody_else_s_preset_is_not_made_or_signed() {
     assert_eq!((ask(&mixed(MAIN)), read(&root, MAIN)), (unsigned(MAIN), b"somebody's".to_vec()));
     // in sbctl's list: that hook does not run after an update of the firmware, and mkinitcpio does
     listed(&root, "/boot/EFI/Linux/x.efi");
-    let later = "ERROR: /boot/EFI/Linux/x.efi is not signed yet: sbctl has it in its list, and signs it at the end of a kernel's update. \
-                 After any other update sign it by hand, as root: sbctl sign /boot/EFI/Linux/x.efi";
+    let later = "ERROR: /boot/EFI/Linux/x.efi isn't signed yet: sbctl has it in its list, and signs it at the end of a kernel update. \
+                 After any other update, sign it by hand, as root: sbctl sign /boot/EFI/Linux/x.efi";
     assert_eq!((ask(&theirs), ask(&mixed(MAIN))), ((1, vec![later.to_string()]), unsigned(MAIN)));
     // the program that signs it may be somebody's own, and mkinitcpio would not run that one after an error
     let own = "/etc/initcpio/post/uki-sbsign";
@@ -589,8 +584,8 @@ fn an_image_of_somebody_else_s_preset_is_not_made_or_signed() {
     assert_eq!(ask(&mixed(MAIN)), unsigned(MAIN), "nobody may run it");
     fs::set_permissions(at(&root, own), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let yet = format!(
-        "WARNING: {MAIN} is not signed yet: when none of the other programs in mkinitcpio's post folders does it now, sign it by hand, as root: \
-         sbctl sign {MAIN}"
+        "WARNING: {MAIN} isn't signed yet. If none of the other programs in mkinitcpio's post folders signs it now, sign it by hand, as \
+         root: sbctl sign {MAIN}"
     );
     assert_eq!(ask(&mixed(MAIN)), (0, vec![yet.clone()]));
     // (one that ran before this one has not done it, and one of the package's that is masked does not run at all)
@@ -668,7 +663,7 @@ fn the_kernel_of_somebody_s_own_entry_is_named_when_nothing_signs_it() {
     let copy = boot::kernel_copy("linux-cachyos");
     assert!(sh::is_file(&at(&root, &copy)) && !boot::pe::signed_file(&at(&root, &copy)));
     assert_eq!(ask("/boot/initramfs-mine.img", Some(&copy)), quiet());
-    let in_no_entry = "/boot/initramfs-other.img is in no entry on /boot: only the image that Labyrinth's own preset names is";
+    let in_no_entry = "/boot/initramfs-other.img isn't in any entry on /boot: only the image that Labyrinth's own preset names is";
     assert_eq!(ask("/boot/initramfs-other.img", Some("/boot/vmlinuz-other")), (0, vec![in_no_entry.to_string()]));
     // sbctl's hook signs it in a moment: it is in the list
     listed(&root, kernel);
@@ -702,7 +697,7 @@ fn a_system_without_an_id_is_told_that_it_gets_no_image() {
     put(&root, "/etc/os-release", b"NAME=Labyrinth\n");
     let ask = |work: &dyn Fn(&mut Keeper) -> i32| {
         let mut k = keeper(&root, None, &plenty, &none);
-        (work(&mut k), k.said.len(), k.said.concat().contains("the system's ID cannot be read"))
+        (work(&mut k), k.said.len(), k.said.concat().contains("the system's ID can't be read"))
     };
     assert_eq!(ask(&|k| k.image(&made("linux-cachyos", OLD))), (1, 1, true));
     placed::checked(&root, &[]).unwrap();
@@ -731,7 +726,7 @@ fn a_start_with_all_as_it_was_asks_the_partition_nothing() {
 #[test]
 fn a_start_makes_an_image_again_that_is_not_as_it_was() {
     type Change<'a> = &'a dyn Fn(&str);
-    let (other, none_of_it) = ("it was not the one that this system made last", "none was written down for the present start-up image");
+    let (other, none_of_it) = ("it wasn't the one that this system made last", "no image was recorded for the current startup image");
     let changes: [(&str, Change, &str); 8] = [
         (
             "one byte is another one",
@@ -790,7 +785,7 @@ fn a_start_says_which_image_cannot_be_made_and_goes_on_with_the_others() {
     put(&root, MAIN, b"");
     let mut k = keeper(&root, None, &plenty, &none);
     assert_eq!((k.check(), k.said.len()), (1, 1), "{:?}", k.said);
-    assert!(k.said[0].starts_with(&format!("{MAIN} is not there: ")), "{:?}", k.said);
+    assert!(k.said[0].starts_with(&format!("{MAIN} isn't there: ")), "{:?}", k.said);
     // each of several that cannot be made is named for that look
     let t = TempDir::new();
     let root = computer(&t);
@@ -895,7 +890,7 @@ fn a_start_leaves_alone_what_is_not_its_to_make() {
         ("an older version", &|r| put(r, "/proc/cmdline", OLDER.as_bytes())),
         ("a person's preset makes its own", &|r| preset(r, "default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos.efi\"\n")),
         ("one that names it in a way that cannot be read here", &|r| preset(r, "default_uki=\"$HERE/linux-cachyos.efi\"\n")),
-        ("mkinitcpio makes them, for somebody else's script stands in the place of ours", &|r| {
+        ("mkinitcpio makes them, for somebody else's script stands instead of ours", &|r| {
             put(r, boot::SCRIPT, b"#!/bin/sh\n");
             for (base, _) in KERNELS {
                 put(r, &format!("/etc/mkinitcpio.d/{base}.preset"), boot::preset_alone("labyrinth", base).as_bytes());
@@ -927,7 +922,7 @@ fn a_start_leaves_alone_what_is_not_its_to_make() {
     };
     assert_eq!(start(), (0, vec!["wrote the preset for linux-cachyos-lts".to_string()]));
     // (whoever asks for the presets is told)
-    let stays = "linux-cachyos.preset is not one of Labyrinth's and stays: its images are made as it says";
+    let stays = "linux-cachyos.preset isn't one of Labyrinth's, so it stays as it is, and its images are made the way it says";
     assert_eq!(presets(&root, NORMAL, true, true), (vec![stays.to_string()], 0));
 }
 
@@ -973,9 +968,9 @@ fn a_cut_while_the_root_is_written_out_leaves_the_image_that_starts() {
         let mut k = keeper(&cut, None, &plenty, &none);
         (k.check(), k.said, of(&cut, MAIN))
     };
-    let stays = format!("{MAIN} stays as it was: the modules of the kernel {NEW} are not all there");
+    let stays = format!("{MAIN} stays as it was: some modules of the kernel {NEW} are missing");
     assert_eq!(check(b""), (1, vec![stays], OLD.into()));
-    let again = format!("made {MAIN} again: none was written down for the present start-up image");
+    let again = format!("made {MAIN} again: no image was recorded for the current startup image");
     assert_eq!(check(b"a module"), (0, vec![again], NEW.into()));
 }
 
@@ -990,7 +985,7 @@ fn an_image_that_starts_does_not_make_way_for_one_whose_modules_are_not_there() 
         let mut k = keeper(&root, None, &plenty, &none);
         (work(&mut k), k.said.pop().unwrap(), of(&root, MAIN))
     };
-    let stays = format!("{MAIN} stays as it was: the modules of the kernel {NEW} are not all there");
+    let stays = format!("{MAIN} stays as it was: some modules of the kernel {NEW} are missing");
     assert_eq!(ask(&|k| k.image(&made("linux-cachyos", NEW))), (1, format!("ERROR: {stays}"), OLD.into()));
     assert_eq!(ask(&|k| k.check()), (1, stays, OLD.into()));
     assert_eq!(placed::take_checked(&root), Some(vec![]), "the old one is the one in the list");
@@ -1014,7 +1009,7 @@ fn an_image_that_starts_does_not_make_way_for_one_whose_modules_are_not_there() 
     put(&root, MAIN, &image);
     // where the one from before does not start either, the new one is the better one: the start-up image has what finds the disk
     fs::remove_dir_all(at(&root, &format!("/usr/lib/modules/{OLD}"))).unwrap();
-    assert_eq!(ask(&|k| k.check()), (0, format!("made {MAIN} again: none was written down for the present start-up image"), NEW.into()));
+    assert_eq!(ask(&|k| k.check()), (0, format!("made {MAIN} again: no image was recorded for the current startup image"), NEW.into()));
 }
 
 /// A system of an earlier version: its presets have mkinitcpio make the images on /boot, and there is no list.
@@ -1039,8 +1034,8 @@ fn a_start_after_the_update_from_an_earlier_version_changes_the_presets_and_make
     let expected = [
         "wrote the preset for linux-cachyos-lts".into(),
         "wrote the preset for linux-cachyos".into(),
-        format!("made {LTS} again: none was written down for the present start-up image"),
-        format!("made {MAIN} again: none was written down for the present start-up image"),
+        format!("made {LTS} again: no image was recorded for the current startup image"),
+        format!("made {MAIN} again: no image was recorded for the current startup image"),
     ];
     let sorted = |mut v: Vec<String>| {
         v.sort();
@@ -1069,14 +1064,14 @@ fn the_image_of_a_kernel_that_is_gone_goes_once_another_one_is_as_it_should_be()
     {
         fs::remove_file(at(&root, &f)).unwrap();
     }
-    let stays = |why: &str| (1, vec![format!("{LTS} stays in the boot menu, though the kernel is not installed any more: {why}")]);
+    let stays = |why: &str| (1, vec![format!("{LTS} stays in the boot menu, even though the kernel isn't installed anymore: {why}")]);
     let (main, list) = (read(&root, MAIN), placed::read(&root));
     put(&root, MAIN, b"changed");
-    assert_eq!(removed(&Fat::new()), stays("no other image there is as it should be"));
+    assert_eq!(removed(&Fat::new()), stays("there's no other valid image"));
     put(&root, MAIN, &main);
     put(&root, PENDING, b"a rollback");
     let (code, said) = removed(&Fat::new());
-    assert!(code == 1 && said[0].contains("restart first: a rollback waits"), "{said:?}");
+    assert!(code == 1 && said[0].contains("restart first: a rollback is waiting"), "{said:?}");
     fs::remove_file(at(&root, PENDING)).unwrap();
     let damaged = Fat::new();
     damaged.finds.replace(vec!["Reclaimed 12 unused clusters (49152 bytes)."; 3]);
@@ -1086,7 +1081,7 @@ fn the_image_of_a_kernel_that_is_gone_goes_once_another_one_is_as_it_should_be()
     put(&root, "/proc/cmdline", NORMAL.as_bytes());
     assert_eq!((tree(&at(&root, "/boot")).len(), placed::read(&root)), (3, list.clone()));
 
-    let said = format!("removed {LTS}: the kernel is not installed any more");
+    let said = format!("removed {LTS}: the kernel isn't installed anymore");
     assert_eq!(removed(&Fat::new()), (0, vec![said]));
     assert_eq!(tree(&at(&root, "/boot/EFI/Linux")), ["labyrinth-linux-cachyos-fallback.efi", "labyrinth-linux-cachyos.efi"]);
     assert_eq!(placed::read(&root).into_iter().collect::<Vec<_>>(), [(MAIN.to_string(), list[MAIN].clone())]);
@@ -1133,7 +1128,7 @@ fn a_start_takes_the_image_of_a_kernel_away_that_is_gone_and_not_that_of_one_who
     drop(busy);
     // (a killed pacman's lock is nobody's)
     let main = read(&root, MAIN);
-    assert_eq!(run(&check), (0, vec![format!("removed {LTS}: the kernel is not installed any more")], false));
+    assert_eq!(run(&check), (0, vec![format!("removed {LTS}: the kernel isn't installed anymore")], false));
     assert_eq!((run(&check), read(&root, MAIN)), ((0, vec![], false), main));
 }
 
@@ -1146,7 +1141,7 @@ fn a_start_says_that_the_image_of_a_kernel_that_is_gone_stays_while_no_other_one
     put(&root, &boot::image("linux-cachyos"), b"half");
     let mut k = keeper(&root, None, &plenty, &none);
     assert_eq!((k.check(), k.said.len(), sh::exists(&at(&root, LTS))), (1, 2, true));
-    assert!(k.said[1].ends_with("no other image there is as it should be"), "{:?}", k.said);
+    assert!(k.said[1].ends_with("there's no other valid image"), "{:?}", k.said);
     // that one goes, and another one could not be made: the exit code is that one's
     let t = TempDir::new();
     let root = computer(&t);
@@ -1205,7 +1200,7 @@ fn an_image_that_somebody_s_own_preset_names_counts_when_it_has_the_installed_ke
     put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", format!("PRESETS=('default')\ndefault_uki={mine}\n").as_bytes());
     let removed = || {
         let mut k = keeper(&root, None, &plenty, &none);
-        (k.removed(), k.said.concat().ends_with("no other image there is as it should be"), sh::exists(&at(&root, LTS)))
+        (k.removed(), k.said.concat().ends_with("there's no other valid image"), sh::exists(&at(&root, LTS)))
     };
     // it is not there; it is cut short; it has another kernel
     put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 0]);
@@ -1277,11 +1272,15 @@ fn the_older_one_of_two_versions_makes_room_for_the_main_images() {
     fs::remove_file(at(&root, package_hold::STATE)).unwrap();
     assert_eq!(entries(&root), all);
     let said = sync(need - 1, false);
-    let gone = |entry: &str| said.iter().filter(|l| l.starts_with(&format!("removed the entry {entry}: /boot has "))).count();
+    let gone = |entry: &str| {
+        said.iter()
+            .filter(|l| l.starts_with(&format!("removed the entry {entry} to make room for the next update or a rollback: /boot has ")))
+            .count()
+    };
     assert_eq!((gone("snapshot-3-linux-cachyos.conf"), gone("snapshot-3-linux-cachyos-lts.conf")), (1, 1), "{said:?}");
-    assert!(said.iter().all(|l| !l.starts_with("removed") || l.ends_with(", for the next update or a rollback")), "{said:?}");
+    assert!(said.iter().all(|l| !l.starts_with("removed") || l.contains(" to make room for the next update or a rollback: ")), "{said:?}");
     // and it is said when that is not enough
-    let little = said.iter().filter(|l| l.starts_with("the next update or a rollback may find too little room: /boot has "));
+    let little = said.iter().filter(|l| l.starts_with("there might not be enough room for the next update or a rollback: /boot has "));
     assert_eq!(little.count(), 1, "{said:?}");
     // the newest one is the way back from the last update
     assert_eq!(entries(&root), all.iter().filter(|f| f.contains("5-linux")).cloned().collect::<Vec<_>>());
@@ -1329,17 +1328,19 @@ fn the_older_one_of_two_versions_makes_room_for_the_newest_one_too() {
     put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 1]);
     let (said, there) = sync();
     assert_eq!(there, [4, 0], "{said:?}");
-    let refused = "snapshot 5 (linux-cachyos): no entry: Secure Boot is on, and there are no keys to sign it with. Switch ";
+    let refused = "restore point 5 (linux-cachyos) gets no entry in the boot menu: Secure Boot is on, but there are no keys to sign with. \
+                   Turn off ";
     assert!(said.iter().any(|line| line.starts_with(refused)), "{said:?}");
     put(&root, boot::SECURE_BOOT, &[6, 0, 0, 0, 0]);
     let (said, there) = sync();
     assert_eq!(there, [0, 4], "{said:?}");
     let removed: Vec<_> = said.iter().filter(|l| l.starts_with("removed the entry snapshot-3-linux-cachyos")).collect();
     assert!(
-        removed.len() == 2 && removed.iter().all(|l| l.ends_with(", for the newest version, the next update or a rollback")),
+        removed.len() == 2
+            && removed.iter().all(|l| l.contains(" to make room for the newest restore point and the next update or a rollback: ")),
         "{said:?}"
     );
-    assert!(!said.concat().contains("may find too little room"), "{said:?}");
+    assert!(!said.concat().contains("might not be enough room"), "{said:?}");
 }
 
 /// Room for the newest version of one kernel and not of both: that is said once, of the one that gets no entry.
@@ -1365,8 +1366,8 @@ fn a_version_that_comes_for_one_kernel_alone_is_not_told_twice() {
     let one = one.unwrap();
     let (said, there) = sync(boot::tree_bytes(&boot) + one + MORE + boot::reserve(&root, "labyrinth", one) + 1000);
     assert_eq!(there.iter().filter(|f| f.ends_with(".conf")).count(), 1, "{said:?}");
-    assert_eq!(said.iter().filter(|l| l.contains("no entry: ")).count(), 1, "{said:?}");
-    assert!(!said.concat().contains("may find too little room"), "{said:?}");
+    assert_eq!(said.iter().filter(|l| l.contains("gets no entry in the boot menu: ")).count(), 1, "{said:?}");
+    assert!(!said.concat().contains("might not be enough room"), "{said:?}");
 }
 
 /// Whatever is free: the older version leaves the menu only for a newest one that comes into it, and there is always one of the two.
@@ -1617,7 +1618,7 @@ fn what_is_said_of_an_image_is_so_when_the_partition_fails() {
             break;
         }
         let new = of(&root, MAIN) == NEW;
-        let words = if new { "is the new one, but the disk may still have the one from before: " } else { "stays as it was: " };
+        let words = if new { "is the new one, but the disk might still have the old one: " } else { "stays as it was: " };
         assert!(k.said.last().unwrap().starts_with(&format!("ERROR: {MAIN} {words}")), "{n}: {:?}", k.said);
         assert!(placed::is_there(&root, MAIN), "{n}: the list has the one that is there");
         both[usize::from(new)] = true;
@@ -1709,7 +1710,7 @@ fn an_image_that_cannot_check_its_disk_is_not_signed() {
     put(&root, &boot::image("linux-cachyos"), &busybox);
     let mut k = Keeper { own: on_a_disk, ..keeper(&root, Some(&sign), &plenty, &none) };
     assert_eq!(k.image(&made("linux-cachyos", NEW)), 1);
-    assert!(k.said.iter().any(|l| l.contains("stays as it was: its start-up image is not started by systemd")), "{:?}", k.said);
+    assert!(k.said.iter().any(|l| l.contains("stays as it was: its startup image isn't started by systemd")), "{:?}", k.said);
     assert_eq!(read(&root, MAIN), before);
     // on a disk that is not encrypted, or without keys, it is as good as any
     let mut k = keeper(&root, Some(&sign), &plenty, &none);

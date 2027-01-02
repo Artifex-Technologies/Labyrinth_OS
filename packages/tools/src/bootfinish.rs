@@ -93,7 +93,7 @@ fn warn(m: &str) {
 fn set_lines(path: &str, rules: &[(&[&str], &str)]) {
     let r = sh::sed_i(path, |l| rules.iter().find(|(ps, _)| ps.iter().any(|p| sh::starts(l, p))).map(|(_, new)| new.as_bytes().to_vec()));
     if let Err(e) = r {
-        warn(&format!("could not edit {path} ({e})"));
+        warn(&format!("couldn't edit {path} ({e})"));
     }
 }
 
@@ -220,7 +220,7 @@ fn swap_in_fstab(root: &str) -> Result<(), String> {
         return Ok(());
     }
     sh::append_line(&at(root, "/etc/fstab"), &format!("{SWAP_FILE} none swap defaults,pri=1 0 0"))
-        .map_err(|e| format!("could not add it to /etc/fstab ({e})"))
+        .map_err(|e| format!("it couldn't be added to /etc/fstab ({e})"))
 }
 
 /// Puts a swap file with this offset into fstab and on the command line; Err: why not.
@@ -237,7 +237,7 @@ fn swap_area() -> bool {
 /// start has it and the words.
 fn swap_file(words: Words) -> Result<(), String> {
     if root_fstype() != "btrfs" {
-        return Err("no swap file for hibernation: / is not btrfs".into());
+        return Err("no swap file for hibernation: / isn't btrfs".into());
     }
     let offset = || sh::output(&["btrfs", "inspect-internal", "map-swapfile", "-r", SWAP_FILE]);
     if swap_area() {
@@ -247,8 +247,8 @@ fn swap_file(words: Words) -> Result<(), String> {
     // an empty folder is what a snapshot has in the place of the subvolume
     let _ = fs::remove_dir("/swap");
     if sh::exists("/swap") {
-        return Err("no swap file for hibernation: there is a /swap already, without a swap file that can be used. Delete it first: \
-                    swapoff /swap/swapfile, then btrfs subvolume delete /swap"
+        return Err("no swap file for hibernation: there's already a /swap, but it has no usable swap file. Delete it first: swapoff \
+                    /swap/swapfile, then btrfs subvolume delete /swap"
             .into());
     }
     let gib = match std::env::var("LABYRINTH_SWAP_GIB") {
@@ -257,22 +257,25 @@ fn swap_file(words: Words) -> Result<(), String> {
     };
     let n: u128 = match (sh::digits(&gib), gib.parse::<u128>()) {
         (true, Ok(n)) if n >= 1 => n,
-        _ => return Err("no swap file for hibernation: could not work out its size".into()),
+        _ => return Err("no swap file for hibernation: couldn't work out its size".into()),
     };
     // leave room: no swap file bigger than a third of the free space
     if let Some(free) = free_gib("/") {
         if n.saturating_mul(3) > free {
-            return Err(format!("no swap file for hibernation: it needs {gib} GiB, and three times that free; {free} GiB are free"));
+            return Err(format!(
+                "no swap file for hibernation: it takes {gib} GiB and needs three times that much free space, but only \
+                                {free} GiB is free"
+            ));
         }
     }
     if !sh::quiet(&["btrfs", "subvolume", "create", "/swap"]) {
-        return Err("no swap file for hibernation: could not create the /swap subvolume".into());
+        return Err("no swap file for hibernation: couldn't create the /swap subvolume".into());
     }
     // its exit code is 0 after some errors too, so what is in the file counts
     let made = if sh::quiet(&["btrfs", "filesystem", "mkswapfile", "--size", &format!("{gib}g"), SWAP_FILE]) && swap_area() {
         words(&offset())
     } else {
-        Err("could not create it".into())
+        Err("it couldn't be created".into())
     };
     if let Err(why) = made {
         let _ = sh::rm_f(SWAP_FILE);
@@ -300,19 +303,19 @@ fn hibernation(root: &str, make: SwapFile) -> bool {
         say(&format!("the command line has {word} from another file, which stays as it is"));
         if !set_up || names(&line) {
             if let Err(e) = sh::rm_f(&at(root, &drop_in)) {
-                warn(&format!("could not remove {drop_in} ({e}), whose words count too"));
+                warn(&format!("couldn't remove {drop_in} ({e}), so its words still count too"));
             }
         }
         return true;
     }
-    let write = |text: &str| boot::cmdline_drop_in(root, RESUME, text).map_err(|e| format!("could not write {drop_in} ({e})"));
+    let write = |text: &str| boot::cmdline_drop_in(root, RESUME, text).map_err(|e| format!("{drop_in} couldn't be written ({e})"));
     let mut words = |offset: &str| {
         let text = swap_file_text(&line, offset);
-        let text = text.ok_or("it cannot be said where it is (the command line's root= and its resume offset)")?;
+        let text = text.ok_or("its location isn't known (the command line's root= and its resume offset)")?;
         // the file's line first: with the words alone the system would look for a memory image that it can never write
         swap_in_fstab(root)?;
         if text == ours {
-            say(&format!("hibernation is set up already ({SWAP_FILE}, {drop_in})"));
+            say(&format!("hibernation is already set up ({SWAP_FILE}, {drop_in})"));
             return Ok(());
         }
         write(&text)
@@ -324,7 +327,7 @@ fn hibernation(root: &str, make: SwapFile) -> bool {
     }
     let fstab = boot::fstab(root);
     if let Err(e) = &fstab {
-        warn(&format!("{e}, so whether there is a swap partition is not known"));
+        warn(&format!("{e}, so it isn't known whether there's a swap partition"));
         if ours.lines().any(|l| !l.starts_with('#') && l.split_whitespace().any(resume_word)) {
             warn(&format!("{why}; {drop_in} stays as it is"));
             return false;
@@ -333,12 +336,12 @@ fn hibernation(root: &str, make: SwapFile) -> bool {
     let text = match swap_partition_text(&line, fstab.as_deref().unwrap_or_default()) {
         Some(text) => {
             say(&why);
-            say("hibernation uses the swap partition that /etc/fstab names");
+            say("hibernation uses the swap partition named in /etc/fstab");
             text
         }
         None => {
             warn(&why);
-            warn("hibernate not set up");
+            warn("hibernation isn't set up");
             NO_RESUME_TEXT.into()
         }
     };
@@ -358,7 +361,7 @@ fn non_empty_file(p: &str) -> bool {
 /// preset has its UKI there (`boot::main_images`). The number of UKIs.
 pub fn check(root: &str) -> Result<usize, String> {
     if Loader::of(root) != Loader::SystemdBoot {
-        return Err(format!("{} is missing, so the system was not installed with systemd-boot", boot::CMDLINE));
+        return Err(format!("{} is missing, so the system wasn't installed with systemd-boot", boot::CMDLINE));
     }
     let esp = boot::esp(root);
     for f in [format!("{esp}{}", boot::LOADER), format!("{esp}/loader/loader.conf")] {
@@ -368,10 +371,10 @@ pub fn check(root: &str) -> Result<usize, String> {
     }
     let images = boot::main_images(root)?;
     if images.is_empty() {
-        return Err(format!("{} has no start-up preset", boot::PRESETS));
+        return Err(format!("{} has no startup preset", boot::PRESETS));
     }
     match images.iter().find(|(_, uki)| !non_empty_file(&at(root, uki))) {
-        Some((base, uki)) => Err(format!("{base}.preset made no unified kernel image at {uki}")),
+        Some((base, uki)) => Err(format!("{base}.preset didn't make a unified kernel image at {uki}")),
         None => Ok(images.len()),
     }
 }
@@ -391,16 +394,16 @@ pub fn memtest_entry(root: &str) -> io::Result<bool> {
 /// Step 3 on the system at ROOT: loader.conf (Err when it cannot be written, which stops the install), the USB drop-in and
 /// memtest's entry (a warning each when they cannot be written).
 pub fn menu(root: &str) -> Result<(), String> {
-    let conf = boot::write_loader_conf(root).map_err(|e| format!("could not write the boot menu's loader.conf ({e})"))?;
+    let conf = boot::write_loader_conf(root).map_err(|e| format!("couldn't write the boot menu's loader.conf ({e})"))?;
     say(&format!("the boot menu starts {} by default ({conf})", boot::MAIN_KERNEL));
     match boot::cmdline_drop_in(root, USB, USB_TEXT) {
-        Ok(()) => say("USB power saving off on the kernel command line"),
-        Err(e) => warn(&format!("could not write {}/{USB} ({e})", boot::CMDLINE_D)),
+        Ok(()) => say("turned off USB power saving on the kernel command line"),
+        Err(e) => warn(&format!("couldn't write {}/{USB} ({e})", boot::CMDLINE_D)),
     }
     match memtest_entry(root) {
         Ok(true) => say("the boot menu lists the memory tester (memtest86+)"),
         Ok(false) => {}
-        Err(e) => warn(&format!("could not write {MEMTEST_ENTRY} ({e})")),
+        Err(e) => warn(&format!("couldn't write {MEMTEST_ENTRY} ({e})")),
     }
     Ok(())
 }
@@ -418,8 +421,8 @@ pub fn menu_at_first_start(run: Run) -> bool {
     }
     let said = String::from_utf8_lossy(&said);
     warn(&format!(
-        "could not set the boot menu to show at the first start, so it stays hidden there: hold the space bar while the computer \
-         starts to see it (bootctl: {})",
+        "couldn't set the boot menu to show at the first start, so it stays hidden there: to see it, hold the space bar while your \
+         computer starts (bootctl: {})",
         said.trim()
     ));
     false
@@ -434,7 +437,9 @@ pub fn rebuilt(root: &str) -> Result<usize, String> {
     let default = fs::read_to_string(at(root, &conf)).ok().as_deref().and_then(|conf| boot::loader_value(conf, "default"));
     match default {
         Some(d) if !d.contains(['/', '*', '?', '[']) && non_empty_file(&at(root, &format!("/boot/EFI/Linux/{d}"))) => Ok(n),
-        d => Err(format!("{conf}'s default ({}) names no unified kernel image in /boot/EFI/Linux", d.unwrap_or_else(|| "none".into()))),
+        d => {
+            Err(format!("{conf}'s default ({}) doesn't name a unified kernel image in /boot/EFI/Linux", d.unwrap_or_else(|| "none".into())))
+        }
     }
 }
 
@@ -445,20 +450,20 @@ pub type Run<'a> = &'a mut dyn FnMut(&[&str]) -> (i32, Vec<u8>);
 /// timers.
 fn snapshots(run: Run) {
     if sh::subst(&run(&["findmnt", "-no", "FSTYPE", "/"]).1) != "btrfs" {
-        return warn("root is not btrfs; skipping snapshots");
+        return warn("root isn't btrfs; skipping restore points");
     }
     if run(&["snapper", "--no-dbus", "-c", "root", "create-config", "/"]).0 != 0 {
-        return warn("snapper create-config failed; no automatic snapshots (system is otherwise fine)");
+        return warn("snapper create-config failed; no automatic restore points (the system is otherwise fine)");
     }
     say("created snapper config for /");
     let argv = ["snapper", "--no-dbus", "-c", "root", "create", "--description", boot::FRESH_INSTALL, "--userdata", "important=yes"];
     if run(&argv).0 == 0 {
-        say("took the fresh-install snapshot");
+        say("made the restore point for the fresh install");
     } else {
-        warn("could not take the fresh-install snapshot");
+        warn("couldn't make the restore point for the fresh install");
     }
     if run(&["systemctl", "enable", "snapper-timeline.timer", "snapper-cleanup.timer"]).0 != 0 {
-        warn("could not enable snapper timers");
+        warn("couldn't turn on the snapper timers");
     }
 }
 
@@ -478,7 +483,7 @@ fn images(run: Run, check: &dyn Fn() -> Result<usize, String>) -> bool {
         for l in told(&String::from_utf8_lossy(&said)) {
             println!("  {l}");
         }
-        say(&format!("error: the start-up images could not be built again (mkinitcpio -P, exit code {code})"));
+        say(&format!("error: couldn't rebuild the startup images (mkinitcpio -P, exit code {code})"));
         return false;
     }
     let built = check();
@@ -499,11 +504,11 @@ fn last_steps(root: &str, make: SwapFile, run: Run) -> i32 {
         return 1;
     }
     // (before the snapshot, so that a system which goes back to it has the kept memory tester too)
-    keeper(run, "programs", "systemd-boot or the memory tester is not as it should be");
+    keeper(run, "programs", "something is wrong with systemd-boot or the memory tester");
     // 6. snapshots, then the boot menu's older versions: the fresh-install snapshot's entry (in the installer's chroot the path
     // unit on /.snapshots does not run, and systemctl ignores the start snapper's plugin asks for)
     snapshots(run);
-    keeper(run, "sync", "the boot menu's older versions were not made");
+    keeper(run, "sync", "couldn't add the restore points to the boot menu");
     0
 }
 
@@ -528,13 +533,13 @@ fn later(root: &str, pending: &str, make: SwapFile, run: Run) -> i32 {
         1
     };
     if let Err(e) = check(root) {
-        return stop(format!("hibernation can be set up on a system that starts through systemd-boot only: {e}"));
+        return stop(format!("hibernation can only be set up on a system that starts through systemd-boot: {e}"));
     }
     if boot::volatile_session(&fs::read_to_string(at(root, "/proc/cmdline")).unwrap_or_default()) {
-        return stop("this is an older version started from the boot menu. Start the system itself first".into());
+        return stop("you're using a restore point. Start your computer normally first".into());
     }
     if let Some(word) = boot::cmdline(root).unwrap_or_default().split_whitespace().find(|w| forbids_hibernation(w)) {
-        return stop(format!("{word} on the kernel's command line forbids hibernation, so take it out first"));
+        return stop(format!("{word} on the kernel's command line turns off hibernation, so remove it first"));
     }
     if let Some(why) = rollback::restart_first(pending) {
         return stop(why);
@@ -600,7 +605,7 @@ fn finish() -> i32 {
     match check("/") {
         Ok(n) => say(&format!("systemd-boot and {n} unified kernel images are in place")),
         Err(e) => {
-            say(&format!("error: {e}; the system would not start"));
+            say(&format!("error: {e}; the system wouldn't start"));
             return 1;
         }
     }
@@ -616,7 +621,7 @@ fn finish() -> i32 {
         if sh::quiet(&["systemctl", "enable", unit]) {
             say(&format!("enabled {unit}"));
         } else {
-            warn(&format!("could not enable {unit}"));
+            warn(&format!("couldn't enable {unit}"));
         }
     }
 
@@ -631,49 +636,49 @@ fn finish() -> i32 {
         );
         set_lines("/etc/ufw/ufw.conf", &[(&["ENABLED="], "ENABLED=yes")]);
         if sh::quiet(&["systemctl", "enable", "ufw.service"]) {
-            say("firewall on (incoming blocked, outgoing allowed)");
+            say("turned on the firewall (incoming blocked, outgoing allowed)");
         } else {
-            warn("could not enable the firewall");
+            warn("couldn't turn on the firewall");
         }
     }
 
     enable_global(
         "/usr/lib/systemd/user/openrazer-daemon.service",
         &["openrazer-daemon.service"],
-        "enabled the OpenRazer daemon",
-        "could not enable the OpenRazer daemon",
+        "turned on the OpenRazer daemon",
+        "couldn't turn on the OpenRazer daemon",
     );
     enable_global(
         "/usr/lib/systemd/user/yggdrasil-weather-record.timer",
         &["yggdrasil-weather-record.timer"],
-        "enabled weather recording timer",
-        "could not enable the weather recording timer",
+        "turned on weather recording",
+        "couldn't turn on weather recording",
     );
     enable_global(
         "/usr/lib/systemd/user/labyrinth-appnet-prepare.service",
         &["labyrinth-appnet-prepare.service"],
-        "enabled per-app network rules",
-        "could not enable the per-app network rules",
+        "turned on per-app network rules",
+        "couldn't turn on per-app network rules",
     );
     enable_global(
         "/usr/lib/systemd/user/labyrinth-appnet-ask-agent.service",
         &["labyrinth-appnet-ask-agent.service"],
-        "enabled the Ask-before-connecting notifications",
-        "could not enable the Ask notifications",
+        "turned on the Ask-before-connecting notifications",
+        "couldn't turn on the Ask-before-connecting notifications",
     );
     enable_global(
         "/usr/lib/systemd/user/labyrinth-appusage.service",
         &["labyrinth-appusage.service"],
-        "enabled app usage counting",
-        "could not enable app usage counting",
+        "turned on app usage counting",
+        "couldn't turn on app usage counting",
     );
 
     // Heimdall's own defaults (its package knows its units)
     if sh::have("heimdall-enable-defaults") {
         if sh::status(&["heimdall-enable-defaults"]) == 0 {
-            say("switched on Heimdall's defaults (DNS block list, threat lists, Wi-Fi checks)");
+            say("turned on Heimdall's defaults (DNS block list, threat lists, Wi-Fi checks)");
         } else {
-            warn("could not switch on Heimdall's defaults");
+            warn("couldn't turn on Heimdall's defaults");
         }
     }
 
@@ -681,31 +686,31 @@ fn finish() -> i32 {
     enable_global(
         "/usr/lib/systemd/user/labyrinth-scan.timer",
         &["labyrinth-scan.timer", "labyrinth-scan-watch.service", "labyrinth-scan-full.timer"],
-        "enabled the malware scan (watcher, timer and the weekly full scan)",
-        "could not enable the downloads malware scan",
+        "turned on the malware scan (watcher, timer, and the weekly full scan)",
+        "couldn't turn on the malware scan for downloads",
     );
     if sh::exists("/usr/bin/yggdrasil-gametime") && sh::exists("/usr/lib/systemd/system/clamav-freshclam-once.timer") {
         sh::quiet(&["systemctl", "disable", "clamav-freshclam.service"]);
         if sh::quiet(&["systemctl", "enable", "clamav-freshclam-once.timer"]) {
-            say("enabled ClamAV signature updates (every 2 hours, after games)");
+            say("turned on ClamAV signature updates (every 2 hours, after games)");
         } else {
-            warn("could not enable ClamAV signature updates");
+            warn("couldn't turn on ClamAV signature updates");
         }
     } else if sh::exists("/usr/lib/systemd/system/clamav-freshclam.service") {
         if sh::quiet(&["systemctl", "enable", "clamav-freshclam.service"]) {
-            say("enabled ClamAV signature updates");
+            say("turned on ClamAV signature updates");
         } else {
-            warn("could not enable ClamAV signature updates");
+            warn("couldn't turn on ClamAV signature updates");
         }
     }
 
     // 2b. zram swap for everyday memory pressure (hibernation uses the swap file below)
     if let Err(e) = sh::install_dir("/etc/systemd", 0o755, None) {
-        eprintln!("labyrinth-install-bootfinish: could not make /etc/systemd: {e}");
+        eprintln!("labyrinth-install-bootfinish: couldn't make /etc/systemd: {e}");
     }
     match sh::write("/etc/systemd/zram-generator.conf", b"[zram0]\nzram-size = min(ram / 2, 16384)\ncompression-algorithm = zstd\n") {
-        Ok(()) => say("configured zram swap"),
-        Err(_) => warn("could not configure zram swap"),
+        Ok(()) => say("set up zram swap"),
+        Err(_) => warn("couldn't set up zram swap"),
     }
 
     // 3. the boot menu
@@ -773,7 +778,8 @@ mod tests {
                 (format!("{esp}/loader/loader.conf"), format!("{esp}/loader/loader.conf is missing")),
                 (
                     "/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi".to_string(),
-                    "linux-cachyos-lts.preset made no unified kernel image at /boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi".to_string(),
+                    "linux-cachyos-lts.preset didn't make a unified kernel image at /boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi"
+                        .to_string(),
                 ),
             ] {
                 cut(&rel);
@@ -788,11 +794,11 @@ mod tests {
             }
             assert_eq!(check(&root), Ok(2));
             put(&root, "/etc/mkinitcpio.d/linux-zen.preset", b"PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
-            assert_eq!(check(&root).unwrap_err(), "linux-zen.preset makes no unified kernel image");
+            assert_eq!(check(&root).unwrap_err(), "linux-zen.preset doesn't make a unified kernel image");
             for (base, _) in KERNELS.iter().chain([("linux-zen", "")].iter()) {
                 fs::remove_file(at(&root, &format!("/etc/mkinitcpio.d/{base}.preset"))).unwrap();
             }
-            assert_eq!(check(&root).unwrap_err(), "/etc/mkinitcpio.d has no start-up preset");
+            assert_eq!(check(&root).unwrap_err(), "/etc/mkinitcpio.d has no startup preset");
         }
         // systemd-boot's program on the boot partition is not where the firmware starts it
         let t = TempDir::new();
@@ -902,7 +908,7 @@ mod tests {
         let log = RefCell::new(vec![]);
         let mut make = |words: Words| {
             log.borrow_mut().push("swap file".to_string());
-            words(offset.ok_or("only 3 GiB are free")?)?;
+            words(offset.ok_or("only 3 GiB is free")?)?;
             put(root, SWAP_FILE, b"swap");
             Ok(())
         };
@@ -1215,19 +1221,19 @@ mod tests {
         assert_eq!(last_steps(&root, &mut |words| words("533760"), &mut stale), 1);
         assert_eq!(
             rebuilt(&root).unwrap_err(),
-            "/boot/EFI/Linux/labyrinth-linux-cachyos.efi was not built with the system's command line: it carries \
-             'quiet splash root=UUID=1 rootflags=subvol=@ rw'"
+            "/boot/EFI/Linux/labyrinth-linux-cachyos.efi wasn't built with the system's command line: it has 'quiet splash root=UUID=1 \
+             rootflags=subvol=@ rw'"
         );
         // loader.conf's default must name a UKI that is there: not the installer's pattern, not a kernel without its UKI
         let t = TempDir::new();
         let root = installed(&t, "/boot");
-        assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-*.efi) names no unified kernel image"));
+        assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-*.efi) doesn't name a unified kernel image"));
         menu(&root).unwrap();
         boot::test_build(&root);
         assert_eq!(rebuilt(&root), Ok(2));
         fs::remove_file(at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset")).unwrap();
         fs::remove_file(at(&root, "/boot/EFI/Linux/labyrinth-linux-cachyos.efi")).unwrap();
-        assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-linux-cachyos.efi) names no unified kernel image"));
+        assert!(rebuilt(&root).unwrap_err().contains("default (labyrinth-linux-cachyos.efi) doesn't name a unified kernel image"));
         assert_eq!(steps(&root, None, "btrfs", 0).0, 1, "a build that leaves the default's UKI out stops the install");
     }
 

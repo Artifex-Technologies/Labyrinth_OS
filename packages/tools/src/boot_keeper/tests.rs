@@ -267,7 +267,7 @@ fn an_image_without_the_time_stays_until_the_new_one_is_whole() {
     broken.fails.set("exchange 5-linux-cachyos.");
     let mut k = Keeper { disk: &broken, ..keeper(&root, None, &plenty, &none) };
     k.sync();
-    assert!(k.said.iter().any(|l| l.starts_with("snapshot 5 (linux-cachyos): its image stays as it was: ")), "{:?}", k.said);
+    assert!(k.said.iter().any(|l| l.starts_with("restore point 5 (linux-cachyos) keeps its current image: ")), "{:?}", k.said);
     assert!(now(&images[..1]) == old[..1] && now(&images[1..]) == new[1..] && entries(&root) == right);
     // at every moment each entry has its old image or its new one, whole, and no more than one is between the two
     earlier();
@@ -277,7 +277,7 @@ fn an_image_without_the_time_stays_until_the_new_one_is_whole() {
     let (seen, confs, all) = (changed.clone(), at(&root, "/boot/loader/entries"), tree(&at(&root, "/boot/loader/entries")));
     *disk.watch.borrow_mut() = Box::new(move || {
         let is: Vec<Vec<u8>> = paths.iter().map(|p| fs::read(p).unwrap_or_default()).collect();
-        assert!(is.iter().enumerate().all(|(i, b)| *b == both.0[i] || *b == both.1[i]), "an image is not whole");
+        assert!(is.iter().enumerate().all(|(i, b)| *b == both.0[i] || *b == both.1[i]), "an image isn't complete");
         assert!(all.iter().all(|e| sh::non_empty(&format!("{confs}/{e}"))), "an entry was away");
         seen.borrow_mut().push(is.iter().zip(&both.1).filter(|(b, new)| b == new).count());
     });
@@ -370,7 +370,7 @@ fn nothing_is_written_on_a_grub_system_or_from_an_older_version() {
     let mut k = keeper(&root, None, &plenty, &|| Some(vec![]));
     k.sync();
     assert_eq!(tree(&root), before, "an older version: nothing at all");
-    assert!(k.said[0].contains("older version"), "{:?}", k.said);
+    assert!(k.said[0].contains("using a restore point"), "{:?}", k.said);
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn a_file_that_another_system_s_entry_names_stays_whatever_the_entry_looks_like(
         let mut k = Keeper { disk, ..keeper(&root, None, &plenty, &none) };
         k.sync();
         assert_eq!(stays().len(), 3, "{what}");
-        assert!(k.said.iter().any(|l| l.starts_with("/boot/loader/entries cannot be read (")), "{what}: {:?}", k.said);
+        assert!(k.said.iter().any(|l| l.starts_with("can't read /boot/loader/entries (")), "{what}: {:?}", k.said);
     }
 }
 
@@ -597,9 +597,9 @@ fn nothing_is_changed_on_a_boot_partition_that_is_damaged_or_not_mounted() {
     let (damaged, mut unmounted) = (Fat::new(), Fat::new());
     damaged.finds.replace(vec!["Reclaimed 12 unused clusters (49152 bytes)."; 3]);
     unmounted.mounted = None;
-    let why = "the file check of /boot finds a fault (Reclaimed 12 unused clusters (49152 bytes).); `labyrinth-boot-keeper --help` says \
-               how that is repaired";
-    for (disk, why) in [(&damaged, why), (&unmounted, "there is no EFI partition at /boot")] {
+    let why = "the file check of /boot found a problem (Reclaimed 12 unused clusters (49152 bytes).); to repair it, see \
+               `labyrinth-boot-keeper --help`";
+    for (disk, why) in [(&damaged, why), (&unmounted, "there's no EFI partition at /boot")] {
         let mut k = Keeper { disk, ..keeper(&root, None, &plenty, &|| Some(vec![])) };
         assert!(!k.sync(), "the program ends with 1");
         assert_eq!((k.said, tree(&root)), (vec![format!("nothing was changed: {why}")], before.clone()));
@@ -772,7 +772,7 @@ fn what_the_file_check_saved_goes_once_the_system_s_images_are_whole() {
         let _ = fs::remove_dir_all(at(&root, "/boot/EFI/Microsoft"));
     }
     put(&root, MEMTEST_ENTRY, b"title Memory test\nefi /memtest86+/memtest86x64.efi\n");
-    let why = "removed /boot/FSCK0000.REC (5 bytes): pieces of files that the file check has saved after a power cut";
+    let why = "removed /boot/FSCK0000.REC (5 bytes): pieces of files that the file check saved after a power cut";
     assert_eq!(run(), (false, vec![why.to_string()]));
     for (certificate, stays) in [(THEIRS, true), (OURS, false)] {
         let mut signed = whole.clone();
@@ -798,9 +798,9 @@ fn a_file_with_the_content_of_the_system_s_own_image_stays() {
     k.sync();
     let left: Vec<String> = tree(&at(&root, "/boot")).into_iter().filter(|f| f.contains("/12-") || f.starts_with("rollback")).collect();
     assert_eq!(left, [kept, stray]);
-    let why = "could not be removed: its content is also that of a file that is needed";
-    assert!(k.said.contains(&format!("/boot/{stray} {why}")), "{:?}", k.said);
-    assert!(k.said.contains(&format!("/boot/rollback/@broken-2026-12-01-100000 {why}")), "{:?}", k.said);
+    let why = "it shares its content with a file that's needed";
+    assert!(k.said.contains(&format!("couldn't remove /boot/{stray}: {why}")), "{:?}", k.said);
+    assert!(k.said.contains(&format!("couldn't remove /boot/rollback/@broken-2026-12-01-100000: {why}")), "{:?}", k.said);
 }
 
 #[test]
@@ -986,7 +986,7 @@ fn signed_with_the_keys_or_not_at_all() {
     let mut k = Keeper { disk: &disk, ..keeper(&root, Some(&sign), &plenty, &none) };
     k.sync();
     assert_eq!((entries(&root), k.said.len()), (unsigned.clone(), 2));
-    assert!(k.said.iter().all(|l| l.contains("): its entry could not be written again: ")), "{:?}", k.said);
+    assert!(k.said.iter().all(|l| l.contains("): couldn't write its entry again: ")), "{:?}", k.said);
     assert!(boot::pe::signed(&fs::read(&file).unwrap()));
     for f in ["", "-lts"] {
         fs::remove_file(at(&root, &format!("/boot/snapshots/3-linux-cachyos{f}.efi"))).unwrap();
@@ -1017,7 +1017,7 @@ fn signed_with_the_keys_or_not_at_all() {
     put(&root, "/var/cache", b"");
     let mut k = keeper(&root, Some(&sign), &plenty, &none);
     k.sync();
-    assert!(k.said.iter().any(|l| l.contains(&format!("no entry: {}: ", at(&root, WORK)))), "{:?}", k.said);
+    assert!(k.said.iter().any(|l| l.contains(&format!("gets no entry in the boot menu: {}: ", at(&root, WORK)))), "{:?}", k.said);
 }
 
 #[test]
@@ -1029,7 +1029,7 @@ fn an_image_whose_entry_cannot_be_written_goes() {
     let mut k = Keeper { disk: &disk, ..keeper(&root, None, &plenty, &none) };
     k.sync();
     assert_eq!((entries(&root), k.said.len()), (vec![], 2));
-    let removed = |l: &String| l.contains(": the entry could not be written (") && l.ends_with("its image was removed");
+    let removed = |l: &String| l.contains(": couldn't write its entry (") && l.ends_with("so its image was removed");
     assert!(k.said.iter().all(removed), "{:?}", k.said);
     // the disk takes the image and nothing after it: the entry that was begun goes too
     let (disk, folder): (&'static Fat, _) = (Box::leak(Box::new(Fat::new())), at(&root, "/boot/snapshots"));
@@ -1086,7 +1086,10 @@ fn an_older_version_knows_this_system_s_disk() {
         image[own..] == own_disk::tests::own(letter).joined(own as u64)
     };
     let (made, said) = image(|_, _| Err("no btrfs".into()));
-    assert!(made.is_none() && said.iter().any(|l| l == "snapshot 3 (linux-cachyos): no entry: no btrfs"), "{said:?}");
+    assert!(
+        made.is_none() && said.iter().any(|l| l == "restore point 3 (linux-cachyos) gets no entry in the boot menu: no btrfs"),
+        "{said:?}"
+    );
     let for_a: own_disk::Find = |root, line| {
         assert!(root.ends_with("/root") && line.contains(".snapshots/3/snapshot") && line.contains("noresume"), "{root} {line}");
         Ok(Some(own_disk::tests::own("a")))
@@ -1133,7 +1136,7 @@ fn an_image_is_built_only_with_room_for_the_next_kernel_update() {
         let mut k = keeper(&root, sign, &short, &none);
         k.sync();
         assert_eq!(entries(&root), Vec::<String>::new());
-        assert!(k.said.iter().all(|l| l.contains("MB are needed")), "{:?}", k.said);
+        assert!(k.said.iter().all(|l| l.contains("MB is needed")), "{:?}", k.said);
         // exactly that
         let tight = move |_: &str| Some(size + MORE + 12_000);
         keeper(&root, sign, &tight, &none).sync();
@@ -1176,8 +1179,8 @@ fn the_entries_stay_when_a_rollback_moved_the_snapshots_into_the_system_that_sta
     assert_eq!(tree(&at(&root, "/boot")), made);
     assert_eq!(
         k.said,
-        ["there is no /.snapshots (no snapper configuration, or a rollback moved it into the system that starts next): the entries \
-          are left as they are"]
+        ["there's no /.snapshots (snapper isn't configured, or a rollback moved it into the system that starts next), so the entries in \
+          the boot menu stay as they are"]
     );
 }
 
@@ -1203,7 +1206,14 @@ fn the_room_is_reckoned_after_the_folders_of_deleted_systems_go_and_counts_the_o
     let mut k = keeper(&root, None, &short, &listed);
     k.sync();
     assert!(Path::new(&at(&root, "/boot/rollback/@broken-2026-12-03-100000/labyrinth-linux-cachyos.efi")).exists());
-    assert!(k.said.iter().any(|l| l.ends_with("MB are needed; 2 MB of it are in /boot/rollback, the boot files of earlier systems a rollback kept, which go once those systems are deleted")), "{:?}", k.said);
+    assert!(
+        k.said.iter().any(|l| l.ends_with(
+            "MB is needed; 2 MB is used by /boot/rollback, the boot files of earlier systems that a rollback kept, which are removed once \
+             those systems are deleted"
+        )),
+        "{:?}",
+        k.said
+    );
 }
 
 #[test]
@@ -1218,13 +1228,13 @@ fn a_new_kernel_gets_the_uki_preset_and_its_image_folder() {
     assert_eq!(presets(&root, NORMAL, true, true), (vec![], 0), "GRUB");
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     let (said, code) = presets(&root, OLDER, true, true);
-    assert_eq!((said[0].contains("older version"), code), (true, 0), "{said:?}");
+    assert_eq!((said[0].contains("using a restore point"), code), (true, 0), "{said:?}");
     assert_eq!(presets(&root, NORMAL, false, true), (vec!["needs root: run it with run0".to_string()], 1));
     assert_eq!(presets_dir(), ["linux-cachyos.preset"]);
     assert!(!Path::new(&at(&root, boot::IMAGES)).exists());
     let (said, code) = presets(&root, NORMAL, true, true);
     assert_eq!(code, 0);
-    let theirs = "linux-cachyos.preset is not one of Labyrinth's and stays: its images are made as it says";
+    let theirs = "linux-cachyos.preset isn't one of Labyrinth's, so it stays as it is, and its images are made the way it says";
     assert_eq!(said, [theirs, "wrote the preset for linux-cachyos-lts"]);
     let text = |path: &str| fs::read_to_string(at(&root, path)).unwrap();
     assert_eq!(text("/etc/mkinitcpio.d/linux-cachyos.preset"), "# the system's own\n", "kept");
@@ -1276,8 +1286,8 @@ fn the_presets_of_an_earlier_version_become_the_present_ones() {
     assert_eq!([leave(&root, false), leave(&root, true)], [(vec![], 0), (vec![], 0)]);
     fs::rename(at(&root, "/etc/kernel/aside"), at(&root, "/etc/kernel/cmdline")).unwrap();
     let line = "default_uki=\"/boot/EFI/Linux/labyrinth-linux-cachyos-lts.efi\"";
-    let words = "makes no unified kernel image from now on. With this line in it mkinitcpio makes one";
-    let words = format!("{} {words}: {line}", preset("linux-cachyos-lts"));
+    let words = "won't make a unified kernel image. To have mkinitcpio make one, add this line to it";
+    let words = format!("from now on, {} {words}: {line}", preset("linux-cachyos-lts"));
     assert_eq!(leave(&root, true), (vec![words], 1));
     assert_eq!(fs::read_to_string(&cachyos).unwrap(), boot::preset_alone("labyrinth", "linux-cachyos"));
     assert_eq!(fs::read_to_string(preset("linux-cachyos-lts")).unwrap(), changed, "a person's stays");
@@ -1301,14 +1311,14 @@ fn before_the_package_goes_one_preset_that_cannot_be_changed_keeps_no_other_one_
     fs::create_dir(format!("{dir}/linux-a.preset")).unwrap();
     // (a comment in another encoding)
     put(&root, "/etc/mkinitcpio.d/linux-b.preset", &[&b"# \xe4\n"[..], boot::preset_text("linux-b").as_bytes()].concat());
-    let cannot = "linux-a.preset could not be changed: Is a directory (os error 21). It makes no unified kernel image from now on";
+    let cannot = "linux-a.preset: Is a directory (os error 21). From now on, it won't make a unified kernel image";
     let theirs = format!(
-        "{dir}/linux-b.preset makes no unified kernel image from now on. With this line in it mkinitcpio makes one: \
+        "from now on, {dir}/linux-b.preset won't make a unified kernel image. To have mkinitcpio make one, add this line to it: \
          default_uki=\"/boot/EFI/Linux/labyrinth-linux-b.efi\""
     );
     let (mut said, code) = leave(&root, true);
     said.sort();
-    assert_eq!((said, code), (vec![format!("{dir}/{cannot}"), theirs], 1));
+    assert_eq!((said, code), (vec![format!("couldn't change {dir}/{cannot}"), theirs], 1));
     for base in ["linux-cachyos", "linux-cachyos-lts"] {
         assert_eq!(fs::read_to_string(format!("{dir}/{base}.preset")).unwrap(), boot::preset_alone("labyrinth", base));
     }
@@ -1318,7 +1328,7 @@ fn before_the_package_goes_one_preset_that_cannot_be_changed_keeps_no_other_one_
     fs::remove_file(at(&root, "/etc/os-release")).unwrap();
     let (said, code) = leave(&root, true);
     assert_eq!((said.len(), code, sh::exists(&script)), (4, 1, false), "{said:?}");
-    assert!(said.iter().all(|l| l.contains("could not be changed: ")), "{said:?}");
+    assert!(said.iter().all(|l| l.starts_with("couldn't change ")), "{said:?}");
 }
 
 /// A preset that is not text in this computer's encoding is somebody's own.
@@ -1330,7 +1340,7 @@ fn a_preset_in_another_encoding_stays() {
     put(&root, "/etc/kernel/cmdline", LINE.as_bytes());
     let text = b"# f\xfcr mich\nPRESETS=('default')\ndefault_uki=/boot/EFI/Linux/mine.efi\n";
     put(&root, "/etc/mkinitcpio.d/linux-cachyos.preset", text);
-    let stays = "linux-cachyos.preset is not one of Labyrinth's and stays: its images are made as it says";
+    let stays = "linux-cachyos.preset isn't one of Labyrinth's, so it stays as it is, and its images are made the way it says";
     assert_eq!(presets(&root, NORMAL, true, true), (vec![stays.to_string()], 0));
     assert_eq!(fs::read(at(&root, "/etc/mkinitcpio.d/linux-cachyos.preset")).unwrap(), text);
 }
@@ -1418,24 +1428,24 @@ fn a_preset_that_cannot_be_put_back_or_written_is_said() {
     fs::create_dir_all(format!("{preset}.pacsave")).unwrap();
     std::os::unix::fs::symlink("/nowhere/at/all", &preset).unwrap();
     let (said, code) = presets(&root, NORMAL, true, true);
-    assert!(code == 1 && said[0].starts_with("the preset for linux-cachyos could not be put back"), "{code} {said:?}");
+    assert!(code == 1 && said[0].starts_with("couldn't put back the preset for linux-cachyos"), "{code} {said:?}");
     fs::remove_dir(format!("{preset}.pacsave")).unwrap();
     fs::remove_file(&preset).unwrap();
     // one that cannot be read can be somebody's own
     fs::create_dir_all(&preset).unwrap();
-    let stays = "linux-cachyos.preset cannot be read, and stays: Is a directory (os error 21)";
+    let stays = "can't read linux-cachyos.preset, so it stays as it is: Is a directory (os error 21)";
     assert_eq!(presets(&root, NORMAL, true, true), (vec![stays.to_string()], 1));
     fs::remove_dir(&preset).unwrap();
     // nor a file that of a folder
     let copy = at(&root, &boot::kernel_copy("linux-cachyos"));
     fs::create_dir_all(&copy).unwrap();
     let (said, code) = presets(&root, NORMAL, true, true);
-    assert!(code == 1 && said[0].starts_with("the preset for linux-cachyos could not be written"), "{code} {said:?}");
+    assert!(code == 1 && said[0].starts_with("couldn't write the preset for linux-cachyos"), "{code} {said:?}");
     fs::remove_dir(&copy).unwrap();
     // the images are named after the system
     fs::remove_file(at(&root, "/etc/os-release")).unwrap();
     let (said, code) = presets(&root, NORMAL, true, true);
-    assert!(code == 1 && said[0].starts_with("the system's ID cannot be read"), "{code} {said:?}");
+    assert!(code == 1 && said[0].starts_with("the system's ID can't be read"), "{code} {said:?}");
 }
 
 #[test]
@@ -1524,7 +1534,7 @@ fn no_kernel_is_updated_while_boot_is_not_mounted() {
     let (said, code) = mounted(&root, true);
     let said = said.unwrap();
     assert_eq!(code, crate::package_hold::STOP);
-    assert!(said.starts_with("/boot is not mounted, so nothing is changed") && said.contains("`run0 mount /boot`"), "{said}");
+    assert!(said.starts_with("/boot isn't mounted, so nothing was changed") && said.contains("`run0 mount /boot`"), "{said}");
     assert!(!said.contains('\n'), "it is one line, which a program can show");
     // one that cannot be read is no fstab without /boot
     fs::remove_file(at(&root, "/etc/fstab")).unwrap();
@@ -1532,7 +1542,7 @@ fn no_kernel_is_updated_while_boot_is_not_mounted() {
     let (said, code) = mounted(&root, true);
     let said = said.unwrap();
     assert_eq!(code, crate::package_hold::STOP);
-    assert!(said.contains("/etc/fstab can't be read (") && said.contains("nothing is changed") && !said.contains("mount /boot"), "{said}");
+    assert!(said.contains("/etc/fstab can't be read (") && said.contains("nothing was changed") && !said.contains("mount /boot"), "{said}");
 }
 
 #[test]
@@ -1634,7 +1644,7 @@ const AGENT: &str = "systemctl --no-block start systemd-ask-password-console.pat
 const ONE_SHOT: &str = "bootctl set-oneshot labyrinth-*.efi";
 const DEFAULT: &str = "LoaderEntryDefault-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 const NOTE: &str = "HibernateLocation-8cf2644b-4b0b-428f-9387-6d876050dc67";
-const CHOOSE: &str = "in the boot menu choose the system itself, not an entry that begins with \"Older version\"";
+const CHOOSE: &str = "choose your normal system in the boot menu, not an entry that begins with \"Older version\"";
 
 fn image() -> Found {
     Found::Image("the swap file /swap/swapfile".into(), Place::File("/x".into()))
@@ -1665,8 +1675,9 @@ fn an_image_restarts_the_computer_once_its_words_were_read() {
         guarded(&older_session(&t, OLDER, &[]), image(), &[]),
         [
             LOOK,
-            "10 s: The system is hibernated: the swap file /swap/swapfile holds what was open. Starting it again instead of the \
-             older version, so that nothing of it is lost. To start an older version, shut the system down normally first.",
+            "10 s: Your normal system is hibernated: the swap file /swap/swapfile has an image of everything that was open. Starting that \
+             system again instead of the restore point, so that nothing is lost. To start a restore point, shut down your computer \
+             normally first.",
             REBOOT,
         ]
     );
@@ -1683,9 +1694,10 @@ fn an_image_restarts_the_computer_on_grub_too() {
         guarded(&root, image(), &[]),
         [
             LOOK,
-            "10 s: The system is hibernated: the swap file /swap/swapfile holds what was open. Starting it again instead of the \
-             older version, so that nothing of it is lost. To start an older version, shut the system down normally first. If something \
-             else starts, restart the computer and in the boot menu choose the system itself, not one of its snapshots.",
+            "10 s: Your normal system is hibernated: the swap file /swap/swapfile has an image of everything that was open. Starting that \
+             system again instead of the restore point, so that nothing is lost. To start a restore point, shut down your computer \
+             normally first. If something else starts, restart your computer and choose your normal system in the boot menu, not one of \
+             its snapshots.",
             REBOOT,
         ]
     );
@@ -1710,9 +1722,9 @@ fn a_swap_that_cannot_be_checked_lets_the_older_version_go_on_and_says_what_to_d
         [
             LOOK.to_string(),
             format!(
-                "20 s: It cannot be checked whether the system was hibernated: the swap partition UUID=9 is encrypted. The older \
-                 version goes on. If you hibernated the computer and did not shut it down since, switch it off now and start it \
-                 again ({CHOOSE}): using the older version could damage your files."
+                "20 s: Couldn't check whether your computer was hibernated: the swap partition UUID=9 is encrypted. The restore point \
+                 starts anyway. If you hibernated your computer and haven't shut it down since, turn it off now and start it again \
+                 ({CHOOSE}): using the restore point could damage your files."
             ),
             // a password that the boot screen was asking for is asked for again on the console
             AGENT.to_string(),
@@ -1725,7 +1737,11 @@ fn a_swap_that_cannot_be_checked_lets_the_older_version_go_on_and_says_what_to_d
     ] {
         let done = guarded(&older_session(&t, line, &[]), image(), &[]);
         assert!(
-            done[0].starts_with("20 s: It cannot be checked") && done[0].contains("does not name the disk of the root"),
+            done[0].starts_with("20 s: Couldn't check whether your computer was hibernated")
+                && done[0].contains(
+                    "doesn't name the disk \
+                                                                                                                  of the root"
+                ),
             "{line}: {done:?}"
         );
         assert_eq!(done[1..], [AGENT], "{line}");
@@ -1766,9 +1782,9 @@ fn systemd_s_note_in_the_firmware_decides_first() {
     assert_eq!(done.len(), 2, "{done:?}");
     assert!(
         done[0].starts_with(
-            "10 s: The system was hibernated, as systemd noted in the firmware, but the disk with its swap (UUID=ab) is not there (if it \
-             is gone for good, start the computer once from the USB stick: after that an older version starts again). Starting it \
-             again instead of the older version"
+            "10 s: Your normal system was hibernated, according to a note from systemd in the firmware, but the disk with its swap \
+             (UUID=ab) isn't there (if it's gone for good, start your computer once from the USB stick: after that, you can start restore \
+             points again). Starting that system again instead of the restore point"
         ),
         "{done:?}"
     );
@@ -1776,12 +1792,19 @@ fn systemd_s_note_in_the_firmware_decides_first() {
     // an image there, whatever the fstab names
     put(&root, "/dev/disk/by-uuid/ab", &disk(b"S1SUSPEND\0"));
     let done = guarded(&root, Found::Nothing, &[]);
-    assert!(done.len() == 2 && done[0].starts_with("10 s: The system is hibernated: its swap holds what was open. "), "{done:?}");
+    assert!(
+        done.len() == 2
+            && done[0].starts_with(
+                "10 s: Your normal system is hibernated: its swap has an image of everything that was \
+                                                    open. "
+            ),
+        "{done:?}"
+    );
     assert_eq!(done[1], REBOOT);
     // something else there: it cannot be read, so not "no image"
     put(&root, "/dev/disk/by-uuid/ab", &disk(b"something."));
     let done = guarded(&root, Found::Nothing, &[]);
-    assert!(done[0].contains("but its swap (UUID=ab, page 3) does not start as a swap area does. ") && done[1] == REBOOT, "{done:?}");
+    assert!(done[0].contains("but its swap (UUID=ab, page 3) doesn't start as a swap area does. ") && done[1] == REBOOT, "{done:?}");
     // no image there any more: what the fstab names decides
     put(&root, "/dev/disk/by-uuid/ab", &disk(b"SWAPSPACE2"));
     assert_eq!(guarded(&root, Found::Nothing, &[]), [LOOK]);
@@ -1805,7 +1828,7 @@ fn an_older_version_as_the_menu_s_default_is_passed_over_for_the_next_start() {
     let done = guarded(&older_session(&TempDir::new(), OLDER, &[(DEFAULT, "auto-windows")]), image(), &[]);
     assert_eq!((done.len(), done[1].as_str()), (4, ONE_SHOT), "{done:?}");
     // it cannot be passed over (bootctl fails, or the system's ID cannot be read): the words say what to choose
-    let told = format!(" If something else starts, restart the computer and {CHOOSE}.");
+    let told = format!(" If something else starts, restart your computer and {CHOOSE}.");
     let done = guarded(&root, image(), &["bootctl"]);
     assert!(done.len() == 4 && done[2].ends_with(&told) && done[3] == REBOOT, "{done:?}");
     put(&root, "/usr/lib/os-release", b"NAME=x\n");
@@ -1820,7 +1843,7 @@ fn a_restart_that_fails_is_tried_at_once_and_then_the_older_version_never_goes_o
     let done = guarded(&root, image(), &[REBOOT]);
     assert_eq!(done[2..], [REBOOT, "systemctl --force --force reboot"]);
     let done = guarded(&root, image(), &["systemctl"]);
-    let told = format!("for good: The computer could not be restarted. Switch it off now and start it again ({CHOOSE}).");
+    let told = format!("for good: Couldn't restart your computer. Turn it off now and start it again ({CHOOSE}).");
     assert_eq!(done[2..], [REBOOT, "systemctl --force --force reboot", told.as_str()]);
 }
 
@@ -1883,9 +1906,9 @@ fn a_rollback_waiting_for_the_restart_holds_every_package_transaction() {
     assert_eq!(code, crate::package_hold::STOP, "the hook stops the transaction");
     assert_eq!(
         said.unwrap(),
-        "restart first: the rollback to snapshot 7 on /dev/nvme0n1p2 at 2026-12-17 10:15:00 waits for the restart. Until then this \
-         system and the one that starts next share /boot, and an update here would write this system's kernel and start-up \
-         images over those of the system that starts next"
+        "restart first: the rollback to snapshot 7 on /dev/nvme0n1p2 at 2026-12-17 10:15:00 is waiting for a restart. Until then, this \
+         system and the next one share /boot, and an update here would replace the next system's kernel and startup images with this \
+         system's"
     );
 }
 
@@ -2059,7 +2082,8 @@ fn an_older_version_is_judged_by_its_own_modules_and_file_system() {
     put(&root, "/.snapshots/3/snapshot/usr/lib/modules/6.18.3-1-cachyos/modules.dep", b"kernel/xfs.ko.zst:\n");
     let mut k = keeper(&root, None, &plenty, &none);
     k.sync();
-    let why = "snapshot 3 (linux-cachyos): no entry: its start-up image lacks the modules of 6.18.3-1-cachyos, the module xfs";
+    let why = "restore point 3 (linux-cachyos) gets no entry in the boot menu: its startup image lacks the modules of 6.18.3-1-cachyos, \
+               the module xfs";
     assert!(k.said.iter().any(|l| l == why), "{:?}", k.said);
 }
 
@@ -2074,7 +2098,7 @@ fn an_older_version_that_does_not_start_gets_no_entry() {
     fs::write(&image, &whole[..end]).unwrap();
     let mut k = keeper(&root, None, &plenty, &none);
     k.sync();
-    let why = "snapshot 3 (linux-cachyos): no entry: its start-up image is not whole, or cannot be unpacked here";
+    let why = "restore point 3 (linux-cachyos) gets no entry in the boot menu: its startup image isn't complete, or can't be unpacked here";
     assert!(k.said.iter().any(|l| l == why), "{:?}", k.said);
     let made = || entries(&root).into_iter().filter(|f| f.contains("3-linux-cachyos.")).count();
     assert_eq!((made(), sh::exists(&at(&root, "/boot/snapshots/3-linux-cachyos-lts.efi"))), (0, true));

@@ -175,7 +175,7 @@ fn create(a: &Around, kind: &str, words: &str, options: &[&str]) -> Result<Strin
     let last: Option<String> = said.lines().map(str::trim).rfind(tells).map(|l| l.chars().take(200).collect());
     let number = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !sh::digits(&number) {
-        return Err(last.unwrap_or_else(|| format!("snapper ended with {}", out.status.code().unwrap_or(-1))));
+        return Err(last.unwrap_or_else(|| format!("snapper failed (exit code {})", out.status.code().unwrap_or(-1))));
     }
     // (it also ends with an error when somebody's plugin does, and the snapshot is there)
     if let Some(last) = last.filter(|_| !out.status.success()) {
@@ -237,11 +237,13 @@ fn pre(a: &Around, skip: bool) {
     state["update"] = date.clone().into();
     match &taken {
         Ok(number) => {
-            say(&format!("Snapshot {number} is from before this."));
+            say(&format!("Restore point {number} was made before this change."));
             state["number"] = number.as_str().into();
         }
         Err(why) => {
-            say(&format!("No snapshot could be taken: {why}\nThis goes on without one, and there will be no way back to before it."));
+            say(&format!(
+                "Couldn't make a restore point: {why}\nThis continues without one, so you won't be able to go back to before it."
+            ));
             state["failed"] = why.as_str().into();
         }
     }
@@ -284,8 +286,8 @@ fn post(a: &Around, names: &[u8]) {
         record(a.root, &Value::Null);
     }
     match create(a, "post", &description(names), &["--pre-number", number]) {
-        Ok(new) => say(&format!("Snapshot {new} is from after this.")),
-        Err(why) => say(&format!("No snapshot could be taken after this: {why}\nThe one from before it is there.")),
+        Ok(new) => say(&format!("Restore point {new} was made after this change.")),
+        Err(why) => say(&format!("Couldn't make a restore point after this change: {why}\nThe one from before it is there.")),
     }
 }
 
@@ -339,13 +341,13 @@ fn take_over(root: &str, folders: &[String]) -> io::Result<Option<String>> {
     }
     list += DONE;
     write_synced(&path, format!("{list}\n").as_bytes(), 0o644)?;
-    let now = "Labyrinth takes the snapshots before and after each change of the packages itself now";
+    let now = "Labyrinth now makes restore points itself, before and after each change to your packages";
     Ok(match () {
         () if nobody => Some(format!(
-            "{now}. You have switched snap-pac's off: links to /dev/null with the names 05-labyrinth-snapshot.hook and \
-             zz-snapshot-labyrinth.hook in {folder} switch these off."
+            "{now}. You turned snap-pac's off. To turn these off too, add links to /dev/null with the names 05-labyrinth-snapshot.hook \
+             and zz-snapshot-labyrinth.hook in {folder}."
         )),
-        () if !ours.is_empty() && has_settings(root) => Some(format!("{now}, and does not read your settings in {THEIR_SETTINGS}.")),
+        () if !ours.is_empty() && has_settings(root) => Some(format!("{now}, and doesn't read your settings in {THEIR_SETTINGS}.")),
         () => None,
     })
 }
@@ -375,9 +377,9 @@ fn now(a: &Around) -> i32 {
         return 1;
     }
     let was = state(&path);
-    match create(a, "single", "after an update without a snapshot", &[]) {
+    match create(a, "single", "after an update without a restore point", &[]) {
         Ok(number) => {
-            say(&format!("Snapshot {number} is of the system as it is now."));
+            say(&format!("Restore point {number} has the system as it is now."));
             // (a pacman can have begun meanwhile)
             if state(&path) == was {
                 told(&path, sh::rm_f(&path));
@@ -385,7 +387,7 @@ fn now(a: &Around) -> i32 {
             0
         }
         Err(why) => {
-            eprintln!("No snapshot could be taken: {why}");
+            eprintln!("Couldn't make a restore point: {why}");
             1
         }
     }
@@ -641,9 +643,9 @@ mod tests {
                 "echo \"The config 'root' does not exist.\nSee 'man snapper' for further instructions.\" >&2; exit 1",
                 "The config 'root' does not exist.",
             ),
-            ("exit 3", "snapper ended with 3"),
-            ("echo nothing", "snapper ended with 0"),
-            ("kill -9 $$", "snapper ended with -1"),
+            ("exit 3", "snapper failed (exit code 3)"),
+            ("echo nothing", "snapper failed (exit code 0)"),
+            ("kill -9 $$", "snapper failed (exit code -1)"),
         ] {
             let t = system(body);
             before(&t, 7, b"pacman\0-S\0krita\0");
@@ -734,7 +736,7 @@ mod tests {
         }
         // somebody who takes the links away has snap-pac back, also after the next update
         write(&t, THEIR_SETTINGS, "[root]\ndesc_limit = 50\n");
-        assert!(take(&t).unwrap().ends_with("does not read your settings in /etc/snap-pac.ini."));
+        assert!(take(&t).unwrap().ends_with("doesn't read your settings in /etc/snap-pac.ini."));
         THEIRS.iter().for_each(|name| fs::remove_file(place(&t, name)).unwrap());
         assert_eq!((take(&t), off(&t)), (None, [false, false]));
         // and so has somebody who installs it later
@@ -756,7 +758,7 @@ mod tests {
             write(&t, SWITCHED_OFF, &format!("{folder}/{}\n{folder}/{}\n", THEIRS[1], THEIRS[0]));
             links.iter().for_each(|name| link(&t, name));
             write(&t, THEIR_SETTINGS, "[root]\nsnapshot = False\n");
-            assert!(take(&t).unwrap().ends_with("does not read your settings in /etc/snap-pac.ini."), "{links:?}");
+            assert!(take(&t).unwrap().ends_with("doesn't read your settings in /etc/snap-pac.ini."), "{links:?}");
             assert_eq!((take(&t), off(&t)), (None, [true, true]), "said once");
             let said = fs::read_to_string(at(&t.p(""), SWITCHED_OFF)).unwrap();
             assert_eq!(said.lines().count(), 3, "{said}");

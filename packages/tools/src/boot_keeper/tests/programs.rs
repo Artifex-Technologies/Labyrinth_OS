@@ -45,7 +45,7 @@ fn bootctl_copies_only_what_starts_the_computer() {
     // (its end never got to the disk, and reads as zeros)
     let zeros = |program: &[u8]| [&program[..stub().len()], &vec![0; program.len() - stub().len()]].concat();
     let again = format!("signed {PROGRAM}");
-    let damaged = format!("{PROGRAM} is damaged: `run0 pacman -S systemd` brings it again");
+    let damaged = format!("{PROGRAM} is damaged: `run0 pacman -S systemd` restores it");
     let kept = |why: &str| format!("{damaged}; {PROGRAM_SIGNED} {why}");
     // the program, the signed one that is there, and what is said; Ok: it may be copied
     for (what, program, there, said) in [
@@ -66,7 +66,7 @@ fn bootctl_copies_only_what_starts_the_computer() {
             "it was cut short, and the signed one has other keys",
             vec![],
             Some(signed(old.clone(), THEIRS)),
-            Err(kept("is not signed with the Secure Boot keys")),
+            Err(kept("isn't signed with the Secure Boot keys")),
         ),
     ] {
         let t = TempDir::new();
@@ -92,9 +92,9 @@ fn bootctl_copies_only_what_starts_the_computer() {
 fn without_keys_bootctl_copies_what_the_firmware_takes() {
     let new = program("systemd-boot 262");
     let (cut, theirs) = (new[..new.len() - 300].to_vec(), signed(new.clone(), THEIRS));
-    let unsigned = |name: &str| Err(format!("{name} is not signed, and Secure Boot is on, with no keys to sign it with"));
-    let damaged = format!("{PROGRAM} is damaged: `run0 pacman -S systemd` brings it again");
-    let gone = format!("removed {PROGRAM_SIGNED}: it was not made of {PROGRAM}, and there are no Secure Boot keys to sign that one");
+    let unsigned = |name: &str| Err(format!("{name} isn't signed, Secure Boot is on, and there are no keys to sign it with"));
+    let damaged = format!("{PROGRAM} is damaged: `run0 pacman -S systemd` restores it");
+    let gone = format!("removed {PROGRAM_SIGNED}: it wasn't made from {PROGRAM}, and there are no Secure Boot keys to sign that one");
     let (old, short) = (signed(program("systemd-boot 261"), THEIRS), theirs[..theirs.len() - 1].to_vec());
     for (program, there, secure, said) in [
         (&new, None, 0, Ok(vec![])),
@@ -227,11 +227,11 @@ fn a_program_that_cannot_be_signed_leaves_the_one_that_was() {
     let other = |_: &str, to: &str| fs::write(to, signed(program("another"), OURS)).map_err(|e| e.to_string());
     for (sign, why) in [
         (&no as boot::Signer, "sbctl sign failed (exit code 1): no".to_string()),
-        (&other, format!("{work}/signed.efi is not the signed image that was to be made")),
+        (&other, format!("{work}/signed.efi isn't the signed image that was expected")),
     ] {
-        let failed = format!("{PROGRAM} could not be signed: {why}");
+        let failed = format!("couldn't sign {PROGRAM}: {why}");
         let _ = fs::remove_file(at(&root, PROGRAM_SIGNED));
-        let none = format!("{failed}; {PROGRAM} is not signed with the Secure Boot keys");
+        let none = format!("{failed}; {PROGRAM} isn't signed with the Secure Boot keys");
         assert_eq!(loader(&root, Some((&work, sign))), Err(none), "bootctl would copy the one without a signature");
         put(&root, PROGRAM_SIGNED, &old);
         assert_eq!(loader(&root, Some((&work, sign))), Ok(vec![failed]), "it is whole, and signed");
@@ -249,7 +249,7 @@ fn only_a_normal_start_lets_bootctl_change_the_partition() {
         (k.loader(), k.said)
     };
     put(&root, "/proc/cmdline", OLDER.as_bytes());
-    let stays = "an older version was started from the boot menu: systemd-boot's program stays as it is";
+    let stays = "you're using a restore point, so systemd-boot's program stays as it is";
     assert_eq!((asked(), sh::exists(&at(&root, PROGRAM_SIGNED))), ((1, vec![stays.to_string()]), false));
     put(&root, "/proc/cmdline", NORMAL.as_bytes());
     // a system that does not start as the installer has set it up: what systemd's unit does there is not changed
@@ -306,7 +306,7 @@ fn tested(root: &str, disk: &Fat) -> (i32, Vec<String>) {
 fn was(how: &str) -> (i32, Vec<String>) {
     (0, vec![format!("the memory tester in the boot menu was {how}")])
 }
-const AGAIN: &str = "put there again, since it was not the one that this system had put there";
+const AGAIN: &str = "put there again, because it wasn't the one that this system had put there";
 
 #[test]
 fn the_memory_tester_is_signed_when_it_is_its_package_s_and_comes_back_when_it_is_not() {
@@ -343,7 +343,7 @@ fn the_memory_tester_is_signed_when_it_is_its_package_s_and_comes_back_when_it_i
     assert_eq!(tested(&root, &Fat::new()), was(AGAIN));
     // other keys since: it was the one that this system had put there
     keys(&root, THEIRS);
-    assert_eq!(tested(&root, &Fat::new()), was("signed with the present Secure Boot keys"));
+    assert_eq!(tested(&root, &Fat::new()), was("signed with the current Secure Boot keys"));
     assert!(is(&second, THEIRS) && !sh::exists(&at(&root, WORK)));
     // and one changed since as well
     keys(&root, OURS);
@@ -359,7 +359,10 @@ fn the_memory_tester_is_signed_when_it_is_its_package_s_and_comes_back_when_it_i
     // the package goes, and its file with it
     fs::remove_dir_all(at(&root, "/var/lib/pacman/local")).unwrap();
     fs::remove_file(at(&root, MEMTEST)).unwrap();
-    assert_eq!(tested(&root, &Fat::new()), (0, vec!["the boot menu has no memory tester any more: its package is gone".into()]));
+    assert_eq!(
+        tested(&root, &Fat::new()),
+        (0, vec!["removed the memory tester from the boot menu: its package isn't installed anymore".into()])
+    );
     assert!(![KEPT, MEMTEST, MEMTEST_ENTRY].iter().any(|f| sh::exists(&at(&root, f))) && placed::read(&root).is_empty());
 }
 
@@ -372,7 +375,7 @@ fn a_memory_tester_that_nobody_knows_is_not_signed() {
     let last = changed.len() - 1;
     changed[last] ^= 1;
     let not_its = format!(
-        "the memory tester in the boot menu: {MEMTEST} is not its package's. `run0 pacman -S memtest86+-efi` brings that one again"
+        "the memory tester in the boot menu: {MEMTEST} isn't the one from its package. To restore it: run0 pacman -S memtest86+-efi"
     );
     for there in [changed.clone(), own[..own.len() - 1].to_vec(), signed(own.clone(), OURS), vec![]] {
         for kept in [None, Some(&changed)] {
@@ -393,7 +396,7 @@ fn a_memory_tester_that_nobody_knows_is_not_signed() {
     put(&root, KEPT, &own);
     let mut away = Fat::new();
     away.mounted = None;
-    assert_eq!(tested(&root, &away), (1, vec!["the memory tester in the boot menu: /boot is not mounted".into()]));
+    assert_eq!(tested(&root, &away), (1, vec!["the memory tester in the boot menu: /boot isn't mounted".into()]));
     assert!(!sh::exists(&at(&root, MEMTEST)) && placed::read(&root).is_empty());
     // pacman's list cannot be read: the kept one and what is known of it stay
     assert_eq!(tested(&root, &Fat::new()), was(AGAIN));
@@ -403,7 +406,7 @@ fn a_memory_tester_that_nobody_knows_is_not_signed() {
         assert_eq!(tested(&root, &Fat::new()), (0, vec![]), "it is as this system has put it there");
         put(&root, MEMTEST, b"changed");
         let (code, said) = tested(&root, &Fat::new());
-        let why = format!("the memory tester in the boot menu: pacman's list of that package has no {MEMTEST}, or cannot be read: ");
+        let why = format!("the memory tester in the boot menu: pacman's list of that package has no {MEMTEST}, or can't be read: ");
         assert!(code == 1 && said.len() == 1 && said[0].starts_with(&why), "{said:?}");
         assert!(read(&root, KEPT) == own && placed::read(&root).into_keys().collect::<Vec<_>>() == known);
         unpacked(&root, "9.10-1", &own);
@@ -504,7 +507,7 @@ fn both_programs_are_looked_at_after_an_update() {
 #[test]
 fn the_menu_lists_the_memory_tester_that_its_package_brings() {
     let entry = |root: &str| fs::read_to_string(at(root, MEMTEST_ENTRY)).ok();
-    let lists = "the boot menu lists the memory tester (memtest86+) now".to_string();
+    let lists = "added the memory tester (memtest86+) to the boot menu".to_string();
     for with_keys in [true, false] {
         let t = TempDir::new();
         let root = computer(&t);
@@ -552,7 +555,7 @@ fn the_menu_lists_the_memory_tester_that_its_package_brings() {
             damaged.finds.replace(vec!["Reclaimed 12 unused clusters (49152 bytes)."; 3]);
             unmounted.mounted = None;
             endless.no_end.set(true);
-            for (disk, why) in [(&damaged, "finds a fault"), (&unmounted, "no EFI partition"), (&endless, "file check")] {
+            for (disk, why) in [(&damaged, "found a problem"), (&unmounted, "no EFI partition"), (&endless, "file check")] {
                 let mut k = Keeper { disk, ..keeper(&root, with_keys.then_some(&sign as boot::Signer), &plenty, &none) };
                 assert_eq!((k.memory_tester(), entry(&root).as_deref()), (1, entry_now), "{why}");
                 assert!(k.said.len() == 1 && k.said[0].contains(why), "{:?}", k.said);
@@ -576,7 +579,7 @@ fn the_menu_lists_the_memory_tester_that_its_package_brings() {
         put(&root, MEMTEST_ENTRY, b"title Mine\nefi /memtest86+/memtest86x64.efi\n");
         assert_eq!(hook(), (0, vec![]), "somebody's own words stay");
         put(&root, MEMTEST_ENTRY, MEMTEST_TEXT.as_bytes());
-        assert_eq!(hook(), (0, vec!["the boot menu has no memory tester any more: its package is gone".to_string()]));
+        assert_eq!(hook(), (0, vec!["removed the memory tester from the boot menu: its package isn't installed anymore".to_string()]));
         assert_eq!((entry(&root), hook()), (None, (0, vec![])));
     }
 }
