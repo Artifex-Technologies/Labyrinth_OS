@@ -197,6 +197,19 @@ tell the other side.
   `tests/test_system_files.py`; [YGGDRASIL.md](YGGDRASIL.md), "Process priority". Yggdrasil's side: its docs/CONTRACTS.md
   and `packages/taskmanager/README.md`.
 
+## polkit starts again after a crash (`polkit.service.d/10-labyrinth.conf`)
+
+- **What:** `Restart=on-failure` for `polkit.service`, whose own unit has no `Restart=`. Without it polkit is away until somebody
+  asks it something; the bus starts it then, but the desktop's password box signs up with the new polkit a moment too late, and
+  a service that asks polkit itself (systemd, NetworkManager) refuses that first question without a box. With it the password
+  box is back within half a second. A question that is open when polkit crashes is lost either way: its box closes, and the
+  program that asked gets an error. A polkit that cannot start is tried five times and then again at the next question from ten
+  seconds later on.
+- **Who uses it:** every agent that signs up again when polkit's name has a new owner: Yggdrasil's password box
+  (`yggdrasil-polkit`), and polkit's own for the terminal.
+- **Where:** `profile/airootfs/usr/lib/systemd/system/polkit.service.d/10-labyrinth.conf`, owned by `labyrinth-system-files`;
+  `tests/test_polkit_restart.py`. Tried in a container with polkit 128 and a headless session, crashed with SIGSEGV.
+
 ## Sarina's voice unit and settings
 
 - **What:** the user unit `labyrinth-voiced.service` starts `/usr/bin/sarina-voiced` (Sarina's voice service); the image's
