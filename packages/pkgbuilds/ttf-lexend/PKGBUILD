@@ -2,7 +2,7 @@
 #
 # Lexend: a typeface with wide, evenly spaced letters, designed to make reading less tiring (Bonnie Shaver-Troup and Thomas
 # Jockin), all nine weights in one variable file. One of the system fonts to choose from in the installer and in Settings >
-# Appearance > Font. Not in Arch's repositories, so my own recipe: the file Google Fonts publishes (github.com/google/fonts,
+# Appearance > Fonts. Not in Arch's repositories, so my own recipe: the file Google Fonts publishes (github.com/google/fonts,
 # ofl/lexend) at a fixed commit, checksums pinned. A new version: the commit, pkgver (the font's own "Version" name) and the
 # checksums, pkgrel back to 1.
 

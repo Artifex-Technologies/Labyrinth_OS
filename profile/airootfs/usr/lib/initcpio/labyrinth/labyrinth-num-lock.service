@@ -1,5 +1,5 @@
 [Unit]
-Description=Labyrinth: Num Lock on for the disk's password
+Description=Turn on Num Lock for the disk password
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/INSTALLER.md#the-start-up-image
 # Runs in the start-up image only: the mkinitcpio hook labyrinth-num-lock copies it from here. Before the boot screen, which reads
 # its keyboard layout once, as it begins, and before any disk is opened. Nothing requires it, and its failure is ignored.

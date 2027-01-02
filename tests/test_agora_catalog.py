@@ -80,7 +80,7 @@ class Catalog(unittest.TestCase):
     def test_an_app_that_records_its_users_says_so_before_it_is_installed(self):
         # Agora shows `caution` on the app's page and asks with it before the first install (Yggdrasil YGG-743)
         artcraft = next(a for a in APPS if a["id"] == "artcraft")
-        for word in ("Microsoft Clarity", "does not ask", "online AI services"):
+        for word in ("Microsoft Clarity", "doesn't ask", "online AI services"):
             self.assertIn(word, artcraft["caution"])
         self.assertIn("records how you use it", artcraft["subtitle"], "an older Agora does not know the key: the list says it too")
         for a in APPS:

@@ -1,17 +1,17 @@
 {
  "_comment": "The browsers the installer offers (Yggdrasil's installer shows id, name, note, chosen; yggdrasil-install-system installs them). packages: from the repositories (those already on the medium need no network); flatpak: from Flathub. desktop: the launcher names to look for when making it the default (the first one found).",
  "browsers": [
-  {"id": "vivaldi", "name": "Vivaldi", "note": "Chromium-based, very customizable: tabs, panels, mail and calendar built in", "chosen": true,
+  {"id": "vivaldi", "name": "Vivaldi", "note": "Very customizable, with tabs, panels, mail, and a calendar built in. Based on Chromium.", "chosen": true,
    "packages": ["vivaldi", "vivaldi-ffmpeg-codecs"], "desktop": ["vivaldi-stable.desktop"]},
-  {"id": "firefox", "name": "Firefox", "note": "Mozilla's browser: independent engine, many extensions", "chosen": false,
+  {"id": "firefox", "name": "Firefox", "note": "Mozilla's browser, with its own engine and many extensions.", "chosen": false,
    "packages": ["firefox"], "desktop": ["firefox.desktop"]},
-  {"id": "brave", "name": "Brave", "note": "Chromium-based, blocks ads and trackers by default", "chosen": false,
+  {"id": "brave", "name": "Brave", "note": "Blocks ads and trackers by default. Based on Chromium.", "chosen": false,
    "packages": ["brave-bin"], "desktop": ["brave-browser.desktop", "brave.desktop"]},
-  {"id": "librewolf", "name": "LibreWolf", "note": "Firefox without telemetry, privacy settings turned up, uBlock Origin included", "chosen": false,
+  {"id": "librewolf", "name": "LibreWolf", "note": "Firefox without telemetry, with stricter privacy settings and uBlock Origin included.", "chosen": false,
    "packages": ["librewolf"], "desktop": ["librewolf.desktop"]},
-  {"id": "mullvad-browser", "name": "Mullvad Browser", "note": "Tor Browser's anti-tracking, for use with a VPN instead of Tor", "chosen": false,
+  {"id": "mullvad-browser", "name": "Mullvad Browser", "note": "Tor Browser's protection against tracking, for use with a VPN instead of Tor.", "chosen": false,
    "packages": ["mullvad-browser-bin"], "desktop": ["mullvad-browser.desktop", "mullvadbrowser.desktop"]},
-  {"id": "waterfox", "name": "Waterfox", "note": "Independent Firefox-based browser, no telemetry", "chosen": false,
+  {"id": "waterfox", "name": "Waterfox", "note": "An independent browser based on Firefox, with no telemetry.", "chosen": false,
    "packages": ["waterfox-bin"], "desktop": ["waterfox.desktop", "waterfox-bin.desktop"]}
  ]
 }

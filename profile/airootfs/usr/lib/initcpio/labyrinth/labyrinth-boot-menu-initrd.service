@@ -1,5 +1,5 @@
 [Unit]
-Description=Labyrinth: the boot menu shows at the next start unless this one reaches the login screen
+Description=Show the boot menu next time unless this start reaches the login screen
 Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/INSTALLER.md#the-start-up-image
 # Runs in the start-up image only: the mkinitcpio hook labyrinth-boot-menu copies it from here (labyrinth-system-files, in a
 # folder mkinitcpio's pacman hook watches, so a new version of it builds the images again) to the image's own units and links

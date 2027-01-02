@@ -176,7 +176,7 @@ tell the other side.
   computer that has one, so `labyrinth-system-files` conflicts with
   `yggdrasil-agora` before 1.1.0-170 and `yggdrasil-installer` before 1.1.0-243. And the component and Agora
   entry ids that Yggdrasil's
-  Settings names: `firmware-updates` (Software Update > Firmware opens Agora at it, and installs it through the device offers
+  Settings names: `firmware-updates` (Software update > Firmware opens Agora at it, and installs it through the device offers
   when this computer's offers list it), `kairos` and `frame-generation` (Games), `east-asian-fonts` (Appearance > Fonts installs it with the component
   command, under the name and description it has here). `yggdrasil-shot --text` opens Agora at `text-recognition` while no
   tesseract is installed (YGG-61).
@@ -201,7 +201,7 @@ tell the other side.
 
 - **What:** the user unit `labyrinth-voiced.service` starts `/usr/bin/sarina-voiced` (Sarina's voice service); the image's
   `/usr/local/bin` names (`labyrinth-ask-sarina`, `labyrinth-sarina-checkup`, `labyrinth-sarina-speak-voiced`) link to
-  `/usr/bin/sarina-voice`; Settings > Assistant's switches are written to `~/.config/labyrinth/sarina.env`
+  `/usr/bin/sarina-voice`; the switches in Settings > Sarina are written to `~/.config/labyrinth/sarina.env`
   (`labyrinth-sarina-setting`).
 - **Who uses it:** Sarina (Sarina's programs read the unit's environment and `sarina.env`), Yggdrasil's talk key.
 - **Where:** `profile/airootfs/usr/lib/systemd/user/labyrinth-voiced.service`, `profile/airootfs/usr/local/bin/`,
@@ -840,7 +840,7 @@ tell the other side.
     A run that fails takes the mark away, but not when the systems could not be put back or `/boot` has part of the new files:
     then something else than the system that runs may start next. An undo that puts back the system that runs takes it away too.
 - **Who uses it:** Yggdrasil's installer (its `loader.conf`, which the finishing step writes anew with the menu hidden and
-  one default; the presets and hooks it checks before the first build) and Settings > Restore (which tells how to start an
+  one default; the presets and hooks it checks before the first build) and Settings > Restore points (which tells how to start an
   older version and how to keep it).
 - **Where:** `packages/tools/src/bootfinish.rs`, `packages/tools/src/boot.rs`, `packages/tools/src/boot_keeper/programs.rs`,
   `packages/tools/src/rollback.rs` with `packages/tools/src/rollback/boot_files.rs`, `packages/tools/src/rescue.rs`, `packages/tools/src/selfcheck/apparmor.rs`,

@@ -2,8 +2,8 @@
 Type=Application
 Version=1.0
 Name=Install Labyrinth
-GenericName=System Installer
-Comment=Install Labyrinth OS on this computer
+GenericName=System installer
+Comment=Install Labyrinth OS on your computer
 Exec=labyrinth-install
 Icon=labyrinthos
 Terminal=false

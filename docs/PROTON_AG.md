@@ -33,8 +33,8 @@ Drive and mounts it with FUSE; rclone and fuse3 are in the base system.
 
 ### Signing in and the mount
 
-Proton Drive is added in Settings > Cloud Storage (which runs `rclone config create proton protondrive --all` in a terminal, so
-the password and two-factor code never pass through Settings) or from Minos: its **Cloud Storage** row "Proton Drive (click to
+Proton Drive is added in Settings > Cloud storage (which runs `rclone config create proton protondrive --all` in a terminal, so
+the password and two-factor code never pass through Settings) or from Minos: its **Cloud storage** row "Proton Drive (click to
 connect)" opens a sign-in form (email, password, 2FA code if you use one, mailbox password only if you set a separate one).
 Minos creates the rclone remote `proton` (type `protondrive`; passwords are scrambled with `rclone obscure` and never put on a
 command line) and runs `systemctl --user enable --now proton-drive`. A wrong sign-in deletes the half-made remote. The 2FA code
@@ -43,14 +43,14 @@ only has to be fresh for this one sign-in.
 The mount is the user unit `proton-drive.service`, which ships with Minos (Yggdrasil): `rclone mount proton: ~/ProtonDrive`
 with a full VFS cache (at most 20 GB) and a control socket private to you (`$XDG_RUNTIME_DIR/rclone-proton.sock`). A failed
 login is retried at most three times in ten minutes, so Proton does not lock the account. A copy of the unit in
-`~/.config/systemd/user/` wins. Once signed in, a click on a not-mounted entry starts the mount.
+`~/.config/systemd/user/` wins. Once signed in, a click on "Proton Drive (click to connect)" starts the mount.
 
 ### How it appears in Minos
 
 The explorer does not speak any cloud protocol. A provider is a **folder kept populated by another process**, the way
 OneDrive looks in Windows Explorer. Minos looks for `~/ProtonDrive` (the mount) then `~/Proton Drive` (the official Windows
-client's name), or whatever `MINOS_PROTON_DRIVE` points to. It shows under **Cloud Storage** in the sidebar once Proton Drive
-was added, or as "not mounted" with the expected path when the mount is down.
+client's name), or whatever `MINOS_PROTON_DRIVE` points to. It shows under **Cloud storage** in the sidebar once Proton Drive
+was added, or as "Proton Drive (click to connect)" when it isn't connected (point at it to see the path).
 
 ### Status column
 
@@ -66,7 +66,7 @@ mount's control socket.
 
 ### Folder links and verification
 
-`minos-cloud` (and the sidebar's Cloud Storage section in the explorer):
+`minos-cloud` (and the sidebar's Cloud storage section in the explorer):
 
     minos-cloud link docs ~/Documents "proton:My files/Documents"
     minos-cloud verify docs

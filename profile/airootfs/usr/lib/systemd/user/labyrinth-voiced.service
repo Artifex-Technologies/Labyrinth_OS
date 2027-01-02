@@ -1,5 +1,5 @@
 [Unit]
-Description=Sarina's voice (Chatterbox Turbo), loaded when she first speaks
+Description=Sarina's voice (Chatterbox Turbo)
 
 [Service]
 # sarina-voiced (Rust, Sarina's packaging/voiced, installed by sarina-git). It loads ONNX Runtime and the CUDA libraries from

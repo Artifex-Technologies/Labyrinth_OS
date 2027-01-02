@@ -109,7 +109,7 @@ tests (below).
    reports a hardware slowdown, the rest of that start is held at 200 W and the state becomes `throttled`.
 8. **Correct results before "Unlocked".** First the module's own kernel log line must report the unlock. Then the benchmark
    runs on the card: 4,096 outputs of a GEMM compared with the processor's sums of the same inputs, the FP16-accumulate rate
-   (never halved) within 15 % of the baseline's, and the FP32-accumulate rate at least 1.5x the baseline's. The baseline must
+   (never halved) within 15% of the baseline's, and the FP32-accumulate rate at least 1.5x the baseline's. The baseline must
    be a full, correct run on this card and VBIOS, measured locked, idle and at the default watts. Anything else is a failed
    attempt.
 9. **Secure Boot.** With Secure Boot on, arming is refused: the module is signed only with DKMS's own key, which the enrolled Secure Boot keys do not cover, and no signing hook is installed.

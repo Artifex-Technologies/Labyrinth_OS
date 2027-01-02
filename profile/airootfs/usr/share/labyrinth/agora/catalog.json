@@ -5,9 +5,9 @@
    "id": "krita",
    "name": "Krita",
    "subtitle": "Digital painting and illustration",
-   "description": "A full painting studio: brushes, layers, animation.",
+   "description": "A full painting studio with brushes, layers, and animation.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "pacman",
     "packages": [
@@ -24,7 +24,7 @@
    "id": "gimp",
    "name": "GIMP",
    "subtitle": "Photo editing and image manipulation",
-   "description": "The classic free image editor: retouching, composition and format conversion.",
+   "description": "The classic free image editor, for retouching, composition, and converting formats.",
    "category": "Create",
    "subcategory": "Photography",
    "source": {
@@ -45,9 +45,9 @@
    "id": "inkscape",
    "name": "Inkscape",
    "subtitle": "Vector graphics",
-   "description": "Draw logos, icons and illustrations as scalable vector art.",
+   "description": "Draw logos, icons, and illustrations as scalable vector art.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "pacman",
     "packages": [
@@ -65,8 +65,8 @@
   {
    "id": "blender",
    "name": "Blender",
-   "subtitle": "3D modeling, animation and rendering",
-   "description": "Modeling, sculpting, rigging, animation, simulation, rendering and video editing in one package.",
+   "subtitle": "3D modeling, animation, and rendering",
+   "description": "Modeling, sculpting, rigging, animation, simulation, rendering, and video editing in one app.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -87,8 +87,8 @@
   {
    "id": "darktable",
    "name": "darktable",
-   "subtitle": "RAW photo workflow",
-   "description": "A virtual lightroom and darkroom for photographers: develop RAW images non-destructively.",
+   "subtitle": "Raw photo editing",
+   "description": "A virtual light table and darkroom for photographers. Develop raw photos without changing the originals.",
    "category": "Create",
    "subcategory": "Photography",
    "source": {
@@ -107,7 +107,7 @@
    "id": "obs-studio",
    "name": "OBS Studio",
    "subtitle": "Recording and streaming",
-   "description": "Record your screen or stream live with scenes, sources and filters.",
+   "description": "Record your screen or stream live with scenes, sources, and filters.",
    "category": "Create",
    "subcategory": "Video",
    "source": {
@@ -130,7 +130,7 @@
    "id": "handbrake",
    "name": "HandBrake",
    "subtitle": "Video converter",
-   "description": "Convert video between formats with presets for phones, tablets and the web.",
+   "description": "Convert videos between formats, with presets for phones, tablets, and the web.",
    "category": "Create",
    "subcategory": "Video",
    "source": {
@@ -149,9 +149,9 @@
    "id": "audacity",
    "name": "Audacity",
    "subtitle": "Audio recording and editing",
-   "description": "Record, cut, mix and clean up sound.",
+   "description": "Record, cut, mix, and clean up sound.",
    "category": "Create",
-   "subcategory": "Music & Audio",
+   "subcategory": "Music & audio",
    "source": {
     "type": "pacman",
     "packages": [
@@ -168,9 +168,9 @@
    "id": "ardour",
    "name": "Ardour",
    "subtitle": "Digital audio workstation",
-   "description": "Record, edit and mix music with plug-in support.",
+   "description": "Record, edit, and mix music, with support for plug-ins.",
    "category": "Create",
-   "subcategory": "Music & Audio",
+   "subcategory": "Music & audio",
    "source": {
     "type": "pacman",
     "packages": [
@@ -187,9 +187,9 @@
    "id": "lmms",
    "name": "LMMS",
    "subtitle": "Music production",
-   "description": "Make beats and melodies with synthesizers, samples and a piano roll.",
+   "description": "Make beats and melodies with synthesizers, samples, and a piano roll.",
    "category": "Create",
-   "subcategory": "Music & Audio",
+   "subcategory": "Music & audio",
    "source": {
     "type": "pacman",
     "packages": [
@@ -225,7 +225,7 @@
    "id": "kicad",
    "name": "KiCad",
    "subtitle": "Electronics design",
-   "description": "Schematics and circuit boards, with a 3D viewer.",
+   "description": "Draw schematics and design circuit boards, with a 3D viewer.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -246,7 +246,7 @@
    "subtitle": "Game engine",
    "description": "Make 2D and 3D games with a friendly editor.",
    "category": "Create",
-   "subcategory": "Game Making",
+   "subcategory": "Game making",
    "source": {
     "type": "pacman",
     "packages": [
@@ -263,10 +263,10 @@
    "id": "artcraft",
    "name": "ArtCraft",
    "publisher": "ArtCraft",
-   "subtitle": "AI pictures and video; records how you use it",
-   "description": "Makes pictures, video and 3D scenes with the online AI services that you connect. ArtCraft calls it ArtCraft Studio; its other apps do not need it.",
+   "subtitle": "AI pictures and video (records how you use it)",
+   "description": "Create pictures, video, and 3D scenes with the online AI services you connect. ArtCraft also calls this app ArtCraft Studio. The other ArtCraft apps work without it.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -279,8 +279,8 @@
    "tags": [
     "artcraft"
    ],
-   "caution": "ArtCraft records what you do in its window with Microsoft Clarity, so that its makers can play it back. This begins when the app starts; it does not ask, and it has no switch for it. Once you sign in, it also tells its makers how long you use it and how much you make with it. What you write and the pictures you add go to the online AI services that you connect.",
-   "note": "Reviewed 2026-12-30: prebuilt release 0.41.1 from github.com/storytold with checksums; its source and files were read, it was not run. The code of Google Analytics and PostHog is in it too, but the app's own rules for its window do not let those two through. It loads its fonts from Google. Young software, largely AI-written.",
+   "caution": "ArtCraft records what you do in its window with Microsoft Clarity, so its developers can play it back. Recording starts when you open the app. ArtCraft doesn't ask first, and there's no setting to turn it off. Once you sign in, it also tells its developers how long you use it and how much you make with it. What you write and the pictures you add are sent to the online AI services you connect.",
+   "note": "Reviewed December 30, 2026. A prebuilt release (0.41.1) from github.com/storytold, verified with checksums. We read its source code and files but didn't run it. It also contains code for Google Analytics and PostHog, but the app's own rules for its window block both. It loads its fonts from Google. This is new software, largely written by AI.",
    "launch": "ai.artcraft.app",
    "appstream": "ai.artcraft.app",
    "repo": "https://github.com/storytold/artcraft"
@@ -290,9 +290,9 @@
    "name": "DesignCraft",
    "publisher": "ArtCraft",
    "subtitle": "Page layout and publishing (ArtCraft)",
-   "description": "A Rust desktop app for page layout, in the spirit of InDesign.",
+   "description": "A page layout app, similar to Adobe InDesign.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -305,7 +305,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.designcraft",
    "appstream": "ai.storyteller.designcraft",
    "repo": "https://github.com/storytold/designcraft"
@@ -315,9 +315,9 @@
    "name": "VectorCraft",
    "publisher": "ArtCraft",
    "subtitle": "Vector illustration (ArtCraft)",
-   "description": "A Rust desktop app for vector drawing, in the spirit of Illustrator.",
+   "description": "A vector drawing app, similar to Adobe Illustrator.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -330,7 +330,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.vectorcraft",
    "appstream": "ai.storyteller.vectorcraft",
    "repo": "https://github.com/storytold/vectorcraft"
@@ -340,7 +340,7 @@
    "name": "PhotoCraft",
    "publisher": "ArtCraft",
    "subtitle": "Photo editing (ArtCraft)",
-   "description": "A Rust desktop app for photo editing, in the spirit of Photoshop.",
+   "description": "A photo editor, similar to Adobe Photoshop.",
    "category": "Create",
    "subcategory": "Photography",
    "source": {
@@ -355,7 +355,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.photocraft",
    "appstream": "ai.storyteller.photocraft",
    "repo": "https://github.com/storytold/photocraft"
@@ -365,7 +365,7 @@
    "name": "LightCraft",
    "publisher": "ArtCraft",
    "subtitle": "Photo library and raw development (ArtCraft)",
-   "description": "A Rust desktop app for sorting photos and developing raw files without changing the originals, in the spirit of Lightroom.",
+   "description": "Sort photos and develop raw files without changing the originals. Similar to Adobe Lightroom.",
    "category": "Create",
    "subcategory": "Photography",
    "source": {
@@ -380,7 +380,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com, map and place-name services, and optional model downloads from Hugging Face. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub, getartcraft.com, map and place-name services, and optional model downloads from Hugging Face. This is new software, largely written by AI.",
    "launch": "ai.storyteller.lightcraft",
    "appstream": "ai.storyteller.lightcraft",
    "repo": "https://github.com/storytold/lightcraft"
@@ -390,7 +390,7 @@
    "name": "FilmCraft",
    "publisher": "ArtCraft",
    "subtitle": "Video editing (ArtCraft)",
-   "description": "A Rust desktop app for video editing, in the spirit of Premiere. Optional speech and voice models download from Hugging Face.",
+   "description": "A video editor, similar to Adobe Premiere. Optional speech and voice models are downloaded from Hugging Face.",
    "category": "Create",
    "subcategory": "Video",
    "source": {
@@ -405,7 +405,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.filmcraft",
    "appstream": "ai.storyteller.filmcraft",
    "repo": "https://github.com/storytold/filmcraft"
@@ -415,7 +415,7 @@
    "name": "EffectCraft",
    "publisher": "ArtCraft",
    "subtitle": "Motion graphics and effects (ArtCraft)",
-   "description": "A Rust desktop app for motion graphics and compositing, in the spirit of After Effects.",
+   "description": "An app for motion graphics and compositing, similar to Adobe After Effects.",
    "category": "Create",
    "subcategory": "Video",
    "source": {
@@ -430,7 +430,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com, and optional model downloads from Hugging Face. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub, getartcraft.com, and optional model downloads from Hugging Face. This is new software, largely written by AI.",
    "launch": "ai.storyteller.effectcraft",
    "appstream": "ai.storyteller.effectcraft",
    "repo": "https://github.com/storytold/effectcraft"
@@ -440,9 +440,9 @@
    "name": "SoundCraft",
    "publisher": "ArtCraft",
    "subtitle": "Audio production (ArtCraft)",
-   "description": "A Rust desktop app for audio production, in the spirit of Pro Tools.",
+   "description": "An audio production app, similar to Pro Tools.",
    "category": "Create",
-   "subcategory": "Music & Audio",
+   "subcategory": "Music & audio",
    "source": {
     "type": "aur",
     "packages": [
@@ -455,7 +455,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.soundcraft",
    "appstream": "ai.storyteller.soundcraft",
    "repo": "https://github.com/storytold/soundcraft"
@@ -465,7 +465,7 @@
    "name": "CADCraft",
    "publisher": "ArtCraft",
    "subtitle": "CAD (ArtCraft)",
-   "description": "A Rust desktop app for technical drawing, in the spirit of AutoCAD.",
+   "description": "A technical drawing app, similar to AutoCAD.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -480,7 +480,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.cadcraft",
    "appstream": "ai.storyteller.cadcraft",
    "repo": "https://github.com/storytold/cadcraft"
@@ -490,7 +490,7 @@
    "name": "TextureCraft",
    "publisher": "ArtCraft",
    "subtitle": "3D texture painting (ArtCraft)",
-   "description": "A Rust desktop app for painting textures directly on 3D models, in the spirit of Substance Painter.",
+   "description": "Paint textures directly on 3D models. Similar to Substance Painter.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -505,7 +505,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and getartcraft.com. This is new software, largely written by AI.",
    "launch": "ai.storyteller.texturecraft",
    "appstream": "ai.storyteller.texturecraft",
    "repo": "https://github.com/storytold/texturecraft"
@@ -515,7 +515,7 @@
    "name": "MaterialCraft",
    "publisher": "ArtCraft",
    "subtitle": "3D material design (ArtCraft)",
-   "description": "A Rust desktop app for designing materials for 3D models from nodes, in the spirit of Substance Designer.",
+   "description": "Design materials for 3D models by connecting nodes. Similar to Substance Designer.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -530,7 +530,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com, and its manual at craft.wiki. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub, getartcraft.com, and its manual at craft.wiki. This is new software, largely written by AI.",
    "launch": "ai.storyteller.materialcraft",
    "appstream": "ai.storyteller.materialcraft",
    "repo": "https://github.com/storytold/materialcraft"
@@ -540,9 +540,9 @@
    "name": "FigCraft",
    "publisher": "ArtCraft",
    "subtitle": "Interface design (ArtCraft)",
-   "description": "A Rust desktop app for interface design, in the spirit of Figma. Built from source, so it takes a while to install.",
+   "description": "An interface design app, similar to Figma. It's built from source on your computer, so it takes a while to install.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -555,7 +555,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: built from the release at github.com/storytold, with a checksum; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. Built from the release at github.com/storytold, verified with a checksum. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.figcraft",
    "appstream": "ai.storyteller.figcraft",
    "repo": "https://github.com/storytold/figcraft"
@@ -565,9 +565,9 @@
    "name": "AniCraft",
    "publisher": "ArtCraft",
    "subtitle": "2D animation (ArtCraft)",
-   "description": "A Rust desktop app for drawing and animating on a timeline, in the spirit of Adobe Animate.",
+   "description": "Draw and animate on a timeline. Similar to Adobe Animate.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -580,7 +580,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and getartcraft.com. This is new software, largely written by AI.",
    "launch": "ai.storyteller.anicraft",
    "appstream": "ai.storyteller.anicraft",
    "repo": "https://github.com/storytold/anicraft"
@@ -590,9 +590,9 @@
    "name": "FontCraft",
    "publisher": "ArtCraft",
    "subtitle": "Font manager (ArtCraft)",
-   "description": "A Rust desktop app to browse, install and switch fonts on and off. Its online library shows fonts from the Internet.",
+   "description": "Browse and install fonts, and turn them on or off. Its online library shows fonts from the internet.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -605,7 +605,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub, jsDelivr and fonts.artcraft.build, for its online font library. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and, for its online font library, jsDelivr and fonts.artcraft.build. This is new software, largely written by AI.",
    "launch": "ai.storyteller.fontcraft",
    "appstream": "ai.storyteller.fontcraft",
    "repo": "https://github.com/storytold/fontcraft"
@@ -614,10 +614,10 @@
    "id": "artcraft-launcher",
    "name": "ArtCraft Launcher",
    "publisher": "ArtCraft",
-   "subtitle": "All ArtCraft apps in one place (ArtCraft)",
-   "description": "Shows every ArtCraft app and opens the ones you have. Apps from Agora keep getting their updates here; one that the launcher installs itself is updated in the launcher.",
+   "subtitle": "All ArtCraft apps in one place",
+   "description": "See every ArtCraft app and open the ones you have. Apps you install from Agora are updated in Agora. Apps you install from the launcher are updated in the launcher.",
    "category": "Create",
-   "subcategory": "Graphics & Design",
+   "subcategory": "Graphics & design",
    "source": {
     "type": "aur",
     "packages": [
@@ -630,7 +630,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. Apart from help links it names only GitHub and getartcraft.com. It can install software, and asks for the administrator password then. It also brings craft-ai-mcp, through which AI programs can use the ArtCraft apps. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and getartcraft.com. It can install software, and asks for an administrator's password when it does. It also includes craft-ai-mcp, which lets AI apps use the ArtCraft apps. This is new software, largely written by AI.",
    "launch": "ai.storyteller.artcraft-launcher",
    "appstream": "ai.storyteller.artcraft-launcher",
    "repo": "https://github.com/storytold/craft-launcher"
@@ -639,7 +639,7 @@
    "id": "libreoffice",
    "name": "LibreOffice",
    "subtitle": "Office suite",
-   "description": "Writer, Calc, Impress, Draw and Base: documents, spreadsheets, presentations and more, compatible with Microsoft Office files.",
+   "description": "Writer, Calc, Impress, Draw, and Base, for documents, spreadsheets, presentations, and more. Works with Microsoft Office files.",
    "category": "Work",
    "subcategory": "Office",
    "source": {
@@ -664,7 +664,7 @@
    "name": "PdfCraft",
    "publisher": "ArtCraft",
    "subtitle": "PDF editing (ArtCraft)",
-   "description": "A Rust desktop app for reading and editing PDFs, in the spirit of Acrobat.",
+   "description": "Read and edit PDFs. Similar to Adobe Acrobat.",
    "category": "Work",
    "subcategory": "Office",
    "source": {
@@ -679,7 +679,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.pdfcraft",
    "appstream": "ai.storyteller.pdfcraft",
    "repo": "https://github.com/storytold/pdfcraft"
@@ -689,7 +689,7 @@
    "name": "WordCraft",
    "publisher": "ArtCraft",
    "subtitle": "Word processing (ArtCraft)",
-   "description": "A Rust desktop app for documents, in the spirit of Word.",
+   "description": "A word processor, similar to Microsoft Word.",
    "category": "Work",
    "subcategory": "Office",
    "source": {
@@ -704,7 +704,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.wordcraft",
    "appstream": "ai.storyteller.wordcraft",
    "repo": "https://github.com/storytold/wordcraft"
@@ -714,7 +714,7 @@
    "name": "GridCraft",
    "publisher": "ArtCraft",
    "subtitle": "Spreadsheets (ArtCraft)",
-   "description": "A Rust desktop app for spreadsheets, in the spirit of Excel.",
+   "description": "A spreadsheet app, similar to Microsoft Excel.",
    "category": "Work",
    "subcategory": "Office",
    "source": {
@@ -729,7 +729,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.gridcraft",
    "appstream": "ai.storyteller.gridcraft",
    "repo": "https://github.com/storytold/gridcraft"
@@ -739,7 +739,7 @@
    "name": "DeckCraft",
    "publisher": "ArtCraft",
    "subtitle": "Presentations (ArtCraft)",
-   "description": "A Rust desktop app for slides, in the spirit of PowerPoint.",
+   "description": "A presentation app, similar to Microsoft PowerPoint.",
    "category": "Work",
    "subcategory": "Office",
    "source": {
@@ -754,7 +754,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed: prebuilt release from github.com/storytold with checksums; static analysis found only GitHub, getartcraft.com and optional model downloads. Young software, largely AI-written.",
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
    "launch": "ai.storyteller.deckcraft",
    "appstream": "ai.storyteller.deckcraft",
    "repo": "https://github.com/storytold/deckcraft"
@@ -763,9 +763,9 @@
    "id": "obsidian",
    "name": "Obsidian",
    "subtitle": "Notes that link together",
-   "description": "A private, local-first notebook of linked Markdown files. Sarina can keep her own vault in it.",
+   "description": "Markdown notes that link to each other, stored on your computer. Sarina can also keep its own vault there.",
    "category": "Work",
-   "subcategory": "Notes & Writing",
+   "subcategory": "Notes & writing",
    "source": {
     "type": "component",
     "id": "obsidian"
@@ -779,10 +779,10 @@
   {
    "id": "thunderbird",
    "name": "Thunderbird",
-   "subtitle": "Email, calendar and contacts",
-   "description": "Mozilla's mail client with a built-in calendar.",
+   "subtitle": "Email, calendar, and contacts",
+   "description": "Mozilla's mail app, with a built-in calendar.",
    "category": "Work",
-   "subcategory": "Email & Calendar",
+   "subcategory": "Email & calendar",
    "source": {
     "type": "pacman",
     "packages": [
@@ -802,7 +802,7 @@
    "id": "proton-lumo",
    "name": "Lumo",
    "subtitle": "Proton's private AI assistant",
-   "description": "Ask, write, summarise and get help with code in Proton's own assistant. Proton says chats are stored with zero-access encryption and are never used to train models. Proton's official desktop app.",
+   "description": "Ask questions, write, summarize, and get help with code in Proton's official desktop app. Proton says your chats are stored with zero-access encryption and are never used to train models.",
    "category": "Develop",
    "subcategory": "AI",
    "source": {
@@ -826,7 +826,7 @@
    "id": "proton-meet",
    "name": "Proton Meet",
    "subtitle": "Encrypted video calls",
-   "description": "End-to-end encrypted video meetings in Proton's own desktop app.",
+   "description": "End-to-end encrypted video meetings in Proton's official desktop app.",
    "category": "Internet",
    "subcategory": "Chat",
    "source": {
@@ -848,10 +848,10 @@
   {
    "id": "proton-mail-bridge",
    "name": "Proton Mail Bridge",
-   "subtitle": "Proton Mail in Thunderbird and other mail programs",
-   "description": "Runs on this computer and lets an ordinary mail program read and send your Proton Mail, the encryption staying Proton's. Needs a paid Proton Mail plan.",
+   "subtitle": "Use Proton Mail in Thunderbird and other mail apps",
+   "description": "Runs on your computer and lets other mail apps read and send your Proton Mail, still encrypted by Proton. Needs a paid Proton Mail plan.",
    "category": "Work",
-   "subcategory": "Email & Calendar",
+   "subcategory": "Email & calendar",
    "source": {
     "type": "component",
     "id": "proton-mail-bridge"
@@ -873,10 +873,10 @@
   {
    "id": "proton-pass-cli",
    "name": "Proton Pass command line",
-   "subtitle": "Vaults and secrets from a terminal",
-   "description": "Proton's official pass-cli: read and manage Proton Pass vaults, items and secrets from scripts and terminals.",
+   "subtitle": "Vaults and secrets in the terminal",
+   "description": "Proton's official command-line tool, pass-cli. Read and manage your Proton Pass vaults, items, and secrets from scripts and the terminal.",
    "category": "Work",
-   "subcategory": "Passwords & Privacy",
+   "subcategory": "Passwords & privacy",
    "source": {
     "type": "component",
     "id": "proton-pass-cli"
@@ -896,10 +896,10 @@
   {
    "id": "standard-notes",
    "name": "Standard Notes",
-   "subtitle": "Encrypted notes, a Proton company",
-   "description": "End-to-end encrypted notes that sync between your devices. Part of Proton since 2024, with its own accounts; works without one on this computer only.",
+   "subtitle": "Encrypted notes, part of Proton",
+   "description": "End-to-end encrypted notes that sync between your devices. Standard Notes has been part of Proton since 2024, but it has its own accounts. Without an account, your notes stay on your computer.",
    "category": "Work",
-   "subcategory": "Notes & Writing",
+   "subcategory": "Notes & writing",
    "source": {
     "type": "component",
     "id": "standard-notes"
@@ -919,9 +919,9 @@
    "id": "proton-mail",
    "name": "Proton Mail",
    "subtitle": "Encrypted email and calendar",
-   "description": "Proton's end-to-end encrypted email, with Proton Calendar, in Proton's own desktop app.",
+   "description": "End-to-end encrypted email, with Proton Calendar, in Proton's official desktop app.",
    "category": "Work",
-   "subcategory": "Email & Calendar",
+   "subcategory": "Email & calendar",
    "source": {
     "type": "component",
     "id": "proton-mail"
@@ -943,7 +943,7 @@
    "subtitle": "Password manager",
    "description": "Proton's end-to-end encrypted password manager.",
    "category": "Work",
-   "subcategory": "Passwords & Privacy",
+   "subcategory": "Passwords & privacy",
    "source": {
     "type": "component",
     "id": "proton-pass"
@@ -960,7 +960,7 @@
    "subtitle": "Offline password manager",
    "description": "A password manager that keeps its encrypted database in a file you control.",
    "category": "Work",
-   "subcategory": "Passwords & Privacy",
+   "subcategory": "Passwords & privacy",
    "source": {
     "type": "pacman",
     "packages": [
@@ -977,9 +977,9 @@
    "id": "proton-vpn",
    "name": "Proton VPN",
    "subtitle": "VPN",
-   "description": "Proton's VPN client, built into Labyrinth's network controls.",
+   "description": "Proton's official VPN app, with its own button in the top bar. Needs a Proton account.",
    "category": "Work",
-   "subcategory": "Passwords & Privacy",
+   "subcategory": "Passwords & privacy",
    "source": {
     "type": "component",
     "id": "proton-vpn"
@@ -995,9 +995,9 @@
    "id": "tor",
    "name": "Tor",
    "subtitle": "Anonymous network service",
-   "description": "The Tor network service, for apps that can send their traffic through it; torsocks runs a terminal program through it. Installing it does not start it: run sudo systemctl enable --now tor when you want it.",
+   "description": "Lets apps that support it send their traffic through the Tor network. To send a terminal command through it, use torsocks. Tor doesn't start by itself after you install it. To turn it on, run this in a terminal: sudo systemctl enable --now tor",
    "category": "Work",
-   "subcategory": "Passwords & Privacy",
+   "subcategory": "Passwords & privacy",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1021,7 +1021,7 @@
    "subtitle": "Notes and to-dos",
    "description": "Markdown notes with sync and end-to-end encryption.",
    "category": "Work",
-   "subcategory": "Notes & Writing",
+   "subcategory": "Notes & writing",
    "source": {
     "type": "aur",
     "packages": [
@@ -1039,9 +1039,9 @@
    "name": "Notes",
    "publisher": "Artifex Technologies",
    "subtitle": "Plain text and Markdown in tabs",
-   "description": "Saga, Yggdrasil's notepad, laid out like Windows 11's Notepad: text in tabs, every tab kept on disk as you type, so closing never asks to save and the tabs come back after a restart or a crash. Paste is always plain text. Markdown files open formatted (headings, lists, tables, pictures, code), and Ctrl+E shows a tab's source, which you can edit and save. Links to other Markdown files open in a tab of their own, pictures from the web are never fetched and HTML in a file is never run. Comes with Labyrinth, and opens .md and .txt files by default.",
+   "description": "Saga, Yggdrasil's note-taking app. Everything you type is saved automatically, so you're never asked to save, and your tabs come back after a restart or a crash. Anything you paste becomes plain text. Markdown files open formatted, with headings, lists, tables, pictures, and code. Press Ctrl+E to see and edit the source. Pictures from the web are never downloaded, and HTML in a file never runs. Comes with Labyrinth and opens .md and .txt files by default.",
    "category": "Work",
-   "subcategory": "Notes & Writing",
+   "subcategory": "Notes & writing",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1066,9 +1066,9 @@
    "id": "steam",
    "name": "Steam and Proton",
    "subtitle": "Games from Steam",
-   "description": "Steam with Proton, GameMode, MangoHud and the 32-bit libraries Windows games need. Run 'labyrinth-gaming setup' after the first sign-in.",
+   "description": "Steam with Proton, GameMode, MangoHud, and the 32-bit libraries that Windows games need. After you sign in to Steam for the first time, run this in a terminal: labyrinth-gaming setup",
    "category": "Play",
-   "subcategory": "Game Stores",
+   "subcategory": "Game stores",
    "source": {
     "type": "component",
     "id": "steam"
@@ -1090,8 +1090,8 @@
    "id": "kairos",
    "name": "Kairos frame generation",
    "publisher": "Artifex Technologies",
-   "subtitle": "More frames in your games, made by Labyrinth (preview)",
-   "description": "Kairos, Labyrinth's own frame generation for Vulkan and Proton games, old 32-bit ones too: the game draws, the graphics card estimates the motion and draws the frames in between. Nothing else to buy. Choose games and 2x, 3x or 4x in Settings > Games. An early preview.",
+   "subtitle": "More frames in your games (preview)",
+   "description": "Labyrinth's own frame generation for Vulkan and Proton games, including older 32-bit ones. Your graphics card draws extra frames between the ones the game draws, so motion looks smoother. There's nothing else to buy. Choose your games and 2x, 3x, or 4x in Settings > Games, which also shows the launch option that each Steam game needs once. This is an early preview.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1111,8 +1111,8 @@
   {
    "id": "frame-generation",
    "name": "Lossless Scaling frame generation",
-   "subtitle": "lsfg-vk: Lossless Scaling for Linux games",
-   "description": "More frames in any Vulkan or Proton game: Lossless Scaling's frame generation through lsfg-vk. Needs Lossless Scaling from Steam (a paid app). Choose the games in its window; Settings > Games shows what is set up.",
+   "subtitle": "Lossless Scaling for Linux games (lsfg-vk)",
+   "description": "Get more frames in Vulkan and Proton games with Lossless Scaling's frame generation, through lsfg-vk. Needs Lossless Scaling, a paid app on Steam. Open lsfg-vk to choose your games. To see what's set up, go to Settings > Games.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1133,10 +1133,10 @@
   {
    "id": "lutris",
    "name": "Lutris",
-   "subtitle": "Play any game",
-   "description": "One place for games from GOG, Epic, emulators and Windows installers.",
+   "subtitle": "All your games in one place",
+   "description": "Play games from GOG, Epic, emulators, and Windows installers in one app.",
    "category": "Play",
-   "subcategory": "Game Stores",
+   "subcategory": "Game stores",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1152,8 +1152,8 @@
   {
    "id": "protonup-qt",
    "name": "ProtonUp-Qt",
-   "subtitle": "Other Proton versions for Steam and Lutris",
-   "description": "Installs and updates Proton-GE and other compatibility tools for Steam and Lutris, for a game that runs better on one of them.",
+   "subtitle": "More Proton versions for Steam and Lutris",
+   "description": "Install and update Proton-GE and other compatibility tools for Steam and Lutris, for games that run better with one of them.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1169,8 +1169,8 @@
   {
    "id": "protontricks",
    "name": "Protontricks",
-   "subtitle": "Fixes inside a Steam game's Proton prefix",
-   "description": "Runs winetricks inside the prefix Proton made for a Steam game: the extra Windows parts (fonts, runtimes) a few games need.",
+   "subtitle": "Fixes for Steam games that use Proton",
+   "description": "Adds the extra Windows parts, such as fonts and runtimes, that a few Steam games need. It runs winetricks in the game's Proton prefix.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1186,10 +1186,10 @@
   {
    "id": "heroic",
    "name": "Heroic Games Launcher",
-   "subtitle": "Epic, GOG and Amazon games",
-   "description": "An open launcher for the Epic Games Store, GOG and Amazon Prime Gaming.",
+   "subtitle": "Epic, GOG, and Amazon games",
+   "description": "An open-source launcher for the Epic Games Store, GOG, and Amazon Prime Gaming.",
    "category": "Play",
-   "subcategory": "Game Stores",
+   "subcategory": "Game stores",
    "source": {
     "type": "aur",
     "packages": [
@@ -1205,8 +1205,8 @@
   {
    "id": "retroarch",
    "name": "RetroArch",
-   "subtitle": "Retro game systems",
-   "description": "Play classic console games through one front end.",
+   "subtitle": "Classic console games",
+   "description": "Play games from classic consoles in one app.",
    "category": "Play",
    "subcategory": "Emulation",
    "source": {
@@ -1225,7 +1225,7 @@
    "id": "prismlauncher",
    "name": "Prism Launcher",
    "subtitle": "Minecraft launcher",
-   "description": "Manage many Minecraft installations, mods and accounts.",
+   "description": "Manage multiple Minecraft installations, mods, and accounts.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1282,8 +1282,8 @@
    "id": "game-2048",
    "name": "2048",
    "publisher": "Artifex Technologies",
-   "subtitle": "Slide, merge, reach 2048",
-   "description": "The sliding-tile puzzle: move with the arrow keys (or WASD, hjkl, or by dragging), merge equal tiles and reach 2048. Undo, stats, board sizes from 3x3 to 6x6, and four modes: Classic, Fibonacci, Evil (the game picks the worst place for each new tile) and Daily (the same game for everyone each day). Colors follow your accent. Rewritten in Rust from Omarchy's 2048 plugin; works offline.",
+   "subtitle": "Slide and merge tiles to reach 2048",
+   "description": "The sliding-tile puzzle. Move with the arrow keys, WASD, HJKL, or your mouse, and merge equal tiles until you reach 2048. Undo moves, see your stats, and choose a board from 3x3 to 6x6. Play four modes: Classic, Fibonacci, Evil (each new tile lands in the worst place), and Daily (the same game for everyone each day). Colors match your accent color. Works offline. Based on Omarchy's 2048 plugin.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1304,7 +1304,7 @@
    "name": "Sudoku",
    "publisher": "Artifex Technologies",
    "subtitle": "Classic puzzles and a survival challenge",
-   "description": "Sudoku with Easy, Medium and Hard puzzles that always have exactly one solution, and a Survival Challenge: three lives, a wrong number costs one, a solved board gives two back and moves you up a tier, up to Extreme. Pencil notes that clean themselves up, hints, undo and redo, best times, full mouse and keyboard control. Rewritten in Rust from Omarchy's Sudoku plugin; works offline.",
+   "description": "Easy, Medium, and Hard puzzles that always have exactly one solution. In the Survival Challenge, you have three lives. A wrong number costs one, and a solved board gives you two back and moves you up a level, all the way to Extreme. Add pencil notes, get hints, undo and redo, and track your best times, all with the mouse or keyboard. Works offline. Based on Omarchy's Sudoku plugin.",
    "category": "Play",
    "subcategory": "Games",
    "source": {
@@ -1324,9 +1324,9 @@
    "id": "spotify",
    "name": "Spotify",
    "subtitle": "Music streaming",
-   "description": "Spotify's desktop app.",
+   "description": "Spotify's desktop app, downloaded from Spotify the first time you open it. Spotify doesn't officially support its app on Linux.",
    "category": "Play",
-   "subcategory": "Music & Video",
+   "subcategory": "Music & video",
    "source": {
     "type": "component",
     "id": "spotify"
@@ -1343,9 +1343,9 @@
    "id": "vlc",
    "name": "VLC",
    "subtitle": "Media player",
-   "description": "Plays almost any audio or video file or stream.",
+   "description": "Plays almost any audio file, video file, or stream.",
    "category": "Play",
-   "subcategory": "Music & Video",
+   "subcategory": "Music & video",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1365,9 +1365,9 @@
    "id": "mpv",
    "name": "mpv",
    "subtitle": "Minimal video player",
-   "description": "A small, fast player driven by the keyboard.",
+   "description": "A small, fast player that you control with the keyboard.",
    "category": "Play",
-   "subcategory": "Music & Video",
+   "subcategory": "Music & video",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1384,7 +1384,7 @@
    "id": "vscode",
    "name": "Visual Studio Code",
    "subtitle": "Code editor",
-   "description": "Microsoft's code editor with extensions, built from the official release.",
+   "description": "Microsoft's code editor, with extensions. Downloaded from Microsoft when you install it.",
    "category": "Develop",
    "subcategory": "Editors & IDEs",
    "source": {
@@ -1429,9 +1429,9 @@
    "id": "lazygit",
    "name": "lazygit",
    "subtitle": "Git in the terminal",
-   "description": "A simple terminal interface for git.",
+   "description": "A simple way to use Git in the terminal.",
    "category": "Develop",
-   "subcategory": "Version Control",
+   "subcategory": "Version control",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1446,10 +1446,10 @@
   {
    "id": "github-cli",
    "name": "GitHub CLI",
-   "subtitle": "GitHub from the terminal",
-   "description": "Pull requests, issues and releases from the command line.",
+   "subtitle": "GitHub in the terminal",
+   "description": "Work with pull requests, issues, and releases from the command line.",
    "category": "Develop",
-   "subcategory": "Version Control",
+   "subcategory": "Version control",
    "source": {
     "type": "pacman",
     "packages": [
@@ -1487,7 +1487,7 @@
    "id": "podman",
    "name": "Podman",
    "subtitle": "Containers without a daemon",
-   "description": "Run containers rootless, compatible with Docker's commands.",
+   "description": "Run containers without administrator rights (rootless), using the same commands as Docker.",
    "category": "Develop",
    "subcategory": "Containers & VMs",
    "source": {
@@ -1529,7 +1529,7 @@
    "name": "Sarina",
    "publisher": "Artifex Technologies",
    "subtitle": "Local AI assistant",
-   "description": "Labyrinth's own assistant: a helper and companion that runs on your computer, with your files and your voice staying on it.",
+   "description": "Labyrinth's own AI assistant. It runs on your computer, and your files and your voice stay there.",
    "category": "Develop",
    "subcategory": "AI",
    "source": {
@@ -1545,7 +1545,7 @@
    "id": "local-ai",
    "name": "Local AI models",
    "subtitle": "Run AI on your computer",
-   "description": "Ollama and the tools to run language models locally.",
+   "description": "Ollama and the tools to run language models on your computer.",
    "category": "Develop",
    "subcategory": "AI",
    "source": {
@@ -1560,8 +1560,8 @@
   {
    "id": "claude-desktop",
    "name": "Claude",
-   "subtitle": "Anthropic's assistant: Chat, Cowork and Code",
-   "description": "Anthropic's official desktop app (Linux beta): chat with Claude, hand it tasks in Cowork, and use Claude Code. Cowork runs its tasks in a small virtual machine (QEMU). Computer use and dictation are not on Linux yet.",
+   "subtitle": "Anthropic's assistant: Chat, Cowork, and Code",
+   "description": "Anthropic's official desktop app, in beta on Linux. Chat with Claude, hand off tasks in Cowork, and use Claude Code. Cowork runs its tasks in a small virtual machine (QEMU). Computer use and dictation aren't available on Linux yet.",
    "category": "Develop",
    "subcategory": "AI",
    "source": {
@@ -1572,7 +1572,7 @@
    },
    "icon": "claude-desktop",
    "reviewed": true,
-   "note": "Reviewed 2026-11-19: the AUR package downloads Anthropic's own Debian package from downloads.claude.ai, pinned by SHA-256, and installs only its files (none of the Debian install scripts); it brings qemu-system-x86 and edk2-ovmf for Cowork's virtual machine.",
+   "note": "Reviewed November 19, 2026. The AUR package downloads Anthropic's own Debian package from downloads.claude.ai, verifies it with a SHA-256 checksum, and installs only its files, never its install scripts. It also installs qemu-system-x86 and edk2-ovmf for Cowork's virtual machine.",
    "tags": [
     "claude",
     "anthropic",
@@ -1588,8 +1588,8 @@
    "id": "craft-anything",
    "name": "Craft Anything",
    "publisher": "ArtCraft",
-   "subtitle": "Build your own version with AI (ArtCraft)",
-   "description": "Studies a website, an app or a game, and has an AI coding agent build your own version. It needs a coding agent or a key of an online AI service, and what you give it goes to that service.",
+   "subtitle": "Build your own version of an app with AI (ArtCraft)",
+   "description": "Studies a website, an app, or a game, then has an AI coding agent build your own version. Needs a coding agent or a key for an online AI service. Anything you give it is sent to that service.",
    "category": "Develop",
    "subcategory": "AI",
    "source": {
@@ -1604,7 +1604,7 @@
    "tags": [
     "artcraft"
    ],
-   "note": "Reviewed 2026-12-30: prebuilt release from github.com/storytold with checksums; its files were checked, it was not run. It connects to the AI service that you choose, GitHub and getartcraft.com, and has its agent run commands on your computer. Young software, largely AI-written.",
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. It connects to the AI service you choose, GitHub, and getartcraft.com, and its agent runs commands on your computer. This is new software, largely written by AI.",
    "launch": "ai.storyteller.craft-anything",
    "appstream": "ai.storyteller.craft-anything",
    "repo": "https://github.com/storytold/craft-anything"
@@ -1612,10 +1612,10 @@
   {
    "id": "ghidra",
    "name": "Ghidra and reverse engineering",
-   "subtitle": "Analyze programs safely",
-   "description": "Ghidra and friends, run through Labyrinth's sandbox.",
+   "subtitle": "Analyze software safely",
+   "description": "Ghidra and related tools, run in Labyrinth's sandbox.",
    "category": "Develop",
-   "subcategory": "Reverse Engineering",
+   "subcategory": "Reverse engineering",
    "source": {
     "type": "component",
     "id": "reverse-engineering"
@@ -1631,7 +1631,7 @@
    "id": "wireshark",
    "name": "Wireshark",
    "subtitle": "Network analyzer",
-   "description": "Look inside network traffic, packet by packet.",
+   "description": "See what's in your network traffic, packet by packet.",
    "category": "Develop",
    "subcategory": "Networking",
    "source": {
@@ -1653,8 +1653,8 @@
    "id": "heimdall",
    "name": "Heimdall",
    "publisher": "Artifex Technologies",
-   "subtitle": "Security watcher, with or without Sarina",
-   "description": "Labyrinth's security watcher: it keeps an eye on file changes, connections and open ports, logins, known holes in your packages and kernels, network impersonation and malware, holds suspicious files and explains every alert in plain language with what to do next. You see and act on everything in Settings > Security. Works on its own; with Sarina it can also explain things in conversation.",
+   "subtitle": "Watches your computer for threats",
+   "description": "Labyrinth's security app. It watches for changed files, connections and open ports, logins, known vulnerabilities in your packages and kernels, network impersonation, and malware. Suspicious files are held, and every alert says in plain language what happened and what to do next. See and manage everything in Settings > Security. Works on its own. With Sarina, it can also explain things in conversation.",
    "category": "Security",
    "subcategory": "Protection",
    "source": {
@@ -1676,7 +1676,7 @@
    "name": "Limbo",
    "publisher": "Artifex Technologies",
    "subtitle": "Disposable virtual machines",
-   "description": "Open risky files and run risky programs in a throw-away virtual machine.",
+   "description": "Open risky files and run risky apps in a virtual machine that's thrown away afterward.",
    "category": "Security",
    "subcategory": "Protection",
    "source": {
@@ -1689,14 +1689,14 @@
    "reviewed": true,
    "tags": [],
    "preinstalled": true,
-   "note": "Included with Labyrinth OS: parts of the system (the quarantine, risky files and apps) depend on it, so it cannot be removed here.",
+   "note": "Included with Labyrinth OS. You can't remove it here because parts of the system need it to hold and open risky files and apps.",
    "repo": "https://github.com/Artifex-Technologies/Limbo"
   },
   {
    "id": "clamav",
    "name": "ClamAV",
    "subtitle": "Malware scanner",
-   "description": "An open antivirus engine for scanning files and downloads.",
+   "description": "An open-source antivirus engine for scanning files and downloads.",
    "category": "Security",
    "subcategory": "Protection",
    "source": {
@@ -1754,8 +1754,8 @@
   {
    "id": "brave",
    "name": "Brave",
-   "subtitle": "Chromium with ads and trackers blocked",
-   "description": "A Chromium-based browser that blocks ads and trackers by default, with Chrome extensions, private windows with Tor, and its own optional rewards and AI features (off unless you turn them on).",
+   "subtitle": "Blocks ads and trackers",
+   "description": "A Chromium-based browser that blocks ads and trackers by default. Works with Chrome extensions and has private windows with Tor. Its rewards and AI features are optional and off until you turn them on.",
    "category": "Internet",
    "subcategory": "Browsers",
    "source": {
@@ -1780,7 +1780,7 @@
    "id": "librewolf",
    "name": "LibreWolf",
    "subtitle": "Firefox, hardened for privacy",
-   "description": "Firefox with telemetry removed, uBlock Origin included and privacy settings turned up from the start. Firefox extensions work.",
+   "description": "Firefox without telemetry, with uBlock Origin included and stricter privacy settings from the start. Works with Firefox extensions.",
    "category": "Internet",
    "subcategory": "Browsers",
    "source": {
@@ -1805,7 +1805,7 @@
    "id": "mullvad-browser",
    "name": "Mullvad Browser",
    "subtitle": "Tor Browser's privacy, without Tor",
-   "description": "Made by Mullvad and the Tor Project: Tor Browser's protections against tracking and fingerprinting, for use with a VPN instead of the Tor network. Every user looks the same to websites.",
+   "description": "Made by Mullvad and the Tor Project. It has Tor Browser's protections against tracking and fingerprinting, but you use it with a VPN instead of the Tor network. To websites, every user looks the same.",
    "category": "Internet",
    "subcategory": "Browsers",
    "source": {
@@ -1830,7 +1830,7 @@
    "id": "waterfox",
    "name": "Waterfox",
    "subtitle": "An independent Firefox-based browser",
-   "description": "A privacy-minded browser built on Firefox, with no telemetry, support for Firefox extensions and a classic-style interface option.",
+   "description": "A privacy-minded browser based on Firefox, with no telemetry. Works with Firefox extensions and has an optional classic look.",
    "category": "Internet",
    "subcategory": "Browsers",
    "source": {
@@ -1853,7 +1853,7 @@
    "id": "tor-browser",
    "name": "Tor Browser",
    "subtitle": "Private web browser",
-   "description": "Browse through the Tor network, so the sites you visit do not see where you are and your network does not see which sites you visit. The launcher downloads Tor Browser from the Tor Project and checks its signature before it first runs, and keeps it up to date.",
+   "description": "Browse through the Tor network, so websites can't see where you are and your network can't see which websites you visit. The launcher downloads Tor Browser from the Tor Project, checks its signature before it first runs, and keeps it up to date.",
    "category": "Internet",
    "subcategory": "Browsers",
    "source": {
@@ -1877,7 +1877,7 @@
    "id": "discord",
    "name": "Discord",
    "subtitle": "Chat",
-   "description": "Voice, video and text chat for communities.",
+   "description": "Voice, video, and text chat for communities.",
    "category": "Internet",
    "subcategory": "Chat",
    "source": {
@@ -1896,7 +1896,7 @@
    "id": "element",
    "name": "Element",
    "subtitle": "Matrix chat",
-   "description": "Private, decentralised chat and calls.",
+   "description": "Private, decentralized chat and calls.",
    "category": "Internet",
    "subcategory": "Chat",
    "source": {
@@ -1915,7 +1915,7 @@
    "id": "qbittorrent",
    "name": "qBittorrent",
    "subtitle": "Torrent client",
-   "description": "A clean BitTorrent client.",
+   "description": "A simple BitTorrent client.",
    "category": "Internet",
    "subcategory": "Downloads",
    "source": {
@@ -1935,7 +1935,7 @@
    "name": "BoltTorrent",
    "publisher": "Piwqust",
    "subtitle": "Torrent client",
-   "description": "A BitTorrent client with two looks, a dashboard and a classic list. It can send everything through a VPN from a WireGuard file and wait while that VPN is down. Agora has its newest version a few days after it comes out.",
+   "description": "A BitTorrent client with a dashboard view and a classic list view. It can send all its traffic through a VPN using a WireGuard file, and wait while the VPN is down. New versions reach Agora a few days after they come out.",
    "category": "Internet",
    "subcategory": "Downloads",
    "source": {
@@ -1947,7 +1947,7 @@
    "icon": "bolttorrent",
    "icon_url": "https://raw.githubusercontent.com/Piwqust/BoltTorrent/2452bc341b943350de93553400227571c262c1a4/crates/bolttorrent_services/src/webui/assets/icon.svg",
    "reviewed": true,
-   "note": "A young project by one person, first published in December 2026. Search plugins are programs by other people that run with all your rights: add only ones you trust. It may tell you about a new version before Agora has it.",
+   "note": "A new project by one person, first released in December 2026. Search plugins are made by other people and can do anything on your computer that you can, so add only ones you trust. The app may tell you about a new version before Agora has it.",
    "tags": [
     "torrent",
     "bittorrent",
@@ -1959,7 +1959,7 @@
    "id": "deluge",
    "name": "Deluge",
    "subtitle": "Torrent client",
-   "description": "A lightweight BitTorrent client with plugins, encryption and per-torrent speed limits.",
+   "description": "A lightweight BitTorrent client with plugins, encryption, and speed limits for each torrent.",
    "category": "Internet",
    "subcategory": "Downloads",
    "source": {
@@ -1982,7 +1982,7 @@
    "id": "btop",
    "name": "btop",
    "subtitle": "Resource monitor",
-   "description": "A friendly view of CPU, memory, disks, network and processes.",
+   "description": "See your CPU, memory, disks, network, and processes in the terminal.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -1999,7 +1999,7 @@
    "id": "gparted",
    "name": "GParted",
    "subtitle": "Partition editor",
-   "description": "Create, resize and move disk partitions.",
+   "description": "Create, resize, and move disk partitions.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2016,8 +2016,8 @@
    "id": "disktree",
    "name": "disktree",
    "publisher": "Tobi Lütke",
-   "subtitle": "See what fills a disk",
-   "description": "A map of a disk or a folder in which every file and folder is as large as the space it takes. Mark what can go and look at the list before anything happens: it goes to the trash, or is deleted for good after a question. It works on this computer only, unless you connect it to another one over SSH yourself.",
+   "subtitle": "See what's using your disk space",
+   "description": "Shows a disk or folder as a map, where each file and folder is as large as the space it uses. Select what you don't need and review the list before anything happens. Items go to the trash, or are permanently deleted after you confirm. Works only on your computer, unless you connect to another one over SSH.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2029,7 +2029,7 @@
    "icon": "disktree",
    "icon_url": "https://raw.githubusercontent.com/tobi/disktree/73bdbb305d86dc7dbea60041c0df7e6963903790/assets/disktree.svg",
    "reviewed": true,
-   "note": "Less space can come back than it shows: what a snapshot still holds is freed only when that snapshot goes, and compressed files take less than their size. Only your home folder and other disks have a trash; files elsewhere on the system's disk can only be deleted for good.",
+   "note": "You may get back less space than it shows. Files that a restore point still holds use space until that restore point is deleted, and compressed files use less than their full size. Only your home folder and other disks have a trash, so files elsewhere on the system disk can only be permanently deleted.",
    "tags": [
     "disk",
     "space",
@@ -2043,7 +2043,7 @@
    "id": "flatpak",
    "name": "Flatpak apps",
    "subtitle": "Apps from Flathub",
-   "description": "Adds Flatpak and the Flathub store, for apps that are not in the Arch repositories.",
+   "description": "Adds Flatpak and the Flathub store, for apps that aren't in the Arch repositories.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2057,9 +2057,9 @@
   },
   {
    "id": "east-asian-fonts",
-   "name": "Japanese, Chinese and Korean letters",
-   "subtitle": "A font for these languages (Noto CJK)",
-   "description": "Names, web pages and documents in Japanese, Chinese and Korean show their letters instead of empty boxes. 190 MB to download, 300 MB on the disk. Programs that are open use it at once, or when they start again. Settings > Appearance > Fonts installs it too.",
+   "name": "Japanese, Chinese, and Korean fonts",
+   "subtitle": "Noto CJK fonts for these languages",
+   "description": "Shows Japanese, Chinese, and Korean text in names, websites, and documents instead of empty boxes. 190 MB to download, 300 MB on disk. You might need to reopen some apps to see the new fonts. You can also install these in Settings > Appearance > Fonts.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2074,7 +2074,7 @@
    "id": "text-recognition",
    "name": "Text recognition",
    "subtitle": "Copy text from anywhere on the screen",
-   "description": "Win + Shift + T freezes the screen; mark an area or click a window, and the words in it are copied, also from a video, a picture or a scan. Tesseract reads them on this computer, in a sealed box without a network. With English: 16 MB to download, 40 MB on the disk. For another language, install its package from Arch's repositories, such as tesseract-data-deu for German or tesseract-data-jpn for Japanese.",
+   "description": "Press Win + Shift + T, then select an area or click a window to copy the text in it, even from a video, a picture, or a scan. Tesseract reads the text on your computer, in a sandbox without network access. With English: 16 MB to download, 40 MB on disk. To add another language, install its package from the Arch repositories, such as tesseract-data-deu for German or tesseract-data-jpn for Japanese.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2088,8 +2088,8 @@
   {
    "id": "accessibility",
    "name": "Accessibility tools",
-   "subtitle": "Screen reader and more",
-   "description": "Orca screen reader, magnifier and related tools.",
+   "subtitle": "Screen reader, speech, and braille",
+   "description": "The Orca screen reader, with speech and support for braille displays.",
    "category": "Utilities",
    "subcategory": "Accessibility",
    "source": {
@@ -2105,7 +2105,7 @@
    "name": "Weather",
    "publisher": "Artifex Technologies",
    "subtitle": "Forecast and rain alerts in the top bar",
-   "description": "The temperature in the top bar from three forecast models and an ensemble, weighted by how well each has matched measured temperatures near you; click it for the details. When rain is coming in the next two hours the pill says \"rain in 20 min\" and one notification arrives before it starts. In the United States and Canada, official severe weather warnings are on the card, and a new one comes as a notification. It starts with your time zone's main city; in Settings > General > Weather, let it use your computer's location (from your IP address only, looked up at beaconDB) or search for a city. Open-Meteo, aviationweather.gov, and for warnings the National Weather Service or Environment Canada receive only the coordinates of your place. The rain view follows Omarchy's weather-nowcast plugin.",
+   "description": "See the temperature in the top bar, and click it for details. When rain is coming in the next two hours, the top bar says \"rain in 20 min\" and you get one notification before it starts. In the United States and Canada, you also get official severe weather warnings. The forecast combines three weather models and an ensemble, and trusts the ones that have been most accurate near you. It starts with your time zone's main city. To change that, go to Settings > General > Weather and use your computer's location (based only on your IP address, looked up at beaconDB) or search for a city. Only your location's coordinates are sent to Open-Meteo, aviationweather.gov, and, for warnings, the National Weather Service or Environment Canada. The rain view is based on Omarchy's weather-nowcast plugin.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {
@@ -2126,7 +2126,7 @@
    "name": "Daedalus CAD",
    "publisher": "Artifex Technologies",
    "subtitle": "SketchUp-style 3D modeling and sheet metal",
-   "description": "A 3D modeler written from scratch in Rust by Artifex, laid out like SketchUp: draw lines, rectangles, circles and polygons, push/pull faces into solids, check a model is a valid solid and repair it, and turn bent sheet-metal profiles into flat patterns for laser, waterjet and bending services (DXF with cut and bend layers). Saves its own .daedalus files; opens and exports STL, OBJ, DXF and DAE; works in mm, cm, m, inches or feet and inches.",
+   "description": "Design buildings, layouts, and parts in 3D with tools that work like SketchUp's. Draw lines and shapes, then push or pull faces into solids. Check that a model is a valid solid, and repair it if it isn't. Turn bent sheet metal into flat patterns for laser, waterjet, and bending services (DXF with cut and bend layers). Opens and saves STEP, STL, OBJ, DXF, and DAE files, and its own .ddls format. Works in millimeters, centimeters, meters, inches, or feet and inches.",
    "category": "Create",
    "subcategory": "3D & CAD",
    "source": {
@@ -2135,7 +2135,7 @@
    },
    "icon": "daedalus",
    "reviewed": true,
-   "note": "Made by Artifex. Early software: drawing, push/pull, undo, units and the solid inspector work; move/rotate, arcs, groups and materials are still to come.",
+   "note": "Made by Artifex. This is early software.",
    "tags": [
     "artifex",
     "cad"
@@ -2147,7 +2147,7 @@
    "name": "Icarus",
    "publisher": "Artifex Technologies",
    "subtitle": "Vehicle diagnostics and tuning",
-   "description": "Plug an OBD adapter into a car or truck and see what its computers say: every module's trouble codes in plain words with where to start, live data, freeze frames, and tests that run the fan, pumps or throttle while you hold a button. It also opens ECU maps and shows what a tune changed. Made by Artifex, in Rust.",
+   "description": "Plug an OBD adapter into a car or truck to see what its computers report: trouble codes from every module in plain language with where to start, live data, and freeze frames. Run tests that turn on the fan, pumps, or throttle while you hold a button. You can also open ECU maps and see what a tune changed.",
    "category": "Utilities",
    "subcategory": "Vehicles",
    "source": {
@@ -2156,7 +2156,7 @@
    },
    "icon": "icarus",
    "reviewed": true,
-   "note": "Made by Artifex. Early software. It will not delete emissions equipment, bypass an immobilizer or change an odometer, and never writes to airbag modules; before any change it saves what was there, with a way back.",
+   "note": "Made by Artifex. This is early software. It won't delete emissions equipment, bypass an immobilizer, or change an odometer, and it never writes to airbag modules. Before any change, it saves what was there so you can go back.",
    "tags": [
     "artifex",
     "car",
@@ -2174,7 +2174,7 @@
    "name": "Boreas",
    "publisher": "Artifex Technologies",
    "subtitle": "Weather and the northern lights",
-   "description": "Can you see the northern lights tonight, and if not, why? Boreas looks at how dark and how clear your night is and how near the lights come, and says it in one sentence. A map shows the lights and the clouds for the next 24 hours. The weather is there too: now, the next 36 hours and ten days, from three models. Called Weather in the menus. Made by Artifex, in Rust.",
+   "description": "Find out whether you can see the northern lights tonight, and if not, why. Boreas checks how dark and clear your night is and how close the lights come, then tells you in one sentence. A map shows the lights and the clouds for the next 24 hours. You also get the weather now, for the next 36 hours, and for the next ten days, from three models. It's called Weather in the menus.",
    "category": "Utilities",
    "subcategory": "Weather",
    "source": {
@@ -2183,7 +2183,7 @@
    },
    "icon": "boreas",
    "reviewed": true,
-   "note": "Made by Artifex. No account and no key: your place goes to Open-Meteo and aviationweather.gov, rounded to about a kilometer; NOAA does not learn it. Your place and units are set in Settings, under Weather.",
+   "note": "Made by Artifex. You don't need an account or a key. Your location is rounded to about a kilometer and sent to Open-Meteo and aviationweather.gov. NOAA doesn't receive it. Set your location and units in Settings > General > Weather.",
    "tags": [
     "artifex",
     "weather",
@@ -2200,9 +2200,9 @@
    "id": "coolercontrol",
    "name": "CoolerControl",
    "subtitle": "Fan curves and AIO coolers",
-   "description": "Fan curves and pump speeds for AIO coolers and fan controllers, Corsair Commander and iCUE coolers included, set from the temperatures you choose. Works in the background from start-up.",
+   "description": "Set fan curves and pump speeds for AIO coolers and fan controllers, including Corsair Commander and iCUE coolers, based on the temperatures you choose. Works in the background from startup.",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "coolercontrol"
@@ -2223,10 +2223,10 @@
   {
    "id": "openrgb",
    "name": "OpenRGB",
-   "subtitle": "RGB lighting for every brand",
-   "description": "One app for the lighting of Corsair, Razer, ASUS Aura, MSI, Gigabyte and many more keyboards, mice, fans and boards.",
+   "subtitle": "RGB lighting for many brands",
+   "description": "Control the lighting of keyboards, mice, fans, and motherboards from Corsair, Razer, ASUS Aura, MSI, Gigabyte, and many more in one app.",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "openrgb"
@@ -2246,9 +2246,9 @@
    "id": "ckb-next",
    "name": "Corsair keyboards and mice",
    "subtitle": "Lighting and macros (ckb-next)",
-   "description": "Lighting, macros and key remapping for Corsair keyboards and mice.",
+   "description": "Set up lighting and macros, and remap keys on Corsair keyboards and mice.",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "ckb-next"
@@ -2268,8 +2268,8 @@
   {
    "id": "logitech",
    "name": "Logitech devices",
-   "subtitle": "Solaar: receivers, batteries, settings",
-   "description": "Pairs Logitech Unifying and Bolt receivers, shows battery levels, and sets up Logitech mice and keyboards.",
+   "subtitle": "Receivers, battery levels, and settings (Solaar)",
+   "description": "Pair Logitech Unifying and Bolt receivers, see battery levels, and set up Logitech mice and keyboards.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2289,8 +2289,8 @@
   {
    "id": "fingerprint",
    "name": "Fingerprint reader",
-   "subtitle": "Enrol fingers, sudo with a finger",
-   "description": "fprintd and libfprint for the fingerprint readers of most laptops (Synaptics, Goodix, Elan, FPC and others). A finger can be added in Settings > Users only where the installer set Secure Boot up and encrypted the disk. Using a finger for sudo is a switch there, off until you turn it on.",
+   "subtitle": "Use your fingerprint for sudo",
+   "description": "Works with the fingerprint readers in most laptops (Synaptics, Goodix, Elan, FPC, and others), using fprintd. You can add a fingerprint in Settings > Users only if the installer set up Secure Boot and encrypted your disk. Using it for sudo is off until you turn it on there. The lock screen, password prompts, and login screen still need your password.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2310,8 +2310,8 @@
   {
    "id": "firmware-updates",
    "name": "Firmware updates",
-   "subtitle": "BIOS, docks and devices from LVFS",
-   "description": "fwupd: firmware updates for the BIOS, Thunderbolt, docks, fingerprint readers, SSDs and more, from the Linux Vendor Firmware Service. Nothing is shared with other computers on your network.",
+   "subtitle": "Updates for your BIOS, docks, and devices",
+   "description": "Get firmware updates for the BIOS, Thunderbolt, docks, fingerprint readers, SSDs, and more from the Linux Vendor Firmware Service (LVFS), using fwupd. Nothing is shared with other computers on your network.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2333,7 +2333,7 @@
    "id": "thunderbolt",
    "name": "Thunderbolt docks",
    "subtitle": "Docks and devices over Thunderbolt and USB4",
-   "description": "bolt: lets Thunderbolt and USB4 docks, external graphics and storage connect on computers that ask before connecting one. A device approved once connects by itself afterwards.",
+   "description": "Lets you connect Thunderbolt and USB4 docks, external graphics, and storage on computers that ask before connecting a device. You approve a device once, and it connects by itself after that. Uses bolt.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2353,8 +2353,8 @@
   {
    "id": "thermald",
    "name": "Intel laptop cooling",
-   "subtitle": "thermald: temperature limits from the firmware's tables",
-   "description": "Intel's thermal daemon for Intel laptops: works from the firmware's thermal tables and follows the power mode. ThinkPads whose firmware runs the cooling do not need it (it stops there by itself).",
+   "subtitle": "Keeps Intel laptops cool (thermald)",
+   "description": "Intel's cooling service for laptops. It uses the temperature limits in your laptop's firmware and follows your power mode. ThinkPads that control cooling in their firmware don't need it, and it stops by itself on those.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2375,8 +2375,8 @@
   {
    "id": "on-screen-keyboard",
    "name": "On-screen keyboard",
-   "subtitle": "wvkbd: a keyboard for tablet mode",
-   "description": "A small on-screen keyboard. On a 2-in-1 Yggdrasil shows it when the screen is folded into a tablet and no keyboard is plugged in.",
+   "subtitle": "A keyboard for tablet mode (wvkbd)",
+   "description": "On a 2-in-1, a small keyboard appears when you fold the screen into a tablet and no keyboard is connected.",
    "category": "Utilities",
    "subcategory": "Accessibility",
    "source": {
@@ -2397,10 +2397,10 @@
   {
    "id": "gaming-mice",
    "name": "Gaming mice",
-   "subtitle": "Piper: buttons, DPI and lights",
-   "description": "Set up the buttons, DPI and lights of gaming mice from Logitech, SteelSeries, Roccat and others (libratbag).",
+   "subtitle": "Buttons, DPI, and lights (Piper)",
+   "description": "Set up the buttons, DPI, and lights on gaming mice from Logitech, SteelSeries, Roccat, and others. Uses Piper and libratbag.",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "gaming-mice"
@@ -2419,7 +2419,7 @@
    "id": "hp-printers",
    "name": "HP printers and scanners",
    "subtitle": "HP's own drivers (HPLIP)",
-   "description": "HP's printer and scanner drivers and tools. Other printers work with the drivers already in the system.",
+   "description": "HP's own drivers and tools for its printers and scanners. Other printers work with the drivers already included.",
    "category": "Utilities",
    "subcategory": "System",
    "source": {
@@ -2438,10 +2438,10 @@
   {
    "id": "razer",
    "name": "Razer keyboards and mice",
-   "subtitle": "Lighting, DPI and extra buttons",
-   "description": "OpenRazer, so Settings > Peripherals sets lighting, DPI and polling rate with no separate app, and Input Remapper to give the extra mouse buttons any key, shortcut or macro.",
+   "subtitle": "Lighting, DPI, and extra buttons",
+   "description": "Set lighting, DPI, and polling rate in Settings > Peripherals, with no separate app. Comes with OpenRazer, and with Input Remapper to give extra mouse buttons any key, shortcut, or macro.",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "razer"
@@ -2464,7 +2464,7 @@
    "id": "waydroid",
    "name": "Waydroid",
    "subtitle": "Android apps on Labyrinth",
-   "description": "Run Android apps in their own windows, at near-native speed: a full Android system in a container, no emulator. Setting it up downloads the Android image (about 1 GB).",
+   "description": "Run Android apps in their own windows at near-native speed. Waydroid runs a full Android system in a container, not an emulator. Setup downloads the Android image (about 1 GB).",
    "category": "Utilities",
    "subcategory": "Android",
    "source": {
@@ -2487,7 +2487,7 @@
    "name": "Agents",
    "publisher": "Artifex Technologies",
    "subtitle": "AI agents and Claude's limits in the top bar",
-   "description": "One pill in the top bar: how many AI agents are running, with a ring for the busiest limit. Click it for each agent (Claude Code's sessions, Sarina, other agents) with its state, usage and last activity, and each of Claude's limits (weekly, 5-hour, per model) with when it resets and, for the week, how far an even pace would be.",
+   "description": "The top bar shows how much of Claude's weekly limit you've used, with a ring for the busiest limit. Click it to see each running AI agent (Claude Code sessions, Sarina, and others) with its state, usage, and last activity. You also see each of Claude's limits (weekly, 5-hour, and per model), when it resets, and how your week compares with an even pace.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {
@@ -2507,8 +2507,8 @@
   {
    "id": "proton-authenticator",
    "name": "Authenticator",
-   "subtitle": "Your Proton 2FA codes, one keypress away",
-   "description": "Search your Proton Authenticator accounts and press Enter: the code is on the clipboard, marked sensitive and cleared after 20 seconds. Installs Proton's official Authenticator app (sign in and sync it once) and Yggdrasil's Authenticator window, which reads the app's local vault read-only, takes its key from your keyring and never goes online. Adapted from devSviat's Omarchy plugin.",
+   "subtitle": "Copy your Proton 2FA codes",
+   "description": "Search your Proton Authenticator accounts and press Enter to copy a code. The clipboard is cleared after 20 seconds. Installs Proton's official Authenticator app, where you sign in and sync once, and Yggdrasil's Authenticator window. The window reads the app's data on your computer without changing it, gets the key from your keyring, and never goes online. Based on devSviat's Omarchy plugin.",
    "category": "Plugins",
    "subcategory": "Security",
    "source": {
@@ -2533,7 +2533,7 @@
    "name": "Timer",
    "publisher": "Artifex Technologies",
    "subtitle": "Countdowns in the top bar",
-   "description": "A timer in the top bar: its logo when idle, the countdown when running. Click it for a card with presets (1 to 45 minutes) and your own length; pause, add a minute or reset. It rings with a notification and a sound, and nothing runs while it counts. Rewritten in Rust from Omarchy's timer plugin.",
+   "description": "Start a countdown from the top bar. Choose a preset from 1 to 45 minutes or set your own time, then pause it, add a minute, or reset it. When the time is up, you get a notification and a sound. Based on Omarchy's timer plugin.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {
@@ -2554,7 +2554,7 @@
    "name": "Health Mode",
    "publisher": "Artifex Technologies",
    "subtitle": "Breaks for your eyes and body",
-   "description": "Reminders to look away (20-20-20), move, drink water and breathe, with a meal and a wind-down reminder at times you pick. Held while you are away or locked, quiet hours and pause, and a countdown to the next one in the top bar. Rewritten in Rust from Omarchy's health-mode plugin.",
+   "description": "Get reminders to rest your eyes (20-20-20), move, drink water, and breathe, plus a meal and a wind-down reminder at times you choose. You won't get any while you're away or your screen is locked, and you can set quiet hours or pause them. The top bar counts down to the next one. Based on Omarchy's health-mode plugin.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {
@@ -2575,8 +2575,8 @@
    "id": "browser-warm",
    "name": "Browser warm start",
    "publisher": "Artifex Technologies",
-   "subtitle": "New browser windows at once",
-   "description": "Keeps your Chromium-family default browser (Brave, Vivaldi, Chromium, Chrome, Edge) started in the background with no window, so a new window opens immediately. Costs about 0.5 to 0.8 GB of memory. Never used for a browser you set to run sandboxed; after an update it waits until the browser has no windows before restarting it. Firefox has no such mode. Rewritten in Rust from Omarchy's speedup-browser-startup plugin.",
+   "subtitle": "Open browser windows faster",
+   "description": "Keeps your default browser running in the background without a window, so new windows open right away. Works with Chromium-based browsers (Brave, Vivaldi, Chromium, Chrome, and Edge), but not with Firefox. Uses about 0.5 to 0.8 GB of memory. A browser you run in a sandbox is never kept running. After an update, the browser restarts only when it has no windows open. Based on Omarchy's speedup-browser-startup plugin.",
    "category": "Plugins",
    "subcategory": "Performance",
    "source": {
@@ -2595,8 +2595,8 @@
    "id": "controllers",
    "name": "Controller support",
    "publisher": "Artifex Technologies",
-   "subtitle": "Battery, lights and alerts for game controllers",
-   "description": "See your controller's battery in the top bar while it is connected; click it for a rumble test, disconnecting and the lightbar color. You get a notification when it connects, runs low or is fully charged, and the lights you picked come back every time it connects. Works with PlayStation 4 and 5 controllers, Xbox controllers (add Xbox controller support for Bluetooth) and others Linux knows. Pair controllers in Settings > Bluetooth > Controllers. Rewritten in Rust from the ideas of Omarchy's Bluechip, bt-battery and DualSense plugins.",
+   "subtitle": "Battery, lights, and alerts for game controllers",
+   "description": "See your controller's battery level in the top bar while it's connected. Click it to test the rumble, disconnect the controller, or change the light bar color. You get a notification when it connects, runs low, or is fully charged, and your color comes back each time it connects. Works with PlayStation 4 and 5 controllers, Xbox controllers (for Bluetooth, also install Xbox and 8BitDo controllers), and others that Linux supports. Pair controllers in Settings > Bluetooth > Controllers. Based on ideas from Omarchy's Bluechip, bt-battery, and DualSense plugins.",
    "category": "Plugins",
    "subcategory": "Top bar",
    "source": {
@@ -2618,10 +2618,10 @@
   {
    "id": "xbox-wireless-adapter",
    "name": "Xbox Wireless Adapter",
-   "subtitle": "xone: controllers and headsets on Microsoft's USB stick",
-   "description": "The xone driver for Microsoft's Xbox Wireless Adapter for Windows: Xbox One and Series controllers, chatpads and headsets connect to the USB stick instead of Bluetooth, with rumble and battery level. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast. The adapter's firmware comes from Microsoft and is not free software. While this is installed, xone also drives Xbox One and Series controllers on a cable; Xbox 360 controllers work as before. USB Wi-Fi sticks with MediaTek's MT7612U chip, a relative of the adapter's, do not start while it is installed. Works beside Xbox and 8BitDo controllers (Bluetooth).",
+   "subtitle": "Controllers and headsets on Microsoft's USB adapter (xone)",
+   "description": "The xone driver for Microsoft's Xbox Wireless Adapter for Windows. Connects Xbox One and Series controllers, chatpads, and headsets through the USB adapter instead of Bluetooth, with rumble and battery level. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast. The adapter's firmware comes from Microsoft and isn't free software. While this is installed, xone also runs Xbox One and Series controllers on a cable. Xbox 360 controllers work as before. USB Wi-Fi adapters with MediaTek's MT7612U chip don't work while it's installed. You can use it together with Xbox and 8BitDo controllers (Bluetooth).",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "xbox-wireless-adapter"
@@ -2641,10 +2641,10 @@
   {
    "id": "xbox-controllers",
    "name": "Xbox and 8BitDo controllers",
-   "subtitle": "xpadneo: Xbox-mode controllers over Bluetooth",
-   "description": "The xpadneo driver for Xbox One and Series controllers connected over Bluetooth, and for 8BitDo controllers in Xbox mode (hold Start + X while turning it on): rumble (including the trigger motors), battery level and the right button layout. Over USB, and 8BitDo controllers in Switch mode, already work without it. For 8BitDo firmware updates, use 8BitDo's own updater at web.8bitdo.com in Vivaldi or another Chromium-based browser.",
+   "subtitle": "Xbox-mode controllers over Bluetooth (xpadneo)",
+   "description": "The xpadneo driver for Xbox One and Series controllers over Bluetooth, and for 8BitDo controllers in Xbox mode (hold Start + X while you turn the controller on). Adds rumble (including the trigger motors), battery level, and the correct button layout. Controllers connected by USB, and 8BitDo controllers in Switch mode, work without it. To update 8BitDo firmware, use 8BitDo's own updater at web.8bitdo.com in Vivaldi or another Chromium-based browser.",
    "category": "Play",
-   "subcategory": "Gaming Gear",
+   "subcategory": "Gaming gear",
    "source": {
     "type": "component",
     "id": "xbox-controllers"
@@ -2664,28 +2664,28 @@
  "featured": [
   {
    "id": "libreoffice",
-   "tagline": "Everything for documents",
-   "kicker": "MAJOR APP"
+   "tagline": "Documents, spreadsheets, and presentations",
+   "kicker": "Work"
   },
   {
    "id": "krita",
-   "tagline": "Paint without limits",
-   "kicker": "CREATE"
+   "tagline": "Draw, paint, and animate",
+   "kicker": "Create"
   },
   {
    "id": "steam",
    "tagline": "Your games, ready to play",
-   "kicker": "PLAY"
+   "kicker": "Play"
   },
   {
    "id": "sarina",
-   "tagline": "An assistant that lives on your computer",
-   "kicker": "MADE FOR LABYRINTH"
+   "tagline": "An AI assistant that runs on your computer",
+   "kicker": "Made for Labyrinth"
   },
   {
    "id": "pdfcraft",
-   "tagline": "A new kind of office apps, written in Rust",
-   "kicker": "ARTCRAFT"
+   "tagline": "Read and edit PDFs",
+   "kicker": "ArtCraft"
   }
  ],
  "tile_colors": {

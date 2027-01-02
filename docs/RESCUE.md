@@ -11,7 +11,7 @@ and the rescue repairs each the way it was installed.
   the boot loader or a start-up image is gone): repair the boot loader.
 - **The boot loader comes up but the system does not**, and none of the older versions in the boot menu helps either (hold the
   space bar while the computer starts; on GRUB, the snapshots submenu): roll back to a snapshot.
-- **A text screen says "Labyrinth OS could not finish starting"** (systemd's emergency mode: a disk that `/etc/fstab` names is
+- **A text screen says "Labyrinth OS couldn't finish starting"** (systemd's emergency mode: a disk that `/etc/fstab` names is
   gone, the root file system cannot be opened): it names what helps, in this order: put back the disk that was taken out, the
   other kernel from the start menu, an older version from it, the stick. The root account is locked, so
   nobody can sign in there; Enter tries the same start once more. The words are in
@@ -28,7 +28,7 @@ and the rescue repairs each the way it was installed.
 
 When the menu works, an older version from it and `labyrinth-rollback` on the installed system are quicker; the stick is for
 when they cannot be reached. An older version started from the menu is the system as the snapshot holds it, read-only: what
-changes in it is gone at the next start. Settings > Restore points can start one once, without the menu. The desktop says then that it
+changes in it is gone at the next start. **Restart into…** in Settings > Restore points starts one once, without the menu. The desktop says then that it
 is an older version, but not in a restore point from before the update that brought this: restart to come back to the system. To keep the older version, start
 normally and run `run0 labyrinth-rollback N` (or `last-update`) there, or roll back from the stick; on systemd-boot `labyrinth-rollback` does not run inside an older version, whose `/boot`
 is read-only. Where `/var` or `/var/lib/pacman` is mounted from elsewhere, do not install, update or remove a package in an older version: the
@@ -72,7 +72,7 @@ snapshots from after the update that brought this, and an older one stays as it 
   hand, run `grub-mkconfig -o /boot/grub/grub.cfg`, or no entry has the layer until the next snapshot.
 - To switch this off, set `GRUB_BTRFS_SCRIPT_CHECK=grub-script-check` (or another check) in `/etc/default/grub-btrfs/config`. Ours then
   leaves the menu alone, and a read-only snapshot has no desktop.
-- **Start once** in Settings > Restore points is there for those that come up with a desktop. GRUB clears the choice before it starts
+- **Restart into…** in Settings > Restore points is there for those that come up with a desktop. GRUB clears the choice before it starts
   the older version, so the start after it is the normal one. Only when the computer is switched off in that very moment can the
   older version start once more. Restart the computer then, and the normal system starts. With `/boot` on a partition of its own, or a
   `grub.cfg` that you have signed for GRUB, nothing can be started once, and Settings says why. To switch this off:

@@ -7,7 +7,7 @@
 pkgname=boreas-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Boreas: the weather, and whether the northern lights could be seen tonight, with a map of the lights and the clouds'
+pkgdesc="Weather forecast, tonight's northern lights, and a map of the lights and the clouds"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Boreas'
 license=('MPL-2.0')

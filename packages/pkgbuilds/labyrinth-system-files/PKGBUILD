@@ -10,7 +10,7 @@
 pkgname=labyrinth-system-files
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Labyrinth OS's own system files: store catalog, components, desktop integration files, icons, boot animation, policies and defaults"
+pkgdesc="System files for Labyrinth OS: app catalog, components, desktop integration, icons, boot animation, policies, and defaults"
 arch=('any')
 url="https://github.com/Artifex-Technologies/Labyrinth_OS"
 license=('MPL-2.0')

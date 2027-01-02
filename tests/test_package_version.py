@@ -16,7 +16,7 @@ STORE = ROOT / "profile" / "airootfs" / "usr" / "share" / "labyrinth" / "pkgbuil
 # data whose date is its version (the keys it holds, the dictionaries' snapshot)
 DATED = {"labyrinth-keyring", "yggdrasil-spell-packs"}
 # someone else's release built from its pinned source: the upstream version, pkgrel counts our rebuilds of it (the fonts:
-# Settings > Appearance > Font, docs/PACKAGE_REPO.md)
+# Settings > Appearance > Fonts, docs/PACKAGE_REPO.md)
 UPSTREAM = {"yara-x", "disktree", "bolttorrent", "labyrinth-boot-stub", "labyrinth-sudo-rs", "labyrinth-coreutils-rs", "labyrinth-findutils-rs", "labyrinth-diffutils-rs", "ttf-atkinson-hyperlegible-next",
             "ttf-atkinson-hyperlegible-mono", "ttf-lexend", "otf-opendyslexic", "otf-opendyslexic-mono"}
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",

@@ -4,7 +4,7 @@
 _restore() {
   local f=$1
   [ -e "$f.pacsave" ] && [ -n "$(find "$f.pacsave" -cmin -10)" ] || return 0
-  mv -f "$f" "$f.pacnew" && mv "$f.pacsave" "$f" && echo "==> kept this system's $f (the package's default: $f.pacnew)"
+  mv -f "$f" "$f.pacnew" && mv "$f.pacsave" "$f" && echo "==> Kept your $f. The package's default is in $f.pacnew."
 }
 
 # If sudo-rs cannot read the sudoers (an option it does not support), every sudo would be refused. Then
@@ -14,7 +14,7 @@ _check_sudoers() {
     return 0
   fi
   if [ -e /etc/sudoers-rs ]; then
-    echo "==> sudo-rs cannot read /etc/sudoers; it uses /etc/sudoers-rs, which is already there."
+    echo "==> sudo-rs can't read /etc/sudoers, so it uses your existing /etc/sudoers-rs."
     return 0
   fi
   umask 0337
@@ -25,8 +25,8 @@ Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/bin"
 root ALL=(ALL:ALL) ALL
 %wheel ALL=(ALL:ALL) ALL
 RULES
-  echo "==> WARNING: sudo-rs cannot read /etc/sudoers. Members of wheel keep sudo through /etc/sudoers-rs;"
-  echo "    the rules in /etc/sudoers and /etc/sudoers.d are NOT in use until /etc/sudoers is fixed:"
+  echo "==> WARNING: sudo-rs can't read /etc/sudoers. Members of wheel can still use sudo through /etc/sudoers-rs,"
+  echo "    but the rules in /etc/sudoers and /etc/sudoers.d are NOT used until you fix /etc/sudoers:"
   visudo -c -f /etc/sudoers 2>&1 | sed 's/^/    /'
 }
 

@@ -220,7 +220,7 @@ or off. The system's own `/etc/vconsole.conf` stays as it is. Two kinds of compu
 - a laptop, or any other portable computer, as its firmware describes it, and one whose firmware says "unknown": on some
   laptops the letters in the middle of the keyboard type digits while Num Lock is on. The Num Lock key works at the prompt as
   before;
-- one whose login screen has Num Lock off: the choice in Settings > Keyboard > Num Lock at sign-in
+- one whose login screen has Num Lock off: the choice in Settings > Peripherals > Keyboard > Num Lock at sign-in
   (`/var/lib/yggdrasil/greeter/numlock.conf`), and without one `numlock = off` in `/etc/yggdrasil/greeter.conf`. The image
   holds the choice from when it was made, so after a change the password prompt follows at the next kernel update, or after
   `sudo mkinitcpio -P`.

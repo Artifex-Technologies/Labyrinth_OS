@@ -143,7 +143,7 @@ fn remove_only_touches_installed_packages() {
     assert!(!out.contains("obs-studio"));
 }
 
-/// No removal takes a package of the base system (LAB-91; rclone and fuse3 for Settings > Cloud Storage and Minos's cloud drives
+/// No removal takes a package of the base system (LAB-91; rclone and fuse3 for Settings > Cloud storage and Minos's cloud drives
 /// since LAB-87, asusctl, vulkan-tools ...). With every base package installed, removing every component leaves them all, and
 /// the components that only carried base packages are gone (proton-drive, asus), so removing one removes nothing. labyrinth-apps
 /// holds the base list back itself: a component that names base packages takes only its own, and without the list it took all.

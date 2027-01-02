@@ -8,7 +8,7 @@
 pkgname=icarus-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Icarus: vehicle diagnostics and tuning through an OBD adapter (modules, trouble codes, live data, ECU maps)'
+pkgdesc="Vehicle diagnostics and tuning through an OBD adapter: modules, trouble codes, live data, and ECU maps"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Icarus'
 license=('MPL-2.0')

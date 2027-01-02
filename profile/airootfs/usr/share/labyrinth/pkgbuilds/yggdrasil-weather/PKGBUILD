@@ -8,7 +8,7 @@
 pkgname=yggdrasil-weather
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Yggdrasil weather: multi-model consensus and rain nowcast in the top bar, with a notification before rain"
+pkgdesc="Weather in Yggdrasil's top bar, from several forecast models, with a notification before rain"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Yggdrasil'
 license=('MPL-2.0')

@@ -4,7 +4,7 @@
 pkgname=kairos-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Kairos frame generation for games (Vulkan and Proton), Labyrinth OS preview'
+pkgdesc="Frame generation for Vulkan and Proton games (preview)"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Kairos'
 license=('MPL-2.0')

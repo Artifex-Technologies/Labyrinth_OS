@@ -589,7 +589,7 @@ fn clock(shown: &str) -> Option<(Status, &'static str)> {
         "NTP=yes" => Some((Status::Ok, "set over the network")),
         "NTP=no" => Some((
             Status::Warn,
-            "isn't set over the network. If it goes wrong, updates and web pages fail. To turn this on: Settings > General > Date & Time \
+            "isn't set over the network. If it goes wrong, updates and web pages fail. To turn this on: Settings > General > Date & time \
              > \"Set time automatically\", or: timedatectl set-ntp true",
         )),
         _ => None,
@@ -751,7 +751,7 @@ mod tests {
     fn a_clock_nobody_sets() {
         let (status, detail) = clock("NTP=no\n").unwrap();
         assert_eq!(status, Status::Warn);
-        assert!(detail.contains("Settings > General > Date & Time") && detail.ends_with("or: timedatectl set-ntp true"), "{detail}");
+        assert!(detail.contains("Settings > General > Date & time") && detail.ends_with("or: timedatectl set-ntp true"), "{detail}");
         assert_eq!(clock("NTP=yes\n").unwrap().0, Status::Ok);
         assert_eq!(clock(""), None, "no timedatectl, no answer");
     }

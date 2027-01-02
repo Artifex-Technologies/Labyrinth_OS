@@ -2,7 +2,7 @@
 #
 # Atkinson Hyperlegible Next: the Braille Institute's typeface for readers with low vision (letters that are hard to mix up,
 # such as I, l and 1), the 2024 family with seven weights in one variable file and its italic. One of the system fonts to
-# choose from in the installer and in Settings > Appearance > Font (Yggdrasil's APPS_SETTINGS.md). Arch's repositories have
+# choose from in the installer and in Settings > Appearance > Fonts (Yggdrasil's APPS_SETTINGS.md). Arch's repositories have
 # only the original Atkinson Hyperlegible (ttf-atkinson-hyperlegible, also on the ISO), so this is my own recipe: the files
 # Google Fonts publishes (github.com/google/fonts, ofl/atkinsonhyperlegiblenext) at a fixed commit, checksums pinned.
 # A new version: the commit, pkgver (the fonts' own "Version" name) and the checksums, pkgrel back to 1.

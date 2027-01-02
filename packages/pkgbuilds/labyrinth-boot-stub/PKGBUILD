@@ -18,7 +18,7 @@
 pkgname=labyrinth-boot-stub
 pkgver=263
 pkgrel=1
-pkgdesc="systemd's EFI stub for unified kernel images, taking no start-up image, credentials or add-ons from outside the signed image"
+pkgdesc="systemd's EFI stub for unified kernel images, which ignores start-up images, credentials, and add-ons from outside the signed image"
 arch=('x86_64')
 url='https://systemd.io'
 license=('LGPL-2.1-or-later')

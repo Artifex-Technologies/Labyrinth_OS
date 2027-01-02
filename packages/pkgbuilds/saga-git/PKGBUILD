@@ -6,7 +6,7 @@
 pkgname=saga-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Saga: notes in tabs, plain text and Markdown kept on disk as they are typed, with drawing on pages'
+pkgdesc="Notes in tabs, as plain text or Markdown, saved as you type, with drawing on pages"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Saga'
 license=('MPL-2.0')

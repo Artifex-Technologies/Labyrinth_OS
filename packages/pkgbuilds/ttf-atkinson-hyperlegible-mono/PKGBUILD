@@ -2,7 +2,7 @@
 #
 # Atkinson Hyperlegible Mono: the monospaced member of the Braille Institute's Atkinson Hyperlegible Next family (for
 # terminals and code), seven weights in one variable file and its italic. One of the monospace fonts to choose from in the
-# installer and in Settings > Appearance > Font. Not in Arch's repositories, so my own recipe: the files Google Fonts
+# installer and in Settings > Appearance > Fonts. Not in Arch's repositories, so my own recipe: the files Google Fonts
 # publishes (github.com/google/fonts, ofl/atkinsonhyperlegiblemono) at a fixed commit, checksums pinned. A new version: the
 # commit, pkgver (the fonts' own "Version" name) and the checksums, pkgrel back to 1.
 

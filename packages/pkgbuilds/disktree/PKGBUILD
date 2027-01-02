@@ -8,7 +8,7 @@
 pkgname=disktree
 pkgver=1.5.0
 pkgrel=1
-pkgdesc='Treemap that shows what fills a disk, and removes what you mark'
+pkgdesc="Shows what's using space on your disk, and removes what you mark"
 arch=('x86_64')
 url='https://github.com/tobi/disktree'
 license=('MIT')

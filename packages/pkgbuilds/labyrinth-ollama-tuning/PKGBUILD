@@ -5,7 +5,7 @@
 pkgname=labyrinth-ollama-tuning
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Labyrinth's Ollama settings: the context Sarina needs, and about half the graphics memory per conversation"
+pkgdesc="Ollama settings for Sarina: the context size it needs, with about half the graphics memory per conversation"
 arch=('any')
 license=('MIT')
 depends=('ollama')

@@ -1,7 +1,7 @@
 # Maintainer: Labyrinth OS
 #
 # Several internet connections at once (Heimdall's docs/MULTILINK.md), a package of its own: off until switched on in Settings >
-# Wi-Fi & Network. Built from the Heimdall repository checked out next to this one, like heimdall-git (committed work only).
+# Wi-Fi & network. Built from the Heimdall repository checked out next to this one, like heimdall-git (committed work only).
 # Layout needed: <dir>/Heimdall and <dir>/Labyrinth_OS/packages/pkgbuilds/heimdall-multilink-git/PKGBUILD. The file list lives
 # in Heimdall's packaging/install.sh (its multilink part); heimdall-git ships none of these files.
 
@@ -10,7 +10,7 @@ _src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../Heimdall" && pwd)"
 pkgname=heimdall-multilink-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Several internet connections at once: new connections spread over Wi-Fi, Ethernet and a phone by the kernel's own multipath routing, with health checks, backup links, share limits and data caps"
+pkgdesc="Use several internet connections at once, such as Wi-Fi, Ethernet, and a phone, with backup connections and data limits"
 arch=('x86_64')
 url='https://github.com/Artifex-Technologies/Heimdall'
 license=('MPL-2.0')

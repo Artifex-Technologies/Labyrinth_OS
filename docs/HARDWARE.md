@@ -39,7 +39,7 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 | Graphics | Mesa (`vulkan-intel`, `intel-media-driver` for video decoding) | on the ISO |
 | Wi-Fi and Bluetooth (AX211) | `iwlwifi` firmware in `linux-firmware`, NetworkManager, BlueZ | on the ISO |
 | Sound | `sof-firmware` and `alsa-ucm-conf` (Intel's audio DSP) | on the ISO |
-| Battery | Top bar battery; Settings > Battery: charge, history, health and the charge limit (60, 80, 90 or 100 %) | Yggdrasil |
+| Battery | Top bar battery; Settings > Battery: charge, history, health and the charge limit (60, 80, 90, or 100%) | Yggdrasil |
 | Power modes | power-profiles-daemon switches the ThinkPad's platform profile (DYTC: the firmware's own cooling and power limits) and the processor's energy preference | on the ISO |
 | Fans and temperature | Run by the firmware; Settings > Power > Cooling shows the fan speed, the processor's temperature and the firmware's profile, read only | Yggdrasil |
 | thermald | **Not used on this laptop.** Its own code refuses to run on ThinkPads with `/sys/devices/platform/thinkpad_acpi/dytc_lapmode` ("Some Lenovo machines have in-firmware thermal management, avoid having two entities trying to manage things"), so the installer does not tick it here. On other Intel laptops it is the `thermald` component, ticked automatically; it reads power-profiles-daemon's mode as its "power slider", so the two work together. | component `thermald` |
@@ -50,7 +50,7 @@ the power button, Intel AX211 Wi-Fi 6E and Bluetooth, accelerometer for tablet m
 | Tablet mode and rotation | Folding the screen back flips the tablet-mode switch (thinkpad_acpi's "ThinkPad Extra Buttons"); `/usr/lib/yggdrasil/tablet` then turns the screen with the accelerometer (iio-sensor-proxy, on the ISO), the touchscreen and pen with it, and shows the on-screen keyboard while no keyboard is plugged in. Settings > Displays > Tablet mode: Lock rotation, On-screen keyboard. | Yggdrasil |
 | On-screen keyboard | wvkbd from the AUR | component `on-screen-keyboard`, ticked when the computer has a tablet-mode switch |
 | Fingerprint reader | fprintd + libfprint; Settings > Users > Fingerprint: add a finger, remove them, **Use for sudo** (below) | component `fingerprint`, ticked when a reader libfprint supports is plugged in; offered only with an encrypted disk and Secure Boot set up |
-| Firmware updates | fwupd, not on the ISO: the installer offers it under Devices, ticked on a laptop, with a Thunderbolt controller, or with a fingerprint reader fwupd updates; Agora has it too. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. Settings > General > Software Update > Firmware lists the updates and installs one at a time (no restart by itself); Refresh fetches LVFS's list, only when pressed. | component `firmware-updates` |
+| Firmware updates | fwupd, not on the ISO: the installer offers it under Devices, ticked on a laptop, with a Thunderbolt controller, or with a fingerprint reader fwupd updates; Agora has it too. ThinkPads get BIOS, Thunderbolt and fingerprint-reader firmware from LVFS. Settings > General > Software update > Firmware lists the updates and installs one at a time (no restart by itself); Refresh fetches LVFS's list, only when pressed. | component `firmware-updates` |
 
 ### The fingerprint reader
 
@@ -92,7 +92,7 @@ pulls every part.
 
 An adapter plugged in while the installer's Network page is open shows up within a few seconds with its networks; with two
 Wi-Fi adapters the page lists the networks both see and joins on the one that hears the chosen network best. Settings >
-Wi-Fi & Network does the same afterwards. `tests/test_install_system.py` checks that the firmware stays on the ISO.
+Wi-Fi & network does the same afterwards. `tests/test_install_system.py` checks that the firmware stays on the ISO.
 
 ## Hibernation on a computer with a TPM
 
