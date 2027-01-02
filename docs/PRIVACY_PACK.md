@@ -26,7 +26,7 @@ can contact a server are checked in memory, one level deep; tar, 7z and rar are 
 shortcut or playlist in them is named.
 
 It **never changes the file**: a torrent keeps seeding and a signature stays valid. When it finds something, a notification
-says so in plain words ("This file tries to contact a server when opened.") with:
+says so in plain words ("This file tries to contact a server when you open it") with:
 
 - **Show details**: what it found and where in the file;
 - **Show in Minos**: the folder the file is in;
