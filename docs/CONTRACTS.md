@@ -207,6 +207,19 @@ tell the other side.
 - **Where:** `profile/airootfs/usr/lib/systemd/user/labyrinth-voiced.service`, `profile/airootfs/usr/local/bin/`,
   `packages/tools/src/sarina_setting.rs`; `docs/SARINA_VOICE.md`.
 
+## The gaming check's output (`labyrinth-gaming check`)
+
+- **What:** one line an item, `  [PASS] ...`, `  [WARN] ...` or `  [FAIL] ...`, under plain headings, and a last line that begins
+  with `Result:` once every item was looked at; exit code 1 when an item failed. Without Steam one line is exactly
+  `  [FAIL] steam missing` (the program is part of labyrinth-tools, so it is there on computers without games too). A warning about
+  something that is only not set up has the word `optional` or `yet` in it. The program is read-only, and asks `nvidia-smi` and
+  `vulkaninfo`, which can wake a graphics card that sleeps.
+- **Who uses it:** Sarina (the check-up's weekly line in the day's note is made of the FAIL lines and of the WARN lines without these
+  two words, and only when the `Result:` line is there and Steam is not missing; the gaming topic of Sarina's system status shows the
+  output as it is).
+- **Where:** `packages/tools/src/gaming.rs`, held by `packages/tools/tests/gaming.rs`; [PROTON_GAMES.md](PROTON_GAMES.md),
+  "Setup and checking".
+
 ## Heimdall's configuration template
 
 - **What:** the default `/etc/heimdall/config.json` Labyrinth installs, including the file-integrity list (`fim_paths`: the

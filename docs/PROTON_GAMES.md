@@ -23,7 +23,8 @@ Not related to Proton AG (Proton Drive, Proton Pass, Proton VPN): see [PROTON_AG
   chip's own driver and Vulkan device, the kernel limits some games need (`vm.max_map_count`, the open-file limit), Valve's
   Proton, extra compatibility tools, and whether "Steam Play for all titles" is on. It warns about a development version of the
   32-bit driver, with the command that brings the stable one ([COMPONENTS.md](COMPONENTS.md)). It ends with exit code 1 when
-  anything failed.
+  anything failed. With Sarina's daily check-up on and Steam installed, Sarina runs it once a week, never while a game runs or
+  a graphics card sleeps, and writes what needs a look into the day's note.
 - The graphics part looks at every display controller on the PCI bus, by maker, and checks each one present: NVIDIA's driver
   answers `nvidia-smi` and Vulkan lists an NVIDIA device (and `nvidia_drm.modeset` is on); an AMD chip runs on `amdgpu` and
   Vulkan lists an AMD device (Mesa's RADV); an Intel chip runs on `i915` or `xe` and Vulkan lists an Intel device. A laptop
