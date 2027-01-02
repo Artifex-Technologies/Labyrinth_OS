@@ -288,7 +288,9 @@ tell the other side.
   the newer one's, which take the place of its old ones. While the stub or that check is missing on the root, as for a moment in
   an update, or the Secure Boot keys can't be used (`/var/lib/sbctl` isn't mounted, or Secure Boot is on and there are no keys),
   such an entry stays as it is until the next run, and the journal says why; so it does when its new image can't be made or
-  signed while packages change. The keeper also removes any file
+  signed while packages change. While Secure Boot is on and the firmware has the present keys, an entry whose image the firmware
+  refuses (it has no signature, or one of keys that aren't in the firmware's list) goes before a new one is made, and comes back
+  with that one. The keeper also removes any file
   in `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay`, `uki` or `extra`
   line (read as systemd-boot reads them, names compared without case); it makes no folder there and looks into none. A folder
   `/boot/rollback/<subvolume>/`, which earlier versions of the rollback made, goes once that subvolume is gone.

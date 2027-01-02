@@ -198,6 +198,15 @@ fn digest(head: &[u8], b: &mut (impl Read + Seek), end: u64) -> io::Result<[u8; 
     Ok(sum.finalize().into())
 }
 
+/// The same of the PE program at PATH, signed or not. None: it is none, or cannot be read.
+pub fn sum(path: &str) -> Option<[u8; 32]> {
+    let (mut f, mut head) = (fs::File::open(path).ok()?, vec![]);
+    let len = f.metadata().ok()?.len();
+    (&mut f).take(HEADERS_MAX).read_to_end(&mut head).ok()?;
+    let (at, size) = certificates(&head).ok()?;
+    digest(&head, &mut f, if size == 0 { len } else { at.into() }).ok()
+}
+
 /// Whether the PE program at PATH is, to its last byte, what was signed: its SHA-256 is in its signature. The firmware refuses it otherwise.
 pub fn as_signed(path: &str) -> bool {
     let read = || -> io::Result<bool> {

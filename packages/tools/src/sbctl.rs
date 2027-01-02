@@ -58,6 +58,50 @@ fn firmware_has(root: &str, certificate: &[u8]) -> Option<bool> {
     Some(list.windows(certificate.len()).any(|w| w == certificate))
 }
 
+/// The kinds of a list in `FIRMWARE_DB`: certificates, and the SHA-256 of single programs (UEFI's `EFI_CERT_X509_GUID`, `EFI_CERT_SHA256_GUID`).
+const CERTIFICATES: [u8; 16] = [0xa1, 0x59, 0xc0, 0xa5, 0xe4, 0x94, 0xa7, 0x4a, 0x87, 0xb5, 0xab, 0x15, 0x5c, 0x2b, 0xf0, 0x72];
+const PROGRAMS: [u8; 16] = [0x26, 0x16, 0xc4, 0xc1, 0x4c, 0x50, 0x92, 0x40, 0xac, 0xa9, 0x41, 0xf9, 0x36, 0x93, 0x43, 0x28];
+
+/// Whether the firmware starts the program FILE while Secure Boot is on, as far as its list says: that has the certificate that signed it, or
+/// the program itself. None: that cannot be told, since the list is empty, cannot be read, or has something of another kind in it. (A
+/// certificate in it that only issued the signer's is not seen, sbctl's are their own; nor is the list of what is forbidden.)
+pub fn firmware_starts(root: &str, file: &str) -> Option<bool> {
+    let list = std::fs::read(at(root, FIRMWARE_DB)).ok().filter(|list| list.len() > 4)?;
+    let (mut known, mut sum) = (true, None);
+    for (kind, one) in entries(&list[4..])? {
+        let starts = match kind {
+            CERTIFICATES => pe::signed_with(file, one),
+            PROGRAMS => sum.get_or_insert_with(|| pe::sum(file)).as_ref().is_some_and(|sum| sum == one),
+            _ => {
+                known = false;
+                false
+            }
+        };
+        if starts {
+            return Some(true);
+        }
+    }
+    known.then_some(false)
+}
+
+/// What is in the firmware's LIST, each with its kind: lists one after the other, each with its kind (16 bytes), its size, the size of a header
+/// of its own, and that of each entry, which begins with who put it there (16 bytes). None: it is not in order.
+fn entries(mut list: &[u8]) -> Option<Vec<([u8; 16], &[u8])>> {
+    let mut all = vec![];
+    while !list.is_empty() {
+        let kind = list.get(..16)?.try_into().ok()?;
+        let size = |at: usize| Some(u32::from_le_bytes(list.get(at..at + 4)?.try_into().ok()?) as usize);
+        let (whole, own, each) = (size(16)?, size(20)?, size(24)?);
+        let inside = list.get(..whole)?.get(28usize.checked_add(own)?..)?;
+        if each <= 16 || inside.len() % each != 0 {
+            return None;
+        }
+        all.extend(inside.chunks(each).map(|one| (kind, &one[16..])));
+        list = &list[whole..];
+    }
+    Some(all)
+}
+
 /// Why nothing is signed again with keys that the firmware does not take: what it does take would go.
 pub const NOT_ENROLLED: &str = "Secure Boot is on, but the firmware doesn't have the current Secure Boot keys";
 
@@ -163,6 +207,67 @@ pub mod tests {
         assert!(std::fs::symlink_metadata(format!("{root}/link")).unwrap().is_symlink());
         assert!(copy_anew(&root, "/efi/gone.efi", "/link", &t.p("work"), &sign).unwrap_err().starts_with("/efi/gone.efi: "));
         assert!(copy_anew(&root, "/efi/a.efi", "/gone/a.signed", &t.p("work"), &sign).unwrap_err().starts_with("/gone/a.signed: "));
+    }
+
+    /// For the tests: what the firmware's file has when these CERTIFICATES are in its list, and these sums of PROGRAMS.
+    pub fn firmware_list(certificates: &[&[u8]], programs: &[[u8; 32]]) -> Vec<u8> {
+        let list = |kind: [u8; 16], all: &[&[u8]]| {
+            let each = 16 + all[0].len();
+            let sizes = [28 + all.len() * each, 0, each].map(|n| (n as u32).to_le_bytes());
+            [&kind[..], &sizes.concat(), &all.iter().map(|one| [&[7; 16][..], one].concat()).collect::<Vec<_>>().concat()].concat()
+        };
+        let mut b = vec![7, 0, 0, 0];
+        b.extend(certificates.iter().flat_map(|one| list(CERTIFICATES, &[one])));
+        if !programs.is_empty() {
+            b.extend(list(PROGRAMS, &programs.iter().map(|sum| &sum[..]).collect::<Vec<_>>()));
+        }
+        b
+    }
+
+    #[test]
+    fn what_the_firmware_starts() {
+        let t = TempDir::new();
+        let (root, file) = (t.p(""), t.p("a.efi"));
+        let (mine, other) = (&b"my certificate"[..], &b"the certificate of the maker"[..]);
+        let db = t.p(&FIRMWARE_DB[1..]);
+        std::fs::create_dir_all(std::path::Path::new(&db).parent().unwrap()).unwrap();
+        let (unsigned, mut signed) = (pe::tests::stub(), pe::tests::stub());
+        pe::tests::sign_with(&mut signed, mine);
+        let asked = |program: &[u8], list: &[u8]| {
+            std::fs::write(&file, program).unwrap();
+            std::fs::write(&db, list).unwrap();
+            firmware_starts(&root, &file)
+        };
+        std::fs::write(&file, &unsigned).unwrap();
+        assert_eq!(firmware_starts(&root, &file), None, "there is no list");
+        let sum = pe::sum(&file).unwrap();
+        std::fs::write(&file, &signed).unwrap();
+        assert_eq!(pe::sum(&file), Some(sum), "a signature is not in the sum");
+        for (program, list, starts) in [
+            (&signed, firmware_list(&[other, mine], &[]), Some(true)),
+            (&signed, firmware_list(&[other], &[]), Some(false)),
+            (&unsigned, firmware_list(&[other, mine], &[]), Some(false)),
+            (&unsigned, firmware_list(&[mine], &[[1; 32]]), Some(false)),
+            (&unsigned, firmware_list(&[mine], &[[1; 32], sum]), Some(true)),
+            (&signed, firmware_list(&[], &[sum]), Some(true)),
+            (&unsigned, firmware_list(&[], &[]), None),
+        ] {
+            assert_eq!(asked(program, &list), starts, "{list:?}");
+        }
+        // one of another kind may be what starts it, and a list that is not in order says nothing
+        let good = firmware_list(&[mine], &[]);
+        let mut odd = firmware_list(&[other], &[]);
+        odd[4] ^= 1;
+        assert_eq!(asked(&unsigned, &odd), None);
+        assert_eq!(asked(&signed, &[&odd[..], &good[4..]].concat()), Some(true));
+        for len in 5..good.len() {
+            assert_eq!(asked(&unsigned, &good[..len]), None, "{len}");
+        }
+        for (at, n) in [(20, 0u32), (20, u32::MAX), (24, 1), (24, u32::MAX), (28, 0), (28, 16), (28, 17)] {
+            let mut bad = good.clone();
+            bad[at..at + 4].copy_from_slice(&n.to_le_bytes());
+            assert_eq!(asked(&unsigned, &bad), None, "{at} {n}");
+        }
     }
 
     #[test]
