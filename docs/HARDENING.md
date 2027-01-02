@@ -56,7 +56,10 @@ So the images here are built with a stub of my own, `labyrinth-boot-stub`: syste
 that out (the SMBIOS word only while Secure Boot is on; with Secure Boot off nothing is checked anyway). `bootctl status`
 names it under `Current Stub` (`...-labyrinth`). It is built from the systemd release Arch ships, and
 `scripts/vm/boot-stub.sh` shows in a virtual machine that systemd's stub takes each of these and mine none. When the stub is
-updated, the images are built again in the same update, and the older versions' images the next time the keeper runs.
+updated, the images are built again in the same update, and the older versions' images the next time the keeper runs, one after
+the other: each one starts with the earlier stub until its new image has taken its place. Where `/boot` has no room for both, the
+old one goes first, and it leaves the menu when there is no room for a new one even then. One that can't be made or signed for
+another reason leaves it too, but not in the middle of an update.
 
 A signature should be for what was made a moment ago from files on the root, never for a file that was read from `/boot`, where
 somebody may have changed it. So every unified kernel image, the system's own, an older version's or one that a rollback makes, is
@@ -122,7 +125,7 @@ run. The next good start writes the refused one into the journal.
 
 - `labyrinth-boot-keeper` puts it into the images, behind the start-up image, whatever that one is made of. So an older version
   that is from before all this has it too. A rollback and the rescue sign with the same code. An image that cannot have it is not
-  signed: the old one stays, and the update says why.
+  signed: the system's old one stays, and the update says why. An older version that cannot have it leaves the menu.
 - The secret is made by the first program that signs an image, once. A password that is changed or added, a rollback and a snapshot
   do not touch it, and a copy of the whole disk takes it along. A whole one is never replaced. When it is lost
   (`btrfs replace` onto another disk leaves it behind), the computer starts only with Secure Boot off, and the keeper makes a
@@ -130,8 +133,8 @@ run. The next good start writes the refused one into the journal.
 - While a disk is being encrypted anew (`cryptsetup reencrypt`) it has two keys, and is refused until that is finished.
 - It needs btrfs right on the encrypted disk, as every install has it that does not choose something else for `/`. There is no
   place for the secret on ext4 or XFS. The file system has to be on that disk alone: after `btrfs device add` no new image is
-  signed, since the kernel would read the system from whichever of its disks says that it is the newest. Images that were signed
-  before go on starting it, and say nothing about the added disk.
+  signed, since the kernel would read the system from whichever of its disks says that it is the newest. The system's own
+  images that were signed before go on starting it, and say nothing about the added disk. The older versions leave the menu.
 - It needs systemd in the start-up image (mkinitcpio's hooks `systemd` and `sd-encrypt`, as every install has them): one that
   starts with busybox (`udev`, `encrypt`) runs no units, and is not signed for an encrypted disk.
 - The image's command line has to have `noresume`, or `resume=` with the same disk as `root=`. Without either, systemd would take

@@ -311,7 +311,7 @@ impl Keeper<'_> {
             true => format!("{why}. To see how to fix it, run `labyrinth-selfcheck`"),
             false => why,
         };
-        let own = (self.would_own)(root, &line).map_err(older)?;
+        let own = (self.would_own)(root, &line).map_err(|refused| older(refused.into()))?;
         for (base, _) in boot::kernels(root).iter().filter(|(base, _)| Preset::of(root, &id, base).keeper) {
             self.ready(&id, base, &line, own.as_ref())
                 .map_err(|e| format!("couldn't make {} again: {}", boot::main_uki(&id, base), e.why))?;
@@ -473,7 +473,7 @@ impl Keeper<'_> {
         let root = self.root.clone();
         // (a disk that no signed image was made for gets its secret here)
         let line = boot::cmdline(&root).map_err(|e| format!("nothing was changed: the system's command line can't be read: {e}"))?;
-        self.own_disk(&line).map_err(|why| format!("nothing was changed: {why}"))?;
+        self.own_disk(&line).map_err(|refused| format!("nothing was changed: {}", refused.why))?;
         // (without the marker it does nothing. One that is not there is found out before anything is changed)
         let (code, said) = run(&["systemctl", "enable", ENROLL]);
         if code != 0 {

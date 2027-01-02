@@ -278,7 +278,17 @@ tell the other side.
   lacks only this word, from an earlier keeper, is made anew once, one after the other, and stays as it is where that cannot be done. When `/boot` has less room than the next update or a rollback needs, the older one of the two snapshots
   leaves the menu, but not while packages change or a game runs, and never the newer one. Entries whose `sort-key`
   starts with `<id>-snapshot-` are the keeper's own: it removes those it no longer wants, and those whose image is not the
-  one their snapshot gives now (it then builds them again), with the files their `uki` lines name. It also removes any file
+  one their snapshot gives now (it then builds them again), with the files their `uki` lines name. An image that only has an
+  earlier stub or an earlier check of the disk in it, and is otherwise as it was signed, keeps its entry until the new image has
+  taken its place under the same name; where `/boot` has no room for both, it goes first, and before the newer snapshot's as many
+  of the older one's as it takes (also while packages change or a game runs: it is away only while its new image is made; if the
+  computer is turned off just then, it comes back once the next update's room is there as well), and
+  where no new one can be made, it goes too, and comes back once one can be made and the next update's room is there. No other
+  one leaves the menu for an image that can't be made and signed: that is tried first. The next update's room has to be left beside the older one's new images, not beside
+  the newer one's, which take the place of its old ones. While the stub or that check is missing on the root, as for a moment in
+  an update, or the Secure Boot keys can't be used (`/var/lib/sbctl` isn't mounted, or Secure Boot is on and there are no keys),
+  such an entry stays as it is until the next run, and the journal says why; so it does when its new image can't be made or
+  signed while packages change. The keeper also removes any file
   in `/boot/snapshots/` that no entry names by a `linux`, `initrd`, `efi`, `devicetree`, `devicetree-overlay`, `uki` or `extra`
   line (read as systemd-boot reads them, names compared without case); it makes no folder there and looks into none. A folder
   `/boot/rollback/<subvolume>/`, which earlier versions of the rollback made, goes once that subvolume is gone.

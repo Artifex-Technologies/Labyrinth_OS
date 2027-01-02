@@ -380,7 +380,8 @@ fn a_choice_that_was_deleted_is_taken_back_also_when_boot_cannot_be_checked() {
     assert_eq!(next(&root).as_deref(), Some("snapshot-5-linux-cachyos.conf"), "{said:#?}");
 }
 
-/// A keeper that runs while its own package is updated cannot make the images, and takes every entry out. The run after it makes them anew.
+/// A keeper that can't make the images takes every entry out, and the run after it makes them anew. While its own package is updated, which
+/// has one of its files missing for a moment, they stay.
 #[test]
 fn a_choice_waits_for_an_entry_that_comes_back() {
     let t = TempDir::new();
@@ -396,7 +397,10 @@ fn a_choice_waits_for_an_entry_that_comes_back() {
     };
     run(|_, _| Ok(None), &plenty);
     choose(&root, 5).unwrap();
-    let (done, waiting, chosen, kept, said) = run(|_, _| Err("own-disk: No such file or directory".into()), &plenty);
+    let missing = |_: &str, _: &str| Err(crate::own_disk::Refused { why: "own-disk: No such file or directory".into(), for_now: true });
+    let (done, waiting, chosen, kept, said) = run(missing, &plenty);
+    assert_eq!((done, waiting, chosen, kept), (true, Some(String::new()), json!(5), true), "{said:#?}");
+    let (done, waiting, chosen, kept, said) = run(|_, _| Err("the disk has two keys".into()), &plenty);
     assert_eq!((done, waiting, chosen, kept), (true, Some(format!("{} {}", both(7), both(5))), Value::Null, true), "{said:#?}");
     let (done, waiting, chosen, kept, said) = run(|_, _| Ok(None), &plenty);
     assert_eq!((done, waiting, chosen, kept), (true, Some(String::new()), json!(5), true), "{said:#?}");

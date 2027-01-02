@@ -227,7 +227,7 @@ impl Keeper<'_> {
 
     fn put_in_place(&self, sound: &Sound, id: &str, base: &str) -> Result<(), Failed> {
         let line = boot::cmdline(&self.root).map_err(|e| format!("the system's command line can't be read: {e}"))?;
-        let own = self.own_disk(&line)?;
+        let own = self.own_disk(&line).map_err(String::from)?;
         let from = placed::made_of(&self.root, base, own.as_ref());
         let uki = self.ready(id, base, &line, own.as_ref())?;
         let path = boot::main_uki(id, base);
@@ -264,7 +264,7 @@ impl Keeper<'_> {
     /// image and signed with the keys that are there now.
     fn not_so(&self, id: &str, base: &str) -> Option<&'static str> {
         let path = boot::main_uki(id, base);
-        let own = boot::cmdline(&self.root).map_err(|e| e.to_string()).and_then(|line| self.own_disk(&line));
+        let own = boot::cmdline(&self.root).map_err(|e| e.to_string()).and_then(|line| Ok(self.own_disk(&line)?));
         let from = own.ok().and_then(|own| placed::made_of(&self.root, base, own.as_ref()));
         match placed::read(&self.root).get(&path) {
             Some(placed) if Some(&placed.from) == from.as_ref() => {}

@@ -1157,7 +1157,7 @@ fn older_versions_without_room_beside_the_old_ones() {
     c.size.set(c.used() + boot::MORE + boot::reserve(&c.root, &id, largest));
     let (code, said) = c.change("y");
     assert_eq!(code, 0, "{said}");
-    assert!(said.contains("gets no entry in the boot menu: ") && said.contains("its image isn't signed with the new keys"), "{said}");
+    assert!(said.contains(" keeps its current image for now: ") && said.contains("its image isn't signed with the new keys"), "{said}");
     assert!(c.unsigned(2).is_empty(), "{:?}", c.unsigned(2));
     let left = tree(&at(&c.root, "/boot/snapshots"));
     assert!(!left.is_empty(), "{said}");

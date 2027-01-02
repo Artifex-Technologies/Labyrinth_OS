@@ -9,8 +9,8 @@
 //! the fresh-install snapshot fills in while there are fewer than two. Hourly snapshots and Settings' restore points get
 //! none, nor does a kernel whose start-up image could not start (`boot::Uki::starts`).
 //! A snapshot's UKI is built from the snapshot's own files: its kernel, its start-up image (/var/lib/labyrinth/boot),
-//! its os-release and its own command line; only the stub (`boot::STUB`) is the running system's, so that a fix of the stub
-//! reaches the older versions too. The command line has the root on the snapshot
+//! its os-release and its own command line; only the stub (`boot::STUB`) and, in a signed one for an encrypted disk, the check of the
+//! disk (src/own_disk.rs) are the running system's, so that a fix of either reaches the older versions too. The command line has the root on the snapshot
 //! (`rootflags=subvol=@/.snapshots/N/snapshot`), its file system mounted read-only (`ro` in place of `rw`),
 //! `systemd.volatile=overlay` (the snapshot stays as it is; what the session writes is lost at shutdown), `noresume` and when it was
 //! taken (`taken`, for the desktop to say). Its
@@ -25,6 +25,10 @@
 //! check finds sound, and an entry never names an image that is not on the disk: the image comes first and the entry goes
 //! first. Entries of this system's that are no longer wanted go, and so does one whose UKI is not the one its snapshot
 //! gives now, which is then built again: an earlier keeper built it differently, or its number is another snapshot's now.
+//! While the stub or the program that checks the disk is missing or incomplete, as for a moment in an update of their packages, that
+//! can't be told: then a whole UKI of that snapshot, unchanged since it was signed, stays until the next run. And when an update brought
+//! another stub or check, such a UKI stays until the new one has taken its place; where /boot has no room for both, it goes first, and
+//! the older snapshot's before the newer one's.
 //! snapper numbers a new snapshot after the highest number among its snapshots and the folders in /.snapshots, and with
 //! UNIQUE_NUMBERS (on in snapper's default configuration, which the install uses) it keeps the folder of the
 //! highest-numbered snapshot it deletes, emptied, until it makes the next one, so a number never comes back; it does when
@@ -131,7 +135,7 @@ use crate::boot::fat::{self, Disk, Sound};
 use crate::boot::{self, at, fstab_fields, placed, Loader, Preset};
 use crate::bootfinish::MEMTEST_ENTRY;
 use crate::hibernation::{self, Found};
-use crate::own_disk::{self, Own};
+use crate::own_disk::{self, Own, Refused};
 use crate::package_hold;
 use crate::rollback::{local_time, updates_all, xml, PENDING};
 use crate::sbctl::{self, keys};
@@ -154,6 +158,7 @@ const ENTRIES: &str = "/boot/loader/entries";
 const FILES: &str = "/boot/snapshots";
 /// Where an image is made that has to be signed; there only while that is done.
 const WORK: &str = "/var/cache/labyrinth-boot";
+const OTHER_KEYS: &str = "it wasn't signed with the current Secure Boot keys";
 /// How many snapshots from before an update get an entry
 const KEEP: usize = 2;
 /// A snapshot folder made less than this ago without its info.xml or subvolume is one snapper is still making
@@ -415,6 +420,53 @@ struct Want {
     text: String,
 }
 
+impl Want {
+    fn key(&self) -> (u64, String) {
+        (self.n, self.base.clone())
+    }
+}
+
+/// What the UKI of a `Want` on /boot is.
+enum There {
+    /// the one that its snapshot gives now
+    Right,
+    /// that one but for the word that says when its snapshot was taken, as an earlier keeper made it
+    WithoutWord,
+    /// the snapshot's, whole and as it was signed, but with an earlier stub or an earlier check of the disk
+    Earlier,
+    /// the same, where nobody can tell at the moment whether these two are the present ones: why
+    Unsure(String),
+    /// one of a deleted snapshot whose number snapper gave to a new one, one that an earlier keeper built differently, one that somebody has
+    /// changed, or none. (The kernel and the startup image are compared by their sizes. So a change inside them is found only when the stub
+    /// or the check is another one or is missing, where the signature is looked at: `untouched`)
+    Another,
+}
+
+/// Why a `Want` has no new UKI.
+enum Not {
+    /// /boot has less room than it needs: why, and how much is lacking, where that is known
+    Room(String, Option<u64>),
+    /// a file of this system's own is missing for the moment: why
+    Now(String),
+    Made(String),
+}
+
+/// What came of the UKI and the entry of a `Want` (`Keeper::bring`).
+enum Came {
+    There,
+    /// it has none, or still the old one, and a later run may make it
+    Waits,
+    /// it has none, and /boot has too little room for it
+    NoRoom,
+    /// a file of this system's own is missing for the moment, so it has none yet, or the old one stands: why
+    Later(String),
+}
+
+/// What the journal calls W.
+fn named(w: &Want) -> String {
+    format!("restore point {} ({})", w.n, w.base)
+}
+
 /// The keeper of the snapshot entries of the system at `root` ("" on the running system).
 pub struct Keeper<'a> {
     pub root: String,
@@ -518,31 +570,67 @@ impl<'a> Keeper<'a> {
     }
 
     /// The UKI of W: its snapshot's files behind this system's own stub.
-    fn uki(&self, w: &Want) -> Result<boot::Uki, String> {
-        self.uki_with(w, &w.line)
-    }
-
-    fn uki_with(&self, w: &Want, line: &str) -> Result<boot::Uki, String> {
-        boot::Uki::with_stub(&self.p(boot::STUB), &w.root, &w.base, line, self.own_disk(line)?.as_ref())
-    }
-
-    /// Whether the UKI of W on /boot is the right one but for the word that says when its snapshot was taken, as an earlier keeper made it.
-    fn without_word(&self, w: &Want) -> bool {
-        let file = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
-        w.before.as_ref().is_some_and(|line| self.uki_with(w, line).is_ok_and(|u| u.matches(&file)))
+    fn uki(&self, w: &Want) -> Result<boot::Uki, Refused> {
+        let (stub, own) = self.of_this_system(&w.line)?;
+        Ok(boot::Uki::with(stub, &w.root, &w.base, &w.line, own.as_ref())?)
     }
 
     /// What an image with the command line LINE gets for the disk that the system is on, when it is signed: what is not signed can be
     /// changed by whoever changes the disk. Err: no image may be signed.
-    fn own_disk(&self, line: &str) -> Result<Option<Own>, String> {
+    fn own_disk(&self, line: &str) -> Result<Option<Own>, Refused> {
         self.sign.map_or(Ok(None), |_| (self.own)(&self.root, line))
     }
 
-    /// Whether the UKI of W on /boot is the one its snapshot gives now: not one of a deleted snapshot whose number snapper gave
-    /// to a new one, nor one an earlier keeper built differently or with an earlier stub.
-    fn current(&self, w: &Want) -> bool {
-        let file = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
-        self.uki(w).is_ok_and(|u| u.matches(&file))
+    /// What an image with the command line LINE gets from this system: its stub, and what `own_disk` says.
+    fn of_this_system(&self, line: &str) -> Result<(Vec<u8>, Option<Own>), Refused> {
+        let own = self.own_disk(line)?;
+        let (path, for_now) = (self.p(boot::STUB), |why: String| Refused { why, for_now: true });
+        let stub = fs::read(&path).map_err(|e| for_now(format!("{path}: {e}")))?;
+        if !boot::pe::whole_program(&stub) {
+            return Err(for_now(format!("{path} isn't complete")));
+        }
+        Ok((stub, own))
+    }
+
+    fn there(&self, w: &Want) -> There {
+        let file = self.file_of(w);
+        let lines = || [Some(&w.line), w.before.as_ref()].into_iter().flatten();
+        let mut unsure = None;
+        for line in lines() {
+            match self.of_this_system(line) {
+                Ok((stub, own)) => {
+                    if boot::Uki::with(stub, &w.root, &w.base, line, own.as_ref()).is_ok_and(|uki| uki.matches(&file)) {
+                        return if *line == w.line { There::Right } else { There::WithoutWord };
+                    }
+                    // (without the keys nobody can tell whether the check belongs in it)
+                    if let (None, Err(why)) = (self.sign, self.cannot_sign()) {
+                        unsure = Some(why);
+                    }
+                }
+                Err(no) if no.for_now => unsure = Some(no.why),
+                // (for a disk like that none is right)
+                Err(_) => return There::Another,
+            }
+        }
+        if !(lines().any(|line| boot::Uki::is_of(&w.root, &w.base, line, &file)) && self.untouched(&file)) {
+            return There::Another;
+        }
+        unsure.map_or(There::Earlier, There::Unsure)
+    }
+
+    /// Whether the program FILE on /boot is as it was when it was signed with the present keys, as far as its signature's own sum and
+    /// certificate tell: this finds damage and careless changes. A made-up signature isn't found here, the firmware refuses that one. Without
+    /// keys, or while nothing can be signed with them: signed with any, and one without a signature is there up to its end.
+    fn untouched(&self, file: &str) -> bool {
+        let by_these_keys = self.sign.is_some() && sbctl::signed(&self.root, file);
+        if !(by_these_keys || self.sign.is_none() || self.cannot_sign().is_err()) {
+            return false;
+        }
+        if boot::pe::signed_file(file) {
+            boot::pe::as_signed(file)
+        } else {
+            boot::pe::whole(file)
+        }
     }
 
     /// Whether the program FILE on /boot has the signature that it has to have: that of the present keys, where there are any.
@@ -570,6 +658,10 @@ impl<'a> Keeper<'a> {
         let mut have: HashSet<(u64, String)> = HashSet::new();
         // those that start as they are, and get the word that says when they were taken when all else is done
         let mut no_word: Vec<&Want> = vec![];
+        // those that stand until the one with the present stub and check of the disk is there, and not any longer
+        let mut earlier: HashSet<(u64, String)> = HashSet::new();
+        // those of which nobody can tell, each with the reason
+        let mut unsure: Vec<(&Want, String)> = vec![];
         for name in names(&entries) {
             let path = format!("{entries}/{name}");
             if name.starts_with(".snapshot-") {
@@ -590,9 +682,13 @@ impl<'a> Keeper<'a> {
             }
             // (another order in the menu, as earlier versions had it, or another title is written over below: its image is right)
             let fits = want.iter().find(|w| entry_name(w.n, &w.base) == name && entry_values(&text, "uki").eq([uki_file(w.n, &w.base)]));
-            let current = fits.is_some_and(|w| self.current(w));
+            let fits = fits.map(|w| (w, self.there(w)));
             match fits {
-                Some(w) if current || self.without_word(w) => {
+                Some((w, There::Unsure(why))) => {
+                    have.insert(w.key());
+                    unsure.push((w, why));
+                }
+                Some((w, there @ (There::Right | There::WithoutWord | There::Earlier))) => {
                     let file = uki_file(w.n, &w.base);
                     if text != w.text {
                         if let Err(e) = sound.put(&path, w.text.as_bytes()) {
@@ -601,8 +697,12 @@ impl<'a> Keeper<'a> {
                     }
                     // one made before the keys were there, or with others, is built again, signed, over it, when it can be
                     if self.signed(&self.p(&format!("{}{file}", boot::BOOT))) || self.cannot_sign().is_err() {
-                        have.insert((w.n, w.base.clone()));
-                        no_word.extend((!current).then_some(w));
+                        have.insert(w.key());
+                        match there {
+                            There::WithoutWord => no_word.push(w),
+                            There::Earlier => drop(earlier.insert(w.key())),
+                            _ => {}
+                        }
                     }
                 }
                 _ => match gone(sound.remove(&path, &images)) {
@@ -633,23 +733,55 @@ impl<'a> Keeper<'a> {
             return self.say(format!("can't write to /boot: {e}"));
         }
         self.room(sound, id, &want, &mut have);
-        // what is missing, the newest snapshot first
+        // (`room` may have taken some out of the menu. And what nobody can tell of one is so of all: these files are being replaced now. The
+        // next run sees all of them alike; until then none gives way to another)
+        earlier.retain(|one| have.contains(one));
+        let stay = !earlier.is_empty() || unsure.iter().any(|(w, _)| have.contains(&w.key()));
+        if let Some((_, why)) = unsure.first().filter(|_| stay) {
+            self.say(format!("can't check the restore points in the boot menu right now, so their entries stay as they are: {why}"));
+        }
+        if !unsure.is_empty() {
+            earlier.clear();
+        }
+        // what is missing and what has to be made again, the newest snapshot first
         let mut waiting: Vec<String> = keep(&snaps).into_iter().filter(|n| !want.iter().any(|w| w.n == *n)).map(all_of).collect();
-        for w in want.iter().filter(|w| !have.contains(&(w.n, w.base.clone()))) {
+        let make: Vec<&Want> = want.iter().filter(|w| !have.contains(&w.key()) || earlier.contains(&w.key())).collect();
+        let mut missing: Option<String> = None;
+        for (i, w) in make.iter().enumerate() {
             // (`hide` waits for the end of this run)
             if self.put_off() {
                 return;
             }
-            if !self.add(sound, id, w, false) {
-                waiting.push(entry_name(w.n, &w.base));
+            // (so do all after one that has to wait: none takes the room of one that comes before it)
+            let came = match &missing {
+                Some(why) => Came::Later(why.clone()),
+                None => self.bring(sound, id, w, &make[i + 1..], &mut have),
+            };
+            match came {
+                Came::There | Came::NoRoom => {}
+                Came::Waits => waiting.push(entry_name(w.n, &w.base)),
+                Came::Later(why) => {
+                    if !have.contains(&w.key()) {
+                        waiting.push(entry_name(w.n, &w.base));
+                    }
+                    let what = if self.in_menu(w) { "keeps its current image" } else { "gets no entry in the boot menu" };
+                    self.say(format!("{} {what} for now: {why}", named(w)));
+                    missing = Some(why);
+                }
             }
         }
         self.waiting = Some(waiting);
-        for w in no_word.into_iter().filter(|w| have.contains(&(w.n, w.base.clone()))) {
+        for w in no_word.into_iter().filter(|w| have.contains(&w.key())) {
             if self.put_off() {
                 return;
             }
-            self.add(sound, id, w, true);
+            // (that one starts as it is: it stays for good where there is no room or nothing to sign with)
+            if self.cannot_sign().is_err() {
+                continue;
+            }
+            if let Err(Not::Now(why) | Not::Made(why)) = self.new_uki(w).and_then(|uki| self.make(sound, id, w, &uki, true)) {
+                self.say(format!("{} keeps its current image for now: {why}", named(w)));
+            }
         }
     }
 
@@ -659,9 +791,8 @@ impl<'a> Keeper<'a> {
     /// that one gets none; nor while an update runs, which that entry may be for, or a game.
     fn room(&mut self, sound: &Sound, id: &str, want: &[Want], have: &mut HashSet<(u64, String)>) {
         let boot_dir = self.p(boot::BOOT);
-        let (newest, there) = (want.first().map(|w| w.n), |w: &&Want| have.contains(&(w.n, w.base.clone())));
+        let (newest, there) = (want.first().map(|w| w.n), |w: &&Want| have.contains(&w.key()));
         let size = |w: &Want| self.uki(w).ok()?.size().ok();
-        let image = |w: &Want| self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
         let mut new: Vec<(&Want, u64)> =
             want.iter().filter(|w| Some(w.n) == newest && !there(w)).filter_map(|w| Some((w, size(w)?))).collect();
         let needed = |new: &[(&Want, u64)]| {
@@ -670,12 +801,23 @@ impl<'a> Keeper<'a> {
         };
         let mut need = needed(&new);
         if let Some(free) = (self.free)(&boot_dir).filter(|free| *free < need) {
-            // (one that does not start gets no entry, and needs no room; nor does one that has too little when all that can go is gone)
-            let signs = !new.is_empty() && self.cannot_sign().is_ok() && self.signs();
-            new.retain(|(w, _)| signs && self.uki(w).and_then(|uki| uki.starts(&w.root)).is_ok());
-            let older = want.iter().filter(|w| Some(w.n) != newest && there(w));
-            let most = free + older.filter_map(|w| Some(fs::metadata(image(w)).ok()?.len())).sum::<u64>();
-            if new.iter().all(|(_, size)| most < size + boot::MORE + boot::reserve(&self.root, id, *size)) {
+            // (one that has too little room when all that can go is gone gets no entry, and needs none; nor does one that does not start, or
+            // can't be made and signed: that is tried only where others would go for it now)
+            let older: u64 = want
+                .iter()
+                .filter(|w| Some(w.n) != newest && there(w))
+                .filter_map(|w| Some(fs::metadata(self.file_of(w)).ok()?.len()))
+                .sum();
+            let none_fits =
+                |new: &[(&Want, u64)]| new.iter().all(|(_, size)| free + older < size + boot::MORE + boot::reserve(&self.root, id, *size));
+            if older == 0 || none_fits(&new) {
+                new.clear();
+            }
+            let held = sh::exists(&self.p(package_hold::STATE)) || (self.game)();
+            new.retain(|(w, _)| {
+                self.cannot_sign().is_ok() && self.uki(w).is_ok_and(|uki| uki.starts(&w.root).is_ok() && (held || self.signs(&uki).is_ok()))
+            });
+            if none_fits(&new) {
                 new.clear();
             }
             need = needed(&new);
@@ -684,24 +826,20 @@ impl<'a> Keeper<'a> {
         let what = if new.is_empty() { "" } else { "the newest restore point and " };
         for w in want.iter().rev().filter(|w| Some(w.n) != stays) {
             let free = (self.free)(&boot_dir);
-            if !have.contains(&(w.n, w.base.clone())) || free.is_none_or(|free| free >= need) {
+            if !have.contains(&w.key()) || free.is_none_or(|free| free >= need) {
                 continue;
             }
             if sh::exists(&self.p(package_hold::STATE)) || (self.game)() {
                 return;
             }
-            let (entry, name) = (self.p(&format!("{ENTRIES}/{}", entry_name(w.n, &w.base))), entry_name(w.n, &w.base));
-            let image = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
-            // (the entry first, and on the disk: none may ever name an image that is gone)
-            let took = gone(sound.remove(&entry, &[])).and_then(|()| sound.settle()).and_then(|()| sound.retire(&[image]));
-            match took {
+            let name = entry_name(w.n, &w.base);
+            match self.drop_entry(sound, w, have) {
                 Ok(()) => {
                     let why = boot::no_room(&self.root, free, need);
                     self.say(format!("removed the entry {name} to make room for {what}the next update or a rollback: {why}"));
                 }
-                Err(e) => return self.say(format!("couldn't remove {entry}: {e}")),
+                Err(e) => return self.say(e),
             }
-            have.remove(&(w.n, w.base.clone()));
         }
         let free = (self.free)(&boot_dir);
         if new.is_empty() && free.is_some_and(|free| free < need) {
@@ -764,56 +902,156 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    /// Whether an image can be signed, tried on the stub: for one that cannot be made nothing else may go.
-    fn signs(&self) -> bool {
-        let Some(sign) = self.sign else { return true };
+    /// Whether UKI can be made and signed; its room on the root is part of that. For one that can't be made nothing else may go.
+    fn signs(&self, uki: &boot::Uki) -> Result<(), String> {
+        let Some(sign) = self.sign else { return Ok(()) };
         let work = self.p(WORK);
         let (unsigned, signed) = (format!("{work}/unsigned.efi"), format!("{work}/signed.efi"));
         let _ = fs::remove_dir_all(&work);
-        let there = sh::mkdir_p_mode(&work, 0o700).and_then(|()| fs::copy(self.p(boot::STUB), &unsigned));
-        let done = there.is_ok() && sign(&unsigned, &signed).is_ok() && boot::pe::signed_file(&signed);
+        let made = sh::mkdir_p_mode(&work, 0o700).map_err(|e| format!("{work}: {e}")).and_then(|()| uki.write(&unsigned));
+        let done = made.and_then(|_| sign(&unsigned, &signed)).and_then(|()| {
+            if boot::pe::signed_file(&signed) && self.signed(&signed) {
+                Ok(())
+            } else {
+                Err(OTHER_KEYS.into())
+            }
+        });
         let _ = fs::remove_dir_all(&work);
         done
     }
 
-    /// A wanted entry that is not there: its UKI built, signed when it must be, placed on the SOUND /boot; then the entry. OVER one that
-    /// starts as it is: that stays until the new one is whole on the disk, and for good where there is no room or nothing to sign with.
-    /// False: it has none, and /boot is not known to have too little room for it.
-    fn add(&mut self, sound: &Sound, id: &str, w: &Want, over: bool) -> bool {
-        if over && self.cannot_sign().is_err() {
-            return true;
-        }
-        let what = format!("restore point {} ({})", w.n, w.base);
-        let made = self.cannot_sign().and_then(|()| self.uki(w)).and_then(|uki| Ok((uki.size().map_err(|e| e.to_string())?, uki)));
-        let (size, uki) = match made {
-            Ok(made) => made,
-            Err(e) => {
-                self.say(format!("{what} gets no entry in the boot menu: {e}"));
-                return false;
+    /// The UKI and the entry of W, which is missing, or is one of HAVE and has an earlier stub or check of the disk. That old one stands until
+    /// the new one is whole on the disk; where there can be no new one it goes all the same, but for a file of this system's own that is
+    /// missing for the moment, or while packages change and it can't be made or signed just then. BEHIND are those whose turn is later,
+    /// which may have to go first (`give_way`). What went is not in HAVE any more, and what came is.
+    fn bring(&mut self, sound: &Sound, id: &str, w: &Want, behind: &[&Want], have: &mut HashSet<(u64, String)>) -> Came {
+        let had = have.contains(&w.key());
+        // (the way back from the last update: its new image takes the place of its old one, so the next update has as much room as before)
+        let newest = had && have.iter().all(|(n, _)| *n <= w.n);
+        let made = self.new_uki(w).and_then(|uki| match self.make(sound, id, w, &uki, !newest) {
+            Err(Not::Room(why, Some(short))) => {
+                let behind: Vec<&Want> = behind.iter().filter(|b| have.contains(&b.key())).copied().collect();
+                if !had && behind.is_empty() {
+                    return Err(Not::Room(why, Some(short)));
+                }
+                // (nothing goes for one that would not start, or can't be signed)
+                uki.starts(&w.root).and_then(|()| self.signs(&uki)).map_err(Not::Made)?;
+                self.give_way(sound, short, w, &behind, have);
+                self.make(sound, id, w, &uki, !newest)
             }
+            made => made,
+        });
+        let stands = have.contains(&w.key());
+        let for_now = matches!(&made, Err(Not::Made(_))) && sh::exists(&self.p(package_hold::STATE));
+        let (why, mut came) = match made {
+            // (also where its old one had to go first: it is the newest one in the menu for those after it)
+            Ok(()) => {
+                have.insert(w.key());
+                return Came::There;
+            }
+            Err(Not::Now(why)) => return Came::Later(why),
+            Err(Not::Room(why, Some(_))) => (why, Came::NoRoom),
+            Err(Not::Room(why, None) | Not::Made(why)) => (why, Came::Waits),
         };
-        let boot_dir = self.p(boot::BOOT);
-        // (and for its entry: what is left is the next update's)
-        let need = size + boot::MORE + boot::reserve(&self.root, id, size);
-        match (self.free)(&boot_dir) {
-            Some(free) if free >= need => {}
-            _ if over => return true,
-            free => {
-                self.say(format!("{what} gets no entry in the boot menu: {}", boot::no_room(&self.root, free, need)));
-                return free.is_some();
+        if stands && !for_now {
+            if let Err(e) = self.drop_entry(sound, w, have) {
+                // (`give_way` may have said it)
+                if self.said.last() != Some(&e) {
+                    self.say(e);
+                }
+                came = Came::Waits;
             }
         }
-        let dest = self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)));
+        self.say(if self.in_menu(w) {
+            format!("{} keeps its current image for now: {why}", named(w))
+        } else if had {
+            format!("removed the entry {}: there's no new image for it: {why}", entry_name(w.n, &w.base))
+        } else {
+            format!("{} gets no entry in the boot menu: {why}", named(w))
+        });
+        came
+    }
+
+    /// /boot lacks SHORT bytes for the new UKI of W beside all that is there. Its old one goes, and before that as many of those BEHIND it
+    /// as it takes, the last one first: they have to be made again themselves. When all of them are not enough they stay.
+    fn give_way(&mut self, sound: &Sound, short: u64, w: &Want, behind: &[&Want], have: &mut HashSet<(u64, String)>) {
+        let size = |w: &Want| fs::metadata(self.file_of(w)).map_or(0, |m| m.len());
+        let own = if have.contains(&w.key()) { Some((w, size(w))) } else { None };
+        let mut lacks = short.saturating_sub(own.map_or(0, |(_, size)| size));
+        let others: Vec<(&Want, u64)> = behind.iter().rev().map(|w| (*w, size(w))).collect();
+        let enough = others.iter().map(|(_, size)| size).sum::<u64>() >= lacks;
+        let mut go = vec![];
+        for one in others.into_iter().filter(|_| enough) {
+            if lacks > 0 {
+                lacks = lacks.saturating_sub(one.1);
+                go.push(one);
+            }
+        }
+        for (one, _) in go.into_iter().chain(own) {
+            if let Err(e) = self.drop_entry(sound, one, have) {
+                return self.say(e);
+            }
+            if one.key() != w.key() {
+                self.say(format!(
+                    "removed the entry {} for now, to make room for the new image of {}",
+                    entry_name(one.n, &one.base),
+                    named(w)
+                ));
+            }
+        }
+    }
+
+    /// Whether W has an entry, also one that is not in HAVE, whose image has another signature or none.
+    fn in_menu(&self, w: &Want) -> bool {
+        sh::non_empty(&self.p(&format!("{ENTRIES}/{}", entry_name(w.n, &w.base))))
+    }
+
+    /// The UKI of W on /boot.
+    fn file_of(&self, w: &Want) -> String {
+        self.p(&format!("{}{}", boot::BOOT, uki_file(w.n, &w.base)))
+    }
+
+    /// The entry of W goes, also from HAVE, and then its image: none may ever name one that is gone.
+    fn drop_entry(&self, sound: &Sound, w: &Want, have: &mut HashSet<(u64, String)>) -> Result<(), String> {
+        let (entry, image) = (self.p(&format!("{ENTRIES}/{}", entry_name(w.n, &w.base))), self.file_of(w));
+        gone(sound.remove(&entry, &[])).map_err(|e| format!("couldn't remove {entry}: {e}"))?;
+        have.remove(&w.key());
+        let images = [image];
+        sound.settle().and_then(|()| sound.retire(&images)).map_err(|e| format!("couldn't remove {}: {e}", images[0]))
+    }
+
+    /// The UKI that W is to have, not written yet.
+    fn new_uki(&self, w: &Want) -> Result<boot::Uki, Not> {
+        self.cannot_sign().map_err(Not::Made)?;
+        self.uki(w).map_err(|no| if no.for_now { Not::Now(no.why) } else { Not::Made(no.why) })
+    }
+
+    /// UKI, that of W, built, signed when it must be, placed on the SOUND /boot, over the one that is there; then the entry. Until the new
+    /// one is whole on the disk that one stays. With RESERVE the next update's room has to be left.
+    fn make(&mut self, sound: &Sound, id: &str, w: &Want, uki: &boot::Uki, reserve: bool) -> Result<(), Not> {
+        let size = uki.size().map_err(Not::Made)?;
+        // (and for its entry)
+        let need = size + boot::MORE + if reserve { boot::reserve(&self.root, id, size) } else { 0 };
+        let free = (self.free)(&self.p(boot::BOOT));
+        if free.is_none_or(|free| free < need) {
+            return Err(Not::Room(boot::no_room(&self.root, free, need), free.map(|free| need - free)));
+        }
+        let dest = self.file_of(w);
         let folder = |()| sound.folder(&self.p(FILES)).map_err(|e| format!("{FILES}: {e}"));
         // (one that has to be signed is made and signed in WORK, so that no unsigned one is ever on /boot)
         let work = self.p(WORK);
         let sign = self.sign.map(|sign| (work.as_str(), sign));
-        let image = |()| sound.make(&dest, &|f| uki.finish(sign, f).map(drop));
-        if let Err(e) = uki.starts(&w.root).and_then(folder).and_then(image) {
-            self.say(format!("{what} {}: {e}", if over { "keeps its current image" } else { "gets no entry in the boot menu" }));
-            return over;
-        }
-        let entries = self.p(ENTRIES);
+        let image = |()| {
+            let new = [sound.beside(&dest, &|f| uki.finish(sign, f).map(drop))?];
+            // (by other keys than the present ones it would be made again at every run)
+            if !self.signed(&new[0].made) {
+                sound.leave(&new);
+                return Err(OTHER_KEYS.to_string());
+            }
+            sound.take(&new).map_err(|(why, _)| why)
+        };
+        uki.starts(&w.root).and_then(folder).and_then(image).map_err(Not::Made)?;
+        let (what, entries) = (named(w), self.p(ENTRIES));
         let entry = format!("{entries}/{}", entry_name(w.n, &w.base));
         let folder = sound.folder(&entries).map_err(|e| format!("{entries}: {e}"));
         let written = folder.and_then(|()| sound.put(&entry, w.text.as_bytes()));
@@ -825,11 +1063,10 @@ impl<'a> Keeper<'a> {
             Err(e) if sh::non_empty(&entry) => self.say(format!("{what}: couldn't write its entry again: {e}")),
             Err(e) => {
                 let _ = sound.remove(&dest, &self.images());
-                self.say(format!("{what}: couldn't write its entry ({e}), so its image was removed"));
-                return false;
+                return Err(Not::Made(format!("couldn't write its entry ({e}), so its image was removed")));
             }
         }
-        true
+        Ok(())
     }
 
     /// Whether the kernel VERSION is the one in the unified image UKI.

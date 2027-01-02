@@ -153,11 +153,20 @@ pub fn whole(path: &str) -> bool {
         f.take(HEADERS_MAX).read_to_end(&mut head)?;
         Ok((head, len))
     };
-    let Ok((head, len)) = read() else { return false };
-    let Ok((at, size)) = certificates(&head) else { return false };
+    read().is_ok_and(|(head, len)| all_there(&head, len))
+}
+
+/// The same for the program B.
+pub fn whole_program(b: &[u8]) -> bool {
+    all_there(b, b.len() as u64)
+}
+
+/// The same for LEN bytes that begin with HEAD.
+fn all_there(head: &[u8], len: u64) -> bool {
+    let Ok((at, size)) = certificates(head) else { return false };
     let end = if size == 0 { len } else { at.into() };
     let there = |at: u32, size: u32, end: u64| u64::from(at) + u64::from(size) <= end;
-    headers(&head).is_ok_and(|all| all.iter().all(|h| there(h.4, h.3, end))) && there(at, size, len)
+    headers(head).is_ok_and(|all| all.iter().all(|h| there(h.4, h.3, end))) && there(at, size, len)
 }
 
 /// Whether the signature of the PE program at PATH holds the certificate CERT (DER).
@@ -216,7 +225,11 @@ pub fn section(path: &str, name: &str) -> Result<Vec<u8>, String> {
         .into_iter()
         .find(|h| h.0 == name)
         .ok_or_else(|| format!("{path} has no {name} section"))?;
-    let mut b = vec![0u8; if size == 0 { raw_size } else { size.min(raw_size) } as usize];
+    let size = if size == 0 { raw_size } else { size.min(raw_size) };
+    if f.metadata().map_err(|e| format!("{path}: {e}"))?.len() < u64::from(raw) + u64::from(size) {
+        return Err(format!("{path}: its {name} section is past its end"));
+    }
+    let mut b = vec![0u8; size as usize];
     f.seek(SeekFrom::Start(raw.into())).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("{path}: its {name} section: {e}"))?;
     Ok(b)
 }
@@ -377,6 +390,17 @@ pub fn matches(stub: &[u8], sections: &[(&str, Source)], path: &str) -> bool {
             Source::File(_) => true,
             Source::Joined(_, b) => there(b, start + size - b.len() as u64),
         })
+}
+
+/// Whether the file at PATH has the same SECTIONS, whatever stub is before them. A section copied from a file is known by its size, which
+/// SIZE says of what is in it: something can be joined to it.
+pub fn holds(sections: &[(&str, Source)], path: &str, size: impl Fn(&[u8]) -> u64) -> bool {
+    sections.iter().all(|(name, source)| {
+        section(path, name).is_ok_and(|there| match source {
+            Source::Bytes(b) => there == *b,
+            Source::File(_) | Source::Joined(..) => source.size().is_ok_and(|want| want == size(&there)),
+        })
+    })
 }
 
 fn zeros(out: &mut impl Write, mut n: u64) -> io::Result<()> {
@@ -731,6 +755,13 @@ pub mod tests {
         put_u32(&mut zero, h + 8, 0);
         fs::write(&p, &zero).unwrap();
         assert_eq!(super::section(&p, ".cmdline").unwrap().len(), 0x200);
+        // (nor is there room made for what a header only claims)
+        let mut huge = b.clone();
+        put_u32(&mut huge, h + 8, u32::MAX);
+        put_u32(&mut huge, h + 16, u32::MAX);
+        fs::write(&p, &huge).unwrap();
+        assert!(super::section(&p, ".cmdline").unwrap_err().ends_with("its .cmdline section is past its end"));
+        fs::write(&p, &zero).unwrap();
         // (one cut short may have the kernel, and not the image behind it, or not all of its signature)
         assert!(whole(&p));
         fs::write(&p, &b[..b.len() - 1]).unwrap();
